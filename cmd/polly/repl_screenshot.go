@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/headlessscreen"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/sandboxprofile"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/screenimg"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/style"
 	tcell "github.com/gdamore/tcell/v3"
@@ -21,7 +22,7 @@ func (r *managedREPL) requestScreenshot(path string) {
 	if path == "" {
 		path = defaultScreenshotPath()
 	}
-	r.shotPath = expandHomePath(path)
+	r.shotPath = sandboxprofile.ExpandHome(path)
 }
 
 // finishPendingScreenshot writes the frame render just painted and appends its

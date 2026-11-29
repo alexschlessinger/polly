@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/sandboxprofile"
 	"github.com/alexschlessinger/pollytool/tools"
 	"github.com/alexschlessinger/pollytool/tools/sandbox"
 )
@@ -15,9 +16,9 @@ import (
 func TestSandboxStorageCommandsPreserveConfigurationAndProject(t *testing.T) {
 	state := preparedState(t)
 	p := state.sandboxProfile
-	config, _ := p.ws.storageRoots().Resolve(p.profile.Storage, "@config/tool/settings")
-	dep, _ := p.ws.storageRoots().Resolve(p.profile.Storage, "@state/tool/dep")
-	project := filepath.Join(p.ws.dir, "node_modules", "dependency")
+	config, _ := p.WS.StorageRoots().Resolve(p.Profile.Storage, "@config/tool/settings")
+	dep, _ := p.WS.StorageRoots().Resolve(p.Profile.Storage, "@state/tool/dep")
+	project := filepath.Join(p.WS.Dir, "node_modules", "dependency")
 	for _, path := range []string{config, dep, project} {
 		writeFile(t, path, "keep")
 	}
@@ -52,7 +53,7 @@ func TestSandboxStorageCommandsPreserveConfigurationAndProject(t *testing.T) {
 			t.Fatal("automatic write authority survived forget")
 		}
 	}
-	file, err := readSandboxProfile(p.ws.profile)
+	file, err := sandboxprofile.Read(p.WS.Profile)
 	if err != nil || len(file.Storage.Allocations) != 3 || !file.Storage.Allocations[0].Disabled {
 		t.Fatalf("lost cleanup tracking: %+v %v", file, err)
 	}
@@ -84,14 +85,14 @@ func TestSandboxStorageBackgroundGate(t *testing.T) {
 func TestSandboxPrepareRollsBackFactoryAndPersistenceFailures(t *testing.T) {
 	state := preparedState(t)
 	p := state.sandboxProfile
-	before, _ := os.ReadFile(p.ws.profile)
+	before, _ := os.ReadFile(p.WS.Profile)
 	base, _, _ := state.toolRegistry.BaseSandboxPolicy()
 	registry := tools.NewToolRegistry(nil, tools.WithSandboxFactory(func(cfg sandbox.Config) (sandbox.Sandbox, error) {
 		if cfg.Env["NEW_CACHE"] != "" {
 			return nil, errors.New("factory refused changed policy")
 		}
 		return passthroughSandbox{}, nil
-	}, base), tools.WithSandboxLayer(sandboxProfileLayer, *p.applied))
+	}, base), tools.WithSandboxLayer(sandboxprofile.LayerName, *p.Applied))
 	defer registry.Close()
 	state.toolRegistry = registry
 	state.sandboxInit.register(registry)
@@ -100,11 +101,11 @@ func TestSandboxPrepareRollsBackFactoryAndPersistenceFailures(t *testing.T) {
 	if _, code := callSandboxTool(t, context.Background(), state, sandboxPrepareTool, req); code == "" {
 		t.Fatal("factory failure succeeded")
 	}
-	if data, _ := os.ReadFile(p.ws.profile); string(data) != string(before) {
+	if data, _ := os.ReadFile(p.WS.Profile); string(data) != string(before) {
 		t.Fatal("factory failure changed saved profile")
 	}
 	req["env"] = map[string]string{"OTHER_CACHE": "@cache/build"}
-	dir := filepath.Dir(p.ws.profile)
+	dir := filepath.Dir(p.WS.Profile)
 	if err := os.Chmod(dir, 0500); err != nil {
 		t.Fatal(err)
 	}
@@ -120,15 +121,15 @@ func TestSandboxPrepareRollsBackFactoryAndPersistenceFailures(t *testing.T) {
 
 func TestSandboxExplicitManagedCachePreservesLegacyMeaning(t *testing.T) {
 	state := preparedState(t)
-	ws := state.sandboxProfile.ws
+	ws := state.sandboxProfile.WS
 	manual, err := parseSandboxProfileItem(ws, []string{"env", "BUILD_CACHE=@cache/build"})
 	if err != nil || !manual.Managed || manual.Automatic {
 		t.Fatalf("manual: %+v %v", manual, err)
 	}
-	judge := newProfileJudge(ws)
-	managed, _ := judge.itemEnvPath(manual)
-	legacy, _ := judge.itemEnvPath(sandboxProfileItem{Kind: profileEnv, Name: "OLD_CACHE", Value: "@cache/build"})
-	if managed == legacy || legacy != filepath.Join(ws.cache, "build") {
+	judge := sandboxprofile.NewJudge(ws)
+	managed, _ := judge.ItemEnvPath(manual)
+	legacy, _ := judge.ItemEnvPath(sandboxprofile.Item{Kind: sandboxprofile.KindEnv, Name: "OLD_CACHE", Value: "@cache/build"})
+	if managed == legacy || legacy != filepath.Join(ws.Cache, "build") {
 		t.Fatalf("legacy redirected: %s %s", managed, legacy)
 	}
 }

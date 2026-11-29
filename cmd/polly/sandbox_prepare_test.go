@@ -9,6 +9,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/sandboxprofile"
 	"github.com/alexschlessinger/pollytool/internal/envstorage"
 	"github.com/alexschlessinger/pollytool/tools"
 	"github.com/alexschlessinger/pollytool/tools/sandbox"
@@ -40,27 +41,27 @@ func preparedState(t *testing.T) *conversationState {
 func TestSandboxPreparePersistsAndReopens(t *testing.T) {
 	state := preparedState(t)
 	p := state.sandboxProfile
-	before, _ := os.ReadFile(p.ws.profile)
+	before, _ := os.ReadFile(p.WS.Profile)
 	if out, code := callSandboxTool(t, context.Background(), state, sandboxPrepareTool, prepareRequest()); code != "" {
 		t.Fatalf("repeat: %s %s", code, out)
 	}
-	after, _ := os.ReadFile(p.ws.profile)
+	after, _ := os.ReadFile(p.WS.Profile)
 	if string(before) != string(after) {
 		t.Fatal("repeated preparation changed saved declarations")
 	}
 	for _, registry := range []*tools.ToolRegistry{state.toolRegistry, state.toolRegistry.Derive().Derive()} {
 		cfg, _, err := registry.SandboxReadPolicy()
-		if err != nil || cfg.Env["TOOL_HOME"] != p.ws.storageRoots().Path(p.profile.Storage.Allocations[1]) {
+		if err != nil || cfg.Env["TOOL_HOME"] != p.WS.StorageRoots().Path(p.Profile.Storage.Allocations[1]) {
 			t.Fatalf("policy: %v %v", cfg.Env, err)
 		}
 	}
-	reopened := openSandboxProfile(&Config{})
+	reopened := sandboxprofile.Open(false)
 	defer reopened.Close()
-	layer, ok := reopened.apply(sandbox.Config{}, func(sandbox.Config) (sandbox.Sandbox, error) { return passthroughSandbox{}, nil })
+	layer, ok := reopened.Apply(sandbox.Config{}, func(sandbox.Config) (sandbox.Sandbox, error) { return passthroughSandbox{}, nil })
 	if !ok || layer.Config.Env["TOOL_HOME"] == "" {
-		t.Fatalf("reopen: %v", reopened.applyErr)
+		t.Fatalf("reopen: %v", reopened.ApplyErr)
 	}
-	if err := p.lease.Exclusive(func() error { t.Error("cleaned while another session open"); return nil }); err == nil {
+	if err := p.WithExclusiveLease(func() error { t.Error("cleaned while another session open"); return nil }); err == nil {
 		t.Fatal("missing session lease")
 	}
 }
@@ -68,18 +69,18 @@ func TestSandboxPreparePersistsAndReopens(t *testing.T) {
 func TestSandboxPrepareExplicitAndSessionPrecedence(t *testing.T) {
 	_, state := sandboxTryState(t)
 	t.Cleanup(func() { state.sandboxProfile.Close() })
-	manual := sandboxProfileItem{Kind: profileEnv, Name: "BUILD_CACHE", Value: "@workspace/manual"}
-	if _, err := state.sandboxProfile.change(state.toolRegistry, func(items []sandboxProfileItem) []sandboxProfileItem { return append(items, manual) }, manual); err != nil {
+	manual := sandboxprofile.Item{Kind: sandboxprofile.KindEnv, Name: "BUILD_CACHE", Value: "@workspace/manual"}
+	if _, err := state.sandboxProfile.Change(state.toolRegistry, func(items []sandboxprofile.Item) []sandboxprofile.Item { return append(items, manual) }, manual); err != nil {
 		t.Fatal(err)
 	}
-	state.sandboxProfile.session = []sandboxProfileItem{{Kind: profileEnv, Name: "TOOL_HOME", Value: "@workspace/session"}}
+	state.sandboxProfile.Session = []sandboxprofile.Item{{Kind: sandboxprofile.KindEnv, Name: "TOOL_HOME", Value: "@workspace/session"}}
 	startSandboxInit(state)
 	out, code := callSandboxTool(t, context.Background(), state, sandboxPrepareTool, prepareRequest())
 	if code != "" || !strings.Contains(out, "explicit setting") || !strings.Contains(out, "overridden for this session") {
 		t.Fatalf("%s %s", code, out)
 	}
 	cfg, _, _ := state.toolRegistry.SandboxReadPolicy()
-	if cfg.Env["BUILD_CACHE"] != filepath.Join(state.sandboxProfile.ws.dir, "manual") || cfg.Env["TOOL_HOME"] != filepath.Join(state.sandboxProfile.ws.dir, "session") {
+	if cfg.Env["BUILD_CACHE"] != filepath.Join(state.sandboxProfile.WS.Dir, "manual") || cfg.Env["TOOL_HOME"] != filepath.Join(state.sandboxProfile.WS.Dir, "session") {
 		t.Fatalf("overrode explicit settings: %v", cfg.Env)
 	}
 }
@@ -107,7 +108,7 @@ func TestSandboxPrepareRejectsAuthorityChanges(t *testing.T) {
 	if _, code := callSandboxTool(t, context.Background(), state, sandboxPrepareTool, request); code == "" {
 		t.Fatal("accepted host grant")
 	}
-	if _, err := os.Stat(state.sandboxProfile.ws.profile); !os.IsNotExist(err) {
+	if _, err := os.Stat(state.sandboxProfile.WS.Profile); !os.IsNotExist(err) {
 		t.Fatalf("invalid preparation persisted: %v", err)
 	}
 	state.sandboxInit.live = false
@@ -120,17 +121,17 @@ func TestSandboxPrepareRejectsRedirectedCacheAncestor(t *testing.T) {
 	_, state := sandboxTryState(t)
 	p := state.sandboxProfile
 	outside := t.TempDir()
-	if err := os.MkdirAll(filepath.Dir(p.ws.managedCache), 0700); err != nil {
+	if err := os.MkdirAll(filepath.Dir(p.WS.ManagedCache), 0700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(outside, p.ws.managedCache); err != nil {
+	if err := os.Symlink(outside, p.WS.ManagedCache); err != nil {
 		t.Fatal(err)
 	}
-	ws, err := resolveSandboxWorkspace(p.ws.dir)
+	ws, err := sandboxprofile.ResolveWorkspace(p.WS.Dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	p.ws = ws
+	p.WS = ws
 	defer p.Close()
 	startSandboxInit(state)
 	if _, code := callSandboxTool(t, context.Background(), state, sandboxPrepareTool, prepareRequest()); code == "" {
@@ -147,10 +148,10 @@ func TestSandboxProfileConcurrentUpdatesPreserveStorage(t *testing.T) {
 	var wg sync.WaitGroup
 	for i := range n {
 		wg.Go(func() {
-			copy := &sandboxProfileState{ws: state.sandboxProfile.ws}
+			copy := &sandboxprofile.State{WS: state.sandboxProfile.WS}
 			defer copy.Close()
-			if err := copy.updateProfile(nil, func(file *sandboxProfile) error {
-				file.Items = append(file.Items, sandboxProfileItem{Kind: profileEnv, Name: string(rune('A'+i)) + "_CACHE", Value: "@workspace/cache"})
+			if err := copy.UpdateProfile(nil, func(file *sandboxprofile.Profile) error {
+				file.Items = append(file.Items, sandboxprofile.Item{Kind: sandboxprofile.KindEnv, Name: string(rune('A'+i)) + "_CACHE", Value: "@workspace/cache"})
 				return nil
 			}, nil, true); err != nil {
 				t.Error(err)
@@ -158,7 +159,7 @@ func TestSandboxProfileConcurrentUpdatesPreserveStorage(t *testing.T) {
 		})
 	}
 	wg.Wait()
-	file, err := readSandboxProfile(state.sandboxProfile.ws.profile)
+	file, err := sandboxprofile.Read(state.sandboxProfile.WS.Profile)
 	if err != nil || len(file.Items) != n+3 || len(file.Storage.Allocations) != 3 {
 		t.Fatalf("lost update: %+v %v", file, err)
 	}
@@ -168,20 +169,20 @@ func TestSandboxProfileVersionOneUpgradeOnlyOnWrite(t *testing.T) {
 	_, state := sandboxTryState(t)
 	p := state.sandboxProfile
 	data := `{"version":1,"workspace":"old","items":[{"kind":"env","name":"OLD_CACHE","value":"@cache/old"}]}`
-	writeFile(t, p.ws.profile, data)
-	file, err := readSandboxProfile(p.ws.profile)
+	writeFile(t, p.WS.Profile, data)
+	file, err := sandboxprofile.Read(p.WS.Profile)
 	if err != nil || file.Version != 1 {
 		t.Fatalf("read v1: %+v %v", file, err)
 	}
-	got, _ := os.ReadFile(p.ws.profile)
+	got, _ := os.ReadFile(p.WS.Profile)
 	if string(got) != data {
 		t.Fatal("read rewrote v1")
 	}
-	if err := writeSandboxProfile(p.ws.profile, file); err != nil {
+	if err := sandboxprofile.Write(p.WS.Profile, file); err != nil {
 		t.Fatal(err)
 	}
-	got, _ = os.ReadFile(p.ws.profile)
-	var upgraded sandboxProfile
+	got, _ = os.ReadFile(p.WS.Profile)
+	var upgraded sandboxprofile.Profile
 	if err := json.Unmarshal(got, &upgraded); err != nil || upgraded.Version != 2 || upgraded.Items[0].Automatic {
 		t.Fatalf("upgrade: %s %v", got, err)
 	}

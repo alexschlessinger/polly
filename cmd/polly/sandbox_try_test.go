@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/sandboxprofile"
 	"github.com/alexschlessinger/pollytool/messages"
 	"github.com/alexschlessinger/pollytool/tools"
 	"github.com/alexschlessinger/pollytool/tools/sandbox"
@@ -48,7 +49,7 @@ func sandboxTryState(t *testing.T) (home string, state *conversationState) {
 	state = &conversationState{
 		session:        testAcquireSession(t, testOpenMemoryStore(t, nil), "ctx"),
 		toolRegistry:   addDirRegistry(t),
-		sandboxProfile: openSandboxProfile(&Config{}),
+		sandboxProfile: sandboxprofile.Open(false),
 	}
 	if _, err := state.toolRegistry.LoadToolAuto("bash"); err != nil {
 		t.Fatal(err)
@@ -208,7 +209,7 @@ func TestSandboxTryProposesAGrantForEachDenial(t *testing.T) {
 	if got := strings.Join(lines, "\n"); !strings.Contains(got, "allowed write ~/Library/Caches/go-build, read ~/Library/Application Support/tool/env, read ~/.m2 and saved to the workspace profile") {
 		t.Fatalf("allow(save) = %q", got)
 	}
-	saved, err := readSandboxProfile(state.sandboxProfile.ws.profile)
+	saved, err := sandboxprofile.Read(state.sandboxProfile.WS.Profile)
 	if err != nil || len(saved.Items) != 3 {
 		t.Fatalf("profile file = %+v, %v; want the three ticked items", saved, err)
 	}
@@ -231,10 +232,10 @@ func TestSandboxTryProposesAGrantForEachDenial(t *testing.T) {
 	if got := strings.Join(lines, "\n"); !strings.Contains(got, "allowed read ~/.npmrc for this session only") || !strings.Contains(got, "is a credential") {
 		t.Fatalf("allow(session) = %q", got)
 	}
-	if saved, _ := readSandboxProfile(state.sandboxProfile.ws.profile); len(saved.Items) != 3 {
+	if saved, _ := sandboxprofile.Read(state.sandboxProfile.WS.Profile); len(saved.Items) != 3 {
 		t.Fatalf("a session allow wrote the file: %+v", saved.Items)
 	}
-	if got := state.sandboxProfile.summary(); got != "profile: 4 items (1 this session only)" {
+	if got := state.sandboxProfile.Summary(); got != "profile: 4 items (1 this session only)" {
 		t.Fatalf("summary = %q", got)
 	}
 
@@ -250,8 +251,8 @@ func TestSandboxTryProposesAGrantForEachDenial(t *testing.T) {
 	if _, _, err := defaultReplCommands.dispatch("/sandbox forget 4", ctx); err != nil {
 		t.Fatal(err)
 	}
-	if len(state.sandboxProfile.session) != 0 || len(state.sandboxProfile.profile.Items) != 3 {
-		t.Fatalf("forget of the session item left session %v, file %v", state.sandboxProfile.session, state.sandboxProfile.profile.Items)
+	if len(state.sandboxProfile.Session) != 0 || len(state.sandboxProfile.Profile.Items) != 3 {
+		t.Fatalf("forget of the session item left session %v, file %v", state.sandboxProfile.Session, state.sandboxProfile.Profile.Items)
 	}
 	if cfg, _, _ := state.toolRegistry.SandboxReadPolicy(); slices.Contains(cfg.ReadPaths, at(".npmrc")) {
 		t.Fatal("the forgotten session item still applies")
@@ -468,7 +469,7 @@ func TestSandboxTryDialog(t *testing.T) {
 	if got := strings.Join(transcriptTexts(r.model), "\n"); !strings.Contains(got, "allowed read ~/.toolrc and saved to the workspace profile") {
 		t.Fatalf("after Save = %q", got)
 	}
-	if saved, _ := readSandboxProfile(r.state.sandboxProfile.ws.profile); len(saved.Items) != 1 {
+	if saved, _ := sandboxprofile.Read(r.state.sandboxProfile.WS.Profile); len(saved.Items) != 1 {
 		t.Fatalf("profile file = %+v", saved.Items)
 	}
 

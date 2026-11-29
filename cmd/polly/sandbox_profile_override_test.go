@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/sandboxprofile"
 	"github.com/alexschlessinger/pollytool/tools"
 )
 
@@ -49,11 +50,11 @@ func TestSandboxProfileSessionOverride(t *testing.T) {
 	profile := state.sandboxProfile
 	allow("env GOCACHE=@cache/old", true)
 	allow("env GOCACHE=@workspace/new", false)
-	cache(filepath.Join(profile.ws.dir, "new"))
-	if len(profile.session) != 1 || profile.judged[0].problem != "overridden for this session" || profile.stateOf(profile.session[0]).problem != "" {
-		t.Fatalf("override state = %+v, %+v", profile.session, profile.judged)
+	cache(filepath.Join(profile.WS.Dir, "new"))
+	if len(profile.Session) != 1 || profile.Judged[0].Problem != "overridden for this session" || profile.StateOf(profile.Session[0]).Problem != "" {
+		t.Fatalf("override state = %+v, %+v", profile.Session, profile.Judged)
 	}
-	if saved, err := readSandboxProfile(profile.ws.profile); err != nil || len(saved.Items) != 1 || saved.Items[0].Value != "@cache/old" {
+	if saved, err := sandboxprofile.Read(profile.WS.Profile); err != nil || len(saved.Items) != 1 || saved.Items[0].Value != "@cache/old" {
 		t.Fatalf("session override changed the file: %+v, %v", saved, err)
 	}
 	if shown := command("/sandbox show"); !strings.Contains(shown, "2. env GOCACHE=@workspace/new · this session only") {
@@ -62,35 +63,35 @@ func TestSandboxProfileSessionOverride(t *testing.T) {
 	if reply := command("/sandbox forget 2"); !strings.Contains(reply, "forgot env GOCACHE=@workspace/new") {
 		t.Fatalf("forget = %s", reply)
 	}
-	cache(filepath.Join(profile.ws.cache, "old"))
-	if len(profile.profile.Items) != 1 || len(profile.session) != 0 {
-		t.Fatalf("forget removed the saved setting: %+v, %+v", profile.profile.Items, profile.session)
+	cache(filepath.Join(profile.WS.Cache, "old"))
+	if len(profile.Profile.Items) != 1 || len(profile.Session) != 0 {
+		t.Fatalf("forget removed the saved setting: %+v, %+v", profile.Profile.Items, profile.Session)
 	}
 	// Saving another value replaces the temporary override too.
 	allow("env GOCACHE=@workspace/new", false)
 	allow("env GOCACHE=@cache/saved", true)
-	cache(filepath.Join(profile.ws.cache, "saved"))
-	if len(profile.session) != 0 {
-		t.Fatalf("save left a competing session override: %+v", profile.session)
+	cache(filepath.Join(profile.WS.Cache, "saved"))
+	if len(profile.Session) != 0 {
+		t.Fatalf("save left a competing session override: %+v", profile.Session)
 	}
 	allow("env GOCACHE=@workspace/new", false)
 	command("/sandbox allow env GOCACHE=@workspace/typed")
-	cache(filepath.Join(profile.ws.dir, "typed"))
-	if len(profile.session) != 0 {
-		t.Fatalf("typed allow left a competing session override: %+v", profile.session)
+	cache(filepath.Join(profile.WS.Dir, "typed"))
+	if len(profile.Session) != 0 {
+		t.Fatalf("typed allow left a competing session override: %+v", profile.Session)
 	}
 	// Identical values do not create a redundant session entry.
 	allow("env GOCACHE=@workspace/typed", false)
-	if len(profile.session) != 0 {
-		t.Fatalf("identical setting created an override: %+v", profile.session)
+	if len(profile.Session) != 0 {
+		t.Fatalf("identical setting created an override: %+v", profile.Session)
 	}
 }
 
 func TestSandboxProfileSessionOverrideCanNarrowMemberCredentials(t *testing.T) {
 	_, state := sandboxTryState(t)
 	profile := state.sandboxProfile
-	item := sandboxProfileItem{Kind: profilePassEnv, Name: "NPM_TOKEN", Members: true, Credential: true, Origin: profile.ws.origin}
-	if _, err := profile.change(state.toolRegistry, func(items []sandboxProfileItem) []sandboxProfileItem { return append(items, item) }, item); err != nil {
+	item := sandboxprofile.Item{Kind: sandboxprofile.KindPassEnv, Name: "NPM_TOKEN", Members: true, Credential: true, Origin: profile.WS.Origin}
+	if _, err := profile.Change(state.toolRegistry, func(items []sandboxprofile.Item) []sandboxprofile.Item { return append(items, item) }, item); err != nil {
 		t.Fatal(err)
 	}
 	try, _ := scriptedTry(t, state)

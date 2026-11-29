@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/headlessscreen"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/sandboxprofile"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/screenimg"
 	"github.com/alexschlessinger/pollytool/llm/replay"
 	tcell "github.com/gdamore/tcell/v3"
@@ -632,7 +633,7 @@ func (h *headlessRun) shot(ctx context.Context, r *managedREPL, path string) err
 	var saved string
 	var saveErr error
 	if err := h.onLoop(ctx, r, func() {
-		saved, saveErr = r.writeScreenshot(expandHomePath(os.ExpandEnv(path)))
+		saved, saveErr = r.writeScreenshot(sandboxprofile.ExpandHome(os.ExpandEnv(path)))
 	}); err != nil {
 		return err
 	}
