@@ -1,6 +1,6 @@
 //go:build darwin || freebsd || dragonfly
 
-package main
+package panes
 
 import (
 	"fmt"

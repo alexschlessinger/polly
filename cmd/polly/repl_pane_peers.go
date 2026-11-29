@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/panes"
 	"github.com/alexschlessinger/pollytool/internal/scratch"
 	"github.com/alexschlessinger/pollytool/sessions"
 )
@@ -30,22 +31,7 @@ const paneAskTimeout = time.Second
 // peerHostScope identifies the multiplexer server/session a block ID belongs
 // to so cross-host peer probes do not try to focus or activate an unreachable
 // polly.
-func peerHostScope(block string) string {
-	switch {
-	case block == "":
-		return ""
-	case strings.HasPrefix(block, tmuxBlockPrefix):
-		named := strings.TrimPrefix(block, tmuxBlockPrefix)
-		socket, _, _ := cutLast(named, ":")
-		return tmuxBlockPrefix + socket
-	case strings.HasPrefix(block, zellijBlockPrefix):
-		named := strings.TrimPrefix(block, zellijBlockPrefix)
-		session, _, _ := cutLast(named, ":")
-		return zellijBlockPrefix + session
-	default:
-		return "rex"
-	}
-}
+func peerHostScope(block string) string { return panes.HostScope(block) }
 
 type peerMatch struct {
 	path  string
@@ -93,7 +79,7 @@ func askPane(ctx context.Context, path string, question []byte) string {
 	if deadline, ok := ctx.Deadline(); ok {
 		_ = conn.SetDeadline(deadline)
 	}
-	if writePaneFrame(conn, paneFrameWho, question) != nil {
+	if panes.WriteFrame(conn, panes.FrameWho, question) != nil {
 		return ""
 	}
 	// A polly that does not have the session, or is too old to know the
@@ -115,7 +101,7 @@ func activatePeer(ctx context.Context, path, store string, target sessions.ViewT
 		_ = conn.SetDeadline(deadline)
 	}
 	payload := []byte(store + "\x00" + target.ID + "\x00" + target.Name)
-	_ = writePaneFrame(conn, paneFrameActivate, payload)
+	_ = panes.WriteFrame(conn, panes.FrameActivate, payload)
 	_, _ = io.ReadAll(io.LimitReader(conn, 16))
 }
 
@@ -131,23 +117,23 @@ func (r *managedREPL) jumpToHolder(target sessions.ViewTarget, done func(jumped 
 		return false
 	}
 	opener, own, ownBlock, store := h.opener, h.socket, h.block, h.store
-	host := opener.words()
+	host := opener.Words()
 	return r.background(func() {
-		ctx, cancel := context.WithTimeout(r.work.ctx, paneOpenTimeout)
+		ctx, cancel := context.WithTimeout(r.work.ctx, panes.OpenTimeout)
 		defer cancel()
 		match := askPanes(ctx, root, own, ownBlock, store, target)
 		var err error
 		if match.block != "" {
-			err = opener.focus(ctx, match.block)
-			if err == nil || paneBehind(err) {
+			err = opener.Focus(ctx, match.block)
+			if err == nil || panes.IsBehind(err) {
 				activatePeer(ctx, match.path, store, target)
 			}
 		}
 		r.postUI(r.work.ctx, func() {
-			if match.block != "" && paneBehind(err) {
+			if match.block != "" && panes.IsBehind(err) {
 				// It is found all the same: opening it again would only fail.
 				r.model.mu.Lock()
-				r.noteBehindLocked(cmp.Or(target.Name, "That session")+" is open in another "+host.name+" "+host.tab, err)
+				r.noteBehindLocked(cmp.Or(target.Name, "That session")+" is open in another "+host.Name+" "+host.Tab, err)
 				r.model.mu.Unlock()
 				err = nil
 			}
@@ -181,7 +167,7 @@ func (r *managedREPL) answerWho(conn net.Conn, question []byte) {
 	}
 	select {
 	case block := <-answer:
-		_ = conn.SetWriteDeadline(time.Now().Add(paneWriteTimeout))
+		_ = conn.SetWriteDeadline(time.Now().Add(panes.WriteTimeout))
 		_, _ = conn.Write([]byte(block))
 	case <-r.work.ctx.Done():
 	}

@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/panes"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/style"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/termimg"
 	ui "github.com/metaspartan/gotui/v5"
@@ -666,19 +667,19 @@ func (r *managedREPL) focusHostPane(id string) {
 	if opener == nil || id == "" || r.work == nil {
 		return
 	}
-	name := opener.words().name
+	name := opener.Words().Name
 	r.background(func() {
-		ctx, cancel := context.WithTimeout(r.work.ctx, paneOpenTimeout)
+		ctx, cancel := context.WithTimeout(r.work.ctx, panes.OpenTimeout)
 		defer cancel()
-		err := opener.focus(ctx, id)
+		err := opener.Focus(ctx, id)
 		if err == nil {
 			return
 		}
 		r.postUI(r.work.ctx, func() {
 			r.model.mu.Lock()
 			defer r.model.mu.Unlock()
-			if paneBehind(err) {
-				r.noteBehindLocked("The panel is in another "+name+" "+opener.words().tab, err)
+			if panes.IsBehind(err) {
+				r.noteBehindLocked("The panel is in another "+name+" "+opener.Words().Tab, err)
 				return
 			}
 			r.model.appendNoticeLine(name + " did not move the keys to the panel · " + err.Error())
@@ -696,7 +697,7 @@ func (r *managedREPL) redockHostPanel(p *satellitePane) {
 	h := &r.panes
 	kind := h.kindOf(p)
 	r.toggleDock(kind)
-	h.keysFor, h.keysUntil = kind, time.Now().Add(paneOpenTimeout)
+	h.keysFor, h.keysUntil = kind, time.Now().Add(panes.OpenTimeout)
 	if kind == floatView {
 		// The next frame opens the view's pane again (see syncViewPane).
 		r.closePane()

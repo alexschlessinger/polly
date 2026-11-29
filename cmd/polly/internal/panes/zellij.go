@@ -1,4 +1,4 @@
-package main
+package panes
 
 import (
 	"bytes"
@@ -15,33 +15,30 @@ import (
 )
 
 // Zellij as a pane host. Inside Zellij polly asks it for what it asks Rex
-// for (see repl_panes.go): a tab for another session, a pane beside itself,
-// and floating panes over its own pane for the panels that float. A pane
-// runs the same proxy, so everything painted in one is painted by this
-// process.
+// for: a tab for another session, a pane beside itself, and floating panes
+// over its own pane for the panels that float. A pane runs the same proxy,
+// so everything painted in one is painted by this process.
 //
 // A terminal is a Zellij pane, named terminal_N. A floating pane is pinned,
 // which keeps it in sight while the keys are in a pane under it, and placed
 // in the tab's cells, where polly's own pane is measured too. Zellij has no
 // list of its own to ask in, so questions stay on polly's screen; it splits
-// a pane only beside the one that asks and at half its size, so docked panels
-// stand side by side; and it does not say whether a program has taken the
-// screen, so every editor is given a pane.
+// a pane only beside the one that asks and at half its size, so docked
+// panels stand side by side; and it does not say whether a program has taken
+// the screen, so every editor is given a pane.
 
-// zellijBlockPrefix starts the name polly gives other pollys for its pane:
-// the session and the pane, since a pane ID means nothing to another
-// session.
-const zellijBlockPrefix = "zellij:"
+// ZellijBlockPrefix starts the name polly gives other pollys for its pane:
+// the session and the pane, since a pane ID means nothing to another session.
+const ZellijBlockPrefix = "zellij:"
 
 // zellijOwnTab is the name Zellij gives a tab nobody has named.
 var zellijOwnTab = regexp.MustCompile(`^Tab #\d+$`)
 
-// zellijPanes opens panes in Zellij, around anchor: the pane polly runs in,
-// in session. run performs one zellij command line and reports what it
-// printed.
-type zellijPanes struct {
-	anchor, session string
-	run             func(ctx context.Context, args ...string) (string, error)
+// Zellij opens panes in Zellij, around Anchor: the pane polly runs in, in
+// Session. Run performs one zellij command line and reports what it printed.
+type Zellij struct {
+	Anchor, Session string
+	Run             func(ctx context.Context, args ...string) (string, error)
 
 	// placed is where polly last put each floating pane, and where its own
 	// pane was then.
@@ -51,8 +48,8 @@ type zellijPanes struct {
 
 type zellijPlaced struct{ at, home [4]float64 }
 
-// zellijPane is a pane as `zellij action list-panes --json` describes it.
-type zellijPane struct {
+// ZellijPane is a pane as `zellij action list-panes --json` describes it.
+type ZellijPane struct {
 	ID       int    `json:"id"`
 	Plugin   bool   `json:"is_plugin"`
 	Floating bool   `json:"is_floating"`
@@ -64,7 +61,7 @@ type zellijPane struct {
 	TabName  string `json:"tab_name"`
 }
 
-func (p zellijPane) at() [4]float64 {
+func (p ZellijPane) at() [4]float64 {
 	return [4]float64{float64(p.X), float64(p.Y), float64(p.Columns), float64(p.Rows)}
 }
 
@@ -77,9 +74,9 @@ func zellijPaneID(id string) string {
 	return id
 }
 
-// newZellijPanes is the host for the pane and session the environment names.
-func newZellijPanes(pane, session string) *zellijPanes {
-	return &zellijPanes{anchor: zellijPaneID(pane), session: session, run: zellijRun, placed: map[string]zellijPlaced{}}
+// NewZellij is the host for the pane and session the environment names.
+func NewZellij(pane, session string) *Zellij {
+	return &Zellij{Anchor: zellijPaneID(pane), Session: session, Run: zellijRun, placed: map[string]zellijPlaced{}}
 }
 
 // zellijRun runs zellij, which finds its session in polly's own environment.
@@ -96,28 +93,28 @@ func zellijRun(ctx context.Context, args ...string) (string, error) {
 	return strings.TrimSpace(out.String()), nil
 }
 
-func (h *zellijPanes) words() hostWords { return hostWords{name: "Zellij", tab: "tab"} }
+func (h *Zellij) Words() Words { return Words{Name: "Zellij", Tab: "tab"} }
 
-// block is polly's own pane as another polly can find it.
-func (h *zellijPanes) block() string { return zellijBlockPrefix + h.session + ":" + h.anchor }
+// Block is polly's own pane as another polly can find it.
+func (h *Zellij) Block() string { return ZellijBlockPrefix + h.Session + ":" + h.Anchor }
 
 // action performs one of Zellij's actions.
-func (h *zellijPanes) action(ctx context.Context, args ...string) (string, error) {
-	return h.run(ctx, append([]string{"action"}, args...)...)
+func (h *Zellij) action(ctx context.Context, args ...string) (string, error) {
+	return h.Run(ctx, append([]string{"action"}, args...)...)
 }
 
 // panes lists the session's terminal panes by name. A Zellij too old to
 // list them, or to be told which pane to act on, fails here.
-func (h *zellijPanes) panes(ctx context.Context) (map[string]zellijPane, error) {
+func (h *Zellij) panes(ctx context.Context) (map[string]ZellijPane, error) {
 	out, err := h.action(ctx, "list-panes", "--json")
 	if err != nil {
 		return nil, err
 	}
-	var listed []zellijPane
+	var listed []ZellijPane
 	if err := json.Unmarshal([]byte(out), &listed); err != nil {
 		return nil, fmt.Errorf("zellij listed its panes as %.60q: %w", out, err)
 	}
-	panes := make(map[string]zellijPane, len(listed))
+	panes := make(map[string]ZellijPane, len(listed))
 	for _, pane := range listed {
 		if !pane.Plugin {
 			panes["terminal_"+strconv.Itoa(pane.ID)] = pane
@@ -126,22 +123,22 @@ func (h *zellijPanes) panes(ctx context.Context) (map[string]zellijPane, error) 
 	return panes, nil
 }
 
-// home is polly's own pane.
-func (h *zellijPanes) home(ctx context.Context) (zellijPane, map[string]zellijPane, error) {
+// Home returns polly's own pane and the map of all terminal panes.
+func (h *Zellij) Home(ctx context.Context) (ZellijPane, map[string]ZellijPane, error) {
 	panes, err := h.panes(ctx)
 	if err != nil {
-		return zellijPane{}, nil, err
+		return ZellijPane{}, nil, err
 	}
-	home, ok := panes[h.anchor]
+	home, ok := panes[h.Anchor]
 	if !ok {
-		return zellijPane{}, nil, fmt.Errorf("zellij lists no pane %s", h.anchor)
+		return ZellijPane{}, nil, fmt.Errorf("zellij lists no pane %s", h.Anchor)
 	}
 	return home, panes, nil
 }
 
 // created runs an action that makes a pane running argv and reports the
 // pane's name.
-func (h *zellijPanes) created(ctx context.Context, argv []string, flags ...string) (string, error) {
+func (h *Zellij) created(ctx context.Context, argv []string, flags ...string) (string, error) {
 	out, err := h.action(ctx, append(append([]string{"new-pane", "--close-on-exit", "--no-focus"}, flags...), append([]string{"--"}, argv...)...)...)
 	if err != nil {
 		return "", err
@@ -153,7 +150,7 @@ func (h *zellijPanes) created(ctx context.Context, argv []string, flags ...strin
 }
 
 // tab opens a tab in front running argv, and reports its ID.
-func (h *zellijPanes) tab(ctx context.Context, label string, argv []string) (int, error) {
+func (h *Zellij) tab(ctx context.Context, label string, argv []string) (int, error) {
 	out, err := h.action(ctx, append([]string{"new-tab", "--name=" + label, "--close-on-exit", "--"}, argv...)...)
 	if err != nil {
 		return 0, err
@@ -166,7 +163,7 @@ func (h *zellijPanes) tab(ctx context.Context, label string, argv []string) (int
 }
 
 // tabPanes is the panes of one tab, by name.
-func (h *zellijPanes) tabPanes(ctx context.Context, tab int) []string {
+func (h *Zellij) tabPanes(ctx context.Context, tab int) []string {
 	var names []string
 	panes, _ := h.panes(ctx)
 	for name, pane := range panes {
@@ -177,9 +174,9 @@ func (h *zellijPanes) tabPanes(ctx context.Context, tab int) []string {
 	return names
 }
 
-func (h *zellijPanes) open(ctx context.Context, argv []string, place panePlace, label string) (string, error) {
+func (h *Zellij) Open(ctx context.Context, argv []string, place Place, label string) (string, error) {
 	switch place {
-	case paneTab:
+	case PlaceTab:
 		tab, err := h.tab(ctx, label, argv)
 		if err != nil {
 			return "", err
@@ -189,7 +186,7 @@ func (h *zellijPanes) open(ctx context.Context, argv []string, place panePlace, 
 			return panes[0], nil
 		}
 		return "", nil
-	case paneIfTerminal:
+	case PlaceIfTerminal:
 		// Zellij does not say what a program does to its terminal, so the
 		// command has a pane beside polly, with the keys, whatever it is.
 		out, err := h.action(ctx, append([]string{"new-pane", "--close-on-exit", "--direction", "right", "--name=" + label, "--"}, argv...)...)
@@ -198,7 +195,7 @@ func (h *zellijPanes) open(ctx context.Context, argv []string, place panePlace, 
 	return "", fmt.Errorf("zellij opens nothing at place %d", place)
 }
 
-func (h *zellijPanes) close(ctx context.Context, id string) error {
+func (h *Zellij) Close(ctx context.Context, id string) error {
 	h.mu.Lock()
 	delete(h.placed, id)
 	h.mu.Unlock()
@@ -206,12 +203,12 @@ func (h *zellijPanes) close(ctx context.Context, id string) error {
 	return err
 }
 
-// focus brings a pane to the front: its tab, and the pane in it. id is a
+// Focus brings a pane to the front: its tab, and the pane in it. id is a
 // pane of this session, or another polly's block in it.
-func (h *zellijPanes) focus(ctx context.Context, id string) error {
-	if named, ok := strings.CutPrefix(id, zellijBlockPrefix); ok {
+func (h *Zellij) Focus(ctx context.Context, id string) error {
+	if named, ok := strings.CutPrefix(id, ZellijBlockPrefix); ok {
 		session, pane, _ := cutLast(named, ":")
-		if session != h.session {
+		if session != h.Session {
 			return errors.New("that polly is in another Zellij session")
 		}
 		id = pane
@@ -241,8 +238,8 @@ func zellijCells(home, spot [4]float64) []string {
 	return []string{"--x", x, "--y", y, "--width", width, "--height", height}
 }
 
-func (h *zellijPanes) float(ctx context.Context, argv []string, label string, spot [4]float64) (string, error) {
-	home, _, err := h.home(ctx)
+func (h *Zellij) Float(ctx context.Context, argv []string, label string, spot [4]float64) (string, error) {
+	home, _, err := h.Home(ctx)
 	if err != nil {
 		return "", err
 	}
@@ -258,7 +255,7 @@ func (h *zellijPanes) float(ctx context.Context, argv []string, label string, sp
 
 // record notes where a floating pane polly placed came to, with polly's own
 // pane at home.
-func (h *zellijPanes) record(ctx context.Context, id string, home [4]float64) {
+func (h *Zellij) record(ctx context.Context, id string, home [4]float64) {
 	panes, err := h.panes(ctx)
 	if err != nil {
 		return
@@ -272,48 +269,48 @@ func (h *zellijPanes) record(ctx context.Context, id string, home [4]float64) {
 	h.placed[id] = zellijPlaced{at: pane.at(), home: home}
 }
 
-// arrange moves the floating panes polly placed. One that is docked now is
+// Arrange moves the floating panes polly placed. One that is docked now is
 // the user's, and so is one that is not where polly left it, unless polly's
 // own pane has moved or changed size since: then the tab was laid out again,
 // and Zellij moved its floating panes with it.
-func (h *zellijPanes) arrange(ctx context.Context, moves []paneMove) ([]bool, error) {
-	home, panes, err := h.home(ctx)
+func (h *Zellij) Arrange(ctx context.Context, moves []Move) ([]bool, error) {
+	home, panes, err := h.Home(ctx)
 	if err != nil {
 		return nil, err
 	}
 	moved := make([]bool, len(moves))
 	for n, move := range moves {
-		now, listed := panes[move.id]
+		now, listed := panes[move.ID]
 		h.mu.Lock()
-		left, known := h.placed[move.id]
+		left, known := h.placed[move.ID]
 		if !listed || !now.Floating {
-			delete(h.placed, move.id)
+			delete(h.placed, move.ID)
 		}
 		h.mu.Unlock()
 		if !listed || !now.Floating || known && now.at() != left.at && home.at() == left.home {
 			continue
 		}
-		if _, err := h.action(ctx, append([]string{"change-floating-pane-coordinates", "--pane-id", move.id}, zellijCells(home.at(), move.to)...)...); err != nil {
+		if _, err := h.action(ctx, append([]string{"change-floating-pane-coordinates", "--pane-id", move.ID}, zellijCells(home.at(), move.To)...)...); err != nil {
 			continue
 		}
-		h.record(ctx, move.id, home.at())
+		h.record(ctx, move.ID, home.at())
 		moved[n] = true
 	}
 	return moved, nil
 }
 
-// dock splits polly's own pane for a pane at its right. Zellij splits only
+// Dock splits polly's own pane for a pane at its right. Zellij splits only
 // the pane that asks, in half: under and share have no say here.
-func (h *zellijPanes) dock(ctx context.Context, argv []string, label, _ string, _ float64) (string, error) {
+func (h *Zellij) Dock(ctx context.Context, argv []string, label, _ string, _ float64) (string, error) {
 	return h.created(ctx, argv, "--direction", "right", "--name="+label)
 }
 
-func (h *zellijPanes) docked(ctx context.Context, ids []string) ([]dockState, error) {
+func (h *Zellij) Docked(ctx context.Context, ids []string) ([]DockState, error) {
 	panes, err := h.panes(ctx)
 	if err != nil {
 		return nil, err
 	}
-	states := make([]dockState, len(ids))
+	states := make([]DockState, len(ids))
 	for n, id := range ids {
 		pane, ok := panes[id]
 		if !ok {
@@ -323,9 +320,9 @@ func (h *zellijPanes) docked(ctx context.Context, ids []string) ([]dockState, er
 			continue
 		}
 		if pane.Floating {
-			states[n] = dockFloating
+			states[n] = DockFloating
 		} else {
-			states[n] = dockDocked
+			states[n] = DockDocked
 			h.mu.Lock()
 			delete(h.placed, id)
 			h.mu.Unlock()
@@ -334,17 +331,17 @@ func (h *zellijPanes) docked(ctx context.Context, ids []string) ([]dockState, er
 	return states, nil
 }
 
-// title names the tab polly is in, unless someone named it: a tab still
+// Title names the tab polly is in, unless someone named it: a tab still
 // carrying the name Zellij gave it, or one polly gave, is polly's to name,
 // and giving the name back undoes the renaming.
-func (h *zellijPanes) title(ctx context.Context, was, now string) error {
-	home, _, err := h.home(ctx)
+func (h *Zellij) Title(ctx context.Context, was, now string) error {
+	home, _, err := h.Home(ctx)
 	if err != nil {
 		return err
 	}
 	tab, name := strconv.Itoa(home.TabID), home.TabName
 	unnamed := zellijOwnTab.MatchString(name)
-	ours := unnamed || name == paneTabLabel || was != "" && name == was
+	ours := unnamed || name == TabLabel || was != "" && name == was
 	switch {
 	case !ours, name == now, now == "" && unnamed:
 		return nil // Someone named this tab, or it has the name already.
@@ -356,7 +353,7 @@ func (h *zellijPanes) title(ctx context.Context, was, now string) error {
 	return err
 }
 
-func (h *zellijPanes) tile(ctx context.Context, label string, argvs [][]string) ([]string, error) {
+func (h *Zellij) Tile(ctx context.Context, label string, argvs [][]string) ([]string, error) {
 	if len(argvs) == 0 {
 		return nil, nil
 	}
@@ -382,9 +379,9 @@ func (h *zellijPanes) tile(ctx context.Context, label string, argvs [][]string) 
 	return ids, nil
 }
 
-// grow adds a pane to the tab that holds beside. Where it goes there is
+// Grow adds a pane to the tab that holds beside. Where it goes there is
 // Zellij's to say.
-func (h *zellijPanes) grow(ctx context.Context, beside string, _ bool, argv []string) (string, error) {
+func (h *Zellij) Grow(ctx context.Context, beside string, _ bool, argv []string) (string, error) {
 	panes, err := h.panes(ctx)
 	if err != nil {
 		return "", err
