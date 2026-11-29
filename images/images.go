@@ -123,10 +123,10 @@ func NormalizeForModel(data []byte, fileName string) (Normalized, error) {
 	if err != nil {
 		return Normalized{}, fmt.Errorf("%s: invalid %s image data: %w", fileName, format, err)
 	}
-	img := Fit(src, UploadMaxLongEdge, UploadMaxLongEdge)
+	img := Downscale(src, UploadMaxLongEdge, UploadMaxLongEdge)
 	// Passthrough above never touches the bytes, so stored metadata survives.
 	// A re-encode discards it, so the orientation it described is baked into
-	// the pixels first; doing that after Fit remaps the downscaled image.
+	// the pixels first; doing that after Downscale remaps the downscaled image.
 	if spec.orientation != nil {
 		img = ApplyEXIFOrientation(img, spec.orientation(data))
 	}
@@ -138,8 +138,24 @@ func NormalizeForModel(data []byte, fileName string) (Normalized, error) {
 	return norm, nil
 }
 
-// Fit scales src down to fit within maxWidth x maxHeight, preserving aspect
-// ratio. Images already within bounds are returned unchanged.
+// Downscale scales src down to fit within maxWidth x maxHeight, preserving
+// aspect ratio. Images already within bounds are returned unchanged.
+func Downscale(src image.Image, maxWidth, maxHeight int) image.Image {
+	bounds := src.Bounds()
+	width, height := bounds.Dx(), bounds.Dy()
+	if width <= 0 || height <= 0 || maxWidth <= 0 || maxHeight <= 0 {
+		return src
+	}
+	if width <= maxWidth && height <= maxHeight {
+		return src
+	}
+	return Fit(src, maxWidth, maxHeight)
+}
+
+// Fit scales src to fill maxWidth x maxHeight while preserving aspect ratio
+// (scaling either up or down as needed). Images whose dimensions already match
+// the target are returned unchanged. Use Downscale when small images must not
+// be enlarged.
 func Fit(src image.Image, maxWidth, maxHeight int) image.Image {
 	bounds := src.Bounds()
 	width, height := bounds.Dx(), bounds.Dy()
@@ -182,7 +198,7 @@ func encodeUploadImage(img image.Image, spec formatSpec) (Normalized, error) {
 		// root of the overshoot with a little margin normally converges in
 		// one pass; the 0.9 ceiling guarantees progress for a near-limit image.
 		scale := min(0.9, 0.95*math.Sqrt(float64(UploadMaxBytes)/float64(len(data))))
-		img = Fit(img, max(1, int(float64(width)*scale)), max(1, int(float64(height)*scale)))
+		img = Downscale(img, max(1, int(float64(width)*scale)), max(1, int(float64(height)*scale)))
 	}
 }
 

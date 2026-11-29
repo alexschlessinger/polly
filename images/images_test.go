@@ -49,6 +49,17 @@ func TestNormalizeForModelConvertsGIF(t *testing.T) {
 	if norm.MIMEType != "image/png" {
 		t.Fatalf("expected GIF normalized to PNG, got %s", norm.MIMEType)
 	}
+	if norm.Width != 4 || norm.Height != 3 {
+		t.Fatalf("small GIF dimensions = %dx%d, want 4x3 (must not upscale)", norm.Width, norm.Height)
+	}
+}
+
+func TestDownscaleDoesNotUpscaleSmallImages(t *testing.T) {
+	small := testImage(24, 16)
+	fitted := Downscale(small, UploadMaxLongEdge, UploadMaxLongEdge)
+	if fitted != small {
+		t.Fatalf("Downscale returned a new image (%dx%d) for an already-bounded 24x16 image", fitted.Bounds().Dx(), fitted.Bounds().Dy())
+	}
 }
 
 func TestNormalizeForModelDownscalesOversized(t *testing.T) {
