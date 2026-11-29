@@ -1,12 +1,11 @@
-//go:build unix
-
 package worktree
 
 import (
+	"errors"
 	"io"
 	"os"
 
-	"golang.org/x/sys/unix"
+	"github.com/alexschlessinger/pollytool/internal/filelock"
 )
 
 // Observers share a lease; pruning requires the exclusive lease. Closing the
@@ -16,12 +15,16 @@ func lockChangeStore(path string, exclusive bool) (io.Closer, error) {
 	if err != nil {
 		return nil, err
 	}
-	mode := unix.LOCK_SH | unix.LOCK_NB
 	if exclusive {
-		mode = unix.LOCK_EX | unix.LOCK_NB
+		err = filelock.TryLock(f)
+	} else {
+		err = filelock.TryRLock(f)
 	}
-	if err = unix.Flock(int(f.Fd()), mode); err != nil {
+	if err != nil {
 		_ = f.Close()
+		if errors.Is(err, filelock.ErrUnsupported) {
+			return nil, errors.New("change tracking leases are unsupported on this platform")
+		}
 		return nil, err
 	}
 	return f, nil
