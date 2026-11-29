@@ -2505,6 +2505,7 @@ func (s *sqliteSession) Clear(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
+		s.store.writer.noteReset(s.id)
 		next, err := replaceSessionContents(ctx, conn, s.id, metadata)
 		if err != nil {
 			return err
@@ -2559,6 +2560,7 @@ func (s *sqliteSession) storeSettings(ctx context.Context, info *Metadata, repla
 		next := snap.nextSeq
 		if replace {
 			metadata.Transcript = nil
+			s.store.writer.noteReset(s.id)
 			if next, err = replaceSessionContents(ctx, conn, s.id, metadata); err != nil {
 				return err
 			}

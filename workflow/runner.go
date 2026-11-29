@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"time"
 
@@ -87,6 +88,7 @@ func (r *Runner) Run(ctx context.Context, source string, input any) (report *Rep
 		hasClonedOut   bool
 		clonedError    *Error
 		lastErrPointer *Error
+		unsaved        = map[int]struct{}{}
 	)
 	snapshotState := func(changedSteps []int) (Report, error) {
 		if !inputCloned {
@@ -141,17 +143,30 @@ func (r *Runner) Run(ctx context.Context, source string, input any) (report *Rep
 		return snap, nil
 	}
 	save := func(c context.Context, changedSteps ...int) error {
-		copy, err := snapshotState(changedSteps)
+		for _, idx := range changedSteps {
+			unsaved[idx] = struct{}{}
+		}
+		merged := make([]int, 0, len(unsaved))
+		for idx := range unsaved {
+			merged = append(merged, idx)
+		}
+		slices.Sort(merged)
+		copy, err := snapshotState(merged)
 		if err != nil {
 			return fmt.Errorf("workflow report must be JSON: %w", err)
 		}
 		var saveErr error
 		switch recorder := r.Host.(type) {
 		case StepRecorder:
-			saveErr = recorder.SaveWorkflowDelta(c, copy, changedSteps)
+			saveErr = recorder.SaveWorkflowDelta(c, copy, merged)
 		case Recorder:
 			saveErr = recorder.SaveWorkflow(c, copy)
 		default:
+			clear(unsaved)
+			return nil
+		}
+		if saveErr == nil {
+			clear(unsaved)
 			return nil
 		}
 		// Recorders commonly return ctx.Err(), which loses a typed cause.

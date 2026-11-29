@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"testing"
 	"time"
@@ -109,5 +110,109 @@ func TestRunStepRecorderReceivesIncrementalDeltas(t *testing.T) {
 	final := host.records[len(host.records)-1]
 	if final.status != "completed" || len(final.changedSteps) != 0 {
 		t.Fatalf("unexpected terminal delta record: %+v", final)
+	}
+}
+
+type failingCompletionDeltaHost struct {
+	cancelOnFail    context.CancelFunc
+	failErr         error
+	failedOnce      bool
+	storedHeader    Report
+	storedSteps     map[int]Step
+	terminalChanged []int
+}
+
+func (h *failingCompletionDeltaHost) Call(ctx context.Context, op Operation) (any, error) {
+	if op.Args["message"] == "first" {
+		return map[string]any{"done": "first"}, nil
+	}
+	// Hold the second step open until Run cancels it during cleanup.
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+func (h *failingCompletionDeltaHost) SaveWorkflowDelta(_ context.Context, report Report, changedSteps []int) error {
+	// Fail the completion checkpoint for step 0 while step 1 is still running.
+	if !h.failedOnce && report.Status == "running" && len(report.Steps) >= 1 && report.Steps[0].Status == "completed" {
+		h.failedOnce = true
+		if h.cancelOnFail != nil {
+			h.cancelOnFail()
+		}
+		return h.failErr
+	}
+	if h.storedSteps == nil {
+		h.storedSteps = map[int]Step{}
+	}
+	h.storedHeader = report
+	// Mirror incremental StepRecorder semantics: persist only changedSteps.
+	for _, idx := range changedSteps {
+		h.storedSteps[idx] = report.Steps[idx]
+	}
+	if report.Status != "running" {
+		h.terminalChanged = slices.Clone(changedSteps)
+	}
+	return nil
+}
+
+func TestRunFailedCompletionSaveFlushedByCancelCleanup(t *testing.T) {
+	cases := []struct {
+		name      string
+		doCancel  bool
+		failErr   error
+		wantState string
+	}{
+		{
+			name:      "canceled-on-completion-save",
+			doCancel:  true,
+			failErr:   context.Canceled,
+			wantState: "interrupted",
+		},
+		{
+			name:      "storage-error-on-completion-save",
+			doCancel:  false,
+			failErr:   errors.New("transient checkpoint failure"),
+			wantState: "failed",
+		},
+	}
+
+	source := `polly.workflow("failed-completion-delta", polly.schema.object({}), async () => {
+		return await Promise.all([polly.log("first"), polly.log("second")]);
+	});`
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+
+			host := &failingCompletionDeltaHost{failErr: tc.failErr}
+			if tc.doCancel {
+				host.cancelOnFail = cancel
+			}
+			runner := &Runner{Host: host}
+			report, err := runner.Run(ctx, source, map[string]any{})
+			if err == nil {
+				t.Fatalf("expected Run to fail after failed completion save, got report=%+v", report)
+			}
+			if !host.failedOnce {
+				t.Fatalf("expected completion save failure to be injected")
+			}
+			if host.storedHeader.Status != tc.wantState {
+				t.Fatalf("stored terminal status = %q, want %q", host.storedHeader.Status, tc.wantState)
+			}
+			if !slices.Equal(host.terminalChanged, []int{0, 1}) {
+				t.Fatalf("terminal changedSteps = %v, want [0 1]", host.terminalChanged)
+			}
+			step0, ok := host.storedSteps[0]
+			if !ok || step0.Status != "completed" {
+				t.Fatalf("step 0 not flushed as completed during cleanup: ok=%v step=%+v", ok, step0)
+			}
+			if m, _ := step0.Value.(map[string]any); m["done"] != "first" {
+				t.Fatalf("step 0 value = %+v, want done=first", step0.Value)
+			}
+			step1, ok := host.storedSteps[1]
+			if !ok || step1.Status == "running" {
+				t.Fatalf("step 1 remained running after cleanup: ok=%v step=%+v", ok, step1)
+			}
+		})
 	}
 }

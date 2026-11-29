@@ -120,3 +120,89 @@ func TestCleanupSnapshotRefsGuardsModifiedRefWhileCleaningOthers(t *testing.T) {
 		t.Fatalf("expected modified s1 ref preserved, err=%v", err)
 	}
 }
+
+func TestCleanupSnapshotRefsPreservesManifestsOnGitFailure(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("missing-git-binary", func(t *testing.T) {
+		m, root := fixture(t)
+		s1, err := m.Capture(ctx, root)
+		if err != nil {
+			t.Fatalf("Capture s1: %v", err)
+		}
+		writeTest(t, filepath.Join(root, "b.txt"), "second\n")
+		s2, err := m.Capture(ctx, root)
+		if err != nil {
+			t.Fatalf("Capture s2: %v", err)
+		}
+
+		origGit := m.Git
+		m.Git = filepath.Join(t.TempDir(), "nonexistent-git")
+		if err := m.CleanupSnapshotRefs(ctx); err == nil {
+			t.Fatalf("expected CleanupSnapshotRefs to fail when git binary is unavailable")
+		}
+
+		// Both manifests and refs must remain intact after a non-missing Git/exec error.
+		for _, id := range []string{s1.ID, s2.ID} {
+			if _, err := os.Stat(filepath.Join(m.Directory, "snapshot-"+id+".json")); err != nil {
+				t.Fatalf("expected manifest for %s preserved, stat err=%v", id, err)
+			}
+		}
+		m.Git = origGit
+		for _, id := range []string{s1.ID, s2.ID} {
+			if _, err := m.git(ctx, root, nil, nil, "rev-parse", "--verify", "--quiet", "refs/polly/snapshots/"+id); err != nil {
+				t.Fatalf("expected ref for %s preserved, err=%v", id, err)
+			}
+		}
+
+		// Once Git works again and refs are pruned or intact, cleanup succeeds cleanly.
+		gitTest(t, root, "update-ref", "-d", "refs/polly/snapshots/"+s1.ID)
+		if err := m.CleanupSnapshotRefs(ctx); err != nil {
+			t.Fatalf("CleanupSnapshotRefs after recovery: %v", err)
+		}
+		remaining, err := filepath.Glob(filepath.Join(m.Directory, "snapshot-*.json"))
+		if err != nil {
+			t.Fatalf("Glob: %v", err)
+		}
+		if len(remaining) != 0 {
+			t.Fatalf("expected all snapshot manifests removed after recovery, got %v", remaining)
+		}
+	})
+
+	t.Run("corrupt-repository", func(t *testing.T) {
+		m, root := fixture(t)
+		s1, err := m.Capture(ctx, root)
+		if err != nil {
+			t.Fatalf("Capture s1: %v", err)
+		}
+
+		// Point Root at a non-repository directory so git fails with a fatal error.
+		m.Root = t.TempDir()
+		if err := m.CleanupSnapshotRefs(ctx); err == nil {
+			t.Fatalf("expected CleanupSnapshotRefs to fail on non-repository root")
+		}
+		if _, err := os.Stat(filepath.Join(m.Directory, "snapshot-"+s1.ID+".json")); err != nil {
+			t.Fatalf("expected manifest preserved on repository error, stat err=%v", err)
+		}
+	})
+
+	t.Run("all-refs-pruned", func(t *testing.T) {
+		m, root := fixture(t)
+		s1, err := m.Capture(ctx, root)
+		if err != nil {
+			t.Fatalf("Capture s1: %v", err)
+		}
+		gitTest(t, root, "update-ref", "-d", "refs/polly/snapshots/"+s1.ID)
+
+		if err := m.CleanupSnapshotRefs(ctx); err != nil {
+			t.Fatalf("CleanupSnapshotRefs when all refs pruned: %v", err)
+		}
+		remaining, err := filepath.Glob(filepath.Join(m.Directory, "snapshot-*.json"))
+		if err != nil {
+			t.Fatalf("Glob: %v", err)
+		}
+		if len(remaining) != 0 {
+			t.Fatalf("expected stale manifests removed when all refs pruned, got %v", remaining)
+		}
+	})
+}

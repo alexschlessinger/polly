@@ -1067,29 +1067,51 @@ func (m *Manager) CleanupSnapshotRefs(ctx context.Context) error {
 	} else if ctx.Err() != nil {
 		return err
 	}
-	// Batch failed (for instance, one ref was already pruned externally). Fall
-	// back per manifest so missing refs retire their stale manifests and other
-	// valid refs still clean up, while mismatched refs keep their guard error.
+	// Batch failed (for instance, one ref was already pruned externally). Query
+	// existing refs via for-each-ref so exit 0 with an absent entry proves the
+	// ref is gone, whereas any Git, exec, or sandbox failure aborts cleanly
+	// without deleting manifests.
+	const maxForEachRefBatch = 256
+	live := make(map[string]string, len(entries))
+	for start := 0; start < len(entries); start += maxForEachRefBatch {
+		end := min(start+maxForEachRefBatch, len(entries))
+		args := make([]string, 0, 3+end-start)
+		args = append(args, "for-each-ref", "--format=%(refname) %(objectname)", "--")
+		for _, item := range entries[start:end] {
+			args = append(args, item.ref)
+		}
+		out, refErr := m.git(ctx, m.Root, nil, nil, args...)
+		if refErr != nil {
+			return refErr
+		}
+		for _, line := range strings.Split(string(out), "\n") {
+			line = strings.TrimSpace(line)
+			if line == "" {
+				continue
+			}
+			ref, oid, ok := strings.Cut(line, " ")
+			if !ok || ref == "" || oid == "" {
+				return fmt.Errorf("unexpected git for-each-ref output: %q", line)
+			}
+			live[ref] = oid
+		}
+	}
 	var errs []error
 	for _, item := range entries {
 		if ctx.Err() != nil {
 			errs = append(errs, ctx.Err())
 			break
 		}
-		current, refErr := m.git(ctx, m.Root, nil, nil, "rev-parse", "--verify", "--quiet", item.ref)
-		if refErr != nil {
-			if ctx.Err() != nil {
-				errs = append(errs, ctx.Err())
-				break
-			}
+		current, exists := live[item.ref]
+		if !exists {
 			// Ref is already absent; retire the stale manifest.
 			if rmErr := removeIfPresent(item.file); rmErr != nil {
 				errs = append(errs, rmErr)
 			}
 			continue
 		}
-		if strings.TrimSpace(string(current)) != item.snapshot.Commit {
-			errs = append(errs, fmt.Errorf("snapshot ref %s points to %s, expected %s", item.ref, strings.TrimSpace(string(current)), item.snapshot.Commit))
+		if current != item.snapshot.Commit {
+			errs = append(errs, fmt.Errorf("snapshot ref %s points to %s, expected %s", item.ref, current, item.snapshot.Commit))
 			continue
 		}
 		if _, delErr := m.git(ctx, m.Root, nil, nil, "update-ref", "--no-deref", "-d", item.ref, item.snapshot.Commit); delErr != nil {

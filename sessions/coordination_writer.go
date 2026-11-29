@@ -219,8 +219,12 @@ type coordinationWriter struct {
 	// lost are the lease tokens under which a checkpoint found updates it
 	// could not write: the lease had been taken. A token names one tenure,
 	// so the set grows only by leases lost.
-	lost   map[string]struct{}
-	closed bool
+	lost map[string]struct{}
+	// resetGens tracks a monotonic per-session generation bumped on Clear/Reset
+	// so lease-free ReadView never overlays pre-reset pending updates onto a
+	// post-reset database snapshot.
+	resetGens map[string]uint64
+	closed    bool
 	// stopped is logErr != nil || applyErr != nil || closed, for healthy.
 	stopped atomic.Bool
 	// loggedMoved and appliedMoved are closed and replaced when the place
@@ -551,6 +555,34 @@ type pendingSessionView struct {
 	usedNS     int64
 	outcome    ReportStatus
 	outcomeNS  int64
+	resetGen   uint64
+}
+
+// noteReset bumps the monotonic reset generation for session id so a
+// concurrent ReadView never stitches pre-reset pending updates onto a
+// post-reset snapshot. Callers invoke this inside the Clear/Reset write
+// transaction before COMMIT, after settling prior pending updates.
+func (w *coordinationWriter) noteReset(id []byte) {
+	if w == nil {
+		return
+	}
+	w.mu.Lock()
+	if w.resetGens == nil {
+		w.resetGens = map[string]uint64{}
+	}
+	w.resetGens[string(id)]++
+	w.mu.Unlock()
+}
+
+// resetGen returns the current monotonic reset generation for session id.
+func (w *coordinationWriter) resetGen(id []byte) uint64 {
+	if w == nil {
+		return 0
+	}
+	w.mu.Lock()
+	gen := w.resetGens[string(id)]
+	w.mu.Unlock()
+	return gen
 }
 
 // pendingView returns what is pending for session id across both windows,
@@ -596,6 +628,7 @@ func (w *coordinationWriter) pendingView(id []byte) (pendingSessionView, bool) {
 	if !found || (len(view.tail) == 0 && view.transcript == nil && view.outcome == "" && view.usedNS == 0) {
 		return pendingSessionView{}, false
 	}
+	view.resetGen = w.resetGens[string(id)]
 	return view, true
 }
 
