@@ -229,19 +229,44 @@ func TestChildRegistryNeverHandsOutSpawnAgent(t *testing.T) {
 	}
 }
 
+type wrappedParentTool struct {
+	tools.Tool
+}
+
+func (w *wrappedParentTool) Unwrap() tools.Tool { return w.Tool }
+
+func TestToolRuntimeSchedulerSchemaOmitsCommitProse(t *testing.T) {
+	tool := NewTool(nil, WithRuntimeScheduler())
+	desc := tool.GetSchema().Description()
+	if strings.Contains(desc, "For managed delegation, commit selects") || strings.Contains(desc, "Explicit repository commits preserve history") {
+		t.Fatalf("WithRuntimeScheduler schema still contains dead commit prose: %s", desc)
+	}
+	if !tools.ParentOnly(tool) {
+		t.Fatal("spawn_agent tool must declare ParentOnly")
+	}
+}
+
 func TestChildRegistryCannotInheritParentCoordination(t *testing.T) {
 	parent := tools.NewToolRegistry(nil, tools.WithNativeTools())
 	defer parent.Close()
-	for _, allow := range [][]string{nil, {"*"}, {"swarm_*", "workflow_*", "send_message", "set_session_title", "set_theme", "sandbox_*", "followup_task", "interrupt_agent", "wait_agent"}} {
+	parent.Register(NewTool(nil))
+	for _, allow := range [][]string{nil, {"*"}, {"swarm_*", "workflow_*", "send_message", "set_session_title", "set_theme", "sandbox_*", "followup_task", "interrupt_agent", "wait_agent", "custom_parent"}} {
 		child := ChildRegistry(parent, allow)
 		defer child.Close()
 		// Register after derivation as well: a live registry must not reopen the
-		// caller identity boundary when the parent enables coordination later.
-		for _, name := range []string{"spawn_agent", "set_session_title", "set_theme", "sandbox_trial", "sandbox_propose", "swarm_integration", "swarm_create_task", "swarm_snapshot", "workflow_run", "workflow_start", "list_agents", "send_message", "read_messages", "followup_task", "interrupt_agent", "wait_agent"} {
-			parent.Register(&tools.Func{Name: name, Desc: "parent-bound"})
+		// caller identity boundary when the parent enables parent-only tools later.
+		for _, name := range []string{"set_session_title", "set_theme", "sandbox_trial", "sandbox_propose", "sandbox_prepare", "swarm_read", "swarm_publish", "swarm_review", "swarm_integrate", "swarm_control", "swarm_help", "workflow_run", "workflow_help", "list_agents", "send_message", "followup_task", "interrupt_agent", "wait_agent"} {
+			parent.Register(&tools.Func{Name: name, Desc: "parent-bound", ParentOnly: true})
 			parent.MarkAlwaysAllowed(name)
 			if _, exists, allowed := child.GetIfAllowed(name); exists && allowed {
 				t.Fatalf("child inherited %s through %v", name, allow)
+			}
+		}
+		parent.Register(&wrappedParentTool{Tool: &tools.Func{Name: "custom_parent", Desc: "wrapped parent-bound", ParentOnly: true}})
+		parent.MarkAlwaysAllowed("custom_parent")
+		for _, denied := range []string{ToolName, "custom_parent"} {
+			if _, exists, allowed := child.GetIfAllowed(denied); exists && allowed {
+				t.Fatalf("child inherited %s through %v", denied, allow)
 			}
 		}
 	}

@@ -7,7 +7,6 @@ import (
 
 	"github.com/alexschlessinger/pollytool/artifacts"
 	"github.com/alexschlessinger/pollytool/messages"
-	"github.com/alexschlessinger/pollytool/tools"
 )
 
 // StoreMode selects only the SQLite database location. Memory and disk stores
@@ -166,23 +165,23 @@ type Metadata struct {
 	SpawnCallID  string       `json:"spawnCallID,omitempty"`
 	SpawnOutcome ReportStatus `json:"spawnOutcome,omitempty"`
 
-	ModelHost        string                 `json:"modelHost,omitempty"`
-	Model            string                 `json:"model,omitempty"`
-	Temperature      float64                `json:"temperature,omitempty"`
-	MaxTokens        int                    `json:"maxTokens,omitempty"`
-	MaxHistoryTokens int                    `json:"maxHistoryTokens,omitempty"`
-	AutoMaxContext   bool                   `json:"autoMaxContext,omitempty"`
-	CompactModel     string                 `json:"compactModel,omitempty"`
-	ThinkingEffort   string                 `json:"thinkingEffort,omitempty"`
-	Fast             bool                   `json:"fast,omitempty"`        // legacy representation for priority
-	ServiceTier      string                 `json:"serviceTier,omitempty"` // named tier; takes precedence over Fast
-	SystemPrompt     string                 `json:"systemPrompt,omitempty"`
-	ActiveTools      []tools.ToolLoaderInfo `json:"activeTools,omitempty"`
-	ActiveSkills     []string               `json:"activeSkills,omitempty"`
-	MaxIterations    int                    `json:"maxIterations,omitempty"`
-	ToolTimeout      time.Duration          `json:"toolTimeout,omitempty"`
-	SkillDirs        []string               `json:"skillDirs,omitempty"`
-	SkillSources     []string               `json:"skillSources,omitempty"`
+	ModelHost        string                    `json:"modelHost,omitempty"`
+	Model            string                    `json:"model,omitempty"`
+	Temperature      float64                   `json:"temperature,omitempty"`
+	MaxTokens        int                       `json:"maxTokens,omitempty"`
+	MaxHistoryTokens int                       `json:"maxHistoryTokens,omitempty"`
+	AutoMaxContext   bool                      `json:"autoMaxContext,omitempty"`
+	CompactModel     string                    `json:"compactModel,omitempty"`
+	ThinkingEffort   string                    `json:"thinkingEffort,omitempty"`
+	Fast             bool                      `json:"fast,omitempty"`        // legacy representation for priority
+	ServiceTier      string                    `json:"serviceTier,omitempty"` // named tier; takes precedence over Fast
+	SystemPrompt     string                    `json:"systemPrompt,omitempty"`
+	ActiveTools      []messages.ToolLoaderInfo `json:"activeTools,omitempty"`
+	ActiveSkills     []string                  `json:"activeSkills,omitempty"`
+	MaxIterations    int                       `json:"maxIterations,omitempty"`
+	ToolTimeout      time.Duration             `json:"toolTimeout,omitempty"`
+	SkillDirs        []string                  `json:"skillDirs,omitempty"`
+	SkillSources     []string                  `json:"skillSources,omitempty"`
 	// ExtraReadDirs lists the canonical absolute real paths of extra
 	// read-only directories added with --add-dir / the /add-dir REPL
 	// command. The session record is the source of truth: paths are

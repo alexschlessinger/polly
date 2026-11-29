@@ -90,6 +90,7 @@ func (s *sandboxInit) register(registry *tools.ToolRegistry) {
 	registry.Register(&tools.Func{
 		Name:        sandboxTrialTool,
 		LongRunning: true,
+		ParentOnly:  true,
 		Desc: "Run a command as a sandbox trial during /sandbox-init: in the workspace, under the sandbox this session's commands get, " +
 			"and report what the sandbox denied it. Returns the exit code, the end of the output, each denial, and the " +
 			"profile items polly would propose for them. items adds env items for this trial only, and only ones whose " +
@@ -105,6 +106,7 @@ func (s *sandboxInit) register(registry *tools.ToolRegistry) {
 		Name:        sandboxProposeTool,
 		LongRunning: true,
 		Exclusive:   true,
+		ParentOnly:  true,
 		Desc: "Propose workspace profile items for the user to review during /sandbox-init. Opens a review polly draws, where every " +
 			"item starts unticked: the user ticks what to allow, can run the command again with the ticked items, and saves " +
 			"them to the workspace profile, keeps them for this session only, or cancels. Returns what the user allowed and " +

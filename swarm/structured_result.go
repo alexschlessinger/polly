@@ -303,7 +303,7 @@ func elideMiddle(text string, limit int) string {
 
 func (s *structuredResultState) register(registry *tools.ToolRegistry) {
 	registry.Register(&tools.Func{
-		Name: completionToolName, Exclusive: true, Strict: true,
+		Name: completionToolName, Exclusive: true, Strict: true, ParentOnly: true,
 		Desc:   "Finish this execution with the requested typed value under the task's completion requirement. Complete the investigation first. The first value that validates is final and is what gets delivered: send the complete value, never a placeholder or a test value. Pass the value itself as the value argument, never a string containing its JSON, and spell its keys exactly as the schema declares them, case included. This must be the only call in its batch; publications are progress, not completion.",
 		Params: schema.Params{"value": s.toolValueSchema}, Required: []string{"value"},
 		Run: func(ctx context.Context, _ tools.Args) (string, error) {

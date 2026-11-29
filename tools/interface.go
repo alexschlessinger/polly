@@ -3,6 +3,7 @@ package tools
 import (
 	"context"
 
+	"github.com/alexschlessinger/pollytool/messages"
 	"github.com/alexschlessinger/pollytool/schema"
 	"github.com/alexschlessinger/pollytool/tools/sandbox"
 )
@@ -44,6 +45,24 @@ type OutputTool interface {
 	ExecuteOutput(ctx context.Context, args map[string]any) (ToolOutput, error)
 }
 
+// ToolWrapper is an optional interface implemented by wrappers that delegate
+// to an inner Tool. Implementing Unwrap allows trait helpers (ReadsOnly,
+// RecallStub, SandboxDetails, ParentOnly, Untimed, ExclusiveBatch,
+// Coordinates) and execution binding to see through arbitrary wrappers.
+type ToolWrapper interface {
+	Tool
+	Unwrap() Tool
+}
+
+const maxToolUnwrapDepth = 32
+
+func unwrapOnce(t Tool) Tool {
+	if w, ok := t.(ToolWrapper); ok {
+		return w.Unwrap()
+	}
+	return nil
+}
+
 // UntimedTool is implemented by tools whose calls outlast any per-tool
 // timeout by design, such as one that runs a whole child agent. The agent
 // loop skips its tool timeout for them; the call still ends with the turn's
@@ -53,11 +72,78 @@ type UntimedTool interface {
 	Untimed() bool
 }
 
+// Untimed reports whether tool declares itself exempt from per-tool timeouts.
+func Untimed(tool Tool) bool {
+	for range maxToolUnwrapDepth {
+		if tool == nil {
+			return false
+		}
+		if untimed, ok := tool.(UntimedTool); ok {
+			return untimed.Untimed()
+		}
+		tool = unwrapOnce(tool)
+	}
+	return false
+}
+
 // ExclusiveTool must be the sole call in a model tool batch. The agent checks
 // the entire batch before dispatching any operation.
 type ExclusiveTool interface {
 	Tool
 	ExclusiveBatch() bool
+}
+
+// ExclusiveBatch reports whether tool requires being the sole call in a batch.
+func ExclusiveBatch(tool Tool) bool {
+	for range maxToolUnwrapDepth {
+		if tool == nil {
+			return false
+		}
+		if exclusive, ok := tool.(ExclusiveTool); ok {
+			return exclusive.ExclusiveBatch()
+		}
+		tool = unwrapOnce(tool)
+	}
+	return false
+}
+
+// Coordinates reports whether tool declares trusted orchestration behavior at
+// the execution gate.
+func Coordinates(tool Tool) bool {
+	for range maxToolUnwrapDepth {
+		if tool == nil {
+			return false
+		}
+		if coordinator, ok := tool.(CoordinationTool); ok {
+			return coordinator.Coordinates()
+		}
+		tool = unwrapOnce(tool)
+	}
+	return false
+}
+
+// ParentOnlyTool is implemented by tools bound to the parent session, UI, or
+// caller identity (such as delegation, session title, theme, sandbox setup, or
+// parent coordination tools) that derived child registries must not inherit
+// when DenyParentOnly is used.
+type ParentOnlyTool interface {
+	Tool
+	IsParentOnly() bool
+}
+
+// ParentOnly reports whether tool declares itself restricted to the parent
+// session and excluded from derived child registries using DenyParentOnly.
+func ParentOnly(tool Tool) bool {
+	for range maxToolUnwrapDepth {
+		if tool == nil {
+			return false
+		}
+		if p, ok := tool.(ParentOnlyTool); ok {
+			return p.IsParentOnly()
+		}
+		tool = unwrapOnce(tool)
+	}
+	return false
 }
 
 // ReadOnlyTool is implemented by a tool whose calls only read: they change no
@@ -72,8 +158,16 @@ type ReadOnlyTool interface {
 
 // ReadsOnly reports whether tool declares that its calls only read.
 func ReadsOnly(tool Tool) bool {
-	reader, ok := tool.(ReadOnlyTool)
-	return ok && reader.ReadsOnly()
+	for range maxToolUnwrapDepth {
+		if tool == nil {
+			return false
+		}
+		if reader, ok := tool.(ReadOnlyTool); ok {
+			return reader.ReadsOnly()
+		}
+		tool = unwrapOnce(tool)
+	}
+	return false
 }
 
 // RecallTool is a tool whose result is reproducible on demand: calling it
@@ -89,10 +183,17 @@ type RecallTool interface {
 // RecallStub returns the stub a tool's elided result is replaced with, and
 // whether the tool is a recall tool at all.
 func RecallStub(tool Tool) (string, bool) {
-	if recall, ok := tool.(RecallTool); ok {
-		if stub := recall.RecallStub(); stub != "" {
-			return stub, true
+	for range maxToolUnwrapDepth {
+		if tool == nil {
+			return "", false
 		}
+		if recall, ok := tool.(RecallTool); ok {
+			if stub := recall.RecallStub(); stub != "" {
+				return stub, true
+			}
+			return "", false
+		}
+		tool = unwrapOnce(tool)
 	}
 	return "", false
 }
@@ -121,48 +222,42 @@ func copySandboxConfig(cfg *sandbox.Config) *sandbox.Config {
 }
 
 func unwrapTool(t Tool) Tool {
-	for {
-		nt, ok := t.(*NamespacedTool)
-		if !ok || nt.Tool == nil {
+	for range maxToolUnwrapDepth {
+		inner := unwrapOnce(t)
+		if inner == nil {
 			return t
 		}
-		t = nt.Tool
+		t = inner
 	}
+	return t
 }
 
 // SandboxDetails reports sandbox capability, active state, opt-out state, and
 // the effective config when the tool recorded it at sandbox construction time.
 func SandboxDetails(t Tool) SandboxInfo {
-	if t == nil {
-		return SandboxInfo{}
+	for range maxToolUnwrapDepth {
+		if t == nil {
+			return SandboxInfo{}
+		}
+		if dt, ok := t.(sandboxDetailsTool); ok {
+			info := dt.SandboxDetails()
+			info.Config = copySandboxConfig(info.Config)
+			return info
+		}
+		t = unwrapOnce(t)
 	}
-	dt, ok := unwrapTool(t).(sandboxDetailsTool)
-	if !ok {
-		return SandboxInfo{}
-	}
-	info := dt.SandboxDetails()
-	info.Config = copySandboxConfig(info.Config)
-	return info
+	return SandboxInfo{}
 }
 
 // SandboxState reports whether t supports sandboxing and whether it is active.
-// Namespaced wrappers are unwrapped first: NamespacedTool embeds the Tool
-// interface, so methods outside it don't promote.
+// Wrappers implementing Unwrap() Tool are unwrapped first.
 func SandboxState(t Tool) (capable, active bool) {
 	info := SandboxDetails(t)
 	return info.Capable, info.Active
 }
 
-// ToolCall represents a request to execute a tool
-type ToolCall struct {
-	ID   string         // Provider-specific ID (if any)
-	Name string         // Tool name
-	Args map[string]any // Parsed arguments
-}
+// ToolCall represents a request to execute a tool.
+type ToolCall = messages.ToolCall
 
-// ToolLoaderInfo stores information needed to reload a specific tool
-type ToolLoaderInfo struct {
-	Name   string `json:"name"`   // Full namespaced tool name
-	Type   string `json:"type"`   // "shell", "mcp", or "native"
-	Source string `json:"source"` // Path for shell, server spec for MCP, "builtin" for native
-}
+// ToolLoaderInfo stores information needed to reload a specific tool.
+type ToolLoaderInfo = messages.ToolLoaderInfo

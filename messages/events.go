@@ -1,6 +1,18 @@
 package messages
 
-import "github.com/alexschlessinger/pollytool/tools"
+// ToolCall represents a request to execute a tool.
+type ToolCall struct {
+	ID   string         // Provider-specific ID (if any)
+	Name string         // Tool name
+	Args map[string]any // Parsed arguments
+}
+
+// ToolLoaderInfo stores information needed to reload a specific tool.
+type ToolLoaderInfo struct {
+	Name   string `json:"name"`   // Full namespaced tool name
+	Type   string `json:"type"`   // "shell", "mcp", or "native"
+	Source string `json:"source"` // Path for shell, server spec for MCP, "builtin" for native
+}
 
 // StreamEventType represents the type of streaming event
 type StreamEventType string
@@ -29,10 +41,10 @@ type StreamEvent struct {
 	Text      *AssistantText
 	TextStart bool
 	Type      StreamEventType
-	Content   string          // For incremental content chunks
-	ToolCall  *tools.ToolCall // For individual tool calls
-	Message   *ChatMessage    // For the complete message
-	Error     error           // For error events
+	Content   string       // For incremental content chunks
+	ToolCall  *ToolCall    // For individual tool calls
+	Message   *ChatMessage // For the complete message
+	Error     error        // For error events
 
 	// Usage counts for the response so far, for usage events.
 	InputTokens      int

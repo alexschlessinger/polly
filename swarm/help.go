@@ -80,7 +80,8 @@ func registerSwarmHelp(registry *tools.ToolRegistry, guide string) {
 		Run: func(context.Context, tools.Args) (string, error) {
 			return guide, nil
 		},
-		ReadOnly: true,
+		ReadOnly:   true,
+		ParentOnly: true,
 	})
 	registry.MarkAlwaysAllowed("swarm_help")
 }
@@ -110,7 +111,8 @@ func registerHelpTools(registry *tools.ToolRegistry) {
 			}
 			return "", fmt.Errorf("unknown workflow example %q; available: %s", name, available)
 		},
-		ReadOnly: true,
+		ReadOnly:   true,
+		ParentOnly: true,
 	})
 	registry.MarkAlwaysAllowed("workflow_help")
 }
