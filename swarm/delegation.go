@@ -56,7 +56,7 @@ func (r *Runtime) resolveTarget(s *State, actor, target string) (string, error) 
 }
 
 func pendingFollowup(s *State, memberID string) bool {
-	for _, mail := range s.mailFor(memberID) {
+	for _, mail := range mailFor(s, memberID) {
 		if mail.Start && !mail.Delivered {
 			return true
 		}
@@ -255,12 +255,12 @@ func (r *Runtime) recordFollowupFailure(memberID string, cause error) {
 	defer cancel()
 	_ = r.edit(ctx, func(s *State) error {
 		found := false
-		for _, mail := range s.mailFor(memberID) {
+		for _, mail := range mailFor(s, memberID) {
 			if mail.Start && !mail.Delivered {
-				mail = s.ownMail(mail.ID)
+				mail = ownMail(s, mail.ID)
 				mail.Start, mail.StartError = false, cause.Error()
 				if f := s.Followups[mail.ID]; f != nil && f.Phase != "launched" {
-					s.ownFollowup(mail.ID).Phase = "failed"
+					ownFollowup(s, mail.ID).Phase = "failed"
 				}
 				found = true
 			}

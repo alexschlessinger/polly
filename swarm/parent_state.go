@@ -173,7 +173,7 @@ func (r *Runtime) RunParent(ctx context.Context, agent *llm.Agent, req *llm.Comp
 		return nil, err
 	}
 	if ctx.Err() == nil {
-		if err := r.parentTurn.retryPause().resumeError(); err != nil {
+		if err := retryPauseResumeError(r.parentTurn.retryPause()); err != nil {
 			return nil, err
 		}
 	}

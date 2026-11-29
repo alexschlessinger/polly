@@ -24,7 +24,7 @@ func launchRefusal(s *State, m *Member, resume, retry bool) error {
 		return errors.New("member is stopped; explicit resume required")
 	}
 	if e := s.Executions[m.Execution]; e != nil {
-		if err := e.RetryPause.resumeError(); err != nil {
+		if err := retryPauseResumeError(e.RetryPause); err != nil {
 			return err
 		}
 		switch e.Status {
@@ -53,7 +53,7 @@ func resumeTarget(s *State, m *Member, additional int, workflowActive bool) (e *
 	e = s.Executions[m.Execution]
 	continues = e != nil && e.Status == "paused"
 	if continues {
-		if err := e.RetryPause.resumeError(); err != nil {
+		if err := retryPauseResumeError(e.RetryPause); err != nil {
 			return nil, false, err
 		}
 	}
@@ -84,7 +84,7 @@ func wakeEligible(s *State, m *Member) bool {
 	}
 	if e := s.Executions[m.Execution]; e != nil && e.Status != "completed" {
 		if e.Status == "paused" && e.RetryPause == nil {
-			for _, mail := range s.mailFor(m.ID) {
+			for _, mail := range mailFor(s, m.ID) {
 				if mail.Start && !mail.Delivered && mail.ResumeExecution == e.ID {
 					return true
 				}

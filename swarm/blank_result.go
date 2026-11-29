@@ -75,7 +75,7 @@ func (r *Runtime) bindMemberFinal(session sessions.CoordinationSession, executio
 			return nil, nil
 		}
 		err := r.editOn(ctx, session, func(raw *sessions.CoordinationState, s *State) error {
-			e := s.ownExecution(execution)
+			e := ownExecution(s, execution)
 			if e == nil || e.Member != raw.ActorID || e.Generation != generation || e.Status != "running" {
 				return errors.New("member final response was fenced")
 			}

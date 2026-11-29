@@ -32,7 +32,7 @@ func (r *Runtime) completionNotice(s *State, m *Member, e *Execution, t *Task) *
 	mail.Task, mail.Revision, mail.Execution = t.ID, t.Revision, e.ID
 	if e.Status == "paused" {
 		if e.RetryPause != nil {
-			mail.Text = fmt.Sprintf("Agent %s paused task %s: %s. Its assignment and workspace are retained. Continue explicitly with followup_task using target %q once eligible.", label, t.ID, e.RetryPause.description(), agentName(m))
+			mail.Text = fmt.Sprintf("Agent %s paused task %s: %s. Its assignment and workspace are retained. Continue explicitly with followup_task using target %q once eligible.", label, t.ID, retryPauseDescription(e.RetryPause), agentName(m))
 		} else if e.StopReason == messages.StopReasonMaxIterations {
 			mail.Text = fmt.Sprintf("Agent %s paused task %s at its iteration limit. Saved results remain available. Ask the user for an additional iteration grant through the client before continuing.", label, t.ID)
 		} else {
@@ -110,12 +110,12 @@ func admittedMailText(s *State, m *Mail) string {
 
 func recordDelivery(s *State, m *Mail) {
 	if t := s.Tasks[m.Task]; t != nil && deliveringTask(s, t) && t.Revision == m.Revision && t.Execution == m.Execution {
-		t = s.ownTask(t.ID)
+		t = ownTask(s, t.ID)
 		t.Delivery = &TaskDelivery{Via: "mail", Ref: m.ID, Revision: t.Revision, Execution: t.Execution, Inline: len(agentResultText(t.Result)) <= deliveryInlineBytes, At: time.Now().UTC()}
 		t.Status = "done"
 	}
 	if w := s.Workflows[m.Workflow]; w != nil && w.Status == "completed" {
-		s.ownWorkflow(m.Workflow).Acknowledged = true
+		ownWorkflow(s, m.Workflow).Acknowledged = true
 	}
 }
 
@@ -148,7 +148,7 @@ func recordWorkflowDeliveries(s *State, w *workflow.Report) {
 		if !deliveringTask(s, t) || t.Owner != result.Session || t.Execution != result.Execution || t.Revision != result.Revision {
 			continue
 		}
-		t = s.ownTask(t.ID)
+		t = ownTask(s, t.ID)
 		t.Delivery = &TaskDelivery{Via: "workflow_step", Ref: step.ID, Execution: result.Execution, Revision: result.Revision, Inline: true, At: time.Now().UTC()}
 		t.Status = "done"
 	}

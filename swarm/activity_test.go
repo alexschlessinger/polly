@@ -89,7 +89,7 @@ func TestActivityRetryAndContinuationDiscardStaleData(t *testing.T) {
 	cb.OnReasoning("partial")
 	cb.OnModelRequest(0, 1)
 	cb.OnStreamActivity(0, 0) // a late notification from the failed attempt
-	a := i.activity.snapshot
+	a := i.activity.Snapshot("", 0)
 	if a.Attempt != 2 || !a.LastData.IsZero() || a.StreamedBytes != 0 || a.StallTimeout != time.Minute || a.Deadline != time.Hour {
 		t.Fatalf("retry retained old activity: %+v", a)
 	}
@@ -98,7 +98,7 @@ func TestActivityRetryAndContinuationDiscardStaleData(t *testing.T) {
 	next.OnModelRequest(0, 0)
 	cb.OnStreamActivity(0, 1)
 	cb.OnContent("late text from previous slice")
-	a = i.activity.snapshot
+	a = i.activity.Snapshot("", 0)
 	if !a.LastData.IsZero() || a.StreamedBytes != 0 || a.Phase != "requesting" {
 		t.Fatalf("old slice changed new request: %+v", a)
 	}

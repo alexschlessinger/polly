@@ -7,26 +7,15 @@ import (
 	"time"
 
 	"github.com/alexschlessinger/pollytool/sessions"
+	swarmstate "github.com/alexschlessinger/pollytool/swarm/internal/state"
 	"github.com/alexschlessinger/pollytool/worktree"
 )
 
-type TaskReference struct {
-	Task     string `json:"task"`
-	Revision int    `json:"revision"`
-}
+type TaskReference = swarmstate.TaskReference
 
 // ApplyRecord is the durable receipt for a candidate, independent of whether
 // the initiating tool or JavaScript turn received its response.
-type ApplyRecord struct {
-	ID             string             `json:"id"`
-	Tasks          []TaskReference    `json:"tasks"`
-	Plan           worktree.ApplyPlan `json:"plan"`
-	ObservedParent worktree.Snapshot  `json:"observedParent"`
-	Status         string             `json:"status"`
-	Error          string             `json:"error,omitempty"`
-	Started        time.Time          `json:"started"`
-	Finished       time.Time          `json:"finished,omitempty"`
-}
+type ApplyRecord = swarmstate.ApplyRecord
 
 const applyOutcomeTimeout = 10 * time.Second
 
@@ -221,13 +210,13 @@ func (r *Runtime) saveApplyOutcome(ctx context.Context, record ApplyRecord) erro
 				record.Status, record.Error = "recovery_required", err.Error()
 			} else {
 				for _, ref := range record.Tasks {
-					task := s.ownTask(ref.Task)
+					task := ownTask(s, ref.Task)
 					task.Status, task.Deferral = "done", nil
 				}
 			}
 		}
 		if s.Integrations[record.ID] != nil && record.Status == "applied" {
-			s.ownIntegration(record.ID).Status = "applied"
+			ownIntegration(s, record.ID).Status = "applied"
 		}
 		put(s, "apply", &s.Applies, record.ID, &record)
 		return nil

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/alexschlessinger/pollytool/sessions"
+	swarmstate "github.com/alexschlessinger/pollytool/swarm/internal/state"
 	"github.com/alexschlessinger/pollytool/workflow"
 )
 
@@ -33,10 +34,8 @@ func sameAsStored(t *testing.T, r *Runtime) *State {
 	}
 	// A kept state carries its own lazily built index; the records are what
 	// has to match.
-	plain := *shared
-	plain.lazy = nil
-	if !reflect.DeepEqual(&plain, stored) {
-		t.Fatalf("shared state left the stored records: %s", differingRecords(stored, shared))
+	if !swarmstate.RecordsEqual(shared, stored) {
+		t.Fatalf("shared state left the stored records: %s", swarmstate.DifferingRecords(stored, shared))
 	}
 	return shared
 }
@@ -59,14 +58,14 @@ func TestEditWritesTheRecordsItTouches(t *testing.T) {
 		if s.Tasks[edited] != before.Tasks[edited] {
 			t.Error("an edit copied a record before it was asked to")
 		}
-		task := s.ownTask(edited)
-		if task == before.Tasks[edited] || s.ownTask(edited) != task {
+		task := ownTask(s, edited)
+		if task == before.Tasks[edited] || ownTask(s, edited) != task {
 			t.Error("own did not hand out one private copy")
 		}
 		task.Description = "changed"
 		drop(s, "task", &s.Tasks, deleted)
 		put(s, "task", &s.Tasks, "added", &Task{ID: "added", Run: task.Run, Description: "added", Status: "pending", Revision: 1})
-		added := s.ownTask("added")
+		added := ownTask(s, "added")
 		added.Criteria = "set after adding"
 		put(s, "workflow", &s.Workflows, "flow", &workflow.Report{ID: "flow", Run: task.Run, Status: "completed", Steps: []workflow.Step{{Status: "completed"}, {Status: "completed"}}})
 		return nil
@@ -85,7 +84,7 @@ func TestEditWritesTheRecordsItTouches(t *testing.T) {
 	}
 	// A report loses a step and changes another; a later edit removes it.
 	if err := r.edit(ctx, func(s *State) error {
-		report := s.ownWorkflow("flow")
+		report := ownWorkflow(s, "flow")
 		report.Steps = report.Steps[:1]
 		report.Steps[0].Status = "failed"
 		return nil
@@ -104,7 +103,7 @@ func TestEditWritesTheRecordsItTouches(t *testing.T) {
 	// A refused edit changes nothing, in memory or stored.
 	veto := errors.New("veto")
 	if err := r.edit(ctx, func(s *State) error {
-		s.ownTask(kept).Description = "refused"
+		ownTask(s, kept).Description = "refused"
 		drop(s, "task", &s.Tasks, edited)
 		return veto
 	}); !errors.Is(err, veto) {
@@ -127,7 +126,7 @@ func TestEditWithoutOwnFailsTheTest(t *testing.T) {
 		},
 		"beside a record taken through own": func(r *Runtime, owned, shared string) error {
 			return r.edit(context.Background(), func(s *State) error {
-				s.ownTask(owned).Description = "through own"
+				ownTask(s, owned).Description = "through own"
 				s.Tasks[shared].Description = "in place"
 				return nil
 			})
@@ -190,10 +189,10 @@ func TestEditFallsBackToUpdate(t *testing.T) {
 	}
 	setParent(r, hiddenDelta{r.parent})
 	if err := r.edit(ctx, func(s *State) error {
-		if s.editing != nil {
+		if swarmstate.IsEditing(s) {
 			t.Error("fallback handed out a shared state")
 		}
-		s.ownTask(task.ID).Description = "changed"
+		ownTask(s, task.ID).Description = "changed"
 		return nil
 	}); err != nil {
 		t.Fatal(err)
@@ -227,7 +226,7 @@ func BenchmarkOneRecordChange(b *testing.B) {
 				n := 0
 				for b.Loop() {
 					n++
-					if err := change(ctx, func(s *State) error { s.ownTask("00000000").Revision = n; return nil }); err != nil {
+					if err := change(ctx, func(s *State) error { ownTask(s, "00000000").Revision = n; return nil }); err != nil {
 						b.Fatal(err)
 					}
 				}
@@ -274,11 +273,11 @@ func TestEditCopiesAMapWhenItWritesIt(t *testing.T) {
 	if err := encodeState(raw, shared); err != nil {
 		t.Fatal(err)
 	}
-	work := shared.editable(raw.Records, nil)
+	work := swarmstate.Editable(shared, raw.Records, nil)
 	if reflect.ValueOf(work.Tasks).Pointer() != reflect.ValueOf(shared.Tasks).Pointer() {
 		t.Fatal("an edit copied a map before writing it")
 	}
-	work.ownTask("edited").Status = "done"
+	ownTask(work, "edited").Status = "done"
 	drop(work, "task", &work.Tasks, "gone")
 	put(work, "task", &work.Tasks, "added", &Task{ID: "added"})
 	if shared.Tasks["edited"].Status != "pending" || shared.Tasks["gone"] == nil || shared.Tasks["added"] != nil || len(shared.Tasks) != 3 {
@@ -287,7 +286,7 @@ func TestEditCopiesAMapWhenItWritesIt(t *testing.T) {
 	if reflect.ValueOf(work.Messages).Pointer() != reflect.ValueOf(shared.Messages).Pointer() {
 		t.Fatal("an edit copied a map it never wrote")
 	}
-	changed, err := work.changes()
+	changed, err := swarmstate.Changes(work)
 	if err != nil {
 		t.Fatalf("changes: %v", err)
 	}
@@ -310,8 +309,8 @@ func TestEditWritesInPlaceAndTakesBackAFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	edited, gone := family.Tasks["edited"], family.Tasks["gone"]
-	work := family.editable(raw.Records, map[string]bool{"task": true})
-	work.ownTask("edited").Status = "done"
+	work := swarmstate.Editable(family, raw.Records, map[string]bool{"task": true})
+	ownTask(work, "edited").Status = "done"
 	drop(work, "task", &work.Tasks, "gone")
 	put(work, "task", &work.Tasks, "added", &Task{ID: "added"})
 	put(work, "mail", &work.Messages, "mail", &Mail{ID: "mail"})
@@ -324,7 +323,7 @@ func TestEditWritesInPlaceAndTakesBackAFailure(t *testing.T) {
 	if family.Tasks["edited"].Status != "done" || family.Tasks["gone"] != nil || family.Tasks["added"] == nil {
 		t.Fatalf("the edit did not write the family's tasks: %+v", family.Tasks)
 	}
-	work.revert()
+	swarmstate.Revert(work)
 	if family.Tasks["edited"] != edited || edited.Status != "pending" || family.Tasks["gone"] != gone || family.Tasks["added"] != nil || len(family.Tasks) != 3 {
 		t.Fatalf("a failed edit left its changes: %+v", family.Tasks)
 	}
@@ -345,12 +344,12 @@ func TestFailedEditLeavesTheFamilyAsStored(t *testing.T) {
 	}
 	// A first edit takes the maps for the family, so the failing one writes
 	// them in place.
-	if err := r.edit(ctx, func(s *State) error { s.ownTask(task.ID).Feedback = "first"; return nil }); err != nil {
+	if err := r.edit(ctx, func(s *State) error { ownTask(s, task.ID).Feedback = "first"; return nil }); err != nil {
 		t.Fatal(err)
 	}
 	failure := errors.New("refused")
 	if err := r.edit(ctx, func(s *State) error {
-		s.ownTask(task.ID).Description = "changed"
+		ownTask(s, task.ID).Description = "changed"
 		put(s, "task", &s.Tasks, "added", &Task{ID: "added"})
 		put(s, "mail", &s.Messages, "mail", &Mail{ID: "mail", To: "nobody"})
 		return failure
@@ -360,7 +359,7 @@ func TestFailedEditLeavesTheFamilyAsStored(t *testing.T) {
 	if s := sameAsStored(t, r); s.Tasks[task.ID].Description != "task" || s.Tasks["added"] != nil || s.Messages["mail"] != nil {
 		t.Fatalf("a failed edit changed the family: %+v", s.Tasks)
 	}
-	if err := r.edit(ctx, func(s *State) error { s.ownTask(task.ID).Description = "later"; return nil }); err != nil {
+	if err := r.edit(ctx, func(s *State) error { ownTask(s, task.ID).Description = "later"; return nil }); err != nil {
 		t.Fatal(err)
 	}
 	if s := sameAsStored(t, r); s.Tasks[task.ID].Description != "later" || s.Tasks[task.ID].Feedback != "first" {
@@ -389,7 +388,7 @@ func TestKeptStateDoesNotChangeUnderLaterEdits(t *testing.T) {
 		if _, err := r.CreateTask(ctx, fmt.Sprintf("more %d", round), "criteria", nil, ""); err != nil {
 			t.Fatal(err)
 		}
-		if err := r.edit(ctx, func(s *State) error { s.ownTask(task.ID).Description = fmt.Sprintf("round %d", round); return nil }); err != nil {
+		if err := r.edit(ctx, func(s *State) error { ownTask(s, task.ID).Description = fmt.Sprintf("round %d", round); return nil }); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -414,7 +413,7 @@ func TestLookFindsMailThroughTheIndex(t *testing.T) {
 	}
 	var first string
 	if err := r.look(ctx, func(s *State) {
-		if s.mailTo == nil {
+		if !swarmstate.HasMailIndex(s) {
 			t.Error("the family's state has no mail index")
 		}
 		if mail := inbox(s, r.ID, true); len(mail) != 2 || len(inbox(s, "nobody", true)) != 0 {
@@ -508,7 +507,7 @@ func TestEditReturnsOnceItsChangeIsWritten(t *testing.T) {
 			done := make(chan error, 1)
 			go func() {
 				done <- r.edit(ctx, func(s *State) error {
-					s.ownTask(task.ID).Description = "changed"
+					ownTask(s, task.ID).Description = "changed"
 					return nil
 				})
 			}()
@@ -594,25 +593,36 @@ func TestTaskChangePokesOnlyItsWatchers(t *testing.T) {
 
 func TestOtherRootsFollowsTheContextsAnEditTouched(t *testing.T) {
 	t.Parallel()
-	s := &State{Contexts: map[string]*ExecutionContext{
-		"a": {ID: "a", Root: "/x"}, "b": {ID: "b", Root: "/y"}, "c": {ID: "c", Root: "/y"},
-	}}
-	s.mailTo, s.rootUse = indexMail(s), indexRoots(s)
+	seed := &State{
+		Format: &FormatRecord{Version: swarmFormatVersion},
+		Contexts: map[string]*ExecutionContext{
+			"a": {ID: "a", Root: "/x"}, "b": {ID: "b", Root: "/y"}, "c": {ID: "c", Root: "/y"},
+		},
+	}
+	raw := &sessions.CoordinationState{Revision: 1, Records: map[string]map[string]json.RawMessage{}}
+	if err := encodeState(raw, seed); err != nil {
+		t.Fatal(err)
+	}
+	var cache StateCache
+	s, err := swarmstate.CacheDecode(&cache, raw)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if got := otherRoots(s, s.Contexts["a"]); len(got) != 1 || got[0] != "/y" {
 		t.Fatalf("otherRoots = %v, want [/y]", got)
 	}
 	// An edit drops b and moves c to a new root.
-	old := s.Contexts["c"]
-	s.editing = &editBase{prior: map[string]map[string]any{"context": {"b": s.Contexts["b"], "c": old}}}
-	delete(s.Contexts, "b")
-	s.Contexts["c"] = &ExecutionContext{ID: "c", Root: "/z"}
-	s.reindex()
-	s.editing = nil
-	if got := otherRoots(s, s.Contexts["a"]); len(got) != 1 || got[0] != "/z" {
-		t.Fatalf("otherRoots after the edit = %v, want [/z]", got)
+	work := swarmstate.Editable(s, raw.Records, nil)
+	drop(work, "context", &work.Contexts, "b")
+	put(work, "context", &work.Contexts, "c", &ExecutionContext{ID: "c", Root: "/z"})
+	changed, err := swarmstate.Changes(work)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if want := indexRoots(s); !reflect.DeepEqual(s.rootUse, want) {
-		t.Fatalf("rootUse = %v, want %v", s.rootUse, want)
+	swarmstate.Reindex(work)
+	swarmstate.CacheAdvance(&cache, 1, 2, work, changed, "")
+	if got := otherRoots(work, work.Contexts["a"]); len(got) != 1 || got[0] != "/z" {
+		t.Fatalf("otherRoots after the edit = %v, want [/z]", got)
 	}
 }
 
@@ -632,9 +642,9 @@ func TestResultNoticeIsFoundThroughEveryKindOfState(t *testing.T) {
 	}
 	scanned := build()
 	indexed := build()
-	indexed.mailTo, indexed.mailOn = indexMail(indexed), indexTaskMail(indexed)
+	swarmstate.Index(indexed)
 	kept := build()
-	kept.lazy = &lazyIndex{}
+	swarmstate.WithLazyIndex(kept)
 	for name, s := range map[string]*State{"scanned": scanned, "indexed": indexed, "kept": kept} {
 		if notice := resultNotice(s, s.Tasks["t"]); notice == nil || notice.ID != "m2" {
 			t.Fatalf("%s: resultNotice = %v, want m2", name, notice)
@@ -644,14 +654,17 @@ func TestResultNoticeIsFoundThroughEveryKindOfState(t *testing.T) {
 		}
 	}
 	// An edit drops the notice; the index follows.
-	indexed.editing = &editBase{prior: map[string]map[string]any{"mail": {"m2": indexed.Messages["m2"]}}}
-	delete(indexed.Messages, "m2")
-	if notice := resultNotice(indexed, indexed.Tasks["t"]); notice == nil || notice.ID != "m3" {
+	raw := &sessions.CoordinationState{Records: map[string]map[string]json.RawMessage{}}
+	if err := encodeState(raw, indexed); err != nil {
+		t.Fatal(err)
+	}
+	work := swarmstate.Editable(indexed, raw.Records, nil)
+	drop(work, "mail", &work.Messages, "m2")
+	if notice := resultNotice(work, work.Tasks["t"]); notice == nil || notice.ID != "m3" {
 		t.Fatalf("during the edit: resultNotice = %v, want m3", notice)
 	}
-	indexed.reindex()
-	indexed.editing = nil
-	if want := indexTaskMail(indexed); !reflect.DeepEqual(indexed.mailOn, want) {
-		t.Fatalf("mailOn = %v, want %v", indexed.mailOn, want)
+	swarmstate.Reindex(work)
+	if notice := resultNotice(work, work.Tasks["t"]); notice == nil || notice.ID != "m3" {
+		t.Fatalf("after reindex: resultNotice = %v, want m3", notice)
 	}
 }

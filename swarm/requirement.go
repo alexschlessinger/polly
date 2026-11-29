@@ -1,6 +1,6 @@
 package swarm
 
-import "time"
+import swarmstate "github.com/alexschlessinger/pollytool/swarm/internal/state"
 
 // CreateTaskOptions selects the obligation once, when the task is created.
 type CreateTaskOptions struct {
@@ -43,14 +43,7 @@ const (
 )
 
 // TaskDelivery identifies the exact result durably returned to a parent or workflow.
-type TaskDelivery struct {
-	Via       string    `json:"via"`
-	Ref       string    `json:"ref"`
-	Revision  int       `json:"revision"`
-	Execution string    `json:"execution"`
-	Inline    bool      `json:"inline"`
-	At        time.Time `json:"at"`
-}
+type TaskDelivery = swarmstate.TaskDelivery
 
 func requirementFor(review, readOnly bool) (string, error) {
 	if review && !readOnly {
@@ -138,7 +131,7 @@ func deliveringTask(s *State, t *Task) bool {
 // by ID, should there be more than one.
 func resultNotice(s *State, t *Task) *Mail {
 	var notice *Mail
-	for _, m := range s.mailAbout(t.ID) {
+	for _, m := range mailAbout(s, t.ID) {
 		if announcesResult(m, t, notice) {
 			notice = m
 		}

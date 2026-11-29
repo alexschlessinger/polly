@@ -21,6 +21,6 @@ func (e *IterationLimitError) Error() string {
 
 func (e *IterationLimitError) Unwrap() error { return llm.ErrMaxIterations }
 
-func (e *Execution) iterationLimitError() *IterationLimitError {
+func iterationLimitError(e *Execution) *IterationLimitError {
 	return &IterationLimitError{Session: e.Member, Execution: e.ID, Used: e.Iterations, Limit: e.Request.MaxIterations}
 }

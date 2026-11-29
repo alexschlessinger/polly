@@ -3,6 +3,8 @@ package swarm
 import (
 	"context"
 	"fmt"
+
+	swarmstate "github.com/alexschlessinger/pollytool/swarm/internal/state"
 )
 
 // ensureWorkspace resolves provenance before looking at the current workspace.
@@ -29,7 +31,9 @@ func (r *Runtime) ensureWorkspace(ctx context.Context, s *State, m *Member, task
 			presets = sandboxPresets(presets, c.SandboxPresets...)
 		}
 		presets = sandboxPresets(presets, r.config.AgentSandbox)
-		fresh, err = r.makeContextFromSource(ctx, m.ID, AgentRequest{ReadOnly: m.ReadOnly, Snapshot: snapshot, Source: source, sandboxPresets: presets}, snapshot == "")
+		restoreReq := AgentRequest{ReadOnly: m.ReadOnly, Snapshot: snapshot, Source: source}
+		swarmstate.SetSandboxPresets(&restoreReq, presets)
+		fresh, err = r.makeContextFromSource(ctx, m.ID, restoreReq, snapshot == "")
 		if err != nil {
 			return
 		}
@@ -80,14 +84,14 @@ func (r *Runtime) rollbackWorkspaceWithScratch(c *ExecutionContext, followup str
 		return
 	}
 	err := r.edit(context.WithoutCancel(r.ctx), func(s *State) error {
-		current := s.ownContext(c.ID)
+		current := ownContext(s, c.ID)
 		if current == nil {
 			return nil
 		}
 		if m := s.Members[current.Owner]; m != nil && m.Context == current.ID && m.Execution != "" {
 			return nil
 		}
-		if f := s.ownFollowup(followup); f != nil && f.HeldScratch != "" {
+		if f := ownFollowup(s, followup); f != nil && f.HeldScratch != "" {
 			held, _ := r.parkScratch(followup, current)
 			if held == "" {
 				// A failed restoration must not delete the only remaining copy.

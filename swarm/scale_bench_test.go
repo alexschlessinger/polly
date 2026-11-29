@@ -15,6 +15,7 @@ import (
 	"github.com/alexschlessinger/pollytool/messages"
 	"github.com/alexschlessinger/pollytool/sessions"
 	"github.com/alexschlessinger/pollytool/subagent"
+	swarmstate "github.com/alexschlessinger/pollytool/swarm/internal/state"
 	"github.com/alexschlessinger/pollytool/tools"
 )
 
@@ -139,8 +140,8 @@ func BenchmarkSwarmAgents(b *testing.B) {
 	latency, _ := time.ParseDuration(os.Getenv("SCALE_LATENCY"))
 	padding, _ := strconv.Atoi(os.Getenv("SCALE_CONTEXT"))
 	// Measure what a running process pays, not the tests' check of every read.
-	failOnSharedChange = false
-	b.Cleanup(func() { failOnSharedChange = true })
+	swarmstate.FailOnSharedChange = false
+	b.Cleanup(func() { swarmstate.FailOnSharedChange = true })
 	for _, store := range []sessions.StoreMode{sessions.ModeMemory, sessions.ModeDisk} {
 		for _, agents := range []int{100, 300, 1000, 5000} {
 			name := "memory"

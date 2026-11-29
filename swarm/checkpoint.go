@@ -129,7 +129,7 @@ func (r *Runtime) bindCheckpoint(session sessions.CoordinationSession, execution
 				return err
 			}
 		}
-		err := transcript.checkpoint(checkpoint, func() (int64, error) {
+		err := transcript.Checkpoint(checkpoint, func() (int64, error) {
 			var next int64
 			err := edit(ctx, session, func(raw *sessions.CoordinationState, s *State) error {
 				actor = raw.ActorID
@@ -146,7 +146,7 @@ func (r *Runtime) bindCheckpoint(session sessions.CoordinationSession, execution
 					// the record is written below for a reason of its own.
 					started := checkpoint.Request && (e.Status == "queued" || e.Status == "waiting")
 					if started {
-						e = s.ownExecution(execution)
+						e = ownExecution(s, execution)
 						e.Status = "running"
 					}
 					// A request after a journaled batch appends to the transcript
@@ -157,7 +157,7 @@ func (r *Runtime) bindCheckpoint(session sessions.CoordinationSession, execution
 					// slice ends, and for a typed result, whose corrections and
 					// completion are saved with the messages that carry them.
 					if checkpoint.Final || structured != nil || checkpoint.Iterations > calls {
-						e = s.ownExecution(execution)
+						e = ownExecution(s, execution)
 						e.Iterations = offset + checkpoint.Iterations
 						e.Intent, e.IntentAt = nil, 0
 						e.Usage = mergeUsage(e.Usage, usageOf(checkpoint.Generated[counted:]))
@@ -232,7 +232,7 @@ func (r *Runtime) bindCheckpoint(session sessions.CoordinationSession, execution
 					if mail == nil || mail.To != raw.ActorID || mail.Delivered {
 						return errors.New("mail admission changed")
 					}
-					mail = s.ownMail(id)
+					mail = ownMail(s, id)
 					mail.Delivered = true
 					if execution == "" {
 						recordDelivery(s, mail)
@@ -310,7 +310,7 @@ func (r *Runtime) bindCheckpoint(session sessions.CoordinationSession, execution
 				put(s, "parent_turn", &s.ParentTurns, raw.ActorID, &ParentTurn{Intent: c.Generated[persisted:]})
 				return nil
 			}
-			e := s.ownExecution(execution)
+			e := ownExecution(s, execution)
 			if e == nil || e.Generation != generation || e.Status != "running" {
 				return errors.New("execution journal was fenced")
 			}
@@ -377,7 +377,7 @@ func (r *Runtime) bindParent(cb *llm.AgentCallbacks, allowed func() bool) {
 			err = r.edit(ctx, func(s *State) error {
 				for id, run := range s.Runs {
 					if run.Status == "running" || run.Status == "paused" && runDeferred(s, run.ID) {
-						s.ownRun(id).Status = "completed"
+						ownRun(s, id).Status = "completed"
 					}
 				}
 				return nil
