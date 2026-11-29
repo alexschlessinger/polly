@@ -67,7 +67,7 @@ func TestExactCoordinationToolSets(t *testing.T) {
 	}
 	for _, name := range []string{"swarm_control", "workflow_run"} {
 		tool, _, _ := r.config.Registry.GetIfAllowed(name)
-		if !tool.(interface{ Coordinates() bool }).Coordinates() || !tool.(tools.UntimedTool).Untimed() {
+		if !tools.Coordinates(tool) || !tools.Untimed(tool) {
 			t.Errorf("%s lost coordination or timeout traits", name)
 		}
 	}

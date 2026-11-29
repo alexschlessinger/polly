@@ -1632,10 +1632,8 @@ func (a *Agent) executeToolBatch(ctx context.Context, calls []messages.ChatMessa
 	}
 	if len(calls) > 1 && a.tools != nil {
 		for _, call := range calls {
-			if tool, ok := a.tools.Get(call.Name); ok {
-				if exclusive, ok := tool.(tools.ExclusiveTool); ok && exclusive.ExclusiveBatch() {
-					return abort(fmt.Errorf("%s must be the only tool in its batch; no tools were started", call.Name))
-				}
+			if tool, ok := a.tools.Get(call.Name); ok && tools.ExclusiveBatch(tool) {
+				return abort(fmt.Errorf("%s must be the only tool in its batch; no tools were started", call.Name))
 			}
 		}
 	}
