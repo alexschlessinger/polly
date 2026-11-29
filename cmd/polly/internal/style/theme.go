@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	tcellcolor "github.com/gdamore/tcell/v3/color"
 	ui "github.com/metaspartan/gotui/v5"
@@ -290,22 +291,28 @@ func (t Theme) Validate() error {
 // Apply registers every role of t in ui.StyleParserColorMap and returns the
 // new process-wide style epoch.
 //
-// gotui reads that map lock-free on the draw path while other goroutines parse
-// cells, so Apply must run on the TUI event loop; calling it from a tool or
-// worker goroutine is a fatal concurrent-map-write, not a lost update.
+// colorMapMu serializes writes here against concurrent ParseCells, Color,
+// Surface, ColorMapSnapshot, WrapCellRows, and LiteralParagraph.Draw reads
+// from turn and background goroutines. Callers that draw stock gotui widgets
+// directly still run Apply on the TUI event loop so gotui's own map reads stay
+// on the same goroutine.
 //
 // Resolution is total, so the table is always complete and no call site can
 // resolve to an unknown name: a role the theme does not set — or one whose
 // value is not parseable — falls back to its token fallback role, then to
 // polly's built-in mapping.
 func Apply(t Theme) uint64 {
-	for _, role := range roleNames {
-		ui.StyleParserColorMap[role] = resolveRole(t, role)
+	resolved := make([]ui.Color, len(roleNames))
+	for i, role := range roleNames {
+		resolved[i] = resolveRole(t, role)
 	}
-	epochMu.Lock()
-	defer epochMu.Unlock()
-	styleEpoch++
-	return styleEpoch
+	colorMapMu.Lock()
+	for i, role := range roleNames {
+		ui.StyleParserColorMap[role] = resolved[i]
+	}
+	epoch := styleEpoch.Add(1)
+	colorMapMu.Unlock()
+	return epoch
 }
 
 // resolveRole resolves one role, following the token → semantic fallback
@@ -327,26 +334,48 @@ func resolveRole(t Theme, role string) ui.Color {
 	return builtinColors[role]
 }
 
+// Color resolves a named color or semantic role from ui.StyleParserColorMap
+// safely across goroutines.
+func Color(name string) (ui.Color, bool) {
+	colorMapMu.RLock()
+	color, ok := ui.StyleParserColorMap[name]
+	colorMapMu.RUnlock()
+	return color, ok
+}
+
+// ColorMapSnapshot returns a copy of ui.StyleParserColorMap along with the
+// style epoch captured under the same read lock.
+func ColorMapSnapshot() (map[string]ui.Color, uint64) {
+	colorMapMu.RLock()
+	snapshot := make(map[string]ui.Color, len(ui.StyleParserColorMap))
+	for name, color := range ui.StyleParserColorMap {
+		snapshot[name] = color
+	}
+	epoch := styleEpoch.Load()
+	colorMapMu.RUnlock()
+	return snapshot, epoch
+}
+
 // Surface reports the resolved foreground and background roles: what a cell
 // that names no color of its own is painted with. ui.ColorClear means the
-// terminal's default. Like every read of the parser map it belongs on the TUI
-// event loop.
+// terminal's default.
 func Surface() (fg, bg ui.Color) {
-	return ui.StyleParserColorMap[roleForeground], ui.StyleParserColorMap[roleBackground]
+	colorMapMu.RLock()
+	fg, bg = ui.StyleParserColorMap[roleForeground], ui.StyleParserColorMap[roleBackground]
+	colorMapMu.RUnlock()
+	return fg, bg
 }
 
 var (
-	epochMu    sync.Mutex
-	styleEpoch uint64
+	colorMapMu sync.RWMutex
+	styleEpoch atomic.Uint64
 )
 
 // Epoch reports the process-wide style epoch, which every Apply bumps. Anything
 // caching a resolved ui.Cell, ui.Style or ui.Color — not a role name — must
 // discard it when the epoch changes.
 func Epoch() uint64 {
-	epochMu.Lock()
-	defer epochMu.Unlock()
-	return styleEpoch
+	return styleEpoch.Load()
 }
 
 // colorValue renders a resolved color in the theme value syntax: palette slots

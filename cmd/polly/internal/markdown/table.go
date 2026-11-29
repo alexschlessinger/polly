@@ -212,13 +212,14 @@ func paletteColorNames() map[ui.Color]string {
 	if paletteColorNamesCache.names != nil && paletteColorNamesCache.epoch == epoch {
 		return paletteColorNamesCache.names
 	}
-	names := make(map[ui.Color]string, len(ui.StyleParserColorMap))
-	for name, color := range ui.StyleParserColorMap {
+	snapshot, snapshotEpoch := style.ColorMapSnapshot()
+	names := make(map[ui.Color]string, len(snapshot))
+	for name, color := range snapshot {
 		if current, ok := names[color]; !ok || name < current {
 			names[color] = name
 		}
 	}
-	paletteColorNamesCache.epoch = epoch
+	paletteColorNamesCache.epoch = snapshotEpoch
 	paletteColorNamesCache.names = names
 	return names
 }
