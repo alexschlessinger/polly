@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/sandboxprofile"
 	"github.com/alexschlessinger/pollytool/tools/sandbox"
 )
 
@@ -47,7 +48,7 @@ func TestSandboxTryRequiresANewReviewAfterAPathChanges(t *testing.T) {
 			if cfg, _, err := state.toolRegistry.SandboxReadPolicy(); err != nil || sandbox.ReadAllowed(cfg, secret) == nil {
 				t.Fatalf("changed read exposed the credential: %+v, %v", cfg, err)
 			}
-			if saved, err := readSandboxProfile(state.sandboxProfile.ws.profile); err != nil || len(saved.Items) != 0 {
+			if saved, err := sandboxprofile.Read(state.sandboxProfile.WS.Profile); err != nil || len(saved.Items) != 0 {
 				t.Fatalf("changed read was saved: %+v, %v", saved, err)
 			}
 			// A fresh review names it as a credential, leaves bulk selection

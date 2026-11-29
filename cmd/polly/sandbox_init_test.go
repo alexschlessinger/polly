@@ -14,6 +14,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/sandboxprofile"
 	"github.com/alexschlessinger/pollytool/llm"
 	"github.com/alexschlessinger/pollytool/messages"
 	"github.com/alexschlessinger/pollytool/sessions"
@@ -71,7 +72,7 @@ func TestSandboxSetupJudgesTheModelsItems(t *testing.T) {
 	mkdirs(t, at(".cache"))
 	t.Setenv("NPM_TOKEN", "secret")
 	try, trials := scriptedTry(t, state, tools.TrialResult{})
-	ws := state.sandboxProfile.ws
+	ws := state.sandboxProfile.WS
 
 	for _, c := range []struct {
 		item, label, badge, refused string
@@ -82,7 +83,7 @@ func TestSandboxSetupJudgesTheModelsItems(t *testing.T) {
 		{item: "write ~/.cache/tool", label: "write ~/.cache/tool", badge: "new directory"},
 		{item: "write ~/.cache", label: "write ~/.cache", refused: "holds every program's files"},
 		{item: "write ~", label: "write ~", refused: "home directory itself"},
-		{item: "read src", label: "read " + homeRelativePath(filepath.Join(ws.dir, "src")), refused: "inside the workspace"},
+		{item: "read src", label: "read " + sandboxprofile.HomeRelativePath(filepath.Join(ws.Dir, "src")), refused: "inside the workspace"},
 		{item: "env TOOL_CACHE=@cache/tool", label: "env TOOL_CACHE=@cache/tool"},
 		{item: "env PATH=@cache/bin", label: "env PATH=@cache/bin", refused: "shell's own environment"},
 		{item: "env TOOL_HOME=/tmp/tool", label: "env TOOL_HOME=/tmp/tool", refused: "must start with @workspace or @cache"},
@@ -107,7 +108,7 @@ func TestSandboxSetupJudgesTheModelsItems(t *testing.T) {
 		}
 	}
 	env := rowFor(t, try, "env TOOL_CACHE=@cache/tool")
-	if details := strings.Join(env.details(), " "); !strings.Contains(details, "TOOL_CACHE set to "+homeRelativePath(filepath.Join(ws.cache, "tool"))) || env.reasonLine() != "The model's reason: because" {
+	if details := strings.Join(env.details(), " "); !strings.Contains(details, "TOOL_CACHE set to "+sandboxprofile.HomeRelativePath(filepath.Join(ws.Cache, "tool"))) || env.reasonLine() != "The model's reason: because" {
 		t.Fatalf("an env row's details = %q, reason %q", details, env.reasonLine())
 	}
 	if got := plainStyledText(sandboxTryRowText(env, false, 98)); !strings.Contains(got, "env      TOOL_CACHE=@cache/tool") {
@@ -128,10 +129,10 @@ func TestSandboxSetupJudgesTheModelsItems(t *testing.T) {
 		t.Fatal(err)
 	}
 	candidate := trials.candidates[0]
-	if candidate.Env["TOOL_CACHE"] != filepath.Join(ws.cache, "tool") || !slices.Equal(candidate.PassEnv, []string{"NPM_TOKEN"}) || !slices.Equal(candidate.WritablePaths, []string{at(".cache/tool"), ws.cache}) {
+	if candidate.Env["TOOL_CACHE"] != filepath.Join(ws.Cache, "tool") || !slices.Equal(candidate.PassEnv, []string{"NPM_TOKEN"}) || !slices.Equal(candidate.WritablePaths, []string{at(".cache/tool"), ws.Cache}) {
 		t.Fatalf("the trial ran with %+v", candidate)
 	}
-	if info, err := os.Stat(ws.cache); err != nil || info.Mode().Perm() != 0o700 {
+	if info, err := os.Stat(ws.Cache); err != nil || info.Mode().Perm() != 0o700 {
 		t.Fatalf("the workspace cache directory = %v, %v; want it made 0700 for the trial", info, err)
 	}
 	// A trial speaks for paths, never for a variable.
@@ -146,7 +147,7 @@ func TestSandboxSetupJudgesTheModelsItems(t *testing.T) {
 	if got := strings.Join(lines, "\n"); !strings.Contains(got, "allowed write ~/.cache/tool, env TOOL_CACHE=@cache/tool, passenv NPM_TOKEN for this session only") {
 		t.Fatalf("allow = %q", got)
 	}
-	session := state.sandboxProfile.session
+	session := state.sandboxProfile.Session
 	if len(session) != 3 || !session[2].Credential || session[1].Value != "@cache/tool" {
 		t.Fatalf("session items = %+v", session)
 	}
@@ -180,7 +181,7 @@ func TestSandboxTrialTool(t *testing.T) {
 	if report.ExitCode != 3 || report.Output != "ran" || !slices.Equal(report.With, []string{"env TOOL_CACHE=@cache/tool"}) {
 		t.Fatalf("report = %+v", report)
 	}
-	if _, err := os.Stat(state.sandboxProfile.ws.cache); err != nil {
+	if _, err := os.Stat(state.sandboxProfile.WS.Cache); err != nil {
 		t.Fatalf("the trial did not make the workspace cache directory its env item names: %v", err)
 	}
 	if len(report.Notes) == 0 || !strings.Contains(report.Notes[0], "Denials were not all seen") {
@@ -243,8 +244,8 @@ func TestSandboxProposeTool(t *testing.T) {
 	if data, _ := json.Marshal(report); strings.Contains(string(data), "the secret it read") {
 		t.Fatalf("the report carries the trial's output: %s", data)
 	}
-	if len(state.sandboxProfile.session) != 1 {
-		t.Fatalf("session items = %+v", state.sandboxProfile.session)
+	if len(state.sandboxProfile.Session) != 1 {
+		t.Fatalf("session items = %+v", state.sandboxProfile.Session)
 	}
 
 	// Nothing the rules allow means nobody is asked.
@@ -312,12 +313,12 @@ func TestSandboxInitCacheDirs(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(cache, "note"), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	items := []sandboxProfileItem{
-		{Kind: profileEnv, Name: "BUILD_CACHE", Value: "@cache/build"},
-		{Kind: profileEnv, Name: "MOD_CACHE", Value: "@cache/mod/v2"},
-		{Kind: profileEnv, Name: "MOD_TMP", Value: "@cache/./mod/tmp"},
-		{Kind: profileEnv, Name: "OUT", Value: "@workspace/build"},
-		{Kind: profileRead, Path: "/opt/build"},
+	items := []sandboxprofile.Item{
+		{Kind: sandboxprofile.KindEnv, Name: "BUILD_CACHE", Value: "@cache/build"},
+		{Kind: sandboxprofile.KindEnv, Name: "MOD_CACHE", Value: "@cache/mod/v2"},
+		{Kind: sandboxprofile.KindEnv, Name: "MOD_TMP", Value: "@cache/./mod/tmp"},
+		{Kind: sandboxprofile.KindEnv, Name: "OUT", Value: "@workspace/build"},
+		{Kind: sandboxprofile.KindRead, Path: "/opt/build"},
 	}
 	want := "build (BUILD_CACHE), mod (MOD_CACHE, MOD_TMP), orphan (none)"
 	if got := sandboxInitCacheDirs(cache, items); got != want {
@@ -341,7 +342,7 @@ func TestInitCommandStartsTheSetupTurn(t *testing.T) {
 		display, started = d, msg
 		return nil
 	}
-	if err := os.MkdirAll(filepath.Join(state.sandboxProfile.ws.cache, "tool-cache"), 0o700); err != nil {
+	if err := os.MkdirAll(filepath.Join(state.sandboxProfile.WS.Cache, "tool-cache"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := defaultReplCommands.dispatch("/sandbox-init  the build is make ci", ctx); err != nil {
@@ -503,7 +504,7 @@ func TestSandboxProposalDialog(t *testing.T) {
 	if r.model.modal != nil {
 		t.Fatal("Save left the dialog open")
 	}
-	if saved, _ := readSandboxProfile(r.state.sandboxProfile.ws.profile); len(saved.Items) != 1 {
+	if saved, _ := sandboxprofile.Read(r.state.sandboxProfile.WS.Profile); len(saved.Items) != 1 {
 		t.Fatalf("profile file = %+v", saved.Items)
 	}
 
@@ -594,7 +595,7 @@ func TestSandboxTrialToolUnderTheRealSandbox(t *testing.T) {
 	if report.ExitCode != 0 || !strings.Contains(report.Output, "done") {
 		t.Fatalf("the trial with the redirect = %s", out)
 	}
-	written := filepath.Join(state.sandboxProfile.ws.cache, "trial-tool", "objects", "a")
+	written := filepath.Join(state.sandboxProfile.WS.Cache, "trial-tool", "objects", "a")
 	if data, err := os.ReadFile(written); err != nil || string(data) != "cached\n" {
 		t.Fatalf("the redirected cache holds %q, %v", data, err)
 	}

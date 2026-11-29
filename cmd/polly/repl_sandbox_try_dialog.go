@@ -7,6 +7,7 @@ import (
 	"image"
 	"strings"
 
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/sandboxprofile"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/style"
 	tcell "github.com/gdamore/tcell/v3"
 	rw "github.com/mattn/go-runewidth"
@@ -482,7 +483,7 @@ func sandboxTryRowText(p *sandboxProposal, selected bool, inner int) string {
 	width := max(8, inner-2-4-9-rw.StringWidth(badge)-2)
 	path := p.subject()
 	if rw.StringWidth(path) > width {
-		if p.kind == profileRead || p.kind == profileWrite {
+		if p.kind == sandboxprofile.KindRead || p.kind == sandboxprofile.KindWrite {
 			path = rw.TruncatePrefix(path, width, "…")
 		} else {
 			path = rw.Truncate(path, width, "…")

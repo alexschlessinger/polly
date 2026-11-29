@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/sandboxprofile"
 	"github.com/alexschlessinger/pollytool/messages"
 	"github.com/alexschlessinger/pollytool/tools"
 	"github.com/alexschlessinger/pollytool/tools/sandbox"
@@ -45,7 +46,7 @@ const (
 type sandboxTry struct {
 	command  string
 	registry *tools.ToolRegistry
-	profile  *sandboxProfileState
+	profile  *sandboxprofile.State
 	// run runs one trial: the registry's RunTrial, or a stand-in in tests.
 	run func(ctx context.Context, command string, candidate sandbox.Config) (tools.TrialResult, error)
 	// home is the canonical home directory and shared the directories in it
@@ -128,7 +129,7 @@ func newSandboxTry(state *conversationState, command string) (*sandboxTry, error
 	if err != nil {
 		return nil, fmt.Errorf("resolve home directory: %w", err)
 	}
-	home = canonicalProfilePath(home)
+	home = sandboxprofile.CanonicalPath(home)
 	return &sandboxTry{
 		command:  command,
 		registry: state.toolRegistry,
@@ -153,8 +154,8 @@ func sandboxTryReady(state *conversationState) error {
 	if state == nil || state.sandboxProfile == nil || state.toolRegistry == nil {
 		return errSandboxOff
 	}
-	if state.sandboxProfile.readErr != nil {
-		return fmt.Errorf("the workspace profile could not be read: %w", state.sandboxProfile.readErr)
+	if state.sandboxProfile.ReadErr != nil {
+		return fmt.Errorf("the workspace profile could not be read: %w", state.sandboxProfile.ReadErr)
 	}
 	if _, active, err := state.toolRegistry.BaseSandboxPolicy(); err != nil {
 		return err
@@ -208,19 +209,22 @@ func (t *sandboxTry) candidate() (sandbox.Config, []*sandboxProposal) {
 		}
 		ticked = append(ticked, p)
 		switch p.kind {
-		case profileRead:
+		case sandboxprofile.KindRead:
 			cfg.ReadPaths = append(cfg.ReadPaths, p.path)
-		case profileWrite:
+		case sandboxprofile.KindWrite:
 			cfg.WritablePaths = append(cfg.WritablePaths, p.path)
-		case profileEnv:
-			cfg.Env = withEnv(cfg.Env, p.name, p.path)
-			cache = cache || usesProfileCache(p.value)
-		case profilePassEnv:
+		case sandboxprofile.KindEnv:
+			if cfg.Env == nil {
+				cfg.Env = map[string]string{}
+			}
+			cfg.Env[p.name] = p.path
+			cache = cache || sandboxprofile.UsesCache(p.value)
+		case sandboxprofile.KindPassEnv:
 			cfg.PassEnv = append(cfg.PassEnv, p.name)
 		}
 	}
 	if cache {
-		cfg.WritablePaths = append(cfg.WritablePaths, t.profile.ws.cache)
+		cfg.WritablePaths = append(cfg.WritablePaths, t.profile.WS.Cache)
 	}
 	return cfg, ticked
 }
@@ -244,14 +248,14 @@ func (t *sandboxTry) prepare() ([]*sandboxProposal, error) {
 		t.judgeRow(p, judge, base, sandbox.Denial{})
 		if p.refused == "" && p.create {
 			if err := os.MkdirAll(p.path, 0o700); err != nil {
-				return dropped, fmt.Errorf("create %s: %w", homeRelativePath(p.path), err)
+				return dropped, fmt.Errorf("create %s: %w", sandboxprofile.HomeRelativePath(p.path), err)
 			}
 			t.judgeRow(p, judge, base, sandbox.Denial{})
 		}
-		if p.refused == "" && p.kind == profileEnv && usesProfileCache(p.value) {
+		if p.refused == "" && p.kind == sandboxprofile.KindEnv && sandboxprofile.UsesCache(p.value) {
 			// The sandbox drops a grant of a missing path, and the profile
 			// creates the cache directory the same way when it loads.
-			if err := os.MkdirAll(t.profile.ws.cache, 0o700); err != nil {
+			if err := os.MkdirAll(t.profile.WS.Cache, 0o700); err != nil {
 				return dropped, fmt.Errorf("create the workspace cache directory: %w", err)
 			}
 		}
@@ -265,9 +269,9 @@ func (t *sandboxTry) prepare() ([]*sandboxProposal, error) {
 
 // judge returns the rules the rows are judged by and the base policy their
 // grants would merge over.
-func (t *sandboxTry) judge() (profileJudge, sandbox.Config) {
+func (t *sandboxTry) judge() (sandboxprofile.Judge, sandbox.Config) {
 	base, _, _ := t.registry.BaseSandboxPolicy()
-	return newProfileJudge(t.profile.ws), base
+	return sandboxprofile.NewJudge(t.profile.WS), base
 }
 
 // trial runs the command with the ticked rows and records what the sandbox
@@ -294,7 +298,7 @@ func (t *sandboxTry) trial(ctx context.Context) ([]*sandboxProposal, error) {
 	for _, p := range ticked {
 		// A trial clears a path's row by not denying it again; nothing it
 		// sees speaks for a variable.
-		p.tried, p.cleared = n, p.kind == profileRead || p.kind == profileWrite
+		p.tried, p.cleared = n, p.kind == sandboxprofile.KindRead || p.kind == sandboxprofile.KindWrite
 	}
 	t.record(n, result)
 	return dropped, nil
@@ -311,7 +315,7 @@ func (t *sandboxTry) record(n int, result tools.TrialResult) {
 	var order []string
 	for _, d := range result.Observation.Denials {
 		kind, path, programDirs, none := t.target(d)
-		if kind == profileRead && none == "" && path != filepath.Clean(d.Path) {
+		if kind == sandboxprofile.KindRead && none == "" && path != filepath.Clean(d.Path) {
 			if _, ok := reads[path]; !ok {
 				order = append(order, path)
 			}
@@ -326,18 +330,18 @@ func (t *sandboxTry) record(n int, result tools.TrialResult) {
 		for _, d := range denials {
 			distinct[filepath.Clean(d.Path)] = true
 		}
-		if len(distinct) < sandboxTryGroupReads && t.find(profileRead, dir) == nil {
+		if len(distinct) < sandboxTryGroupReads && t.find(sandboxprofile.KindRead, dir) == nil {
 			for _, d := range denials {
-				t.saw(n, profileRead, filepath.Clean(d.Path), false, "", d, judge, base)
+				t.saw(n, sandboxprofile.KindRead, filepath.Clean(d.Path), false, "", d, judge, base)
 			}
 			continue
 		}
 		for _, d := range denials {
-			t.saw(n, profileRead, dir, false, "", d, judge, base)
+			t.saw(n, sandboxprofile.KindRead, dir, false, "", d, judge, base)
 		}
 		// The reads the directory's row now covers go, unless ticked.
 		t.rows = slices.DeleteFunc(t.rows, func(p *sandboxProposal) bool {
-			return p.kind == profileRead && !p.ticked && p.path != dir && sandbox.PathWithin(p.path, dir)
+			return p.kind == sandboxprofile.KindRead && !p.ticked && p.path != dir && sandbox.PathWithin(p.path, dir)
 		})
 	}
 }
@@ -345,7 +349,7 @@ func (t *sandboxTry) record(n int, result tools.TrialResult) {
 // saw notes denial d of trial n on the row for kind and path, adding the
 // row when there is none yet: judged, or with none, the reason no item can
 // cover the denial.
-func (t *sandboxTry) saw(n int, kind, path string, programDirs bool, none string, d sandbox.Denial, judge profileJudge, base sandbox.Config) {
+func (t *sandboxTry) saw(n int, kind, path string, programDirs bool, none string, d sandbox.Denial, judge sandboxprofile.Judge, base sandbox.Config) {
 	p := t.find(kind, path)
 	if p == nil {
 		if len(t.rows) >= sandboxTryRows {
@@ -355,7 +359,7 @@ func (t *sandboxTry) saw(n int, kind, path string, programDirs bool, none string
 		p = &sandboxProposal{kind: kind, path: path, refused: none, none: none != ""}
 		if none == "" {
 			t.judgeRow(p, judge, base, d)
-			if p.kind == profileWrite && p.create && !programDirs && filepath.Clean(d.Path) == path && !d.Directory && d.Process != "mkdir" {
+			if p.kind == sandboxprofile.KindWrite && p.create && !programDirs && filepath.Clean(d.Path) == path && !d.Directory && d.Process != "mkdir" {
 				// Nothing tells whether the command meant a file or a
 				// directory here, and outside the directories programs keep
 				// their own in, a file is as likely.
@@ -400,9 +404,9 @@ func (t *sandboxTry) target(d sandbox.Denial) (kind, path string, programDirs bo
 		}
 		return "network", d.Path, false, "the --sandbox preset keeps the network off, and a profile does not turn it on"
 	}
-	kind = profileRead
+	kind = sandboxprofile.KindRead
 	if d.Access == sandbox.AccessWrite {
-		kind = profileWrite
+		kind = sandboxprofile.KindWrite
 	}
 	if d.Cause == sandbox.CauseUnexplained {
 		return kind, filepath.Clean(d.Path), false, "the policy polly knows allows it, so the platform refused it for a reason polly does not model"
@@ -417,12 +421,12 @@ func (t *sandboxTry) target(d sandbox.Denial) (kind, path string, programDirs bo
 // judgeRow judges a row by the rules of /sandbox allow against base, and
 // decides whether its path exists or polly creates it. d is the denial that
 // proposed the row, the zero Denial when judging it again.
-func (t *sandboxTry) judgeRow(p *sandboxProposal, judge profileJudge, base sandbox.Config, d sandbox.Denial) {
-	paths := p.kind == profileRead || p.kind == profileWrite
-	credential, err := judge.check(p.item())
+func (t *sandboxTry) judgeRow(p *sandboxProposal, judge sandboxprofile.Judge, base sandbox.Config, d sandbox.Denial) {
+	paths := p.kind == sandboxprofile.KindRead || p.kind == sandboxprofile.KindWrite
+	credential, err := judge.Check(p.item())
 	resolved := ""
 	if paths {
-		resolved = canonicalProfilePath(p.path)
+		resolved = sandboxprofile.CanonicalPath(p.path)
 	}
 	changed := p.resolved != "" && (p.resolved != resolved || p.credential != credential)
 	p.credential = credential
@@ -433,8 +437,8 @@ func (t *sandboxTry) judgeRow(p *sandboxProposal, judge profileJudge, base sandb
 		p.refused = "the path or its credential status changed since it was proposed; start a new review"
 	case paths && sandbox.DeniedBy(base.DenyPaths, p.path):
 		p.refused = "a denied path of the sandbox covers it"
-	case base.DenyWrite && (p.kind == profileWrite || p.kind == profileEnv && usesProfileCache(p.value)):
-		p.refused = profileWritesDenied
+	case base.DenyWrite && (p.kind == sandboxprofile.KindWrite || p.kind == sandboxprofile.KindEnv && sandboxprofile.UsesCache(p.value)):
+		p.refused = sandboxprofile.ProblemWritesDenied
 	}
 	if p.refused != "" {
 		return
@@ -448,8 +452,8 @@ func (t *sandboxTry) judgeRow(p *sandboxProposal, judge profileJudge, base sandb
 	p.create = false
 	switch {
 	case err == nil:
-		if p.kind == profileWrite && info.IsDir() {
-			if err := judge.checkNewWrite(p.path); err != nil {
+		if p.kind == sandboxprofile.KindWrite && info.IsDir() {
+			if err := judge.CheckNewWrite(p.path); err != nil {
 				p.refused = err.Error()
 			}
 		}
@@ -457,7 +461,7 @@ func (t *sandboxTry) judgeRow(p *sandboxProposal, judge profileJudge, base sandb
 		p.refused = err.Error()
 	case create:
 		p.create = true
-	case p.kind == profileRead:
+	case p.kind == sandboxprofile.KindRead:
 		p.refused = "it does not exist now"
 	case !sandbox.PathWithin(p.path, t.home):
 		p.refused = "it does not exist, and polly creates directories only in the home directory"
@@ -486,7 +490,7 @@ func (t *sandboxTry) toggle(i int) error {
 func (t *sandboxTry) tickReads() int {
 	n := 0
 	for _, p := range t.rows {
-		if p.kind == profileRead && p.refused == "" && !p.credential && !p.ticked {
+		if p.kind == sandboxprofile.KindRead && p.refused == "" && !p.credential && !p.ticked {
 			p.ticked = true
 			n++
 		}
@@ -501,8 +505,8 @@ func (t *sandboxTry) allow(save bool) ([]string, error) {
 	if t.ticked() == 0 {
 		return nil, errors.New("nothing is ticked")
 	}
-	if !save && t.profile.off != "" {
-		return nil, fmt.Errorf("the workspace profile is off this launch (%s), so nothing applies to this session; save to the profile for later launches instead", t.profile.off)
+	if !save && t.profile.Off != "" {
+		return nil, fmt.Errorf("the workspace profile is off this launch (%s), so nothing applies to this session; save to the profile for later launches instead", t.profile.Off)
 	}
 	dropped, err := t.prepare()
 	if err != nil {
@@ -512,21 +516,21 @@ func (t *sandboxTry) allow(save bool) ([]string, error) {
 	for _, p := range dropped {
 		lines = append(lines, fmt.Sprintf("%s: %s refused: %s", t.name(), p.label(), p.refused))
 	}
-	var items []sandboxProfileItem
+	var items []sandboxprofile.Item
 	_, ticked := t.candidate()
 	for _, p := range ticked {
 		item := p.item()
 		if p.credential {
-			item.Credential, item.Origin = true, t.profile.ws.origin
+			item.Credential, item.Origin = true, t.profile.WS.Origin
 		}
 		items = append(items, item)
 	}
 	if len(items) == 0 {
 		return lines, nil
 	}
-	add := func(current []sandboxProfileItem) []sandboxProfileItem {
+	add := func(current []sandboxprofile.Item) []sandboxprofile.Item {
 		for _, item := range items {
-			if i := slices.IndexFunc(current, func(c sandboxProfileItem) bool { return sameSandboxProfileItem(c, item) }); i >= 0 {
+			if i := slices.IndexFunc(current, func(c sandboxprofile.Item) bool { return sandboxprofile.SameItem(c, item) }); i >= 0 {
 				current[i] = item
 			} else {
 				current = append(current, item)
@@ -536,14 +540,14 @@ func (t *sandboxTry) allow(save bool) ([]string, error) {
 	}
 	where := "for this session only"
 	if save {
-		err = t.profile.update(t.registry, add, func(session []sandboxProfileItem) []sandboxProfileItem {
-			return slices.DeleteFunc(session, func(held sandboxProfileItem) bool {
-				return slices.ContainsFunc(items, func(saved sandboxProfileItem) bool { return sameSandboxProfileItem(saved, held) })
+		err = t.profile.Update(t.registry, add, func(session []sandboxprofile.Item) []sandboxprofile.Item {
+			return slices.DeleteFunc(session, func(held sandboxprofile.Item) bool {
+				return slices.ContainsFunc(items, func(saved sandboxprofile.Item) bool { return sandboxprofile.SameItem(saved, held) })
 			})
 		})
 		where = "and saved to the workspace profile"
 	} else {
-		err = t.profile.update(t.registry, nil, add)
+		err = t.profile.Update(t.registry, nil, add)
 	}
 	if err != nil {
 		return lines, err
@@ -554,18 +558,18 @@ func (t *sandboxTry) allow(save bool) ([]string, error) {
 	}
 	lines = append(lines, fmt.Sprintf("sandbox profile: allowed %s %s", strings.Join(names, ", "), where))
 	for _, item := range items {
-		state := t.profile.stateOf(item)
+		state := t.profile.StateOf(item)
 		switch {
-		case state.problem != "":
-			lines = append(lines, fmt.Sprintf("  %s does not apply: %s", item, state.problem))
-		case item.Credential && item.Kind == profilePassEnv:
-			lines = append(lines, fmt.Sprintf("  %s is a credential: sandboxed commands%s see it while the workspace's origin stays %s", item, membersToo(item), originName(item.Origin)))
+		case state.Problem != "":
+			lines = append(lines, fmt.Sprintf("  %s does not apply: %s", item, state.Problem))
+		case item.Credential && item.Kind == sandboxprofile.KindPassEnv:
+			lines = append(lines, fmt.Sprintf("  %s is a credential: sandboxed commands%s see it while the workspace's origin stays %s", item, membersToo(item), sandboxprofile.OriginName(item.Origin)))
 		case item.Credential:
-			lines = append(lines, fmt.Sprintf("  %s is a credential: sandboxed commands read it while the workspace's origin stays %s", item, originName(item.Origin)))
+			lines = append(lines, fmt.Sprintf("  %s is a credential: sandboxed commands read it while the workspace's origin stays %s", item, sandboxprofile.OriginName(item.Origin)))
 		}
 	}
-	if save && t.profile.off != "" {
-		lines = append(lines, "  it applies from the next launch: this one runs with "+t.profile.off)
+	if save && t.profile.Off != "" {
+		lines = append(lines, "  it applies from the next launch: this one runs with "+t.profile.Off)
 	}
 	return lines, nil
 }
@@ -579,26 +583,26 @@ func (p *sandboxProposal) label() string {
 // and its value, or the variable passed.
 func (p *sandboxProposal) subject() string {
 	switch p.kind {
-	case profileEnv:
+	case sandboxprofile.KindEnv:
 		return p.name + "=" + p.value
-	case profilePassEnv:
+	case sandboxprofile.KindPassEnv:
 		if p.members {
 			return p.name + " --members"
 		}
 		return p.name
 	}
-	return homeRelativePath(p.path)
+	return sandboxprofile.HomeRelativePath(p.path)
 }
 
 // item is the profile item the row would allow.
-func (p *sandboxProposal) item() sandboxProfileItem {
+func (p *sandboxProposal) item() sandboxprofile.Item {
 	switch p.kind {
-	case profileEnv:
-		return sandboxProfileItem{Kind: p.kind, Name: p.name, Value: p.value}
-	case profilePassEnv:
-		return sandboxProfileItem{Kind: p.kind, Name: p.name, Members: p.members}
+	case sandboxprofile.KindEnv:
+		return sandboxprofile.Item{Kind: p.kind, Name: p.name, Value: p.value}
+	case sandboxprofile.KindPassEnv:
+		return sandboxprofile.Item{Kind: p.kind, Name: p.name, Members: p.members}
 	}
-	return sandboxProfileItem{Kind: p.kind, Path: homeRelativePath(p.path)}
+	return sandboxprofile.Item{Kind: p.kind, Path: sandboxprofile.HomeRelativePath(p.path)}
 }
 
 // badge is the short note a row carries after its path: what the last
@@ -632,9 +636,9 @@ func (p *sandboxProposal) badge() string {
 func (p *sandboxProposal) details() []string {
 	var lines []string
 	switch {
-	case p.kind == profileEnv && p.refused == "":
-		lines = append(lines, fmt.Sprintf("Sandboxed commands get %s set to %s.", p.name, homeRelativePath(p.path)))
-	case p.kind == profilePassEnv && p.refused == "":
+	case p.kind == sandboxprofile.KindEnv && p.refused == "":
+		lines = append(lines, fmt.Sprintf("Sandboxed commands get %s set to %s.", p.name, sandboxprofile.HomeRelativePath(p.path)))
+	case p.kind == sandboxprofile.KindPassEnv && p.refused == "":
 		if _, set := os.LookupEnv(p.name); !set {
 			lines = append(lines, fmt.Sprintf("%s is not set in polly's environment now, so this passes nothing until it is.", p.name))
 		}
@@ -654,7 +658,7 @@ func (p *sandboxProposal) details() []string {
 		if len(p.denied) > 1 || len(p.denied) == 1 && p.denied[0] != p.path {
 			shown := make([]string, len(p.denied))
 			for i, path := range p.denied {
-				shown[i] = homeRelativePath(path)
+				shown[i] = sandboxprofile.HomeRelativePath(path)
 			}
 			seen += ": " + strings.Join(shown, ", ")
 			if len(p.denied) == sandboxTryEvidence {
@@ -676,7 +680,7 @@ func (p *sandboxProposal) details() []string {
 		lines = append(lines, "Cannot be allowed: "+p.refused+".")
 	case p.credential:
 		lines = append(lines, "A credential: sandboxed commands could read it and, with the network on, send it anywhere. It needs a tick of its own.")
-	case p.kind == profileWrite:
+	case p.kind == sandboxprofile.KindWrite:
 		lines = append(lines, "Sandboxed commands could change anything kept here, including what the host later runs from it.")
 	}
 	if p.create {

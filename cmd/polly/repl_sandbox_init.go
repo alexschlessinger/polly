@@ -9,6 +9,7 @@ import (
 	"runtime"
 	"strings"
 
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/sandboxprofile"
 	"github.com/alexschlessinger/pollytool/messages"
 )
 
@@ -91,7 +92,7 @@ func sandboxInitReady(ctx *replCommandContext) error {
 func sandboxInitBrief(ctx *replCommandContext, notes string) string {
 	state := ctx.state
 	profile := state.sandboxProfile
-	ws := profile.ws
+	ws := profile.WS
 	var b strings.Builder
 	fmt.Fprintf(&b, "The user ran /sandbox-init to set up polly's sandbox for this workspace. Follow the %s skill; its %s, %s and %s tools are available now.\n\n",
 		sandboxSetupSkill, sandboxPrepareTool, sandboxTrialTool, sandboxProposeTool)
@@ -99,12 +100,12 @@ func sandboxInitBrief(ctx *replCommandContext, notes string) string {
 	b.WriteString("Prepare predictable cache, dependency state and non-secret configuration before the first build; ordinary managed preparation needs no permission review. Use existing toolchains, preserve explicit settings, and review new host access. Record bootstrap commands for new worktrees. Report Verified, Verified with sandbox exclusions, or Incomplete; ordinary test failures never qualify as exclusions.\n\n")
 	b.WriteString("Finish by updating this workspace's AGENTS.md with build and test commands verified through ordinary sandboxed bash under the resulting settings. Preserve unrelated instructions, record required profile settings, and skip only tests confirmed incompatible with the sandbox, using tested runner filters and explaining the exclusions.\n\n")
 	b.WriteString("Before reporting success, read back the dedicated section and repair missing fields even when its commands already work. It must explicitly name the platform and a relative working directory (for example Working directory: repository root). Remove checkout-specific absolute paths from prose as well as commands; use saved shell variables for managed paths.\n\n")
-	workspace := homeRelativePath(ws.dir)
+	workspace := sandboxprofile.HomeRelativePath(ws.Dir)
 	switch {
-	case ws.commonDir == "":
+	case ws.CommonDir == "":
 		workspace += " (not a Git repository)"
-	case ws.origin != "":
-		workspace += " (a Git repository; origin " + ws.origin + ")"
+	case ws.Origin != "":
+		workspace += " (a Git repository; origin " + ws.Origin + ")"
 	default:
 		workspace += " (a Git repository without an origin remote)"
 	}
@@ -112,8 +113,8 @@ func sandboxInitBrief(ctx *replCommandContext, notes string) string {
 	fmt.Fprintf(&b, "Host platform to record in AGENTS.md: %s/%s (OS and architecture, in addition to tool versions).\n", runtime.GOOS, runtime.GOARCH)
 	fmt.Fprintf(&b, "Sandbox: %s\n", currentSandboxPosture(ctx.configOrDefault(), state).summaryLine(false))
 	fmt.Fprintf(&b, "What a trial sees here: %s\n", sandboxInitSight(runtime.GOOS))
-	listed := profile.listed()
-	fmt.Fprintf(&b, "Workspace profile, %s:", homeRelativePath(ws.profile))
+	listed := profile.Listed()
+	fmt.Fprintf(&b, "Workspace profile, %s:", sandboxprofile.HomeRelativePath(ws.Profile))
 	if len(listed) == 0 {
 		b.WriteString(" empty\n")
 	} else {
@@ -123,23 +124,23 @@ func sandboxInitBrief(ctx *replCommandContext, notes string) string {
 			if item.Automatic {
 				line += " (automatic)"
 			}
-			if profile.sessionOnly(i) {
+			if profile.SessionOnly(i) {
 				line += " (this session only)"
 			}
-			if i < len(profile.judged) && profile.judged[i].problem != "" {
-				line += " (not applied: " + profile.judged[i].problem + ")"
+			if i < len(profile.Judged) && profile.Judged[i].Problem != "" {
+				line += " (not applied: " + profile.Judged[i].Problem + ")"
 			}
 			b.WriteString(line + "\n")
 		}
 	}
-	if profile.off != "" {
-		fmt.Fprintf(&b, "The profile is off this launch (%s): what the user saves applies from the next launch, and trials run without it.\n", profile.off)
+	if profile.Off != "" {
+		fmt.Fprintf(&b, "The profile is off this launch (%s): what the user saves applies from the next launch, and trials run without it.\n", profile.Off)
 	}
-	for _, a := range profile.profile.Storage.Allocations {
+	for _, a := range profile.Profile.Storage.Allocations {
 		fmt.Fprintf(&b, "Managed allocation: %s; purpose %q; recipe %q; shared %t. Reuse this declaration.\n", a.Key(), a.Purpose, a.Recipe, a.Shared)
 	}
-	fmt.Fprintf(&b, "@cache is %s, and @workspace is %s.\n", homeRelativePath(ws.cache), homeRelativePath(ws.dir))
-	if dirs := sandboxInitCacheDirs(ws.cache, listed); dirs != "" {
+	fmt.Fprintf(&b, "@cache is %s, and @workspace is %s.\n", sandboxprofile.HomeRelativePath(ws.Cache), sandboxprofile.HomeRelativePath(ws.Dir))
+	if dirs := sandboxInitCacheDirs(ws.Cache, listed); dirs != "" {
 		fmt.Fprintf(&b, "Directories already in @cache, with the profile variables pointing into each: %s\n", dirs)
 	}
 	if commands, err := recentFailedCommands(ctx.operationContext(), state); err == nil && len(commands) > 0 {
@@ -162,15 +163,15 @@ const sandboxInitCacheDirsLimit = 20
 // the variables among items that point into it, so the model can reuse a
 // warm cache under its old name rather than start a cold one beside it. It
 // is empty when @cache is missing or holds no directory.
-func sandboxInitCacheDirs(cache string, items []sandboxProfileItem) string {
+func sandboxInitCacheDirs(cache string, items []sandboxprofile.Item) string {
 	entries, err := os.ReadDir(cache)
 	if err != nil {
 		return ""
 	}
 	users := map[string][]string{}
 	for _, item := range items {
-		rest, ok := strings.CutPrefix(item.Value, profileCacheVar+"/")
-		if item.Kind != profileEnv || item.managed() || !ok {
+		rest, ok := strings.CutPrefix(item.Value, sandboxprofile.CacheVar+"/")
+		if item.Kind != sandboxprofile.KindEnv || item.IsManaged() || !ok {
 			continue
 		}
 		dir, _, _ := strings.Cut(path.Clean(rest), "/")

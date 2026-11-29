@@ -519,3 +519,10 @@ func capLines(s string, max int) string {
 func toolDisplayEnabled(config *Config) bool {
 	return !config.Quiet && (config.ShotScript != "" || isTerminal())
 }
+
+func pluralWord(n int, one, many string) string {
+	if n == 1 {
+		return one
+	}
+	return many
+}

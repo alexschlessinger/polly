@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/sandboxprofile"
 	"github.com/alexschlessinger/pollytool/tools"
 	"github.com/alexschlessinger/pollytool/tools/sandbox"
 )
@@ -171,14 +172,14 @@ func TestSandboxNativeRecipes(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				profile := openSandboxProfile(&Config{})
-				layer, ok := profile.apply(cfg, sandbox.New)
-				if profile.applyErr != nil {
-					t.Fatal(profile.applyErr)
+				profile := sandboxprofile.Open(false)
+				layer, ok := profile.Apply(cfg, sandbox.New)
+				if profile.ApplyErr != nil {
+					t.Fatal(profile.ApplyErr)
 				}
 				opts := []tools.RegistryOption{tools.WithSandboxFactory(sandbox.New, cfg)}
 				if ok {
-					opts = append(opts, tools.WithSandboxLayer(sandboxProfileLayer, layer))
+					opts = append(opts, tools.WithSandboxLayer(sandboxprofile.LayerName, layer))
 				}
 				registry := tools.NewToolRegistry(nil, opts...)
 				if _, err := registry.LoadToolAuto("bash"); err != nil {
@@ -197,7 +198,7 @@ func TestSandboxNativeRecipes(t *testing.T) {
 				if link.Directory {
 					continue
 				}
-				path, err := state.sandboxProfile.ws.storageRoots().Resolve(state.sandboxProfile.profile.Storage, link.Target)
+				path, err := state.sandboxProfile.WS.StorageRoots().Resolve(state.sandboxProfile.Profile.Storage, link.Target)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -260,10 +261,7 @@ func TestSandboxNativeRecipes(t *testing.T) {
 				}
 				if phase == "after-reset" {
 					p := state.sandboxProfile
-					if err := p.ensureLease(); err != nil {
-						t.Fatal(err)
-					}
-					if err := p.lease.Exclusive(func() error { return p.ws.storageRoots().Clean(context.Background(), p.profile.Storage, true) }); err != nil {
+					if err := p.WithExclusiveLease(func() error { return p.WS.StorageRoots().Clean(context.Background(), p.Profile.Storage, true) }); err != nil {
 						t.Fatal(err)
 					}
 				}

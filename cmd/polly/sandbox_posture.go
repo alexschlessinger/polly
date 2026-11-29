@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/sandboxprofile"
 	"github.com/alexschlessinger/pollytool/tools"
 	"github.com/alexschlessinger/pollytool/tools/sandbox"
 )
@@ -90,7 +91,7 @@ func currentSandboxPosture(config *Config, state *conversationState) sandboxPost
 	}
 	var profile string
 	if state != nil {
-		profile = state.sandboxProfile.summary()
+		profile = state.sandboxProfile.Summary()
 	}
 	return sandboxPosture{
 		state:               sandboxPostureActive,
@@ -113,30 +114,9 @@ func exposedCredentialNames(cfg sandbox.Config) []string {
 	paths, env := sandbox.ExposedCredentials(cfg)
 	names := make([]string, 0, len(paths)+len(env))
 	for _, path := range paths {
-		names = append(names, homeRelativePath(path))
+		names = append(names, sandboxprofile.HomeRelativePath(path))
 	}
 	return append(names, env...)
-}
-
-// homeRelativePath spells a path under the home directory with a leading ~.
-func homeRelativePath(path string) string {
-	home, err := os.UserHomeDir()
-	if err != nil || home == "" {
-		return path
-	}
-	homes := []string{filepath.Clean(home)}
-	if real, err := filepath.EvalSymlinks(home); err == nil && filepath.Clean(real) != homes[0] {
-		homes = append(homes, filepath.Clean(real))
-	}
-	for _, home := range homes {
-		if rel, err := filepath.Rel(home, path); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-			if rel == "." {
-				return "~"
-			}
-			return filepath.Join("~", rel)
-		}
-	}
-	return path
 }
 
 func presetSpecContains(spec, name string) bool {
