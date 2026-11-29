@@ -65,6 +65,27 @@ func TestFlagGivenSeparatesArgumentsFromEnvironmentDefaults(t *testing.T) {
 	}
 }
 
+func TestFlagTrackerIsolatesInterleavedParses(t *testing.T) {
+	t.Setenv("POLLYTOOL_MODEL", "openai/from-env")
+
+	// Parse one command that relies on the environment default, then parse a
+	// second command that overrides --model on the CLI. Inspecting the first
+	// command afterwards must still report model as coming from the environment
+	// rather than being clobbered by the second parse.
+	cfgEnv, cmdEnv := parseEnvTestConfig(t)
+	cfgCLI, cmdCLI := parseEnvTestConfig(t, "--model", "openai/from-arg")
+
+	if cfgEnv.flagTracker == nil || cfgCLI.flagTracker == nil || cfgEnv.flagTracker == cfgCLI.flagTracker {
+		t.Fatal("interleaved parses did not receive distinct per-parse flagTrackers")
+	}
+	if flagGiven(cmdEnv, "model") {
+		t.Fatal("first parse's env default was clobbered into flagGiven=true by second parse")
+	}
+	if !flagGiven(cmdCLI, "model") {
+		t.Fatal("second parse's CLI argument was not reported as flagGiven=true")
+	}
+}
+
 // --thinking and POLLYTOOL_THINKING are what --effort and POLLYTOOL_EFFORT
 // used to be called. Both still parse, the current spelling wins, and a
 // former spelling is still a default rather than an argument.

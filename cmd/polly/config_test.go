@@ -165,7 +165,7 @@ func TestConfigFlagsRejectPurgeWithOtherFlags(t *testing.T) {
 }
 
 func TestDefineFlagsWithGroupsContextManagementMutex(t *testing.T) {
-	_, groups := defineFlagsWithGroups()
+	_, groups := defineFlagsWithGroups(nil)
 	if len(groups) != 1 {
 		t.Fatalf("len(groups) = %d, want 1", len(groups))
 	}
@@ -234,8 +234,10 @@ func TestAskAliases(t *testing.T) {
 
 func TestParseConfigMeta(t *testing.T) {
 	var got bool
+	tracker := newFlagTracker()
 	cmd := &cli.Command{
-		Flags: func() []cli.Flag { f, _ := defineFlagsWithGroups(); return f }(),
+		Flags:    func() []cli.Flag { f, _ := defineFlagsWithGroups(tracker); return f }(),
+		Metadata: tracker.metadata(),
 		Action: func(_ context.Context, c *cli.Command) error {
 			got = parseConfig(c).Meta
 			return nil
@@ -263,7 +265,8 @@ func TestParseConfigActivityDetails(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("POLLYTOOL_ACTIVITY_DETAILS", tc.env)
 			var config *Config
-			cmd := &cli.Command{Flags: outputConfigFlags(), Action: func(_ context.Context, c *cli.Command) error { config = parseConfig(c); return nil }}
+			tracker := newFlagTracker()
+			cmd := &cli.Command{Flags: outputConfigFlags(tracker), Metadata: tracker.metadata(), Action: func(_ context.Context, c *cli.Command) error { config = parseConfig(c); return nil }}
 			if err := cmd.Run(context.Background(), append([]string{"polly"}, tc.args...)); err != nil {
 				t.Fatal(err)
 			}
@@ -282,11 +285,13 @@ func TestParseConfigActivityDetails(t *testing.T) {
 
 func TestSandboxPresetFlagDefaultsAndValidation(t *testing.T) {
 	var parsed *Config
-	flags, groups := defineFlagsWithGroups()
+	tracker := newFlagTracker()
+	flags, groups := defineFlagsWithGroups(tracker)
 	cmd := &cli.Command{
 		Name:                   "polly",
 		Flags:                  flags,
 		MutuallyExclusiveFlags: groups,
+		Metadata:               tracker.metadata(),
 		Action: func(ctx context.Context, cmd *cli.Command) error {
 			parsed = parseConfig(cmd)
 			return nil
@@ -480,11 +485,13 @@ func TestParseConfigCollectsRepeatedAddDirFlags(t *testing.T) {
 }
 
 func runConfigValidationCommand(args ...string) error {
-	flags, groups := defineFlagsWithGroups()
+	tracker := newFlagTracker()
+	flags, groups := defineFlagsWithGroups(tracker)
 	cmd := &cli.Command{
 		Name:                   "polly",
 		Flags:                  flags,
 		MutuallyExclusiveFlags: groups,
+		Metadata:               tracker.metadata(),
 		Action: func(ctx context.Context, cmd *cli.Command) error {
 			return validateSandboxFlagCombination(cmd, parseConfig(cmd))
 		},
