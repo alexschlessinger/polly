@@ -44,6 +44,8 @@ type remoteBackend struct {
 // client is read lock-free via atomic.Pointer so storeClient and Close never
 // block behind a slow Reach/Rejoin dial on another worker. dialMu serializes
 // concurrent dials for this worker alone and is never acquired under b.mu.
+// stateMu synchronizes client publication against close without ever being
+// held across dials or I/O.
 type remoteWorker struct {
 	backend *remoteBackend
 	boot    control.Bootstrap
@@ -51,8 +53,11 @@ type remoteWorker struct {
 	client        atomic.Pointer[control.Client]
 	everConnected atomic.Bool
 	closed        atomic.Bool
+	stateMu       sync.Mutex
 	dialMu        sync.Mutex
 }
+
+var errBackendClosed = errors.New("the control backend is closed")
 
 func newRemoteBackend(config *Config) (*remoteBackend, error) {
 	target, err := control.ParseTarget(config.Backend.URL)
@@ -105,7 +110,7 @@ func (b *remoteBackend) workerFor(ctx context.Context, model string) (*remoteWor
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.closed {
-		return nil, errors.New("the control backend is closed")
+		return nil, errBackendClosed
 	}
 	key := boot.Start.Setup.Key
 	if w := b.workers[key]; w != nil {
@@ -134,7 +139,7 @@ func (w *remoteWorker) rejoin(ctx context.Context) (*control.Client, error) {
 // again where the last one ended.
 func (w *remoteWorker) conn(ctx context.Context) (*control.Client, error) {
 	if w.closed.Load() {
-		return nil, errors.New("the control backend is closed")
+		return nil, errBackendClosed
 	}
 	if c := w.client.Load(); c != nil && c.Err() == nil {
 		return c, nil
@@ -142,7 +147,7 @@ func (w *remoteWorker) conn(ctx context.Context) (*control.Client, error) {
 	w.dialMu.Lock()
 	defer w.dialMu.Unlock()
 	if w.closed.Load() {
-		return nil, errors.New("the control backend is closed")
+		return nil, errBackendClosed
 	}
 	if c := w.client.Load(); c != nil && c.Err() == nil {
 		return c, nil
@@ -151,32 +156,21 @@ func (w *remoteWorker) conn(ctx context.Context) (*control.Client, error) {
 		// The worker was there: look for it again, and start it again only
 		// where it has gone.
 		if c, err := w.rejoin(ctx); err == nil {
-			if w.closed.Load() {
-				_ = c.Close()
-				return nil, errors.New("the control backend is closed")
-			}
-			w.client.Store(c)
-			return c, nil
+			return w.publish(c)
 		}
 	}
 	reached, err := w.reach(ctx)
 	if err != nil {
 		return nil, err
 	}
-	if w.closed.Load() {
-		_ = reached.Client.Close()
-		return nil, errors.New("the control backend is closed")
-	}
-	w.everConnected.Store(true)
-	w.client.Store(reached.Client)
-	return reached.Client, nil
+	return w.publish(reached.Client)
 }
 
 // reconnect drops the worker's connection and reaches its worker again,
 // starting nothing: for a turn whose connection ended while it ran.
 func (w *remoteWorker) reconnect(ctx context.Context) (*control.Client, error) {
 	if w.closed.Load() {
-		return nil, errors.New("the control backend is closed")
+		return nil, errBackendClosed
 	}
 	if c := w.client.Load(); c != nil && c.Err() == nil {
 		return c, nil
@@ -184,7 +178,7 @@ func (w *remoteWorker) reconnect(ctx context.Context) (*control.Client, error) {
 	w.dialMu.Lock()
 	defer w.dialMu.Unlock()
 	if w.closed.Load() {
-		return nil, errors.New("the control backend is closed")
+		return nil, errBackendClosed
 	}
 	if c := w.client.Load(); c != nil && c.Err() == nil {
 		return c, nil
@@ -193,18 +187,28 @@ func (w *remoteWorker) reconnect(ctx context.Context) (*control.Client, error) {
 	if err != nil {
 		return nil, err
 	}
+	return w.publish(c)
+}
+
+func (w *remoteWorker) publish(c *control.Client) (*control.Client, error) {
+	w.stateMu.Lock()
 	if w.closed.Load() {
+		w.stateMu.Unlock()
 		_ = c.Close()
-		return nil, errors.New("the control backend is closed")
+		return nil, errBackendClosed
 	}
 	w.everConnected.Store(true)
 	w.client.Store(c)
+	w.stateMu.Unlock()
 	return c, nil
 }
 
 func (w *remoteWorker) close() {
+	w.stateMu.Lock()
 	w.closed.Store(true)
-	if c := w.client.Swap(nil); c != nil {
+	c := w.client.Swap(nil)
+	w.stateMu.Unlock()
+	if c != nil {
 		_ = c.Close()
 	}
 }

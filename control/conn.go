@@ -10,6 +10,7 @@ import (
 	"io"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -248,16 +249,60 @@ func (c *Conn) answerUnknown(id json.RawMessage, method string) {
 	go func() { _ = c.writeLine([]byte(line)) }()
 }
 
+type writeDeadliner interface {
+	SetWriteDeadline(time.Time) error
+}
+
 // writeLine writes line and its newline in one write, under the lock, so
 // that no copy of it is left in a buffer of the connection's.
 func (c *Conn) writeLine(line []byte) error {
+	return c.writeLineDeadline(line, time.Time{})
+}
+
+func (c *Conn) writeLineDeadline(line []byte, deadline time.Time) error {
 	c.wmu.Lock()
 	defer c.wmu.Unlock()
 	if err := c.Err(); err != nil {
 		return err
 	}
-	if _, err := c.rwc.Write(line); err != nil {
+	var fallbackDone atomic.Bool
+	var fallbackTimer *time.Timer
+	if !deadline.IsZero() {
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			return context.DeadlineExceeded
+		}
+		usedDeadline := false
+		if wd, ok := c.rwc.(writeDeadliner); ok {
+			if err := wd.SetWriteDeadline(deadline); err == nil {
+				usedDeadline = true
+				defer func() { _ = wd.SetWriteDeadline(time.Time{}) }()
+			} else if c.Err() != nil {
+				return c.Err()
+			}
+		}
+		if !usedDeadline {
+			fallbackTimer = time.AfterFunc(remaining, func() {
+				if fallbackDone.CompareAndSwap(false, true) {
+					c.fail(context.DeadlineExceeded)
+					_ = c.rwc.Close()
+				}
+			})
+		}
+	}
+	_, err := c.rwc.Write(line)
+	if fallbackTimer != nil {
+		timedOut := fallbackDone.Swap(true)
+		fallbackTimer.Stop()
+		if timedOut && err == nil {
+			err = context.DeadlineExceeded
+		}
+	}
+	if err != nil {
 		c.fail(err)
+		if !deadline.IsZero() {
+			_ = c.rwc.Close()
+		}
 		return err
 	}
 	return nil
@@ -266,6 +311,10 @@ func (c *Conn) writeLine(line []byte) error {
 // send writes a request whose params are already JSON, and returns its id
 // and where its reply comes.
 func (c *Conn) send(method string, params []byte) (uint64, chan rpcReply, error) {
+	return c.sendWithDeadline(method, params, time.Time{})
+}
+
+func (c *Conn) sendWithDeadline(method string, params []byte, deadline time.Time) (uint64, chan rpcReply, error) {
 	ch := make(chan rpcReply, 1)
 	c.mu.Lock()
 	if c.err != nil {
@@ -291,7 +340,7 @@ func (c *Conn) send(method string, params []byte) (uint64, chan rpcReply, error)
 		line.Write(params)
 	}
 	line.WriteString("}\n")
-	err := c.writeLine(line.Bytes())
+	err := c.writeLineDeadline(line.Bytes(), deadline)
 	wipe(line.Bytes())
 	if err != nil {
 		c.mu.Lock()
@@ -353,11 +402,19 @@ func (c *Conn) Call(ctx context.Context, method string, params, result any) erro
 func (c *Conn) cancel(id uint64) {
 	params := []byte(`{"request":` + strconv.FormatUint(id, 10) + `}`)
 	go func() {
-		cancelID, ch, err := c.send("cancel", params)
+		deadline := time.Now().Add(cancelTimeout)
+		cancelID, ch, err := c.sendWithDeadline("cancel", params, deadline)
 		if err != nil {
 			return
 		}
-		timer := time.NewTimer(cancelTimeout)
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			c.mu.Lock()
+			delete(c.pending, cancelID)
+			c.mu.Unlock()
+			return
+		}
+		timer := time.NewTimer(remaining)
 		defer timer.Stop()
 		select {
 		case <-ch:

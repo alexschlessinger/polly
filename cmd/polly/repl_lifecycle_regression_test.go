@@ -3,8 +3,10 @@ package main
 import (
 	"context"
 	"errors"
+	"io"
 	"net"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -270,5 +272,139 @@ func TestRemoteWorkerSlowDialDoesNotBlockStoreClientOrClose(t *testing.T) {
 		}
 	case <-time.After(500 * time.Millisecond):
 		t.Fatal("Close() blocked behind slowWorker.conn dial")
+	}
+}
+
+type writeNotifyConn struct {
+	net.Conn
+	once    sync.Once
+	entered chan struct{}
+}
+
+func (c *writeNotifyConn) Write(p []byte) (int, error) {
+	c.once.Do(func() { close(c.entered) })
+	return c.Conn.Write(p)
+}
+
+func TestPaneTtyCloseFlushesInFlightWrite(t *testing.T) {
+	proxy, owner := net.Pipe()
+	defer proxy.Close()
+
+	writeEntered := make(chan struct{})
+	term := newPaneTty(&writeNotifyConn{Conn: owner, entered: writeEntered}, paneSize{cols: 80, rows: 24})
+
+	payload := "\x1b[?1049l\x1b[?25h"
+	if n, err := term.Write([]byte(payload)); err != nil || n != len(payload) {
+		t.Fatalf("Write = (%d, %v), want (%d, nil)", n, err, len(payload))
+	}
+
+	// Wait until writeLoop has popped outBuf and entered conn.Write on the
+	// unbuffered net.Pipe; outBuf is now empty while the write is still in flight.
+	select {
+	case <-writeEntered:
+	case <-time.After(time.Second):
+		t.Fatal("writeLoop did not start conn.Write")
+	}
+
+	closeDone := make(chan error, 1)
+	go func() { closeDone <- term.Close() }()
+
+	// Close must wait for the in-flight write rather than closing conn immediately.
+	select {
+	case err := <-closeDone:
+		t.Fatalf("Close returned before in-flight write was read by peer (err=%v)", err)
+	case <-time.After(30 * time.Millisecond):
+	}
+
+	got, err := io.ReadAll(proxy)
+	if err != nil {
+		t.Fatalf("ReadAll(proxy) = %v", err)
+	}
+	if string(got) != payload {
+		t.Fatalf("peer read %q, want complete payload %q", got, payload)
+	}
+
+	select {
+	case err := <-closeDone:
+		if err != nil {
+			t.Fatalf("Close() = %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("Close() did not return after in-flight write flushed")
+	}
+}
+
+func TestRemoteWorkerPublishCloseRaceNeverLeaksClient(t *testing.T) {
+	for i := range 150 {
+		var mu sync.Mutex
+		var created []*control.Client
+		var peers []net.Conn
+		newClient := func() *control.Client {
+			serverSide, clientSide := net.Pipe()
+			c := control.NewClient(clientSide)
+			mu.Lock()
+			created = append(created, c)
+			peers = append(peers, serverSide)
+			mu.Unlock()
+			return c
+		}
+
+		b := &remoteBackend{
+			config:  &Config{Launch: Settings{Model: "anthropic/claude-sonnet-4"}},
+			workers: map[string]*remoteWorker{},
+			reachFn: func(context.Context, control.Bootstrap) (*control.Reached, error) {
+				return &control.Reached{Client: newClient()}, nil
+			},
+			rejoinFn: func(context.Context, control.Bootstrap) (*control.Client, error) {
+				return newClient(), nil
+			},
+		}
+		w := &remoteWorker{backend: b}
+		if i%3 == 1 {
+			// Exercise the conn() rejoin branch as well as reach().
+			w.everConnected.Store(true)
+		}
+		b.workers["k"] = w
+
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			<-start
+			if i%3 == 2 {
+				_, _ = w.reconnect(context.Background())
+			} else {
+				_, _ = w.conn(context.Background())
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			<-start
+			_ = b.Close()
+		}()
+		close(start)
+		wg.Wait()
+
+		if leaked := w.client.Load(); leaked != nil {
+			t.Fatalf("iter %d: worker retained non-nil client after Close()", i)
+		}
+		mu.Lock()
+		clients := append([]*control.Client(nil), created...)
+		peerConns := append([]net.Conn(nil), peers...)
+		mu.Unlock()
+		for j, c := range clients {
+			select {
+			case <-c.Done():
+			case <-time.After(time.Second):
+				for _, p := range peerConns {
+					_ = p.Close()
+				}
+				t.Fatalf("iter %d client %d: leaked open client after concurrent publish/close", i, j)
+			}
+		}
+		for _, p := range peerConns {
+			_ = p.Close()
+		}
 	}
 }

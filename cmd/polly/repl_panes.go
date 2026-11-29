@@ -922,13 +922,14 @@ type paneTty struct {
 	size   tty.WindowSize
 	resize chan<- bool
 
-	outMu     sync.Mutex
-	outBuf    []byte
-	outClosed bool
-	outErr    error
-	outReady  chan struct{}
-	outDone   chan struct{}
-	closeOnce sync.Once
+	outMu      sync.Mutex
+	outBuf     []byte
+	outWriting bool
+	outClosed  bool
+	outErr     error
+	outReady   chan struct{}
+	outDone    chan struct{}
+	closeOnce  sync.Once
 }
 
 func newPaneTty(conn net.Conn, size paneSize) *paneTty {
@@ -948,8 +949,8 @@ func newPaneTty(conn net.Conn, size paneSize) *paneTty {
 
 func (t *paneTty) writeLoop() {
 	defer close(t.outDone)
+	t.outMu.Lock()
 	for {
-		t.outMu.Lock()
 		for len(t.outBuf) == 0 && !t.outClosed {
 			t.outMu.Unlock()
 			<-t.outReady
@@ -961,11 +962,15 @@ func (t *paneTty) writeLoop() {
 		}
 		chunk := t.outBuf
 		t.outBuf = nil
+		t.outWriting = true
 		t.outMu.Unlock()
 
 		_ = t.conn.SetWriteDeadline(time.Now().Add(paneWriteTimeout))
-		if _, err := t.conn.Write(chunk); err != nil {
-			t.outMu.Lock()
+		_, err := t.conn.Write(chunk)
+
+		t.outMu.Lock()
+		t.outWriting = false
+		if err != nil {
 			t.outClosed = true
 			if t.outErr == nil {
 				t.outErr = err
@@ -1070,11 +1075,11 @@ func (t *paneTty) Close() error {
 	var closeErr error
 	t.closeOnce.Do(func() {
 		t.outMu.Lock()
-		hadBuffered := len(t.outBuf) > 0 && t.outErr == nil
+		hasPending := (len(t.outBuf) > 0 || t.outWriting) && t.outErr == nil
 		t.outClosed = true
 		t.outMu.Unlock()
 		nudge(t.outReady)
-		if hadBuffered {
+		if hasPending {
 			timer := time.NewTimer(paneCloseFlushTimeout)
 			select {
 			case <-t.outDone:
