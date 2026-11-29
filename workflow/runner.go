@@ -76,37 +76,108 @@ func (r *Runner) Run(ctx context.Context, source string, input any) (report *Rep
 	waiting := map[int]pending{}
 	var calls sync.WaitGroup
 	activated := false
-	save := func(c context.Context) error {
-		copy, err := cloneReport(state)
+	// Keep JSON-cloned immutable copies of Input and each Step so every
+	// checkpoint clones only the step(s) that changed rather than re-marshaling
+	// the entire report (O(1) per step instead of O(N^2)).
+	var (
+		clonedInput    any
+		inputCloned    bool
+		clonedSteps    []Step
+		clonedOutput   any
+		hasClonedOut   bool
+		clonedError    *Error
+		lastErrPointer *Error
+	)
+	snapshotState := func(changedSteps []int) (Report, error) {
+		if !inputCloned {
+			in, err := cloneJSON(state.Input)
+			if err != nil {
+				return Report{}, err
+			}
+			clonedInput, inputCloned = in, true
+		}
+		if len(clonedSteps) < len(state.Steps) {
+			grown := make([]Step, len(state.Steps))
+			copy(grown, clonedSteps)
+			clonedSteps = grown
+		}
+		for _, idx := range changedSteps {
+			if idx < 0 || idx >= len(state.Steps) {
+				continue
+			}
+			step, err := cloneJSON(state.Steps[idx])
+			if err != nil {
+				return Report{}, err
+			}
+			clonedSteps[idx] = step
+		}
+		if state.Output != nil && !hasClonedOut {
+			out, err := cloneJSON(state.Output)
+			if err != nil {
+				return Report{}, err
+			}
+			clonedOutput, hasClonedOut = out, true
+		} else if state.Output == nil {
+			clonedOutput, hasClonedOut = nil, false
+		}
+		if state.Error != lastErrPointer {
+			if state.Error == nil {
+				clonedError = nil
+			} else {
+				e, err := cloneJSON(*state.Error)
+				if err != nil {
+					return Report{}, err
+				}
+				clonedError = &e
+			}
+			lastErrPointer = state.Error
+		}
+		snap := state
+		snap.Input = clonedInput
+		snap.Output = clonedOutput
+		snap.Error = clonedError
+		snap.Steps = make([]Step, len(clonedSteps))
+		copy(snap.Steps, clonedSteps)
+		return snap, nil
+	}
+	save := func(c context.Context, changedSteps ...int) error {
+		copy, err := snapshotState(changedSteps)
 		if err != nil {
 			return fmt.Errorf("workflow report must be JSON: %w", err)
 		}
-		if recorder, ok := r.Host.(Recorder); ok {
-			err = recorder.SaveWorkflow(c, copy)
-			// Recorders commonly return ctx.Err(), which loses a typed cause.
-			// Translate only this context's cancellation, possibly wrapped.
-			// Stop at joined errors: they may include real storage failures.
-			if canceled := c.Err(); canceled != nil {
-				for cause := err; cause != nil; cause = errors.Unwrap(cause) {
-					if cause == canceled {
-						return context.Cause(c)
-					}
+		var saveErr error
+		switch recorder := r.Host.(type) {
+		case StepRecorder:
+			saveErr = recorder.SaveWorkflowDelta(c, copy, changedSteps)
+		case Recorder:
+			saveErr = recorder.SaveWorkflow(c, copy)
+		default:
+			return nil
+		}
+		// Recorders commonly return ctx.Err(), which loses a typed cause.
+		// Translate only this context's cancellation, possibly wrapped.
+		// Stop at joined errors: they may include real storage failures.
+		if canceled := c.Err(); canceled != nil {
+			for cause := saveErr; cause != nil; cause = errors.Unwrap(cause) {
+				if cause == canceled {
+					return context.Cause(c)
 				}
 			}
-			return err
 		}
-		return nil
+		return saveErr
 	}
 	defer func() {
 		interrupted := caller.Err() != nil
 		cancel(nil)
 		calls.Wait()
+		var dirty []int
 		// Host effects can finish after cancellation, especially a committed apply.
 		// Retain their receipts before closing the host or finalizing the report.
 		for len(mail) > 0 {
 			completed := <-mail
 			if step := &state.Steps[completed.index]; step.Status == "running" {
 				completed.settle(step)
+				dirty = append(dirty, completed.index)
 			}
 		}
 		state.Finished = time.Now().UTC()
@@ -122,11 +193,12 @@ func (r *Runner) Run(ctx context.Context, source string, input any) (report *Rep
 		for i := range state.Steps {
 			if state.Steps[i].Status == "running" {
 				state.Steps[i].Status = "interrupted"
+				dirty = append(dirty, i)
 			}
 		}
 		c, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer stop()
-		if err := save(c); err != nil {
+		if err := save(c, dirty...); err != nil {
 			joined := errors.Join(runErr, err)
 			failure := errorValue(joined)
 			// Keep the typed cause's metadata without dropping the terminal
@@ -136,7 +208,7 @@ func (r *Runner) Run(ctx context.Context, source string, input any) (report *Rep
 			state.Status = "failed"
 			state.Error = failure
 		}
-		copy, copyErr := cloneReport(state)
+		copy, copyErr := snapshotState(nil)
 		if copyErr != nil {
 			runErr = errors.Join(runErr, copyErr)
 			copy = Report{ID: state.ID, Source: state.Source, Name: state.Name, Status: "failed", Error: errorValue(runErr), Started: state.Started, Finished: state.Finished}
@@ -191,7 +263,7 @@ func (r *Runner) Run(ctx context.Context, source string, input any) (report *Rep
 		stop := context.AfterFunc(ctx, func() { defer close(interrupted); vm.Interrupt(context.Cause(ctx)) })
 		defer func() {
 			budgetTimer = nil
-			if !timer.Stop() {
+			if !budgetPaused && !timer.Stop() {
 				<-timedOut
 			}
 			if !stop() {
@@ -274,7 +346,7 @@ func (r *Runner) Run(ctx context.Context, source string, input any) (report *Rep
 		state.Steps = append(state.Steps, Step{Operation: op, Status: "running", Started: time.Now().UTC()})
 		// Intent must be durable before a command or agent can start.
 		pauseBudget()
-		err = save(ctx)
+		err = save(ctx, index)
 		resumeBudget()
 		if err != nil {
 			intentSaveErr = err
@@ -362,7 +434,7 @@ func (r *Runner) Run(ctx context.Context, source string, input any) (report *Rep
 			entry := waiting[completed.index]
 			delete(waiting, completed.index)
 			completed.settle(&state.Steps[completed.index])
-			if err := save(ctx); err != nil {
+			if err := save(ctx, completed.index); err != nil {
 				return nil, err
 			}
 			if err := runJS(func() error {
