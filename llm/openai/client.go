@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"iter"
 	"net/http"
 	"net/url"
@@ -12,6 +13,11 @@ import (
 	"strings"
 
 	"github.com/alexschlessinger/pollytool/llm/internal/httpx"
+)
+
+var (
+	doneSentinel = []byte("[DONE]")
+	nullLiteral  = []byte("null")
 )
 
 const defaultBaseURL = "https://api.openai.com/v1/"
@@ -175,10 +181,11 @@ func (r *ResponsesRequest) Streaming(on bool) ResponsesBody {
 
 // postJSON POSTs body to path and decodes the single JSON object response.
 func postJSON[T any](ctx context.Context, c *Client, path string, body any) (*T, error) {
-	resp, err := c.post(ctx, path, body)
+	resp, release, err := c.post(ctx, path, body)
 	if err != nil {
 		return nil, err
 	}
+	defer release()
 	defer resp.Body.Close()
 
 	out := new(T)
@@ -194,6 +201,22 @@ func (c *Client) CreateChatCompletion(ctx context.Context, req ChatBody) (*ChatC
 	return postJSON[ChatCompletion](ctx, c, "chat/completions", req.Streaming(false))
 }
 
+type chatChunkEnvelope struct {
+	ChatCompletionChunk
+	Error json.RawMessage `json:"error"`
+}
+
+func decodeChatChunkEnvelope(data []byte, envelope *chatChunkEnvelope) (*APIError, error) {
+	decodeErr := json.Unmarshal(data, envelope)
+	if len(envelope.Error) > 0 && !bytes.Equal(bytes.TrimSpace(envelope.Error), nullLiteral) {
+		var apiErr *APIError
+		if json.Unmarshal(envelope.Error, &apiErr) == nil && apiErr != nil {
+			return apiErr, nil
+		}
+	}
+	return nil, decodeErr
+}
+
 // StreamChatCompletion performs a streaming chat completion, requesting
 // usage on the final chunk. A data payload carrying an error envelope — how
 // some compatible servers report mid-stream failures — is surfaced as an
@@ -205,20 +228,14 @@ func (c *Client) StreamChatCompletion(ctx context.Context, req ChatBody) iter.Se
 				yield(nil, err)
 				return
 			}
-			var envelope struct {
-				ChatCompletionChunk
-				Error json.RawMessage `json:"error"`
+			var envelope chatChunkEnvelope
+			apiErr, decodeErr := decodeChatChunkEnvelope(data, &envelope)
+			if apiErr != nil {
+				yield(nil, apiErr)
+				return
 			}
-			decodeErr := json.Unmarshal(data, &envelope)
-			if len(envelope.Error) > 0 {
-				var apiErr *APIError
-				if json.Unmarshal(envelope.Error, &apiErr) == nil && apiErr != nil {
-					yield(nil, apiErr)
-					return
-				}
-			}
-			if err := decodeErr; err != nil {
-				if !yield(nil, fmt.Errorf("openai: invalid stream chunk: %w", err)) {
+			if decodeErr != nil {
+				if !yield(nil, fmt.Errorf("openai: invalid stream chunk: %w", decodeErr)) {
 					return
 				}
 				continue
@@ -228,6 +245,38 @@ func (c *Client) StreamChatCompletion(ctx context.Context, req ChatBody) iter.Se
 			}
 		}
 	}
+}
+
+// streamChatChunks decodes streaming Chat Completions chunks into a single
+// reused envelope and choices backing slice for callers (StreamChat) that
+// process each chunk immediately without retaining the pointer across chunks.
+func (c *Client) streamChatChunks(ctx context.Context, req ChatBody, onChunk func(*ChatCompletionChunk) error) (streamErr, handleErr error) {
+	var envelope chatChunkEnvelope
+	envelope.Choices = make([]ChatChunkChoice, 0, 1)
+
+	for data, err := range c.streamData(ctx, "chat/completions", req.Streaming(true)) {
+		if err != nil {
+			return err, nil
+		}
+		choices := envelope.Choices
+		clear(choices[:cap(choices)])
+		envelope = chatChunkEnvelope{
+			ChatCompletionChunk: ChatCompletionChunk{
+				Choices: choices[:0],
+			},
+		}
+		apiErr, decodeErr := decodeChatChunkEnvelope(data, &envelope)
+		if apiErr != nil {
+			return apiErr, nil
+		}
+		if decodeErr != nil {
+			return fmt.Errorf("openai: invalid stream chunk: %w", decodeErr), nil
+		}
+		if err := onChunk(&envelope.ChatCompletionChunk); err != nil {
+			return nil, err
+		}
+	}
+	return nil, nil
 }
 
 // CreateResponse performs a non-streaming Responses API call.
@@ -270,11 +319,12 @@ func (c *Client) CreateEmbeddings(ctx context.Context, req *EmbeddingRequest) (*
 // scanner, and payload type fields are authoritative over event: lines.
 func (c *Client) streamData(ctx context.Context, path string, body any) iter.Seq2[[]byte, error] {
 	return func(yield func([]byte, error) bool) {
-		resp, err := c.post(ctx, path, body)
+		resp, release, err := c.post(ctx, path, body)
 		if err != nil {
 			yield(nil, err)
 			return
 		}
+		defer release()
 		defer resp.Body.Close()
 
 		for data, err := range httpx.ScanSSE(resp.Body, nil) {
@@ -282,7 +332,7 @@ func (c *Client) streamData(ctx context.Context, path string, body any) iter.Seq
 				yield(nil, fmt.Errorf("openai: %w", err))
 				return
 			}
-			if bytes.Equal(bytes.TrimSpace(data), []byte("[DONE]")) {
+			if bytes.Equal(bytes.TrimSpace(data), doneSentinel) {
 				httpx.DrainTail(resp.Body)
 				return
 			}
@@ -294,18 +344,27 @@ func (c *Client) streamData(ctx context.Context, path string, body any) iter.Seq
 }
 
 // post sends the request with retries and returns the response with its body
-// still open. Non-2xx statuses that survive the retry budget are drained and
-// returned as *APIError.
-func (c *Client) post(ctx context.Context, path string, body any) (*http.Response, error) {
-	payload, err := json.Marshal(body)
+// still open along with a release hook that returns the pooled wire buffer
+// once both the response and request bodies are closed. Non-2xx statuses that
+// survive the retry budget are drained and returned as *APIError.
+func (c *Client) post(ctx context.Context, path string, body any) (*http.Response, func(), error) {
+	buf, err := encodeRequestBody(body)
 	if err != nil {
-		return nil, fmt.Errorf("openai: encoding request: %w", err)
+		return nil, nil, fmt.Errorf("openai: encoding request: %w", err)
 	}
+	payload := newPooledPayload(buf)
+	contentLen := int64(len(payload.data))
 	retrier := httpx.Retrier{Client: c.httpClient, MaxRetries: c.maxRetries, Prefix: "openai", ErrorFromResponse: errorFromResponse, Terminal: c.terminal}
-	return retrier.Do(ctx, func() (*http.Request, error) {
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+path, bytes.NewReader(payload))
+	resp, err := retrier.Do(ctx, func() (*http.Request, error) {
+		bodyReader := payload.newBody()
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+path, bodyReader)
 		if err != nil {
+			_ = bodyReader.Close()
 			return nil, err
+		}
+		req.ContentLength = contentLen
+		req.GetBody = func() (io.ReadCloser, error) {
+			return payload.newBody(), nil
 		}
 		req.Header.Set("Content-Type", "application/json")
 		if c.apiKey != "" {
@@ -313,6 +372,11 @@ func (c *Client) post(ctx context.Context, path string, body any) (*http.Respons
 		}
 		return req, nil
 	})
+	if err != nil {
+		payload.release()
+		return nil, nil, err
+	}
+	return resp, payload.release, nil
 }
 
 // errorFromResponse converts a non-2xx response into an *APIError, falling

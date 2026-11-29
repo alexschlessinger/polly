@@ -14,17 +14,13 @@ import (
 // then share this response handling so reasoning, tool calls, usage, and
 // terminal events stay consistent.
 func StreamChat(ctx context.Context, client *Client, params ChatBody, streamCore *streaming.StreamingCore) error {
-	for chunk, err := range client.StreamChatCompletion(ctx, params) {
-		if err != nil {
-			slog.Debug("chat_completion_stream_error", "error", err)
-			return fmt.Errorf("error during chat completions streaming: %w", err)
-		}
+	streamErr, handleErr := client.streamChatChunks(ctx, params, func(chunk *ChatCompletionChunk) error {
 		if err := streamCore.ProcessChunk(chunk); err != nil {
 			return err
 		}
 
 		if len(chunk.Choices) == 0 {
-			continue
+			return nil
 		}
 		delta := chunk.Choices[0].Delta
 		// Reasoning first: it precedes the answer it produced, and emitting it
@@ -35,6 +31,14 @@ func StreamChat(ctx context.Context, client *Client, params ChatBody, streamCore
 		if delta.Content != "" {
 			streamCore.EmitContent(delta.Content)
 		}
+		return nil
+	})
+	if streamErr != nil {
+		slog.Debug("chat_completion_stream_error", "error", streamErr)
+		return fmt.Errorf("error during chat completions streaming: %w", streamErr)
+	}
+	if handleErr != nil {
+		return handleErr
 	}
 
 	streamCore.CompleteStream()

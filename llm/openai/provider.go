@@ -83,7 +83,7 @@ func (o Provider) streamCompletion(ctx context.Context, req *contract.Completion
 }
 
 func (o Provider) streamChatCompletions(ctx context.Context, req *contract.CompletionRequest, streamCore *streaming.StreamingCore) error {
-	params := BuildChatCompletionRequest(req)
+	params := prepareChatCompletionRequest(req)
 	isStreaming := req.IsStreaming()
 	slog.Debug("openai_chat_completion_started", "stream", isStreaming, "base_url", o.baseURL)
 
@@ -111,6 +111,7 @@ func BuildChatCompletionRequest(req *contract.CompletionRequest) *ChatCompletion
 	params := &ChatCompletionRequest{
 		Messages: messagesToChatCompletionParams(req.Messages),
 		Model:    req.Model,
+		replay:   req.Replay,
 	}
 	if req.Temperature != nil {
 		temp := float64(*req.Temperature)
