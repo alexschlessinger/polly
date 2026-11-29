@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 
 	"github.com/alexschlessinger/pollytool/llm"
 	"github.com/alexschlessinger/pollytool/messages"
@@ -332,6 +333,34 @@ func (r *Runtime) bindCheckpoint(session sessions.CoordinationSession, execution
 // of the host's callbacks; the host persists only response.AllMessages after
 // response.PersistedMessages at turn end.
 func (r *Runtime) bindParent(cb *llm.AgentCallbacks, allowed func() bool) {
+	var batchMu sync.Mutex
+	var activeBatch *captureBatch
+	priorBeforeBatch := cb.BeforeToolBatch
+	cb.BeforeToolBatch = func(ctx context.Context, calls []messages.ChatMessageToolCall) error {
+		if priorBeforeBatch != nil {
+			if err := priorBeforeBatch(ctx, calls); err != nil {
+				return err
+			}
+		}
+		var next *captureBatch
+		if batchAllowsCaptureMemo(calls) {
+			next = newCaptureBatch()
+		}
+		batchMu.Lock()
+		activeBatch = next
+		batchMu.Unlock()
+		return nil
+	}
+	priorAfterBatch := cb.AfterToolBatch
+	cb.AfterToolBatch = func(ctx context.Context) error {
+		batchMu.Lock()
+		activeBatch = nil
+		batchMu.Unlock()
+		if priorAfterBatch != nil {
+			return priorAfterBatch(ctx)
+		}
+		return nil
+	}
 	priorToolContext := cb.BeforeToolExecute
 	cb.BeforeToolExecute = func(ctx context.Context, call messages.ChatMessageToolCall, args map[string]any) context.Context {
 		if priorToolContext != nil {
@@ -339,6 +368,12 @@ func (r *Runtime) bindParent(cb *llm.AgentCallbacks, allowed func() bool) {
 		}
 		if call.Name == "workflow_run" {
 			ctx = WithWorkflowCallID(ctx, call.ID)
+		}
+		if call.Name == "spawn_agent" {
+			batchMu.Lock()
+			batch := activeBatch
+			batchMu.Unlock()
+			ctx = withCaptureBatch(ctx, batch)
 		}
 		return subagent.WithCallID(ctx, call.ID)
 	}

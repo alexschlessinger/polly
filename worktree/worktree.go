@@ -1151,9 +1151,18 @@ func (m *Manager) checkSourcePath(source, name string, policy sandbox.ReadPolicy
 }
 func (m *Manager) Create(ctx context.Context, s Snapshot) (Checkout, error) {
 	defer lockWorktree(ctx, m.mu.RLocker(), "manager")()
-	return m.create(ctx, s)
+	return m.create(ctx, s, true)
 }
-func (m *Manager) create(ctx context.Context, s Snapshot) (Checkout, error) {
+
+// CreateReadOnly prepares a detached worktree checkout for read-only sharing
+// without claiming a slot-owned scratch directory. Callers sharing the
+// read-only tree allocate a private per-context scratch of their own.
+func (m *Manager) CreateReadOnly(ctx context.Context, s Snapshot) (Checkout, error) {
+	defer lockWorktree(ctx, m.mu.RLocker(), "manager")()
+	return m.create(ctx, s, false)
+}
+
+func (m *Manager) create(ctx context.Context, s Snapshot, withScratch bool) (Checkout, error) {
 	c := Checkout{ID: ids.New(), Base: s}
 	// Start after the last successful claim (or at a recently freed slot),
 	// but visit each slot at most once. The hint never proves ownership.
@@ -1209,13 +1218,19 @@ func (m *Manager) create(ctx context.Context, s Snapshot) (Checkout, error) {
 	// Shared Git worktree administration remains serialized, including failed
 	// registration cleanup/prune. No source/global lock is taken under admin.
 	defer lockWorktree(ctx, &m.admin, "admin")()
-	// A reused slot never hands a new occupant an old scratch.
-	dir, err := scratch.Claim(filepath.Dir(c.Path))
-	if err != nil {
+	if withScratch {
+		// A reused slot never hands a new occupant an old scratch.
+		dir, err := scratch.Claim(filepath.Dir(c.Path))
+		if err != nil {
+			m.releaseSlot(ctx, c.Path)
+			return Checkout{}, err
+		}
+		c.Scratch = dir
+	} else if err := scratch.ReleaseSlot(filepath.Dir(c.Path), ""); err != nil {
+		// Reclaim any leftover slot scratch from a prior exclusive occupant.
 		m.releaseSlot(ctx, c.Path)
 		return Checkout{}, err
 	}
-	c.Scratch = dir
 	if _, err := m.git(ctx, m.Root, nil, nil, "worktree", "add", "--detach", c.Path, s.Commit); err != nil {
 		m.releaseSlot(ctx, c.Path)
 		return Checkout{}, err
@@ -1267,7 +1282,7 @@ func (m *Manager) Preview(ctx context.Context, base, candidate Snapshot) (Previe
 	if err != nil {
 		return Preview{}, err
 	}
-	p.Checkout, err = m.create(ctx, p.Merged)
+	p.Checkout, err = m.create(ctx, p.Merged, true)
 	if err != nil {
 		return Preview{}, err
 	}

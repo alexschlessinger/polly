@@ -67,9 +67,14 @@ func TestWorkflowHostOpensOncePerScopeAndReopensWhenItChanges(t *testing.T) {
 	if events := filterEvents(rec.recorded(), "open", "close"); !slices.Equal(events, []string{"open"}) {
 		t.Fatalf("two steps under one scope: %v", events)
 	}
-	// Another context's checkout becomes a denied read of the first, so its
-	// scope changes and the next step reopens after closing the old binding.
-	second := workflowContext(t, h)
+	// A distinct sibling checkout (an editing context allocates its own
+	// exclusive worktree) becomes a denied read of the first, so its scope
+	// changes and the next step reopens after closing the old binding.
+	secondVal, err := h.Call(ctx, workflow.Operation{Kind: "context", Args: map[string]any{"readOnly": false}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	second := secondVal.(string)
 	list(first)
 	if events := filterEvents(rec.recorded(), "open", "close"); !slices.Equal(events, []string{"open", "close", "open"}) {
 		t.Fatalf("scope change did not reopen: %v", events)

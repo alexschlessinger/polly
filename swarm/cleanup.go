@@ -102,6 +102,7 @@ func (r *Runtime) cleanupLocked(ctx context.Context, contextID string, discard b
 	}
 	// Validate every requested context before removing any checkout. The
 	// refusal names the context, since a capture error names only its root.
+	proofMemo := map[cleanupProofKey]cleanupProofResult{}
 	for i, c := range contexts {
 		// A discarded copy is released as a disposable one, and markReleasing
 		// records the flag so an interrupted finish discards on retry too.
@@ -112,7 +113,7 @@ func (r *Runtime) cleanupLocked(ctx context.Context, contextID string, discard b
 			c = &disposable
 			contexts[i] = c
 		}
-		tree, err := r.contextCleanupTree(ctx, s, c)
+		tree, err := r.contextCleanupTreeCached(ctx, s, c, proofMemo)
 		if err != nil {
 			return fmt.Errorf("context %s: %w; /swarm discard %s removes it and everything in it", c.ID, err, c.ID)
 		}
@@ -197,8 +198,10 @@ func (r *Runtime) Forget(ctx context.Context) error {
 		}
 		return err
 	}
-	if err := m.CleanupSnapshotRefs(ctx); err != nil {
-		return err
+	cleanupErr := m.CleanupSnapshotRefs(ctx)
+	r.snapshotGen.Add(1)
+	if cleanupErr != nil {
+		return cleanupErr
 	}
 	if len(s.Snapshots) == 0 {
 		return nil

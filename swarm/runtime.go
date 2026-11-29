@@ -120,6 +120,11 @@ type invocation struct {
 //     (tasks, reviews, applies, launches, resumes, cleanup, workspace release
 //     marks, member edit-snapshot capture); shared (RLock) for member finish
 //     edits.
+//     2.5 checkoutLock.mu — per-checkout mutex (map entries live in checkoutLocks,
+//     guarded by mu) serializing ref-counted removal of shared read-only Git
+//     checkouts across concurrent finishRelease calls. Acquired in sorted
+//     checkout ID order only inside finishRelease; never acquires maintenance,
+//     contextLock.mu, launchMu, or parentTools.
 //  3. prepareMu   — serializes one-time durable promotion and crash recovery
 //     (prepare); acquired under contextLock.mu, launchMu, or parentTools and
 //     released before editOn enters editing.
@@ -149,6 +154,8 @@ type invocation struct {
 //     holds a distinct j.transcript.mu.
 //
 // Independent leaf locks (never acquire another Runtime lock while held):
+//   - captureMu       (coalesces concurrent captures by canonical source)
+//   - roCheckoutMu    (coalesces concurrent read-only checkout creations)
 //   - releaseMu       (may be acquired under contextLock.mu, launchMu, or
 //     parentTools; lockMaintenance and releaseFailure drop it before blocking
 //     on maintenance or calling edit)
@@ -222,12 +229,18 @@ type Runtime struct {
 	// swarm shuts down.
 	contextProcesses map[string][]int
 	contextLocks     map[string]*contextLock
+	checkoutLocks    map[string]*contextLock
 	notify           chan struct{}
 
 	// Workspace, worktree manager, and background release state.
 	worktreeMu                                     sync.Mutex
 	worktrees                                      *worktree.Manager
-	scratchNext                                    atomic.Int64 // where the search for a free live scratch slot starts
+	scratchNext                                    atomic.Int64  // where the search for a free live scratch slot starts
+	snapshotGen                                    atomic.Uint64 // bumped on Forget and Apply to invalidate pre-captures
+	captureMu                                      sync.Mutex
+	captureFlights                                 map[string]*captureFlight
+	roCheckoutMu                                   sync.Mutex
+	roCheckoutFlights                              map[roCheckoutKey]*roCheckoutFlight
 	maintenance                                    chan struct{}
 	releaseMu                                      sync.Mutex
 	releasePending, releaseRunning, releaseStopped bool
@@ -444,7 +457,7 @@ func (r *Runtime) prepare(ctx context.Context) error {
 			}
 		}
 		for _, c := range s.Contexts {
-			if c.Checkout == nil && c.Scratch != "" {
+			if c.Scratch != "" {
 				live[c.Scratch] = true
 			}
 		}

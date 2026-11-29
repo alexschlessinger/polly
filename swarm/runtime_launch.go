@@ -14,6 +14,7 @@ import (
 	"github.com/alexschlessinger/pollytool/subagent"
 	swarmstate "github.com/alexschlessinger/pollytool/swarm/internal/state"
 	"github.com/alexschlessinger/pollytool/tools"
+	"github.com/alexschlessinger/pollytool/worktree"
 )
 
 // launchIntent is host authority, never model-facing. The zero value is an
@@ -22,16 +23,107 @@ import (
 // applies its grant inside the launch transaction, so a refusal changes nothing.
 // Only userResume may clear a user's stop; parent follow-ups cannot.
 type launchIntent struct {
-	resume     bool
-	userResume bool
-	grant      int
-	followup   string // prepared refresh message; never supplied by a model or JS
+	resume        bool
+	userResume    bool
+	grant         int
+	followup      string // prepared refresh message; never supplied by a model or JS
+	preCaptured   *worktree.Snapshot
+	preCaptureGen uint64
+	preNotRepo    bool
 }
 
 func (r *Runtime) start(ctx context.Context, controller string, req AgentRequest) (*invocation, error) {
+	intent, err := r.preCaptureForStart(ctx, req)
+	if err != nil {
+		return nil, err
+	}
 	r.launchMu.Lock()
 	defer r.launchMu.Unlock()
-	return r.startLocked(ctx, controller, req, launchIntent{})
+	return r.startLocked(ctx, controller, req, intent)
+}
+
+// preCaptureForStart captures the source snapshot outside launchMu so
+// concurrent spawns coalesce into one Git capture instead of serializing
+// behind launchMu. Invalid requests, CallID replays, exhausted budgets, and
+// continuations skip pre-capture so startLocked preserves exact error/replay
+// behavior.
+func (r *Runtime) preCaptureForStart(ctx context.Context, req AgentRequest) (launchIntent, error) {
+	if req.Session != "" || req.Snapshot != "" || req.Context != "" {
+		return launchIntent{}, nil
+	}
+	if r.ctx.Err() != nil {
+		return launchIntent{}, context.Canceled
+	}
+	if ctx.Err() != nil {
+		return launchIntent{}, ctx.Err()
+	}
+	if strings.TrimSpace(req.Task) == "" {
+		return launchIntent{}, errors.New("agent task is required")
+	}
+	if req.Sandbox != "" {
+		if err := tools.ValidateAgentSandboxPreset(req.Sandbox); err != nil {
+			return launchIntent{}, fmt.Errorf("sandbox: %w", err)
+		}
+	}
+	if _, err := subagent.NormalizeLabel(req.Label); err != nil {
+		return launchIntent{}, err
+	}
+	if _, err := requirementFor(req.Review, req.ReadOnly); err != nil {
+		return launchIntent{}, err
+	}
+	r.launchMu.Lock()
+	if r.closing || r.ctx.Err() != nil {
+		r.launchMu.Unlock()
+		return launchIntent{}, context.Canceled
+	}
+	r.wg.Add(1)
+	r.launchMu.Unlock()
+	defer r.wg.Done()
+
+	if err := r.prepare(ctx); err != nil {
+		return launchIntent{}, err
+	}
+	prior, err := r.read(ctx)
+	if err != nil {
+		return launchIntent{}, err
+	}
+	for _, run := range prior.Runs {
+		if run.Status != "running" && run.Status != "paused" {
+			continue
+		}
+		if req.CallID != "" {
+			for _, e := range prior.Executions {
+				if e.Run == run.ID && e.Request.CallID == req.CallID {
+					return launchIntent{}, nil
+				}
+			}
+		}
+		if run.Starts >= run.Limit || run.Status == "paused" {
+			return launchIntent{}, nil
+		}
+	}
+	if req.TaskName != "" {
+		if err := validateAgentName(prior, req.TaskName); err != nil {
+			return launchIntent{}, err
+		}
+	}
+	m, err := r.manager(ctx)
+	if err != nil {
+		if req.ReadOnly && errors.Is(err, worktree.ErrNotRepository) {
+			return launchIntent{preNotRepo: true}, nil
+		}
+		return launchIntent{}, err
+	}
+	source := req.Source
+	if source == "" {
+		source = r.config.Root
+	}
+	gen := r.snapshotGen.Load()
+	snap, err := r.captureSource(ctx, m, source)
+	if err != nil {
+		return launchIntent{}, err
+	}
+	return launchIntent{preCaptured: &snap, preCaptureGen: gen}, nil
 }
 
 // workflowReserved reports whether a live workflow still owns the member.
@@ -221,7 +313,11 @@ func (r *Runtime) startLocked(ctx context.Context, controller string, req AgentR
 		}
 	} else {
 		swarmstate.SetSandboxPresets(&req, sandboxPresets(nil, r.config.AgentSandbox))
-		c, err := r.makeContext(ctx, r.ID, req)
+		opts := contextOptions{savedLive: intent.preNotRepo}
+		if intent.preCaptured != nil && r.snapshotGen.Load() == intent.preCaptureGen {
+			opts.preCaptured = intent.preCaptured
+		}
+		c, err := r.makeContextWith(ctx, r.ID, req, opts)
 		if err != nil {
 			return nil, err
 		}
