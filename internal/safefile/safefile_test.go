@@ -228,3 +228,50 @@ func TestOpenRegularFollowFollowsSymlinks(t *testing.T) {
 		t.Fatalf("OpenRegularFollow(missing) error = %v, want not-exist", err)
 	}
 }
+
+func TestMkdirAllNoFollowCreatesNestedAndRefusesSymlinks(t *testing.T) {
+	if err := MkdirAllNoFollow("relative/dir", 0o755); err == nil {
+		t.Fatal("MkdirAllNoFollow accepted a relative path")
+	}
+
+	dir := resolvedTempDir(t)
+	nested := filepath.Join(dir, "a", "b", "c")
+	if err := MkdirAllNoFollow(nested, 0o755); err != nil {
+		t.Fatalf("MkdirAllNoFollow(nested): %v", err)
+	}
+	// Idempotent on existing directories.
+	if err := MkdirAllNoFollow(nested, 0o755); err != nil {
+		t.Fatalf("MkdirAllNoFollow(existing): %v", err)
+	}
+	info, err := os.Stat(nested)
+	if err != nil || !info.IsDir() {
+		t.Fatalf("expected directory %s, got %v, %v", nested, info, err)
+	}
+
+	// Regular file in path must fail.
+	file := filepath.Join(dir, "regular")
+	if err := os.WriteFile(file, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := MkdirAllNoFollow(filepath.Join(file, "child"), 0o755); err == nil {
+		t.Fatal("MkdirAllNoFollow succeeded beneath a regular file")
+	}
+
+	if runtime.GOOS == "windows" {
+		t.Skip("symlink refusal is a unix behavior")
+	}
+	outside := resolvedTempDir(t)
+	link := filepath.Join(dir, "escape")
+	if err := os.Symlink(outside, link); err != nil {
+		t.Fatal(err)
+	}
+	if err := MkdirAllNoFollow(link, 0o755); err == nil {
+		t.Fatal("MkdirAllNoFollow followed a symlinked final component")
+	}
+	if err := MkdirAllNoFollow(filepath.Join(link, "created-outside", "deep"), 0o755); err == nil {
+		t.Fatal("MkdirAllNoFollow followed a symlinked ancestor")
+	}
+	if _, err := os.Stat(filepath.Join(outside, "created-outside")); !os.IsNotExist(err) {
+		t.Fatalf("directory was created through symlink in %s: %v", outside, err)
+	}
+}

@@ -5,6 +5,7 @@ package safefile
 import (
 	"errors"
 	"os"
+	"path/filepath"
 )
 
 // openRegular falls back to os.OpenFile where per-component O_NOFOLLOW is
@@ -49,4 +50,13 @@ func openDirectory(path string) (*os.File, error) {
 		return nil, &os.PathError{Op: "open", Path: path, Err: errors.New("not a directory")}
 	}
 	return f, nil
+}
+
+// mkdirAllNoFollow falls back to os.MkdirAll where per-component O_NOFOLLOW is
+// unavailable, still requiring an absolute path.
+func mkdirAllNoFollow(path string, perm os.FileMode) error {
+	if !filepath.IsAbs(path) {
+		return &os.PathError{Op: "mkdir", Path: path, Err: errors.New("path is not absolute")}
+	}
+	return os.MkdirAll(filepath.Clean(path), perm)
 }

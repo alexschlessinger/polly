@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"context"
 	"errors"
 	"fmt"
 
@@ -79,7 +80,7 @@ func (r *SkillRuntime) Activate(name string) (string, error) {
 		return "", ErrSkillRuntimeUnavailable
 	}
 
-	result, err := r.activateTool.activate(name)
+	result, err := r.activateTool.activate(context.Background(), name)
 	if err != nil {
 		return "", err
 	}
@@ -97,7 +98,7 @@ func (r *SkillRuntime) Restore(names []string) error {
 	}
 
 	for _, name := range names {
-		if _, err := r.activateTool.activate(name); err != nil {
+		if _, err := r.activateTool.activate(context.Background(), name); err != nil {
 			return err
 		}
 	}

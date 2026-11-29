@@ -193,3 +193,46 @@ func TestViewImageSandboxDeniesDNSForHostnames(t *testing.T) {
 		t.Fatalf("expected an IP literal to fetch under denyDNS, got %v", err)
 	}
 }
+
+func TestViewImageSandboxDenyDNSBlocksRedirectToHostname(t *testing.T) {
+	data := testPNGBytes(t)
+	var finalHit bool
+	var server *httptest.Server
+	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/redirect-host":
+			target := "http://localhost:" + strings.TrimPrefix(server.URL, "http://127.0.0.1:") + "/final.png"
+			http.Redirect(w, r, target, http.StatusFound)
+		case "/redirect-ip":
+			http.Redirect(w, r, server.URL+"/final.png", http.StatusFound)
+		case "/redirect-file":
+			http.Redirect(w, r, "file:///etc/passwd", http.StatusFound)
+		case "/final.png":
+			finalHit = true
+			w.Header().Set("Content-Type", "image/png")
+			_, _ = w.Write(data)
+		}
+	}))
+	defer server.Close()
+
+	registry := stubSandboxRegistry(t, sandbox.Config{AllowNetwork: true, DenyDNS: true})
+	tool := NewViewImageTool(registry)
+
+	if _, err := tool.ExecuteOutput(context.Background(), map[string]any{"source": server.URL + "/redirect-host"}); err == nil || !strings.Contains(err.Error(), "denies DNS") {
+		t.Fatalf("expected DNS denial on redirect to hostname, got %v", err)
+	}
+	if finalHit {
+		t.Fatal("redirect target was reached despite DenyDNS")
+	}
+
+	if _, err := tool.ExecuteOutput(context.Background(), map[string]any{"source": server.URL + "/redirect-file"}); err == nil || !strings.Contains(err.Error(), "unsupported URL scheme") {
+		t.Fatalf("expected unsupported scheme error on file:// redirect, got %v", err)
+	}
+
+	if _, err := tool.ExecuteOutput(context.Background(), map[string]any{"source": server.URL + "/redirect-ip"}); err != nil {
+		t.Fatalf("expected IP-literal redirect to succeed under DenyDNS, got %v", err)
+	}
+	if !finalHit {
+		t.Fatal("expected IP-literal redirect to reach target")
+	}
+}

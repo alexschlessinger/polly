@@ -63,6 +63,7 @@ type MCPTool struct {
 	client       *MCPClient
 	tool         *mcp.Tool
 	Source       string             // Server spec that provided this tool
+	schemaOnce   sync.Once          // Synchronizes lazy schema initialization
 	cachedSchema *schema.ToolSchema // Cached converted schema
 }
 
@@ -78,31 +79,28 @@ func (m *MCPTool) SandboxDetails() SandboxInfo {
 	return info
 }
 
-// GetSchema returns the tool's schema (cached after first call)
+// GetSchema returns a copy of the tool's schema (cached after first call).
 func (m *MCPTool) GetSchema() *schema.ToolSchema {
-	if m.cachedSchema != nil {
-		return m.cachedSchema
-	}
-
-	var s *schema.ToolSchema
-	if m.tool.InputSchema != nil {
-		if data, err := json.Marshal(m.tool.InputSchema); err == nil {
-			s = schema.ToolSchemaFromJSON(data)
+	m.schemaOnce.Do(func() {
+		var s *schema.ToolSchema
+		if m.tool.InputSchema != nil {
+			if data, err := json.Marshal(m.tool.InputSchema); err == nil {
+				s = schema.ToolSchemaFromJSON(data)
+			}
 		}
-	}
-	if s == nil {
-		s = schema.Tool(m.tool.Name, m.tool.Description, nil)
-	} else {
-		if s.Title() == "" {
-			s.SetTitle(m.tool.Name)
+		if s == nil {
+			s = schema.Tool(m.tool.Name, m.tool.Description, nil)
+		} else {
+			if s.Title() == "" {
+				s.SetTitle(m.tool.Name)
+			}
+			if s.Description() == "" {
+				s.Raw["description"] = m.tool.Description
+			}
 		}
-		if s.Description() == "" {
-			s.Raw["description"] = m.tool.Description
-		}
-	}
-
-	m.cachedSchema = s
-	return m.cachedSchema
+		m.cachedSchema = s
+	})
+	return m.cachedSchema.Copy()
 }
 
 // GetName returns the name of the tool

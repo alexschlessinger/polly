@@ -724,37 +724,34 @@ func (r *ToolRegistry) rebuildProcessTools(policy sandbox.Config) ([]processTool
 	return rebuilds, nil
 }
 
+// rebuildableProcessTool is implemented by process-backed tools whose sandbox
+// can be rebuilt in place when the registry's sandbox policy changes.
+type rebuildableProcessTool interface {
+	Tool
+	rebuildSandbox(r *ToolRegistry, policy sandbox.Config) (Tool, error)
+}
+
+func (n *NamespacedTool) rebuildSandbox(r *ToolRegistry, policy sandbox.Config) (Tool, error) {
+	rt, ok := n.Tool.(rebuildableProcessTool)
+	if !ok {
+		return nil, nil
+	}
+	inner, err := rt.rebuildSandbox(r, policy)
+	if inner == nil || err != nil {
+		return nil, err
+	}
+	return &NamespacedTool{Tool: inner, namespacedName: n.namespacedName}, nil
+}
+
 // rebuildProcessTool returns tool with a sandbox built under policy the way
 // its first was built, or nil when tool runs no sandboxed process of its
 // own.
 func (r *ToolRegistry) rebuildProcessTool(policy sandbox.Config, tool Tool) (Tool, error) {
-	switch t := tool.(type) {
-	case *NamespacedTool:
-		inner, err := r.rebuildProcessTool(policy, t.Tool)
-		if inner == nil || err != nil {
-			return nil, err
-		}
-		return &NamespacedTool{Tool: inner, namespacedName: t.namespacedName}, nil
-	case *BashTool:
-		if t.sandbox == nil {
-			return nil, nil
-		}
-		sb, cfg, err := r.buildSandbox(policy, "bash", nil)
-		if err != nil {
-			return nil, err
-		}
-		return t.withSandboxConfig(sb, cfg), nil
-	case *ShellTool:
-		if t.sandbox == nil {
-			return nil, nil
-		}
-		sb, cfg, err := r.buildSandbox(policy, t.Command, t.SandboxConfig(), t.Command)
-		if err != nil {
-			return nil, err
-		}
-		return t.withSandboxConfig(sb, cfg), nil
+	rt, ok := tool.(rebuildableProcessTool)
+	if !ok {
+		return nil, nil
 	}
-	return nil, nil
+	return rt.rebuildSandbox(r, policy)
 }
 
 // sandboxedServersLocked names, by tool namespace and in order, the
@@ -1718,6 +1715,57 @@ func (r *ToolRegistry) stagePreparedTools(records []stagedToolRecord) {
 		}
 		slog.Debug("tool_staged", "tool_name", record.name)
 	}
+}
+
+// stagePreparedToolsChecked stages skill MCP tools and allowance only after
+// revalidating ctx, closeGeneration, sandboxPolicyRevision, and tool versions
+// under the same lock ordering as commitMCPLoad. Discarded candidates and
+// retired clients close outside both registry locks.
+func (r *ToolRegistry) stagePreparedToolsChecked(ctx context.Context, state *mcpLoadState, records []stagedToolRecord, patterns, autoAllowed []string) error {
+	var retired []*MCPClient
+	owner := r.sandboxPolicyOwner()
+	owner.sandboxConfigMu.Lock()
+	r.mu.Lock()
+	err := ctx.Err()
+	if err == nil && (state.generation != r.closeGeneration || state.policy != owner.sandboxPolicyRevision) {
+		err = errors.New("registry closed or sandbox policy changed during MCP construction")
+	}
+	if err == nil {
+		for _, record := range records {
+			if r.toolVersions[record.name] > state.version {
+				err = fmt.Errorf("tool %s changed during MCP construction", record.name)
+				break
+			}
+		}
+	}
+	if err == nil {
+		for _, record := range records {
+			r.pendingTools[record.name] = record.tool
+			retired = append(retired, r.replaceClientLocked(r.pendingToolClients, record.name, record.client))
+			if record.serverSpec != "" {
+				r.pendingServerTools[record.serverSpec] = appendUniqueStrings(r.pendingServerTools[record.serverSpec], []string{record.name})
+			}
+			slog.Debug("tool_staged", "tool_name", record.name)
+		}
+		if len(patterns) > 0 {
+			r.pendingPolicyActive = true
+			r.pendingAllowedPatterns = appendUniqueStrings(r.pendingAllowedPatterns, patterns)
+		}
+		for _, name := range autoAllowed {
+			if name != "" {
+				r.pendingAutoAllowed[name] = true
+			}
+		}
+	}
+	cleanup := r.retireClientsLocked(retired)
+	r.mu.Unlock()
+	owner.sandboxConfigMu.Unlock()
+	cleanup()
+	if err != nil {
+		closeStagedToolRecords(records)
+		return err
+	}
+	return nil
 }
 
 // restrictiveSandboxConfig keeps a process tool's restrictions when rebinding

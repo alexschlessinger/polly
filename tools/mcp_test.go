@@ -266,3 +266,48 @@ func TestMCPHTTPClientDoesNotTimeOutResponseBodies(t *testing.T) {
 		t.Fatalf("ResponseHeaderTimeout = %v, want 7s", transport.ResponseHeaderTimeout)
 	}
 }
+
+func TestMCPToolGetSchemaConcurrentAndReturnsCopy(t *testing.T) {
+	tool := &MCPTool{
+		tool: &mcp.Tool{
+			Name:        "search",
+			Description: "Search items",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"query": map[string]any{"type": "string"},
+				},
+			},
+		},
+	}
+
+	const workers = 16
+	var wg sync.WaitGroup
+	wg.Add(workers)
+	for i := range workers {
+		go func(id int) {
+			defer wg.Done()
+			s := tool.GetSchema()
+			if s == nil {
+				t.Errorf("worker %d: GetSchema() = nil", id)
+				return
+			}
+			if s.Title() != "search" {
+				t.Errorf("worker %d: Title() = %q, want search", id, s.Title())
+			}
+			if s.Description() != "Search items" {
+				t.Errorf("worker %d: Description() = %q, want Search items", id, s.Description())
+			}
+			// Mutate the returned copy to verify callers cannot race or
+			// corrupt the cached schema.
+			s.SetTitle("mutated")
+			s.Raw["description"] = "mutated"
+		}(i)
+	}
+	wg.Wait()
+
+	final := tool.GetSchema()
+	if final.Title() != "search" || final.Description() != "Search items" {
+		t.Fatalf("cached schema was mutated: title=%q description=%q", final.Title(), final.Description())
+	}
+}
