@@ -2,6 +2,7 @@ package swarm
 
 import (
 	"context"
+	"fmt"
 	"sync"
 	"testing"
 
@@ -63,19 +64,14 @@ func TestContextLocksEvictedAfterRelease(t *testing.T) {
 
 func TestWakeTrackedByClose(t *testing.T) {
 	t.Parallel()
-	ctx, cancel := context.WithCancel(context.Background())
-	r := &Runtime{
-		ID:              "root",
-		ctx:             ctx,
-		cancel:          cancel,
-		active:          map[string]*invocation{},
-		workflowCancels: map[string]context.CancelCauseFunc{},
-		notify:          make(chan struct{}),
-	}
+	r := runtimeTest(t, modelFunc(func(context.Context, *llm.CompletionRequest) messages.ChatMessage {
+		return answer("ok")
+	}), 1, 2)
 
 	// Hold launchMu so wakeIdleMember blocks inside its tracked goroutine,
 	// then call Close in another goroutine and verify Close waits until
-	// launchMu is released and wakeIdleMember finishes.
+	// launchMu is released and wakeIdleMember finishes regardless of which
+	// goroutine acquires launchMu first.
 	r.launchMu.Lock()
 	r.wake("member-1")
 
@@ -85,11 +81,39 @@ func TestWakeTrackedByClose(t *testing.T) {
 		close(closeDone)
 	}()
 
+	select {
+	case <-closeDone:
+		r.launchMu.Unlock()
+		t.Fatalf("Close returned while launchMu was held")
+	default:
+	}
+
 	r.launchMu.Unlock()
 	<-closeDone
 
 	// Calling wake after Close must be a safe no-op (no wg.Add race/panic).
 	r.wake("member-2")
+
+	// Concurrent wakes racing with Close must never race r.wg.Add against r.wg.Wait.
+	r2 := runtimeTest(t, modelFunc(func(context.Context, *llm.CompletionRequest) messages.ChatMessage {
+		return answer("ok")
+	}), 1, 2)
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := range 16 {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			<-start
+			r2.wake(fmt.Sprintf("member-%d", idx))
+		}(i)
+	}
+	close(start)
+	if err := r2.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	wg.Wait()
+	r2.wake("member-after-close")
 }
 
 func TestStructuredResultConcurrentOnToolResult(t *testing.T) {
