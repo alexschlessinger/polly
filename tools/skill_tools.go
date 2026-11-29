@@ -30,6 +30,9 @@ type SkillActivateTool struct {
 	// activating serializes concurrent activation attempts for the same skill
 	// so parallel activate_skill calls do not spawn duplicate MCP servers.
 	activating map[string]chan struct{}
+	// checkMCPRead, when non-nil, overrides checkReadPolicy for skill MCP
+	// configs in tests.
+	checkMCPRead func(routes ...string) error
 }
 
 // BindExecutionContext installs the rebound skill runtime in bound and
@@ -73,6 +76,13 @@ func (t *SkillActivateTool) bashWritablePaths() []string {
 		return nil
 	}
 	return append([]string(nil), info.Config.WritablePaths...)
+}
+
+func (t *SkillActivateTool) checkMCPConfigRead(routes ...string) error {
+	if t.checkMCPRead != nil {
+		return t.checkMCPRead(routes...)
+	}
+	return checkReadPolicy(t.registry, routes...)
 }
 
 func (t *SkillActivateTool) activate(ctx context.Context, name string) (string, error) {
@@ -189,12 +199,17 @@ func (t *SkillActivateTool) activate(ctx context.Context, name string) (string, 
 				return "", err
 			}
 			routes, resolvedConfig := localRoutes(absConfig)
-			if err := checkReadPolicy(t.registry, routes...); err != nil {
+			if err := t.checkMCPConfigRead(routes...); err != nil {
+				closeStagedToolRecords(records)
+				return "", fmt.Errorf("load skill MCP config %s: %w", rel, err)
+			}
+			configs, err := loadMCPConfigRegular(resolvedConfig)
+			if err != nil {
 				closeStagedToolRecords(records)
 				return "", fmt.Errorf("load skill MCP config %s: %w", rel, err)
 			}
 
-			prepared, result, err := t.registry.prepareMCPServerWithNamespacePrefix(ctx, resolvedConfig, skill.Name)
+			prepared, result, err := t.registry.prepareMCPServerConfigWithNamespacePrefix(ctx, resolvedConfig, "", configs, skill.Name)
 			if err != nil {
 				closeStagedToolRecords(records)
 				return "", fmt.Errorf("load skill MCP config %s: %w", rel, err)

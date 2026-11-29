@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"maps"
 	"net/http"
@@ -18,6 +19,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/alexschlessinger/pollytool/internal/safefile"
 	"github.com/alexschlessinger/pollytool/schema"
 	"github.com/alexschlessinger/pollytool/tools/sandbox"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -79,7 +81,7 @@ func (m *MCPTool) SandboxDetails() SandboxInfo {
 	return info
 }
 
-// GetSchema returns a copy of the tool's schema (cached after first call).
+// GetSchema returns a deep copy of the tool's schema (cached after first call).
 func (m *MCPTool) GetSchema() *schema.ToolSchema {
 	m.schemaOnce.Do(func() {
 		var s *schema.ToolSchema
@@ -100,7 +102,48 @@ func (m *MCPTool) GetSchema() *schema.ToolSchema {
 		}
 		m.cachedSchema = s
 	})
-	return m.cachedSchema.Copy()
+	return cloneToolSchema(m.cachedSchema)
+}
+
+func cloneToolSchema(s *schema.ToolSchema) *schema.ToolSchema {
+	if s == nil {
+		return nil
+	}
+	return &schema.ToolSchema{
+		Raw:    cloneSchemaMap(s.Raw),
+		Strict: s.Strict,
+	}
+}
+
+func cloneSchemaMap(src map[string]any) map[string]any {
+	if src == nil {
+		return nil
+	}
+	dst := make(map[string]any, len(src))
+	for k, v := range src {
+		dst[k] = cloneSchemaValue(v)
+	}
+	return dst
+}
+
+func cloneSchemaValue(v any) any {
+	switch val := v.(type) {
+	case map[string]any:
+		return cloneSchemaMap(val)
+	case []any:
+		if val == nil {
+			return []any(nil)
+		}
+		dst := make([]any, len(val))
+		for i, item := range val {
+			dst[i] = cloneSchemaValue(item)
+		}
+		return dst
+	case []string:
+		return slices.Clone(val)
+	default:
+		return v
+	}
 }
 
 // GetName returns the name of the tool
@@ -358,7 +401,27 @@ func LoadMCPConfigFile(jsonFile string) (map[string]MCPConfig, error) {
 	if err != nil {
 		return nil, fmt.Errorf("failed to read MCP config file %s: %v", jsonFile, err)
 	}
+	return parseMCPConfigBytes(data)
+}
 
+// loadMCPConfigRegular opens an absolute, policy-checked config path without
+// following symbolic links and parses server definitions from that descriptor
+// so a concurrent symlink swap cannot redirect the read after policy approval.
+func loadMCPConfigRegular(jsonFile string) (map[string]MCPConfig, error) {
+	f, err := safefile.OpenRegular(jsonFile, os.O_RDONLY, 0)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read MCP config file %s: %w", jsonFile, err)
+	}
+	defer f.Close()
+
+	data, err := io.ReadAll(f)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read MCP config file %s: %w", jsonFile, err)
+	}
+	return parseMCPConfigBytes(data)
+}
+
+func parseMCPConfigBytes(data []byte) (map[string]MCPConfig, error) {
 	var multiConfig MCPServersConfig
 	if err := json.Unmarshal(data, &multiConfig); err != nil {
 		return nil, fmt.Errorf("failed to parse MCP config: %v", err)

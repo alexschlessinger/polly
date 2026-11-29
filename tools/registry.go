@@ -1963,6 +1963,14 @@ func (r *ToolRegistry) prepareMCPServerWithNamespacePrefix(ctx context.Context, 
 		return nil, LoadResult{}, err
 	}
 
+	return r.prepareMCPServerConfigWithNamespacePrefix(ctx, jsonFile, serverName, configs, namespacePrefix)
+}
+
+func (r *ToolRegistry) prepareMCPServerConfigWithNamespacePrefix(ctx context.Context, jsonFile, serverName string, configs map[string]MCPConfig, namespacePrefix string) ([]stagedToolRecord, LoadResult, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, LoadResult{}, err
+	}
+
 	var records []stagedToolRecord
 	result := LoadResult{Type: "mcp"}
 	appendServer := func(name string, config MCPConfig) error {

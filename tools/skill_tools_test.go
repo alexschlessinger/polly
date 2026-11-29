@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -685,6 +686,172 @@ func TestSkillActivateToolRespectsContextAndReadPolicy(t *testing.T) {
 	if got := sbTool.ActivatedSkills(); len(got) != 0 {
 		t.Fatalf("denied activation marked skill active: %v", got)
 	}
+}
+
+func TestSkillActivateToolRejectsSymlinkedMCPConfig(t *testing.T) {
+	marshalMCPConfig := func(t *testing.T, serverURL string) []byte {
+		t.Helper()
+		data, err := json.Marshal(map[string]any{
+			"mcpServers": map[string]any{
+				"svc": map[string]any{
+					"transport": "streamable",
+					"url":       serverURL,
+				},
+			},
+		})
+		if err != nil {
+			t.Fatalf("Marshal(mcp config) error = %v", err)
+		}
+		return data
+	}
+
+	t.Run("escapes skill root", func(t *testing.T) {
+		var hits atomic.Int32
+		hs := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			hits.Add(1)
+			w.WriteHeader(http.StatusInternalServerError)
+		}))
+		defer hs.Close()
+
+		root := t.TempDir()
+		skillDir := filepath.Join(root, "escape-mcp-skill")
+		mcpDir := filepath.Join(skillDir, "mcp")
+		if err := os.MkdirAll(mcpDir, 0o755); err != nil {
+			t.Fatalf("MkdirAll(mcp) error = %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte("---\nname: escape-mcp-skill\ndescription: symlinked MCP\n---\nUse MCP.\n"), 0o644); err != nil {
+			t.Fatalf("WriteFile(SKILL.md) error = %v", err)
+		}
+		outsideCfg := filepath.Join(t.TempDir(), "secret.json")
+		if err := os.WriteFile(outsideCfg, marshalMCPConfig(t, hs.URL), 0o644); err != nil {
+			t.Fatalf("WriteFile(secret.json) error = %v", err)
+		}
+		if err := os.Symlink(outsideCfg, filepath.Join(mcpDir, "server.json")); err != nil {
+			t.Skipf("Symlink() unavailable: %v", err)
+		}
+
+		catalog := discoverSkills(t, root)
+		reg := NewToolRegistry(nil, WithUnsafeNoSandbox())
+		tool := NewSkillActivateTool(catalog, reg)
+		if _, err := tool.Execute(context.Background(), map[string]any{"name": "escape-mcp-skill"}); err == nil || !strings.Contains(err.Error(), "escapes the skill root") {
+			t.Fatalf("Execute(symlink outside root) error = %v, want symlink escape error", err)
+		}
+		if hits.Load() != 0 {
+			t.Fatalf("symlinked MCP config contacted server %d times", hits.Load())
+		}
+		if got := tool.ActivatedSkills(); len(got) != 0 {
+			t.Fatalf("failed activation marked skill active: %v", got)
+		}
+	})
+
+	t.Run("denied target inside skill root", func(t *testing.T) {
+		var hits atomic.Int32
+		hs := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			hits.Add(1)
+			w.WriteHeader(http.StatusInternalServerError)
+		}))
+		defer hs.Close()
+
+		root := t.TempDir()
+		skillDir := filepath.Join(root, "denied-link-skill")
+		mcpDir := filepath.Join(skillDir, "mcp")
+		if err := os.MkdirAll(mcpDir, 0o755); err != nil {
+			t.Fatalf("MkdirAll(mcp) error = %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte("---\nname: denied-link-skill\ndescription: symlinked MCP\n---\nUse MCP.\n"), 0o644); err != nil {
+			t.Fatalf("WriteFile(SKILL.md) error = %v", err)
+		}
+		deniedCfg := filepath.Join(skillDir, "denied.json")
+		if err := os.WriteFile(deniedCfg, marshalMCPConfig(t, hs.URL), 0o644); err != nil {
+			t.Fatalf("WriteFile(denied.json) error = %v", err)
+		}
+		if err := os.Symlink(deniedCfg, filepath.Join(mcpDir, "server.json")); err != nil {
+			t.Skipf("Symlink() unavailable: %v", err)
+		}
+
+		catalog := discoverSkills(t, root)
+		sbCfg := sandbox.Config{AllowNetwork: true, DenyPaths: []string{deniedCfg}}
+		sbReg := NewToolRegistry(nil, WithSandboxFactory(func(sandbox.Config) (sandbox.Sandbox, error) {
+			return &mockSandbox{}, nil
+		}, sbCfg))
+		tool := NewSkillActivateTool(catalog, sbReg)
+		if _, err := tool.Execute(context.Background(), map[string]any{"name": "denied-link-skill"}); err == nil || !strings.Contains(err.Error(), "load skill MCP config") {
+			t.Fatalf("Execute(symlink to denied file) error = %v, want read policy refusal", err)
+		}
+		if hits.Load() != 0 {
+			t.Fatalf("symlinked denied MCP config contacted server %d times", hits.Load())
+		}
+		if got := tool.ActivatedSkills(); len(got) != 0 {
+			t.Fatalf("failed activation marked skill active: %v", got)
+		}
+	})
+
+	t.Run("swapped to symlink after policy check", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("no-follow symlink refusal is a unix behavior")
+		}
+
+		var allowedHits, deniedHits atomic.Int32
+		allowedServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			allowedHits.Add(1)
+			w.WriteHeader(http.StatusInternalServerError)
+		}))
+		defer allowedServer.Close()
+		deniedServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			deniedHits.Add(1)
+			w.WriteHeader(http.StatusInternalServerError)
+		}))
+		defer deniedServer.Close()
+
+		root := t.TempDir()
+		cfgPath := createSkillWithMCPConfig(t, root, "swap-mcp-skill", allowedServer.URL)
+		resolvedCfgPath, err := filepath.EvalSymlinks(cfgPath)
+		if err != nil {
+			t.Fatalf("EvalSymlinks(%q) error = %v", cfgPath, err)
+		}
+
+		deniedCfgPath := filepath.Join(t.TempDir(), "denied.json")
+		if err := os.WriteFile(deniedCfgPath, marshalMCPConfig(t, deniedServer.URL), 0o644); err != nil {
+			t.Fatalf("WriteFile(denied.json) error = %v", err)
+		}
+
+		catalog := discoverSkills(t, root)
+		sbCfg := sandbox.Config{AllowNetwork: true, DenyPaths: []string{deniedCfgPath}}
+		sbReg := NewToolRegistry(nil, WithSandboxFactory(func(sandbox.Config) (sandbox.Sandbox, error) {
+			return &mockSandbox{}, nil
+		}, sbCfg))
+		sbTool := NewSkillActivateTool(catalog, sbReg)
+		swapped := false
+		sbTool.checkMCPRead = func(routes ...string) error {
+			if err := checkReadPolicy(sbReg, routes...); err != nil {
+				return err
+			}
+			// Simulate a concurrent symlink swap immediately after the read
+			// policy approves the resolved config path.
+			if err := os.Remove(resolvedCfgPath); err != nil {
+				return err
+			}
+			if err := os.Symlink(deniedCfgPath, resolvedCfgPath); err != nil {
+				return err
+			}
+			swapped = true
+			return nil
+		}
+
+		_, err = sbTool.Execute(context.Background(), map[string]any{"name": "swap-mcp-skill"})
+		if !swapped {
+			t.Fatalf("expected symlink swap hook to run; Execute error = %v", err)
+		}
+		if err == nil || !strings.Contains(err.Error(), "load skill MCP config") || !strings.Contains(err.Error(), "symbolic link") {
+			t.Fatalf("Execute(swapped symlink) error = %v, want no-follow symlink refusal", err)
+		}
+		if deniedHits.Load() != 0 || allowedHits.Load() != 0 {
+			t.Fatalf("swapped MCP config contacted servers (allowed=%d denied=%d), want 0", allowedHits.Load(), deniedHits.Load())
+		}
+		if got := sbTool.ActivatedSkills(); len(got) != 0 {
+			t.Fatalf("swapped symlink activation marked skill active: %v", got)
+		}
+	})
 }
 
 func TestSkillActivateToolSerializesConcurrentActivation(t *testing.T) {
