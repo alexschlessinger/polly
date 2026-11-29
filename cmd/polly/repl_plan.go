@@ -9,6 +9,7 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/plandraft"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/style"
 	"github.com/alexschlessinger/pollytool/messages"
 	"github.com/alexschlessinger/pollytool/sessions"
@@ -179,7 +180,7 @@ func (c *replCommandContext) planCommand(args []string) error {
 			return errors.New("open a draft with /plan first")
 		}
 		// Validate the managed path again; never substitute an arbitrary user path.
-		if _, _, err := readPlanDraft(p.Path); err != nil {
+		if _, _, err := plandraft.Read(p.Path); err != nil {
 			return fmt.Errorf("cannot open draft %s: %w", p.Path, err)
 		}
 		if c.openPlanEditor == nil {
@@ -281,7 +282,7 @@ func (c *replCommandContext) enterPlan(ctx context.Context, ps sessions.PlanSess
 					return fmt.Errorf("persist plan session: %w", err)
 				}
 			}
-			path, err := newPlanDraftPath()
+			path, err := plandraft.NewPath(generateContextName)
 			if err != nil {
 				return err
 			}
@@ -353,7 +354,7 @@ func (c *replCommandContext) displayPlanReview(text, revision string, steps []st
 }
 
 func (c *replCommandContext) reviewOrAcceptPlan(ctx context.Context, ps sessions.PlanSession, p *sessions.Plan, accept bool) error {
-	text, revision, err := readPlanDraft(p.Path)
+	text, revision, err := plandraft.Read(p.Path)
 	if err != nil {
 		c.state.planReview = ""
 		return fmt.Errorf("cannot read draft %s: %w (restore the file to review it)", p.Path, err)

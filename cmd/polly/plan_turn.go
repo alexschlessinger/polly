@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/plandraft"
 	"github.com/alexschlessinger/pollytool/llm"
 	"github.com/alexschlessinger/pollytool/schema"
 	"github.com/alexschlessinger/pollytool/sessions"
@@ -168,7 +169,7 @@ func (t *turnExecution) draftTools() (*tools.Func, *tools.Func) {
 		}
 		mu.Lock()
 		defer mu.Unlock()
-		text, rev, err := readPlanDraft(t.plan.Path)
+		text, rev, err := plandraft.Read(t.plan.Path)
 		if err != nil {
 			return "", err
 		}
@@ -190,7 +191,7 @@ func (t *turnExecution) draftTools() (*tools.Func, *tools.Func) {
 			return "", fmt.Errorf("read the draft first and supply that revision and text only")
 		}
 		lastRead = ""
-		return writePlanDraft(t.plan.Path, rev, text)
+		return plandraft.Write(t.plan.Path, rev, text)
 	}}
 	return read, write
 }
