@@ -366,6 +366,7 @@ func TestAgentInlineOutputPageKeyboardAndRefresh(t *testing.T) {
 				source.hydrateHistory(history, "agent")
 				watchTestAgent(r, source)
 			}
+			r.workspace().viewState(r.workspace().inspector.target).depth = depthExpanded
 			v := waitInspector(t, r, 160)
 			r.workspace().inspector.focused = true
 			r.render()

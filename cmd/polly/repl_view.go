@@ -165,9 +165,9 @@ func (w *sessionWorkspace) viewState(target viewTarget) *viewState {
 	}
 	s := w.states[target.key()]
 	if s == nil {
-		// An inspected view opens expanded: the reader came to see the work,
-		// so its calls are listed. The main conversation opens collapsed.
-		s = &viewState{follow: true, depth: depthExpanded}
+		// An inspected view opens collapsed like the main conversation; click
+		// or Ctrl-O expands its calls.
+		s = &viewState{follow: true, depth: depthCollapsed}
 		w.states[target.key()] = s
 	}
 	return s

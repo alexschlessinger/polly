@@ -572,7 +572,7 @@ func TestViewStateKeepsFoldsThoughtsAndOutputs(t *testing.T) {
 
 // An inspected view opens expanded while the conversation beside it stays
 // collapsed, and Ctrl-O changes the pane that has the keys and no other.
-func TestInspectedViewOpensExpandedAndCtrlOStaysInItsPane(t *testing.T) {
+func TestInspectedViewOpensCollapsedAndCtrlOStaysInItsPane(t *testing.T) {
 	withDisplayTTY(t)
 	r, screen := affordanceTestREPL(t)
 	t.Cleanup(func() { _ = r.work.close() })
@@ -607,22 +607,22 @@ func TestInspectedViewOpensExpandedAndCtrlOStaysInItsPane(t *testing.T) {
 		_, open := foldStates(r.model, 80)
 		return open[0]
 	}
-	if !paneOpen() || mainOpen() || state.depth != depthExpanded || r.model.depth != depthCollapsed {
+	if paneOpen() || mainOpen() || state.depth != depthCollapsed || r.model.depth != depthCollapsed {
 		t.Fatalf("at first: pane open=%v (%s), main open=%v (%s)", paneOpen(), state.depth.label(), mainOpen(), r.model.depth.label())
 	}
-	if len(v.model.toolOutputLinks) != 1 || len(r.model.toolOutputLinks) != 0 {
-		t.Fatalf("the agent's call row is reachable, the conversation's is behind its fold: %d / %d", len(v.model.toolOutputLinks), len(r.model.toolOutputLinks))
+	if len(v.model.toolOutputLinks) != 0 || len(r.model.toolOutputLinks) != 0 {
+		t.Fatalf("both panes open collapsed: %d / %d", len(v.model.toolOutputLinks), len(r.model.toolOutputLinks))
 	}
 	press := func() { r.handleEvent(ui.Event{Type: ui.KeyboardEvent, ID: "<C-o>"}) }
 
 	r.workspace().inspector.focused = true
 	press()
-	if paneOpen() || mainOpen() || state.depth != depthCollapsed || r.model.depth != depthCollapsed {
+	if !paneOpen() || mainOpen() || state.depth != depthExpanded || r.model.depth != depthCollapsed {
 		t.Fatalf("Ctrl-O in the pane: pane open=%v (%s), main open=%v (%s)", paneOpen(), state.depth.label(), mainOpen(), r.model.depth.label())
 	}
 	r.workspace().inspector.focused = false
 	press()
-	if paneOpen() || !mainOpen() || state.depth != depthCollapsed || r.model.depth != depthExpanded {
+	if !paneOpen() || !mainOpen() || state.depth != depthExpanded || r.model.depth != depthExpanded {
 		t.Fatalf("Ctrl-O in the conversation: pane open=%v (%s), main open=%v (%s)", paneOpen(), state.depth.label(), mainOpen(), r.model.depth.label())
 	}
 }
@@ -712,7 +712,7 @@ func TestAgentViewCtrlOKeepsItsHeldLine(t *testing.T) {
 	before := transcriptRowsText(r.surface.body.Rows[s.top : s.top+1])[0]
 	rows := len(r.surface.body.Rows)
 	r.workspace().inspector.focused = true
-	for _, depth := range []disclosureDepth{depthCollapsed, depthExpanded, depthCollapsed} {
+	for _, depth := range []disclosureDepth{depthExpanded, depthCollapsed, depthExpanded} {
 		r.handleEvent(ui.Event{Type: ui.KeyboardEvent, ID: "<C-o>"})
 		settle()
 		after := transcriptRowsText(r.surface.body.Rows[s.top : s.top+1])[0]

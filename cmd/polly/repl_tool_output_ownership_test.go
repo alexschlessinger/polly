@@ -33,6 +33,7 @@ func TestInlineToolOutputCompletesOnRetiredReplacement(t *testing.T) {
 			}, "agent")
 			watchTestAgent(r, agent)
 			r.tabs[len(r.tabs)-1].viewTarget.ID = "output-agent"
+			r.workspace().viewState(r.workspace().inspector.target).depth = depthExpanded
 			v := waitInspector(t, r, 160)
 			screen.SetSize(160, 40)
 			r.render()
@@ -114,6 +115,7 @@ func TestInlineToolOutputFollowsCacheTransferWithoutChangingOldWorkspace(t *test
 	child := f.r.tabs[len(f.r.tabs)-1]
 	child.viewTarget.ID = "transferred-agent"
 	child.model.appendLine("identity resolved")
+	f.r.workspace().viewState(f.r.workspace().inspector.target).depth = depthExpanded
 	v := waitInspector(t, f.r, 160)
 	f.r.render()
 	link := v.model.toolOutputLinks[0]

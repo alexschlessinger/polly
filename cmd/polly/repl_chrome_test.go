@@ -415,6 +415,7 @@ func TestChromeNativeMediaAndDisclosureOrigins(t *testing.T) {
 	m.setLineOpenOf(m.currentToolDisclosure(), false)
 	m.refreshToolDisclosure(m.currentToolDisclosure())
 	watchTestAgent(r, agent)
+	r.workspace().viewState(r.workspace().inspector.target).depth = depthExpanded
 	waitInspector(t, r, 140)
 	for _, width := range []int{140, 80, 120, 180} {
 		screen.SetSize(width, 40)
