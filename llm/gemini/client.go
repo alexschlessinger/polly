@@ -114,6 +114,7 @@ func (c *Client) GenerateContent(ctx context.Context, model string, req *Generat
 	if err := json.NewDecoder(resp.Body).Decode(out); err != nil {
 		return nil, fmt.Errorf("gemini: decoding response: %w", err)
 	}
+	httpx.DrainTail(resp.Body)
 	return out, nil
 }
 
@@ -182,6 +183,7 @@ func (c *Client) BatchEmbedContents(ctx context.Context, model string, requests 
 	if err := json.NewDecoder(resp.Body).Decode(out); err != nil {
 		return nil, fmt.Errorf("gemini: decoding response: %w", err)
 	}
+	httpx.DrainTail(resp.Body)
 	return out, nil
 }
 

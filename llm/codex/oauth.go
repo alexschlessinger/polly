@@ -86,7 +86,7 @@ type oauthClient struct {
 
 func newOAuthClient(issuer string, client *http.Client) *oauthClient {
 	if client == nil {
-		client = &http.Client{}
+		client = httpx.DefaultClient()
 	}
 	return &oauthClient{issuer: strings.TrimRight(issuer, "/"), client: client}
 }

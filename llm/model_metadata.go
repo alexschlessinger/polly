@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/alexschlessinger/pollytool/llm/internal/contract"
+	"github.com/alexschlessinger/pollytool/llm/internal/httpx"
 )
 
 // ModelMetadataProvider is optional; custom LLMs without it retain unknown capabilities.
@@ -44,7 +45,7 @@ type modelMetadataService struct {
 }
 
 func newModelMetadataService() *modelMetadataService {
-	return &modelMetadataService{entries: map[string]metadataEntry{}, pending: map[string]chan struct{}{}, work: make(chan struct{}, 4), client: &http.Client{Timeout: 10 * time.Second}}
+	return &modelMetadataService{entries: map[string]metadataEntry{}, pending: map[string]chan struct{}{}, work: make(chan struct{}, 4), client: &http.Client{Transport: httpx.DefaultTransport(), Timeout: 10 * time.Second}}
 }
 func (m *MultiPass) SetModelMetadataCache(cache ModelMetadataCache) {
 	m.metadata.mu.Lock()

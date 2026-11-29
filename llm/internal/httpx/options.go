@@ -1,6 +1,54 @@
 package httpx
 
-import "net/http"
+import (
+	"net"
+	"net/http"
+	"time"
+)
+
+const (
+	defaultMaxIdleConns        = 512
+	defaultMaxIdleConnsPerHost = 256
+)
+
+var (
+	defaultTransport = newDefaultTransport()
+	defaultClient    = &http.Client{Transport: defaultTransport}
+)
+
+func newDefaultTransport() http.RoundTripper {
+	if base, ok := http.DefaultTransport.(*http.Transport); ok && base != nil {
+		t := base.Clone()
+		t.MaxIdleConns = defaultMaxIdleConns
+		t.MaxIdleConnsPerHost = defaultMaxIdleConnsPerHost
+		return t
+	}
+	return &http.Transport{
+		Proxy: http.ProxyFromEnvironment,
+		DialContext: (&net.Dialer{
+			Timeout:   30 * time.Second,
+			KeepAlive: 30 * time.Second,
+		}).DialContext,
+		ForceAttemptHTTP2:     true,
+		MaxIdleConns:          defaultMaxIdleConns,
+		MaxIdleConnsPerHost:   defaultMaxIdleConnsPerHost,
+		IdleConnTimeout:       90 * time.Second,
+		TLSHandshakeTimeout:   10 * time.Second,
+		ExpectContinueTimeout: 1 * time.Second,
+	}
+}
+
+// DefaultTransport returns the shared pooled RoundTripper used by DefaultClient.
+// Callers must not mutate it.
+func DefaultTransport() http.RoundTripper {
+	return defaultTransport
+}
+
+// DefaultClient returns the shared pooled HTTP client used when no custom
+// client is supplied. Callers must not mutate it.
+func DefaultClient() *http.Client {
+	return defaultClient
+}
 
 // ClientOption configures the HTTP client used for provider requests.
 type ClientOption func(*clientOptions)
@@ -27,7 +75,9 @@ func WithTerminalError(fn func(error) bool) ClientOption {
 func TerminalError(opts ...ClientOption) func(error) bool {
 	var o clientOptions
 	for _, opt := range opts {
-		opt(&o)
+		if opt != nil {
+			opt(&o)
+		}
 	}
 	return o.terminal
 }
@@ -36,10 +86,12 @@ func TerminalError(opts ...ClientOption) func(error) bool {
 func HTTPClient(opts ...ClientOption) *http.Client {
 	var o clientOptions
 	for _, opt := range opts {
-		opt(&o)
+		if opt != nil {
+			opt(&o)
+		}
 	}
 	if o.client != nil {
 		return o.client
 	}
-	return &http.Client{}
+	return defaultClient
 }

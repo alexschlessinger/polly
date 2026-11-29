@@ -185,6 +185,7 @@ func postJSON[T any](ctx context.Context, c *Client, path string, body any) (*T,
 	if err := json.NewDecoder(resp.Body).Decode(out); err != nil {
 		return nil, fmt.Errorf("openai: decoding response: %w", err)
 	}
+	httpx.DrainTail(resp.Body)
 	return out, nil
 }
 
@@ -282,6 +283,7 @@ func (c *Client) streamData(ctx context.Context, path string, body any) iter.Seq
 				return
 			}
 			if bytes.Equal(bytes.TrimSpace(data), []byte("[DONE]")) {
+				httpx.DrainTail(resp.Body)
 				return
 			}
 			if !yield(data, nil) {

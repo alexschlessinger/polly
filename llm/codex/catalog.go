@@ -11,6 +11,7 @@ import (
 
 	"github.com/alexschlessinger/pollytool/llm/internal/catalog"
 	"github.com/alexschlessinger/pollytool/llm/internal/contract"
+	"github.com/alexschlessinger/pollytool/llm/internal/httpx"
 )
 
 // ProtocolVersion is the Codex CLI protocol release this package follows.
@@ -37,7 +38,7 @@ func ListModels(ctx context.Context, client *http.Client, t contract.ModelTarget
 		base = DefaultBaseURL
 	}
 	if client == nil {
-		client = &http.Client{}
+		client = httpx.DefaultClient()
 	}
 	uri := base + "/models?client_version=" + url.QueryEscape(ProtocolVersion)
 	headers := func(r *http.Request) { setHeaders(r.Header, cred, "", "application/json") }
