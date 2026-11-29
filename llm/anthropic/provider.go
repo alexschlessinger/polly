@@ -388,13 +388,15 @@ func textBlock(text string) *ContentBlock {
 // the system prompt separately (the API takes it at the top level).
 func messagesToParams(msgs []messages.ChatMessage, replay *contract.ReplayCache) ([]MessageParam, string) {
 	var anthropicMessages []MessageParam
-	systemPrompt := ""
+	var systemParts []string
 
 	for _, msg := range msgs {
 		msg.FlattenAssistantText()
 		switch msg.Role {
 		case messages.MessageRoleSystem:
-			systemPrompt = msg.Content
+			if content := strings.TrimSpace(msg.GetContent()); content != "" {
+				systemParts = append(systemParts, content)
+			}
 
 		case messages.MessageRoleUser:
 			// Handle multimodal content
@@ -456,6 +458,7 @@ func messagesToParams(msgs []messages.ChatMessage, replay *contract.ReplayCache)
 			}
 
 		case messages.MessageRoleTool:
+			content := msg.GetContent()
 			if strings.TrimSpace(msg.ToolCallID) != "" {
 				// A durably recorded failure travels as is_error, so the
 				// model can tell "ran and failed" from ordinary output.
@@ -468,20 +471,20 @@ func messagesToParams(msgs []messages.ChatMessage, replay *contract.ReplayCache)
 				}
 				// The API rejects empty text blocks; a tool that produced no
 				// output sends a bare tool_result (content is optional there).
-				if strings.TrimSpace(msg.Content) != "" {
-					result.Content = []*ContentBlock{textBlock(msg.Content)}
+				if strings.TrimSpace(content) != "" {
+					result.Content = []*ContentBlock{textBlock(content)}
 				}
 				anthropicMessages = append(anthropicMessages, MessageParam{
 					Role:    "user",
 					Content: []*ContentBlock{result},
 				})
-			} else if strings.TrimSpace(msg.Content) != "" {
+			} else if strings.TrimSpace(content) != "" {
 				anthropicMessages = append(anthropicMessages, MessageParam{
-					Role: "user", Content: []*ContentBlock{textBlock(msg.Content)},
+					Role: "user", Content: []*ContentBlock{textBlock(content)},
 				})
 			}
 		}
 	}
 
-	return anthropicMessages, systemPrompt
+	return anthropicMessages, strings.Join(systemParts, "\n\n")
 }
