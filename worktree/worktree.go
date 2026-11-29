@@ -1020,6 +1020,9 @@ func (m *Manager) retainSnapshot(ctx context.Context, s Snapshot) (Snapshot, err
 
 // CleanupSnapshotRefs removes only references recorded in this runtime's
 // manifests. Call after every retained checkout and publication is retired.
+// If the batch transaction fails (for example, because a single ref was
+// externally pruned), it falls back to per-ref cleanup so unaffected refs and
+// manifests are still retired while mismatched refs stay guarded.
 func (m *Manager) CleanupSnapshotRefs(ctx context.Context) error {
 	defer lockWorktree(ctx, &m.mu, "manager")()
 	files, err := filepath.Glob(filepath.Join(m.Directory, "snapshot-*.json"))
@@ -1029,6 +1032,12 @@ func (m *Manager) CleanupSnapshotRefs(ctx context.Context) error {
 	if len(files) == 0 {
 		return nil
 	}
+	type entry struct {
+		file     string
+		ref      string
+		snapshot Snapshot
+	}
+	entries := make([]entry, 0, len(files))
 	// One transaction deletes every recorded ref, each guarded by the
 	// commit its manifest names, instead of one git process per snapshot.
 	var deletes []byte
@@ -1044,17 +1053,54 @@ func (m *Manager) CleanupSnapshotRefs(ctx context.Context) error {
 		if snapshot.ID == "" || filepath.Base(file) != "snapshot-"+snapshot.ID+".json" {
 			return errors.New("invalid snapshot manifest")
 		}
-		deletes = append(deletes, "delete refs/polly/snapshots/"+snapshot.ID+"\x00"+snapshot.Commit+"\x00"...)
+		ref := "refs/polly/snapshots/" + snapshot.ID
+		entries = append(entries, entry{file: file, ref: ref, snapshot: snapshot})
+		deletes = append(deletes, "delete "+ref+"\x00"+snapshot.Commit+"\x00"...)
 	}
-	if _, err := m.git(ctx, m.Root, nil, deletes, "update-ref", "--no-deref", "-z", "--stdin"); err != nil {
+	if _, err := m.git(ctx, m.Root, nil, deletes, "update-ref", "--no-deref", "-z", "--stdin"); err == nil {
+		for _, item := range entries {
+			if err := os.Remove(item.file); err != nil {
+				return err
+			}
+		}
+		return nil
+	} else if ctx.Err() != nil {
 		return err
 	}
-	for _, file := range files {
-		if err := os.Remove(file); err != nil {
-			return err
+	// Batch failed (for instance, one ref was already pruned externally). Fall
+	// back per manifest so missing refs retire their stale manifests and other
+	// valid refs still clean up, while mismatched refs keep their guard error.
+	var errs []error
+	for _, item := range entries {
+		if ctx.Err() != nil {
+			errs = append(errs, ctx.Err())
+			break
+		}
+		current, refErr := m.git(ctx, m.Root, nil, nil, "rev-parse", "--verify", "--quiet", item.ref)
+		if refErr != nil {
+			if ctx.Err() != nil {
+				errs = append(errs, ctx.Err())
+				break
+			}
+			// Ref is already absent; retire the stale manifest.
+			if rmErr := removeIfPresent(item.file); rmErr != nil {
+				errs = append(errs, rmErr)
+			}
+			continue
+		}
+		if strings.TrimSpace(string(current)) != item.snapshot.Commit {
+			errs = append(errs, fmt.Errorf("snapshot ref %s points to %s, expected %s", item.ref, strings.TrimSpace(string(current)), item.snapshot.Commit))
+			continue
+		}
+		if _, delErr := m.git(ctx, m.Root, nil, nil, "update-ref", "--no-deref", "-d", item.ref, item.snapshot.Commit); delErr != nil {
+			errs = append(errs, delErr)
+			continue
+		}
+		if rmErr := removeIfPresent(item.file); rmErr != nil {
+			errs = append(errs, rmErr)
 		}
 	}
-	return nil
+	return errors.Join(errs...)
 }
 
 // checkSourcePath admits one path of a capture and returns its file
@@ -1364,8 +1410,13 @@ func removeIfPresent(path string) error {
 
 // CheckoutPresent distinguishes a release interrupted after removal from a
 // still-present checkout. It never gives an old record authority over a reused slot.
-func (m *Manager) CheckoutPresent(c Checkout) (bool, error) {
-	ctx := context.Background()
+func (m *Manager) CheckoutPresent(ctx context.Context, c Checkout) (bool, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
 	defer lockWorktree(ctx, m.mu.RLocker(), "manager")()
 	unlock, err := m.reserveSource(ctx, c.Path)
 	if err != nil {
