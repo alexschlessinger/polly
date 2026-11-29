@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/headlessscreen"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/panes"
 	"github.com/alexschlessinger/pollytool/sessions"
 	ui "github.com/metaspartan/gotui/v5"
 )
@@ -269,13 +270,13 @@ func TestFloatingWindowsShareAColumn(t *testing.T) {
 	// the rest: on a tab 120 rows tall, the checklist's seven and the
 	// popover's 34.
 	spots := floatLayout(200, 120, []floatWant{todo, viewWant, contextWant})
-	if !nearSpot([4]float64{0, 0, 0, spots[0][3]}, [4]float64{0, 0, 0, 0.1}) || !nearSpot([4]float64{0, 0, 0, spots[2][3]}, [4]float64{0, 0, 0, 34.0 / 120}) || spots[1][3] < 0.45 {
+	if !panes.NearSpot([4]float64{0, 0, 0, spots[0][3]}, [4]float64{0, 0, 0, 0.1}) || !panes.NearSpot([4]float64{0, 0, 0, spots[2][3]}, [4]float64{0, 0, 0, 34.0 / 120}) || spots[1][3] < 0.45 {
 		t.Fatalf("with room to spare the windows are %v", spots)
 	}
 	// Short of room the tallest gives way first: the checklist keeps its
 	// rows, the popover scrolls, and the view keeps half the column.
 	spots = floatLayout(140, 40, []floatWant{todo, viewWant, contextWant})
-	if !nearSpot([4]float64{0, 0, 0, spots[0][3]}, [4]float64{0, 0, 0, 7.0 / 40}) || spots[2][3] < spots[0][3] || spots[1][3] < 0.4 {
+	if !panes.NearSpot([4]float64{0, 0, 0, spots[0][3]}, [4]float64{0, 0, 0, 7.0 / 40}) || spots[2][3] < spots[0][3] || spots[1][3] < 0.4 {
 		t.Fatalf("short of room the windows are %v", spots)
 	}
 	// Alone, the popover sits above the footer and the checklist at the top.
@@ -336,7 +337,7 @@ func TestWindowsMakeRoomForEachOther(t *testing.T) {
 	settle()
 	todo := r.panes.floatOf(floatChecklist)
 	clear()
-	if moves := fake.moved(); len(moves) != 1 || moves[0].id != view.blockID || moves[0].to != view.spot || view.spot[1] <= todo.spot[1] {
+	if moves := fake.moved(); len(moves) != 1 || moves[0].ID != view.blockID || moves[0].To != view.spot || view.spot[1] <= todo.spot[1] {
 		t.Fatalf("the view was not moved under the checklist: %+v", moves)
 	}
 	if got := fake.getFloats()[1]; got != todo.spot || got[1] > floatInset+1e-9 {
@@ -350,7 +351,7 @@ func TestWindowsMakeRoomForEachOther(t *testing.T) {
 	settle()
 	popover := r.panes.floatOf(floatContext)
 	clear()
-	if moves := fake.moved(); len(moves) < 2 || moves[len(moves)-1].id != view.blockID || popover.spot[1] <= view.spot[1] {
+	if moves := fake.moved(); len(moves) < 2 || moves[len(moves)-1].ID != view.blockID || popover.spot[1] <= view.spot[1] {
 		t.Fatalf("the view was not moved over the popover: %+v", moves)
 	}
 
@@ -380,7 +381,7 @@ func TestWindowsMakeRoomForEachOther(t *testing.T) {
 	r.model.mu.Unlock()
 	settle()
 	for _, move := range fake.moved()[asked:] {
-		if move.id == view.blockID {
+		if move.ID == view.blockID {
 			t.Fatalf("a window the user moved was moved again: %+v", move)
 		}
 	}
@@ -394,9 +395,9 @@ func TestWindowsMakeRoomForEachOther(t *testing.T) {
 // connect.
 func shortConnect(t *testing.T) {
 	t.Helper()
-	was := paneConnectTimeout
-	paneConnectTimeout = 20 * time.Millisecond
-	t.Cleanup(func() { paneConnectTimeout = was })
+	was := panes.ConnectTimeout
+	panes.ConnectTimeout = 20 * time.Millisecond
+	t.Cleanup(func() { panes.ConnectTimeout = was })
 }
 
 // waitClosed waits for polly to have asked the host to close the terminal id.
@@ -415,7 +416,7 @@ func (f *fakePanes) waitClosed(t *testing.T, id string) {
 	}
 }
 
-func (f *fakePanes) moved() []paneMove {
+func (f *fakePanes) moved() []panes.Move {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return slices.Clone(f.moves)
@@ -467,7 +468,7 @@ func TestAWindowWhoseProxyNeverConnectsIsDrawnHere(t *testing.T) {
 	if r.panes.claim(p.token) {
 		t.Fatal("a proxy that turns up late would still be admitted")
 	}
-	if text := notices(r); !strings.Contains(text, "Rex floating window unavailable, showing it here · "+errPaneConnectTimeout.Error()) {
+	if text := notices(r); !strings.Contains(text, "Rex floating window unavailable, showing it here · "+panes.ErrConnectTimeout.Error()) {
 		t.Fatalf("the user was not told why:\n%s", text)
 	}
 	fake.waitClosed(t, "pane-1")
@@ -499,7 +500,7 @@ func TestTheViewStaysInTheFrameUntilItsPaneConnects(t *testing.T) {
 	if r.panes.claim(p.token) {
 		t.Fatal("a proxy that turns up late would still be admitted")
 	}
-	if text := notices(r); !strings.Contains(text, "Rex floating window unavailable, showing the view here · "+errPaneConnectTimeout.Error()) {
+	if text := notices(r); !strings.Contains(text, "Rex floating window unavailable, showing the view here · "+panes.ErrConnectTimeout.Error()) {
 		t.Fatalf("the user was not told why:\n%s", text)
 	}
 	fake.waitClosed(t, "pane-1")
@@ -576,7 +577,7 @@ func TestWindowsFollowTheChecklistAndTheComposer(t *testing.T) {
 	r.model.mu.Unlock()
 	settleFloats(t, r)
 	moves := fake.moved()
-	if len(moves) != 1 || moves[0].id != p.blockID || moves[0].to != p.spot || p.spot[3] < opened[3]+5.0/40 || p.spot[1] != opened[1] {
+	if len(moves) != 1 || moves[0].ID != p.blockID || moves[0].To != p.spot || p.spot[3] < opened[3]+5.0/40 || p.spot[1] != opened[1] {
 		t.Fatalf("six more tasks left the window at %v, opened at %v, after %+v", p.spot, opened, moves)
 	}
 

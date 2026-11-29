@@ -1,6 +1,6 @@
 //go:build unix
 
-package main
+package panes
 
 import (
 	"encoding/json"
@@ -19,16 +19,17 @@ import (
 	"golang.org/x/term"
 )
 
-const paneProxySupported = true
+// ProxySupported reports whether this platform supports the Unix-socket pane proxy.
+const ProxySupported = true
 
-// runPaneProxy greets the polly listening on socket and does what it is told
+// RunProxy greets the polly listening on socket and does what it is told
 // this pane is for: relay the terminal, or become a command.
-func runPaneProxy(socket, token string) error {
+func RunProxy(socket, token string) error {
 	fd := int(os.Stdin.Fd())
 	if !term.IsTerminal(fd) {
 		return errors.New("polly pane needs a terminal")
 	}
-	conn, err := net.DialTimeout("unix", socket, paneHelloTimeout)
+	conn, err := net.DialTimeout("unix", socket, HelloTimeout)
 	if err != nil {
 		return fmt.Errorf("reach the polly that opened this pane: %w", err)
 	}
@@ -38,11 +39,11 @@ func runPaneProxy(socket, token string) error {
 			return fmt.Errorf("verify the polly that opened this pane: %w", err)
 		}
 	}
-	_ = conn.SetDeadline(time.Now().Add(paneHelloTimeout))
-	hello := append(terminalPaneSize(fd).encode(), token...)
+	_ = conn.SetDeadline(time.Now().Add(HelloTimeout))
+	hello := append(terminalPaneSize(fd).Encode(), token...)
 	hello = append(hello, 0)
 	hello = append(hello, os.Getenv("TERM")...)
-	if err := writePaneFrame(conn, paneFrameHello, hello); err != nil {
+	if err := WriteFrame(conn, FrameHello, hello); err != nil {
 		return fmt.Errorf("greet the polly that opened this pane: %w", err)
 	}
 	var mode [1]byte
@@ -50,10 +51,10 @@ func runPaneProxy(socket, token string) error {
 		return fmt.Errorf("the polly that opened this pane did not answer: %w", err)
 	}
 	switch mode[0] {
-	case paneModeRelay:
+	case ModeRelay:
 		_ = conn.SetDeadline(time.Time{})
 		return relayPane(conn, fd)
-	case paneModeExec:
+	case ModeExec:
 		return execInPane(conn)
 	}
 	return fmt.Errorf("the polly that opened this pane answered %q", mode[0])
@@ -63,15 +64,15 @@ func runPaneProxy(socket, token string) error {
 // terminal is untouched until then, so the host can tell from the command's
 // own behavior whether it wanted one.
 func execInPane(conn net.Conn) error {
-	_ = conn.SetReadDeadline(time.Now().Add(paneHelloTimeout))
-	data, err := io.ReadAll(io.LimitReader(conn, paneExecLimit+1))
+	_ = conn.SetReadDeadline(time.Now().Add(HelloTimeout))
+	data, err := io.ReadAll(io.LimitReader(conn, ExecLimit+1))
 	if err != nil {
 		return fmt.Errorf("read the command for this pane: %w", err)
 	}
-	if len(data) > paneExecLimit {
-		return fmt.Errorf("command payload exceeds %d bytes", paneExecLimit)
+	if len(data) > ExecLimit {
+		return fmt.Errorf("command payload exceeds %d bytes", ExecLimit)
 	}
-	var x paneExec
+	var x Exec
 	if err := json.Unmarshal(data, &x); err != nil {
 		return fmt.Errorf("decode the command for this pane: %w", err)
 	}
@@ -83,7 +84,7 @@ func execInPane(conn net.Conn) error {
 		// A directory that has since gone leaves the command where it is.
 		_ = os.Chdir(x.Dir)
 	}
-	if err := syscall.Exec(x.Argv[0], x.Argv, paneExecEnv(x.Env, os.Environ())); err != nil {
+	if err := syscall.Exec(x.Argv[0], x.Argv, ExecEnv(x.Env, os.Environ())); err != nil {
 		return fmt.Errorf("run %s: %w", x.Argv[0], err)
 	}
 	return nil
@@ -123,7 +124,7 @@ func relayPane(conn net.Conn, fd int) error {
 	send := func(kind byte, payload []byte) error {
 		mu.Lock()
 		defer mu.Unlock()
-		return writePaneFrame(conn, kind, payload)
+		return WriteFrame(conn, kind, payload)
 	}
 	winch := make(chan os.Signal, 1)
 	signal.Notify(winch, syscall.SIGWINCH)
@@ -132,7 +133,7 @@ func relayPane(conn net.Conn, fd int) error {
 		for {
 			select {
 			case <-winch:
-				if send(paneFrameResize, terminalPaneSize(fd).encode()) != nil {
+				if send(FrameResize, terminalPaneSize(fd).Encode()) != nil {
 					_ = conn.Close()
 					return
 				}
@@ -150,7 +151,7 @@ func relayPane(conn net.Conn, fd int) error {
 		buf := make([]byte, 4096)
 		for {
 			n, err := os.Stdin.Read(buf)
-			if n > 0 && send(paneFrameInput, buf[:n]) != nil {
+			if n > 0 && send(FrameInput, buf[:n]) != nil {
 				_ = conn.Close()
 				return
 			}
@@ -167,7 +168,7 @@ func relayPane(conn net.Conn, fd int) error {
 	sig := gotSig
 	sigMu.Unlock()
 	if sig != nil {
-		return &shutdownSignal{signal: sig}
+		return &SignalError{Signal: sig}
 	}
 	if copyErr != nil && !errors.Is(copyErr, net.ErrClosed) {
 		return copyErr
@@ -175,18 +176,18 @@ func relayPane(conn net.Conn, fd int) error {
 	return nil
 }
 
-func terminalPaneSize(fd int) paneSize {
+func terminalPaneSize(fd int) Size {
 	ws, err := unix.IoctlGetWinsize(fd, unix.TIOCGWINSZ)
 	if err != nil {
-		return paneSize{}
+		return Size{}
 	}
-	return paneSize{cols: ws.Col, rows: ws.Row, pixelW: ws.Xpixel, pixelH: ws.Ypixel}
+	return Size{Cols: ws.Col, Rows: ws.Row, PixelW: ws.Xpixel, PixelH: ws.Ypixel}
 }
 
-// ownTerminal reports whether the terminal device at path is the one polly's
+// OwnTerminal reports whether the terminal device at path is the one polly's
 // own input is on. With no terminal on its input there is nothing to tell
 // by, and the answer is yes.
-func ownTerminal(path string) bool {
+func OwnTerminal(path string) bool {
 	return ownTerminalForFD(int(os.Stdin.Fd()), path)
 }
 

@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/panes"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/style"
 	ui "github.com/metaspartan/gotui/v5"
 )
@@ -248,13 +249,13 @@ func (r *managedREPL) syncFloatLayout() {
 	h.footerRows = max(floatFooterRows, inputRows+dividerRows+statusRows)
 	windows, spots := h.floatSpots(h.footerRows)
 	var moved []*satellitePane
-	var moves []paneMove
+	var moves []panes.Move
 	for n, p := range windows {
 		// A window whose host has yet to answer opens where it belongs.
-		if p.blockID == "" || !h.reflow && nearSpot(p.spot, spots[n]) {
+		if p.blockID == "" || !h.reflow && panes.NearSpot(p.spot, spots[n]) {
 			continue
 		}
-		moved, moves = append(moved, p), append(moves, paneMove{id: p.blockID, to: spots[n]})
+		moved, moves = append(moved, p), append(moves, panes.Move{ID: p.blockID, To: spots[n]})
 	}
 	h.reflow = false
 	if len(moves) == 0 {
@@ -262,9 +263,9 @@ func (r *managedREPL) syncFloatLayout() {
 	}
 	h.arranging = true
 	if !r.background(func() {
-		ctx, cancel := context.WithTimeout(r.work.ctx, paneOpenTimeout)
+		ctx, cancel := context.WithTimeout(r.work.ctx, panes.OpenTimeout)
 		defer cancel()
-		done, err := opener.arrange(ctx, moves)
+		done, err := opener.Arrange(ctx, moves)
 		r.postUI(r.work.ctx, func() {
 			h.arranging = false
 			if err != nil {
@@ -290,7 +291,7 @@ func (r *managedREPL) syncFloatLayout() {
 				if n >= len(done) || !done[n] {
 					p.loose, left = true, true
 				} else {
-					p.spot = moves[n].to
+					p.spot = moves[n].To
 				}
 			}
 			if left {
@@ -301,17 +302,6 @@ func (r *managedREPL) syncFloatLayout() {
 	}) {
 		h.arranging = false
 	}
-}
-
-// nearSpot reports whether two spots are the same place, as near as a host
-// that rounds to cells keeps them.
-func nearSpot(a, b [4]float64) bool {
-	for n := range a {
-		if d := a[n] - b[n]; d > 0.004 || d < -0.004 {
-			return false
-		}
-	}
-	return true
 }
 
 // floatOf finds the open window showing kind.
@@ -432,7 +422,7 @@ func (r *managedREPL) failFloat(p *satellitePane, err error) {
 	} else {
 		r.panes.floatless = true
 	}
-	name := r.panes.opener.words().name
+	name := r.panes.opener.Words().Name
 	r.panes.forget(p.token)
 	if p.blockID != "" {
 		r.closePaneBlock(p.blockID)

@@ -1,4 +1,4 @@
-package main
+package panes
 
 import (
 	"context"
@@ -14,7 +14,7 @@ import (
 // given, lists panes, and names each pane or tab it is asked to make.
 type fakeZellij struct {
 	calls [][]string
-	panes []zellijPane
+	panes []ZellijPane
 	next  int
 	fail  map[string]error
 }
@@ -35,7 +35,7 @@ func (f *fakeZellij) run(_ context.Context, args ...string) (string, error) {
 	case "new-tab":
 		// A tab of its own, numbered after the pane it opens with.
 		f.next++
-		f.panes = append(f.panes, zellijPane{ID: f.next, TabID: 100 + f.next, TabName: "new"})
+		f.panes = append(f.panes, ZellijPane{ID: f.next, TabID: 100 + f.next, TabName: "new"})
 		return fmt.Sprint(100 + f.next), nil
 	}
 	return "", nil
@@ -52,36 +52,36 @@ func (f *fakeZellij) ran(action string) [][]string {
 	return lines
 }
 
-func testZellij() (*zellijPanes, *fakeZellij) {
-	fake := &fakeZellij{next: 10, fail: map[string]error{}, panes: []zellijPane{
+func testZellij() (*Zellij, *fakeZellij) {
+	fake := &fakeZellij{next: 10, fail: map[string]error{}, panes: []ZellijPane{
 		{ID: 0, Plugin: true, Columns: 200, Rows: 1},
 		{ID: 3, X: 100, Y: 1, Columns: 100, Rows: 50, TabID: 2, TabName: "Tab #1"},
 	}}
-	host := newZellijPanes("3", "work")
-	host.run = fake.run
+	host := NewZellij("3", "work")
+	host.Run = fake.run
 	return host, fake
 }
 
 func TestZellijFloatsAPinnedPaneOverPollysOwn(t *testing.T) {
 	host, fake := testZellij()
-	fake.panes = append(fake.panes, zellijPane{ID: 11, Floating: true, X: 150, Y: 6, Columns: 50, Rows: 10, TabID: 2})
+	fake.panes = append(fake.panes, ZellijPane{ID: 11, Floating: true, X: 150, Y: 6, Columns: 50, Rows: 10, TabID: 2})
 	argv := []string{"/bin/polly", "pane", "sock", "token"}
-	id, err := host.float(context.Background(), argv, "polly todo", [4]float64{0.5, 0.1, 0.5, 0.2})
+	id, err := host.Float(context.Background(), argv, "polly todo", [4]float64{0.5, 0.1, 0.5, 0.2})
 	if err != nil || id != "terminal_11" {
-		t.Fatalf("float = %q, %v", id, err)
+		t.Fatalf("Float = %q, %v", id, err)
 	}
 	// Over polly's own pane, in the tab's cells, pinned and without the keys.
 	want := append([]string{"new-pane", "--close-on-exit", "--no-focus", "--floating", "--pinned", "true", "--name=polly todo", "--x", "150", "--y", "6", "--width", "50", "--height", "10", "--"}, argv...)
 	if got := fake.ran("new-pane"); len(got) != 1 || !reflect.DeepEqual(got[0], want) {
 		t.Fatalf("zellij was asked for %v\nwant %v", got, want)
 	}
-	if host.anchor != "terminal_3" || host.block() != "zellij:work:terminal_3" {
-		t.Fatalf("polly names its pane %q, and %q to others", host.anchor, host.block())
+	if host.Anchor != "terminal_3" || host.Block() != "zellij:work:terminal_3" {
+		t.Fatalf("polly names its pane %q, and %q to others", host.Anchor, host.Block())
 	}
 
 	// A Zellij that cannot list its panes cannot be asked for anything.
 	fake.fail["list-panes"] = errors.New("unrecognized subcommand 'list-panes'")
-	if _, _, err := host.home(context.Background()); err == nil {
+	if _, _, err := host.Home(context.Background()); err == nil {
 		t.Fatal("a Zellij without a list of panes was taken for one polly can use")
 	}
 }
@@ -89,15 +89,15 @@ func TestZellijFloatsAPinnedPaneOverPollysOwn(t *testing.T) {
 func TestZellijMovesOnlyThePanesPollyPlaced(t *testing.T) {
 	host, fake := testZellij()
 	ctx := context.Background()
-	fake.panes = append(fake.panes, zellijPane{ID: 11, Floating: true, X: 150, Y: 6, Columns: 50, Rows: 10, TabID: 2})
+	fake.panes = append(fake.panes, ZellijPane{ID: 11, Floating: true, X: 150, Y: 6, Columns: 50, Rows: 10, TabID: 2})
 	float := &fake.panes[2]
-	id, _ := host.float(ctx, []string{"/bin/polly"}, "polly todo", [4]float64{0.5, 0.1, 0.5, 0.2})
-	move := []paneMove{{id: id, to: [4]float64{0, 0.5, 0.5, 0.2}}}
+	id, _ := host.Float(ctx, []string{"/bin/polly"}, "polly todo", [4]float64{0.5, 0.1, 0.5, 0.2})
+	move := []Move{{ID: id, To: [4]float64{0, 0.5, 0.5, 0.2}}}
 	moves := func() int { return len(fake.ran("change-floating-pane-coordinates")) }
 
 	// Where polly left it, the pane moves and takes its new size.
-	if moved, err := host.arrange(ctx, move); err != nil || !moved[0] || moves() != 1 {
-		t.Fatalf("arrange = %+v, %v after %d moves", moved, err, moves())
+	if moved, err := host.Arrange(ctx, move); err != nil || !moved[0] || moves() != 1 {
+		t.Fatalf("Arrange = %+v, %v after %d moves", moved, err, moves())
 	}
 	want := []string{"change-floating-pane-coordinates", "--pane-id", "terminal_11", "--x", "100", "--y", "26", "--width", "50", "--height", "10"}
 	if got := fake.ran("change-floating-pane-coordinates")[0]; !reflect.DeepEqual(got, want) {
@@ -106,24 +106,24 @@ func TestZellijMovesOnlyThePanesPollyPlaced(t *testing.T) {
 
 	// The user moved it: it is theirs, and stays.
 	float.X, float.Y = 20, 20
-	if moved, _ := host.arrange(ctx, move); moved[0] || moves() != 1 {
+	if moved, _ := host.Arrange(ctx, move); moved[0] || moves() != 1 {
 		t.Fatalf("a pane the user moved was moved back: %+v", moved)
 	}
 
 	// Polly's own pane changed: the tab was laid out again, and the pane is
 	// still polly's to place.
 	fake.panes[1].Columns = 80
-	if moved, _ := host.arrange(ctx, move); !moved[0] || moves() != 2 {
+	if moved, _ := host.Arrange(ctx, move); !moved[0] || moves() != 2 {
 		t.Fatalf("a pane moved by a new layout was left there: %+v", moved)
 	}
 
 	// Embedded in the tab's layout, it is the user's again.
 	float.Floating = false
-	if moved, _ := host.arrange(ctx, move); moved[0] || moves() != 2 {
+	if moved, _ := host.Arrange(ctx, move); moved[0] || moves() != 2 {
 		t.Fatalf("an embedded pane was moved: %+v", moved)
 	}
-	if docked, _ := host.docked(ctx, []string{"terminal_11", "terminal_3", "terminal_99"}); !reflect.DeepEqual(docked, []dockState{dockDocked, dockDocked, dockUnknown}) {
-		t.Fatalf("docked = %v", docked)
+	if docked, _ := host.Docked(ctx, []string{"terminal_11", "terminal_3", "terminal_99"}); !reflect.DeepEqual(docked, []DockState{DockDocked, DockDocked, DockUnknown}) {
+		t.Fatalf("Docked = %v", docked)
 	}
 }
 
@@ -131,8 +131,8 @@ func TestZellijDocksPanesAndOpensTabs(t *testing.T) {
 	host, fake := testZellij()
 	ctx := context.Background()
 	argv := []string{"/bin/polly", "pane", "sock", "token"}
-	if id, err := host.dock(ctx, argv, "polly view", "", 0.4); err != nil || id != "terminal_11" {
-		t.Fatalf("dock = %q, %v", id, err)
+	if id, err := host.Dock(ctx, argv, "polly view", "", 0.4); err != nil || id != "terminal_11" {
+		t.Fatalf("Dock = %q, %v", id, err)
 	}
 	want := append([]string{"new-pane", "--close-on-exit", "--no-focus", "--direction", "right", "--name=polly view", "--"}, argv...)
 	if got := fake.ran("new-pane"); !reflect.DeepEqual(got[0], want) {
@@ -140,17 +140,17 @@ func TestZellijDocksPanesAndOpensTabs(t *testing.T) {
 	}
 
 	// Another session is a tab, in front, that closes with its polly.
-	if id, err := host.open(ctx, argv, paneTab, "notes"); err != nil || id != "terminal_12" {
-		t.Fatalf("open = %q, %v", id, err)
+	if id, err := host.Open(ctx, argv, PlaceTab, "notes"); err != nil || id != "terminal_12" {
+		t.Fatalf("Open = %q, %v", id, err)
 	}
 	if got := fake.ran("new-tab"); len(got) != 1 || !reflect.DeepEqual(got[0], append([]string{"new-tab", "--name=notes", "--close-on-exit", "--"}, argv...)) {
 		t.Fatalf("zellij opened a tab with %v", got)
 	}
 
 	// The wall is one tab, with a pane added per agent.
-	ids, err := host.tile(ctx, "polly agents", [][]string{argv, argv, argv})
+	ids, err := host.Tile(ctx, "polly agents", [][]string{argv, argv, argv})
 	if err != nil || len(ids) != 3 || ids[1] != "terminal_14" || ids[2] != "terminal_15" {
-		t.Fatalf("tile = %v, %v", ids, err)
+		t.Fatalf("Tile = %v, %v", ids, err)
 	}
 	if added := fake.ran("new-pane"); !reflect.DeepEqual(added[len(added)-1][:5], []string{"new-pane", "--close-on-exit", "--no-focus", "--tab-id", "113"}) {
 		t.Fatalf("the wall's panes were added with %v", added[len(added)-1])
@@ -160,15 +160,15 @@ func TestZellijDocksPanesAndOpensTabs(t *testing.T) {
 func TestZellijFocusesPanesOfItsOwnSessionOnly(t *testing.T) {
 	host, fake := testZellij()
 	ctx := context.Background()
-	if err := host.focus(ctx, "zellij:work:terminal_3"); err != nil {
+	if err := host.Focus(ctx, "zellij:work:terminal_3"); err != nil {
 		t.Fatal(err)
 	}
 	if !reflect.DeepEqual(fake.ran("go-to-tab-by-id"), [][]string{{"go-to-tab-by-id", "2"}}) || !reflect.DeepEqual(fake.ran("focus-pane-id"), [][]string{{"focus-pane-id", "terminal_3"}}) {
 		t.Fatalf("zellij was told %v", fake.calls)
 	}
 	for _, other := range []string{"zellij:play:terminal_3", "tmux:/tmp/default:%3", "block:01a2", "terminal_99"} {
-		if err := host.focus(ctx, other); err == nil {
-			t.Fatalf("focus of %q did not fail", other)
+		if err := host.Focus(ctx, other); err == nil {
+			t.Fatalf("Focus of %q did not fail", other)
 		}
 	}
 	if len(fake.ran("focus-pane-id")) != 1 {
@@ -193,7 +193,7 @@ func TestZellijNamesOnlyATabNobodyNamed(t *testing.T) {
 	} {
 		host, fake := testZellij()
 		fake.panes[1].TabName = tc.name
-		if err := host.title(ctx, tc.was, tc.now); err != nil {
+		if err := host.Title(ctx, tc.was, tc.now); err != nil {
 			t.Fatalf("%s: %v", tc.about, err)
 		}
 		var got []string
@@ -209,22 +209,22 @@ func TestZellijNamesOnlyATabNobodyNamed(t *testing.T) {
 func TestZellijArrangeAndDockedPreserveUnrelatedPlacedPanes(t *testing.T) {
 	host, _ := testZellij()
 	ctx := context.Background()
-	// Simulate a pane placed concurrently by float() that is not in this
-	// arrange/docked snapshot yet.
+	// Simulate a pane placed concurrently by Float() that is not in this
+	// Arrange/Docked snapshot yet.
 	host.mu.Lock()
 	host.placed["terminal_99"] = zellijPlaced{at: [4]float64{10, 10, 40, 10}, home: [4]float64{100, 1, 100, 50}}
 	host.mu.Unlock()
 
-	if _, err := host.arrange(ctx, []paneMove{{id: "terminal_11", to: [4]float64{0, 0, 0.5, 0.5}}}); err != nil {
+	if _, err := host.Arrange(ctx, []Move{{ID: "terminal_11", To: [4]float64{0, 0, 0.5, 0.5}}}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := host.docked(ctx, []string{"terminal_11"}); err != nil {
+	if _, err := host.Docked(ctx, []string{"terminal_11"}); err != nil {
 		t.Fatal(err)
 	}
 	host.mu.Lock()
 	_, kept := host.placed["terminal_99"]
 	host.mu.Unlock()
 	if !kept {
-		t.Fatal("arrange/docked wiped an unrelated concurrently placed pane")
+		t.Fatal("Arrange/Docked wiped an unrelated concurrently placed pane")
 	}
 }

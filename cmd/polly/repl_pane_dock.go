@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/panes"
 	ui "github.com/metaspartan/gotui/v5"
 )
 
@@ -118,17 +119,17 @@ func (r *managedREPL) hostWindow(p *satellitePane, argv []string, label string, 
 		share := min(dockMost, max(dockLeast, float64(p.want.columns)/float64(max(1, columns))))
 		p.docked = true
 		return r.background(func() {
-			ctx, cancel := context.WithTimeout(r.work.ctx, paneOpenTimeout)
+			ctx, cancel := context.WithTimeout(r.work.ctx, panes.OpenTimeout)
 			defer cancel()
-			id, err := opener.dock(ctx, argv, label, under, share)
+			id, err := opener.Dock(ctx, argv, label, under, share)
 			r.postUI(r.work.ctx, func() { done(id, err) })
 		})
 	}
 	spot := h.spotFor(p, max(floatFooterRows, h.footerRows))
 	return r.background(func() {
-		ctx, cancel := context.WithTimeout(r.work.ctx, paneOpenTimeout)
+		ctx, cancel := context.WithTimeout(r.work.ctx, panes.OpenTimeout)
 		defer cancel()
-		id, err := opener.float(ctx, argv, label, spot)
+		id, err := opener.Float(ctx, argv, label, spot)
 		r.postUI(r.work.ctx, func() {
 			done(id, err)
 		})
@@ -161,17 +162,17 @@ func (r *managedREPL) locateWindows() {
 	}
 	h.locating = true
 	if !r.background(func() {
-		ctx, cancel := context.WithTimeout(r.work.ctx, paneOpenTimeout)
+		ctx, cancel := context.WithTimeout(r.work.ctx, panes.OpenTimeout)
 		defer cancel()
-		states, err := opener.docked(ctx, ids)
+		states, err := opener.Docked(ctx, ids)
 		r.postUI(r.work.ctx, func() {
 			h.locating = false
 			changed := false
 			for n, p := range windows {
-				if err != nil || n >= len(states) || !h.has(p) || states[n] == dockUnknown {
+				if err != nil || n >= len(states) || !h.has(p) || states[n] == panes.DockUnknown {
 					continue
 				}
-				docked := states[n] == dockDocked
+				docked := states[n] == panes.DockDocked
 				if docked == p.docked {
 					continue
 				}

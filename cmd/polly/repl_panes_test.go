@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/headlessscreen"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/panes"
 	"github.com/alexschlessinger/pollytool/internal/scratch"
 	"github.com/alexschlessinger/pollytool/swarm"
 	ui "github.com/metaspartan/gotui/v5"
@@ -22,7 +23,7 @@ import (
 func TestPaneTtyRelaysInputAndSize(t *testing.T) {
 	proxy, owner := net.Pipe()
 	defer proxy.Close()
-	term := newPaneTty(owner, paneSize{cols: 100, rows: 30})
+	term := panes.NewTTY(owner, panes.Size{Cols: 100, Rows: 30})
 	defer term.Close()
 	resized := make(chan bool, 1)
 	term.NotifyResize(resized)
@@ -31,8 +32,8 @@ func TestPaneTtyRelaysInputAndSize(t *testing.T) {
 	}
 
 	go func() {
-		_ = writePaneFrame(proxy, paneFrameResize, paneSize{cols: 47, rows: 22, pixelW: 846, pixelH: 880}.encode())
-		_ = writePaneFrame(proxy, paneFrameInput, []byte("\x1b[A"))
+		_ = panes.WriteFrame(proxy, panes.FrameResize, panes.Size{Cols: 47, Rows: 22, PixelW: 846, PixelH: 880}.Encode())
+		_ = panes.WriteFrame(proxy, panes.FrameInput, []byte("\x1b[A"))
 	}()
 	buf := make([]byte, 16)
 	n, err := term.Read(buf)
@@ -80,7 +81,7 @@ func TestPaneTokenIsSpentOnce(t *testing.T) {
 type fakePanes struct {
 	mu      sync.Mutex
 	opened  [][]string
-	places  []panePlace
+	places  []panes.Place
 	closed  []string
 	focused []string
 	// titles are the names polly gave its tab, and named the name the tab
@@ -98,20 +99,20 @@ type fakePanes struct {
 	// answer answers a question, or choose picks from its choices by id, ""
 	// for none; with neither the fake is busy, and polly asks in its own
 	// screen.
-	questions []paneQuestion
-	lists     [][]paneChoice
-	answer    func(context.Context, paneQuestion) (paneAnswer, error)
-	choose    func([]paneChoice) (string, error)
+	questions []panes.Question
+	lists     [][]panes.Choice
+	answer    func(context.Context, panes.Question) (panes.Answer, error)
+	choose    func([]panes.Choice) (string, error)
 	// floats are the windows floated, by the place in the tab each was given.
 	floats [][4]float64
 	// moves are the windows moved since, and held the ones the user has
 	// taken hold of, by id: the fake leaves those where they are.
-	moves []paneMove
+	moves []panes.Move
 	held  map[string]bool
 	// docks are the panes opened in the tab, and panes the windows' current
-	// dock state by id (missing entries report dockUnknown).
+	// dock state by id (missing entries report panes.DockUnknown).
 	docks []fakeDock
-	panes map[string]dockState
+	panes map[string]panes.DockState
 }
 
 // fakeDock is a pane the host was asked for: under a terminal, or beside
@@ -121,23 +122,23 @@ type fakeDock struct {
 	share float64
 }
 
-func (f *fakePanes) ask(ctx context.Context, q paneQuestion) (paneAnswer, error) {
+func (f *fakePanes) Ask(ctx context.Context, q panes.Question) (panes.Answer, error) {
 	f.mu.Lock()
 	f.questions = append(f.questions, q)
-	f.lists = append(f.lists, q.choices)
+	f.lists = append(f.lists, q.Choices)
 	answer, choose := f.answer, f.choose
 	f.mu.Unlock()
 	switch {
 	case answer != nil:
 		return answer(ctx, q)
 	case choose != nil:
-		id, err := choose(q.choices)
-		return paneAnswer{given: id != "" && err == nil, id: id}, err
+		id, err := choose(q.Choices)
+		return panes.Answer{Given: id != "" && err == nil, ID: id}, err
 	}
-	return paneAnswer{}, errAskLater
+	return panes.Answer{}, panes.ErrAskLater
 }
 
-func (f *fakePanes) words() hostWords { return hostWords{name: "Rex", tab: "tab"} }
+func (f *fakePanes) Words() panes.Words { return panes.Words{Name: "Rex", Tab: "tab"} }
 
 func (f *fakePanes) listed() int {
 	f.mu.Lock()
@@ -146,17 +147,17 @@ func (f *fakePanes) listed() int {
 }
 
 // asked is the question put to the user last.
-func (f *fakePanes) asked() paneQuestion {
+func (f *fakePanes) asked() panes.Question {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if len(f.questions) == 0 {
-		return paneQuestion{}
+		return panes.Question{}
 	}
 	return f.questions[len(f.questions)-1]
 }
 
 // The fake's own terms for a place are polly's: a window is where it was put.
-func (f *fakePanes) float(_ context.Context, argv []string, _ string, spot [4]float64) (string, error) {
+func (f *fakePanes) Float(_ context.Context, argv []string, _ string, spot [4]float64) (string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.opened = append(f.opened, argv)
@@ -164,14 +165,14 @@ func (f *fakePanes) float(_ context.Context, argv []string, _ string, spot [4]fl
 	id := fmt.Sprintf("pane-%d", len(f.opened))
 	if f.err == nil {
 		if f.panes == nil {
-			f.panes = map[string]dockState{}
+			f.panes = map[string]panes.DockState{}
 		}
-		f.panes[id] = dockFloating
+		f.panes[id] = panes.DockFloating
 	}
 	return id, f.err
 }
 
-func (f *fakePanes) dock(_ context.Context, argv []string, _, under string, share float64) (string, error) {
+func (f *fakePanes) Dock(_ context.Context, argv []string, _, under string, share float64) (string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.opened = append(f.opened, argv)
@@ -179,17 +180,17 @@ func (f *fakePanes) dock(_ context.Context, argv []string, _, under string, shar
 	id := fmt.Sprintf("pane-%d", len(f.opened))
 	if f.err == nil {
 		if f.panes == nil {
-			f.panes = map[string]dockState{}
+			f.panes = map[string]panes.DockState{}
 		}
-		f.panes[id] = dockDocked
+		f.panes[id] = panes.DockDocked
 	}
 	return id, f.err
 }
 
-func (f *fakePanes) docked(_ context.Context, ids []string) ([]dockState, error) {
+func (f *fakePanes) Docked(_ context.Context, ids []string) ([]panes.DockState, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	states := make([]dockState, len(ids))
+	states := make([]panes.DockState, len(ids))
 	for n, id := range ids {
 		states[n] = f.panes[id]
 	}
@@ -202,12 +203,12 @@ func (f *fakePanes) redock(id string, docked bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.panes == nil {
-		f.panes = map[string]dockState{}
+		f.panes = map[string]panes.DockState{}
 	}
 	if docked {
-		f.panes[id] = dockDocked
+		f.panes[id] = panes.DockDocked
 	} else {
-		f.panes[id] = dockFloating
+		f.panes[id] = panes.DockFloating
 	}
 }
 
@@ -225,13 +226,13 @@ func (f *fakePanes) docksOpened() []fakeDock {
 	return slices.Clone(f.docks)
 }
 
-func (f *fakePanes) arrange(_ context.Context, moves []paneMove) ([]bool, error) {
+func (f *fakePanes) Arrange(_ context.Context, moves []panes.Move) ([]bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	moved := make([]bool, len(moves))
 	for n, move := range moves {
 		f.moves = append(f.moves, move)
-		moved[n] = !f.held[move.id] && f.panes[move.id] != dockDocked
+		moved[n] = !f.held[move.ID] && f.panes[move.ID] != panes.DockDocked
 	}
 	if f.arrangeErr != nil {
 		return moved, f.arrangeErr
@@ -245,24 +246,24 @@ func (f *fakePanes) floated() int {
 	return len(f.floats)
 }
 
-func (f *fakePanes) focus(_ context.Context, id string) error {
+func (f *fakePanes) Focus(_ context.Context, id string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.focused = append(f.focused, id)
 	return f.err
 }
 
-func (f *fakePanes) title(_ context.Context, was, now string) error {
+func (f *fakePanes) Title(_ context.Context, was, now string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if f.named == "" || f.named == paneTabLabel || f.named == was {
+	if f.named == "" || f.named == panes.TabLabel || f.named == was {
 		f.named = now
 		f.titles = append(f.titles, now)
 	}
 	return f.err
 }
 
-func (f *fakePanes) tile(_ context.Context, _ string, argvs [][]string) ([]string, error) {
+func (f *fakePanes) Tile(_ context.Context, _ string, argvs [][]string) ([]string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.tiled = append(f.tiled, argvs)
@@ -273,7 +274,7 @@ func (f *fakePanes) tile(_ context.Context, _ string, argvs [][]string) ([]strin
 	return ids, f.err
 }
 
-func (f *fakePanes) grow(_ context.Context, beside string, _ bool, _ []string) (string, error) {
+func (f *fakePanes) Grow(_ context.Context, beside string, _ bool, _ []string) (string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.grown = append(f.grown, beside)
@@ -286,7 +287,7 @@ func (f *fakePanes) walls() int {
 	return len(f.tiled)
 }
 
-func (f *fakePanes) open(_ context.Context, argv []string, place panePlace, _ string) (string, error) {
+func (f *fakePanes) Open(_ context.Context, argv []string, place panes.Place, _ string) (string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.opened = append(f.opened, argv)
@@ -294,7 +295,7 @@ func (f *fakePanes) open(_ context.Context, argv []string, place panePlace, _ st
 	return "pane-1", f.err
 }
 
-func (f *fakePanes) close(_ context.Context, id string) error {
+func (f *fakePanes) Close(_ context.Context, id string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.closed = append(f.closed, id)
@@ -313,13 +314,13 @@ func (f *fakePanes) setErr(err error) {
 	f.mu.Unlock()
 }
 
-func (f *fakePanes) setAnswer(fn func(context.Context, paneQuestion) (paneAnswer, error)) {
+func (f *fakePanes) setAnswer(fn func(context.Context, panes.Question) (panes.Answer, error)) {
 	f.mu.Lock()
 	f.answer = fn
 	f.mu.Unlock()
 }
 
-func (f *fakePanes) setChoose(fn func([]paneChoice) (string, error)) {
+func (f *fakePanes) setChoose(fn func([]panes.Choice) (string, error)) {
 	f.mu.Lock()
 	f.choose = fn
 	f.mu.Unlock()
@@ -349,7 +350,7 @@ func (f *fakePanes) getOpened() [][]string {
 	return slices.Clone(f.opened)
 }
 
-func (f *fakePanes) getPlaces() []panePlace {
+func (f *fakePanes) getPlaces() []panes.Place {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return slices.Clone(f.places)
@@ -361,7 +362,7 @@ func (f *fakePanes) getFloats() [][4]float64 {
 	return slices.Clone(f.floats)
 }
 
-func (f *fakePanes) getLists() [][]paneChoice {
+func (f *fakePanes) getLists() [][]panes.Choice {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return slices.Clone(f.lists)
@@ -396,7 +397,7 @@ func hostPanes(t *testing.T, r *managedREPL) *fakePanes {
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(root) })
 	t.Setenv(scratch.RootEnv, root)
-	fake := &fakePanes{panes: map[string]dockState{}}
+	fake := &fakePanes{panes: map[string]panes.DockState{}}
 	r.panes.opener = fake
 	t.Cleanup(r.closePanes)
 	return fake
@@ -571,5 +572,49 @@ func TestViewFallsBackToTheFrameWhenNoPaneOpens(t *testing.T) {
 	r.render()
 	if fake.opens() != 1 || !r.framed() {
 		t.Fatalf("panes were retried after failing: opens=%d framed=%v", fake.opens(), r.framed())
+	}
+}
+
+func TestPaneCommandSkipsFlagParsing(t *testing.T) {
+	cmd := paneCommand()
+	if !cmd.SkipFlagParsing {
+		t.Fatal("paneCommand should set SkipFlagParsing")
+	}
+	err := cmd.Run(t.Context(), []string{"pane", "/tmp/sock", "-hyphen-token"})
+	if err == nil {
+		t.Fatal("expected error without a terminal")
+	}
+	if strings.Contains(err.Error(), "flag") {
+		t.Fatalf("hyphen token was parsed as a flag: %v", err)
+	}
+}
+
+func TestAHostWithoutFloatingWindowsStillDocks(t *testing.T) {
+	r, fake, _ := paneTestREPL(t)
+	t.Cleanup(func() { _ = saveDockedPanels(nil) })
+	// As in a tmux too old to float panes.
+	r.panes.floatless = true
+	plan := progressFixture()
+	r.model.setPlanProgress(plan, plan.Todos)
+
+	// A panel that floats does so on polly's own screen, with no word of it.
+	r.model.mu.Lock()
+	r.openTodoPanel()
+	r.model.mu.Unlock()
+	if p := r.panes.floatOf(floatChecklist); p == nil || !p.own || fake.floated() != 0 || strings.Contains(notices(r), "unavailable") {
+		t.Fatalf("the checklist did not float on polly's own screen: %v\n%s", p, notices(r))
+	}
+	r.model.mu.Lock()
+	r.openTodoPanel()
+	r.model.mu.Unlock()
+
+	// One the user keeps docked is still a pane of the host's.
+	r.panes.docks = map[floatKind]bool{floatChecklist: true}
+	r.model.mu.Lock()
+	r.openTodoPanel()
+	r.model.mu.Unlock()
+	pumpUI(t, r, func() bool { return len(fake.docksOpened()) == 1 })
+	if p := r.panes.floatOf(floatChecklist); p == nil || p.own || !p.docked {
+		t.Fatalf("the docked checklist is not a pane of the host's: %+v", p)
 	}
 }
