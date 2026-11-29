@@ -2,8 +2,13 @@ package sandbox
 
 import (
 	"cmp"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 )
 
 // PathWithin reports whether path lexically equals parent or lies beneath it.
@@ -105,4 +110,140 @@ func boundaryBetween(path, parent string, boundaries []string) bool {
 		}
 	}
 	return false
+}
+
+// resolveExistingPathPrefix resolves symlinks component by component while
+// preserving missing trailing entries. Reading link targets directly matters
+// for a dangling external link into the workspace: EvalSymlinks alone loses
+// that target precisely until a sandboxed tool creates it.
+func resolveExistingPathPrefix(path string) (string, error) {
+	return resolveExistingPathPrefixObserved(path, nil)
+}
+
+// ResolveExistingPathPrefix resolves symlinks along the absolute path the way
+// the kernel would, resolving as far as the deepest existing component and
+// appending the rest lexically. It yields the spelling a policy check and a
+// subsequent no-follow open must agree on for a path that may not exist yet.
+func ResolveExistingPathPrefix(path string) (string, error) {
+	return resolveExistingPathPrefix(path)
+}
+
+// resolveExistingPathPrefixObserved is resolveExistingPathPrefix with a hook
+// for every candidate reached during traversal. Symlink targets are processed
+// component by component so that dot-dot entries apply after earlier symlinks,
+// matching kernel path resolution rather than lexical filepath.Clean behavior.
+func resolveExistingPathPrefixObserved(path string, observe func(string) error) (string, error) {
+	path = filepath.Clean(path)
+	if !filepath.IsAbs(path) {
+		return "", fmt.Errorf("path %q is not absolute", path)
+	}
+	root, pending := absolutePathComponents(path)
+	resolved := root
+	symlinks := 0
+	for len(pending) > 0 {
+		component := pending[0]
+		pending = pending[1:]
+		if component == ".." {
+			resolved = filepath.Dir(resolved)
+			continue
+		}
+		candidate := filepath.Join(resolved, component)
+		if observe != nil {
+			if err := observe(candidate); err != nil {
+				return "", err
+			}
+		}
+		info, err := os.Lstat(candidate)
+		if os.IsNotExist(err) || errors.Is(err, syscall.ENOTDIR) {
+			resolved = candidate
+			for _, trailing := range pending {
+				if trailing == ".." {
+					resolved = filepath.Dir(resolved)
+					continue
+				}
+				resolved = filepath.Join(resolved, trailing)
+				if observe != nil {
+					if err := observe(resolved); err != nil {
+						return "", err
+					}
+				}
+			}
+			return filepath.Clean(resolved), nil
+		}
+		if err != nil {
+			return "", err
+		}
+		if info.Mode()&os.ModeSymlink == 0 {
+			resolved = candidate
+			continue
+		}
+		symlinks++
+		if symlinks > 255 {
+			return "", fmt.Errorf("too many symlinks while resolving %q", path)
+		}
+		target, err := os.Readlink(candidate)
+		if err != nil {
+			return "", err
+		}
+		targetRoot, targetComponents := absolutePathComponents(target)
+		if filepath.IsAbs(target) {
+			resolved = targetRoot
+		} else {
+			resolved = filepath.Dir(candidate)
+		}
+		pending = append(targetComponents, pending...)
+	}
+	return filepath.Clean(resolved), nil
+}
+
+func absolutePathComponents(path string) (string, []string) {
+	volume := filepath.VolumeName(path)
+	root := volume + string(filepath.Separator)
+	rel := strings.TrimPrefix(path, root)
+	components := strings.Split(rel, string(filepath.Separator))
+	filtered := components[:0]
+	for _, component := range components {
+		if component != "" && component != "." {
+			filtered = append(filtered, component)
+		}
+	}
+	return root, filtered
+}
+
+func pathWithinPolicy(path, parent string) bool {
+	if PathWithin(path, parent) {
+		return true
+	}
+	parentInfo, err := os.Stat(filepath.Clean(parent))
+	if err != nil {
+		return false
+	}
+	if existingAncestorHasIdentity(path, parentInfo) {
+		return true
+	}
+	// Resolve an existing symlink prefix as well. This catches a missing path
+	// reached through an external symlink into the workspace, while SameFile
+	// makes case-varied spellings work only on filesystems that actually alias
+	// those names (for example default APFS, but not a case-sensitive volume).
+	resolved, err := resolveExistingPathPrefix(path)
+	return err == nil && resolved != filepath.Clean(path) && existingAncestorHasIdentity(resolved, parentInfo)
+}
+
+func existingAncestorHasIdentity(path string, parentInfo fs.FileInfo) bool {
+	current := filepath.Clean(path)
+	for {
+		info, err := os.Stat(current)
+		if err == nil {
+			if os.SameFile(info, parentInfo) {
+				return true
+			}
+		} else if !os.IsNotExist(err) && !errors.Is(err, syscall.ENOTDIR) {
+			return false
+		}
+		parent := filepath.Dir(current)
+		if parent == current {
+			return false
+		}
+		current = parent
+	}
 }
