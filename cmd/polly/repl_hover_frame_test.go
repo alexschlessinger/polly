@@ -62,10 +62,10 @@ func TestAgentUnderlineIsPresentedWithTheFrame(t *testing.T) {
 					t.Fatalf("render presented %d frames, want one complete frame", len(presented.frames))
 				}
 			}
-			paint("fixture-agent")
+			paint("‹ fixture-agent")
 			waitInspector(t, r, 160)
 			for range 3 {
-				paint("fixture-agent")
+				paint("‹ fixture-agent")
 				if !r.inspectorFocused() {
 					t.Fatal("repaint changed inspector focus")
 				}

@@ -12,11 +12,10 @@ Run the live inspection demo
 :shot $POLLY_SHOT_DIR/agent-live-narrow.png
 :size 160x42
 :release finish-live
-:wait "sleep 5" 10
-:wait toolcall 10
+:wait bash 10
 :shot $POLLY_SHOT_DIR/agent-live-tools.png
 :at live-finished
-:wait saved 10
+:wait done 10
 # The agent's result wakes the parent, which answers and ends its turn.
 :at parent-finished
 :settle

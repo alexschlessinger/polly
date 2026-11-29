@@ -60,7 +60,7 @@ type wallAgent struct {
 // waiting on the user, in a stable order. It takes the root model's lock.
 func (r *managedREPL) wallAgents() []wallAgent {
 	var agents []wallAgent
-	for id, entry := range r.agentsInspectorEntries(agentProgressWidth) {
+	for id, entry := range r.agentsInspectorEntries() {
 		if entry.active || entry.attention {
 			agents = append(agents, wallAgent{id: id, target: entry.target, label: entry.label})
 		}

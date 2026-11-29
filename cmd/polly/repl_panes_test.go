@@ -497,7 +497,7 @@ func TestViewOpensInAPaneAndTakesItsInput(t *testing.T) {
 
 	// The pane's screen has the view's keys without any focus to take.
 	paneKey(r, p, "<Down>")
-	if text := screenText(t, pane); !strings.Contains(text, "› Builder") {
+	if text := screenText(t, pane); !strings.Contains(text, "› ● Builder") {
 		t.Fatalf("Down did not select the first agent:\n%s", text)
 	}
 	paneKey(r, p, "<Enter>")

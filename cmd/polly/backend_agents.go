@@ -139,27 +139,33 @@ func (b *remoteBackend) childRows(ctx context.Context, parent control.ID, since 
 	return rows, finals, nil
 }
 
-// remoteRowStatus is a child row's status as the agents list shows one.
+// remoteRowStatus is a child row's short status as the agents list shows one.
 func remoteRowStatus(row control.Row) string {
 	switch row.State {
 	case control.StateRunning:
-		parts := []string{}
 		if row.Phase != "" {
-			parts = append(parts, row.Phase)
+			return row.Phase
 		}
-		if row.Activity != "" {
-			parts = append(parts, style1Line(row.Activity))
-		}
-		if len(parts) == 0 {
-			return "running"
-		}
-		return strings.Join(parts, " · ")
+		return "running"
 	case control.StateCancelled:
 		return "canceled"
 	case "":
 		return "starting"
 	}
 	return row.State
+}
+
+func remoteRowGlyph(row control.Row) (glyph, color string) {
+	switch row.State {
+	case control.StateRunning:
+		return "●", "run"
+	case control.StateFailed:
+		return "✗", "err"
+	case control.StateDone:
+		return "✓", "ok"
+	default:
+		return "·", "muted"
+	}
 }
 
 func style1Line(text string) string {
@@ -183,13 +189,15 @@ func remoteAgentEntries(root *replTab) map[string]agentsInspectorEntry {
 			label = "agent " + id[:8]
 		}
 		active := row.Running()
+		glyph, glyphColor := remoteRowGlyph(row)
 		entries[id] = agentsInspectorEntry{
-			target:  sessions.ViewTarget{ID: id},
-			label:   label,
-			status:  remoteRowStatus(row),
-			warn:    row.State == control.StateFailed,
-			active:  active,
-			history: !active,
+			target:     sessions.ViewTarget{ID: id},
+			label:      label,
+			status:     remoteRowStatus(row),
+			glyph:      glyph,
+			glyphColor: glyphColor,
+			active:     active,
+			history:    !active,
 		}
 	}
 	return entries

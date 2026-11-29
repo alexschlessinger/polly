@@ -948,8 +948,12 @@ func TestParentActionClearsSearchAndWaitsForFirstRead(t *testing.T) {
 	i := &r.workspace().inspector
 	i.searching = true
 	r.inspectorAction("parent")
-	if i.open || i.searching {
-		t.Fatalf("parent navigation left search open or went elsewhere: open=%v searching=%v kind=%v", i.open, i.searching, i.target.kind)
+	if !i.open || i.searching || i.target.kind != agentsViewKind {
+		t.Fatalf("parent navigation left search open or did not return to Agents list: open=%v searching=%v kind=%v", i.open, i.searching, i.target.kind)
+	}
+	r.inspectorAction("parent")
+	if i.open {
+		t.Fatal("parent navigation from Agents list did not close inspector")
 	}
 	r.inspect(viewTarget{session: sessions.ViewTarget{Name: "someone-else"}})
 	i.current = &viewInstance{target: i.target, view: viewFor(i.target.kind), loading: true}
@@ -1006,7 +1010,7 @@ func TestInspectorReportsASessionHeldElsewhere(t *testing.T) {
 		t.Fatalf("inspecting a held session: info=%#v tabs=%d", v.info, len(r.tabs))
 	}
 	header := plainStyledText(r.inspectorHeader(80, 3, 0, 0).text)
-	if !strings.Contains(header, "open in another polly") {
+	if !strings.Contains(header, "read-only") {
 		t.Fatalf("header = %q, want the held-elsewhere status", header)
 	}
 	if err := held.Close(); err != nil {
@@ -1017,7 +1021,7 @@ func TestInspectorReportsASessionHeldElsewhere(t *testing.T) {
 	if v.info == nil || v.info.InUse {
 		t.Fatalf("view did not notice the released lease: %#v", v.info)
 	}
-	if header := plainStyledText(r.inspectorHeader(80, 3, 0, 0).text); strings.Contains(header, "open in another polly") {
+	if header := plainStyledText(r.inspectorHeader(80, 3, 0, 0).text); strings.Contains(header, "read-only") {
 		t.Fatalf("header = %q, still reports the released lease", header)
 	}
 }

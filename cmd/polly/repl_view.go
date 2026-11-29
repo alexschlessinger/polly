@@ -55,8 +55,7 @@ func (t viewTarget) key() string {
 }
 
 type viewState struct {
-	agents       *agentsInspectorState
-	agentsParent *viewTarget
+	agents *agentsInspectorState
 	// depth is the view's bulk state, what Ctrl-O last set; chunks holds the
 	// chunks folded or opened by hand since, which win over it, and
 	// sections the outputs and thoughts opened by a click. Never persisted.

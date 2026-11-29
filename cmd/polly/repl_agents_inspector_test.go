@@ -6,7 +6,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/style"
 	"github.com/alexschlessinger/pollytool/sessions"
@@ -51,25 +50,33 @@ func TestAgentsInspectorListNavigationAndRefresh(t *testing.T) {
 		t.Fatal("badge did not open Agents inspector")
 	}
 	v := waitInspector(t, r, 160)
-	if got := v.agentsActions; !slices.Equal(got, []string{"agents-open:" + ids[0], "", "agents-open:" + ids[1], "", "agents-open:" + ids[2]}) {
+	if got := v.agentsActions; !slices.Equal(got, []string{"agents-open:" + ids[0], "agents-open:" + ids[1], "agents-open:" + ids[2]}) {
 		t.Fatalf("list order: %v", got)
 	}
-	if text := inspectorText(v); !strings.Contains(text, "approval needed") || !strings.Contains(text, "Finished") || strings.Contains(text, "History") {
+	text := inspectorText(v)
+	if !strings.Contains(text, "approval") || !strings.Contains(text, "Finished") || strings.Contains(text, "History") {
 		t.Fatalf("list: %s", text)
 	}
+	// Check semantic glyphs and dimming of settled rows.
 	for n, row := range v.view.Rows(v.model, r.inspectorGeometry(160).width) {
-		text := plainCells(row)
-		if v.agentsActions[n] == "" {
-			if strings.TrimSpace(text) != "" {
-				t.Fatalf("spacer has content: %q", text)
-			}
-			continue
+		plain := plainCells(row)
+		// Columns 0..1 are selection prefix, column 2 is glyph, column 4 is label start.
+		if len(row) < 5 {
+			t.Fatalf("short row %q", plain)
 		}
-		label := row[strings.IndexFunc(text, func(c rune) bool { return c != ' ' && c != '›' })]
-		if dimmed, want := label.Style.Fg == chromeColor("muted"), v.agentsActions[n] == "agents-open:"+ids[2]; dimmed != want {
-			t.Fatalf("row %q dimmed=%v, want %v", text, dimmed, want)
+		if dimmed, want := row[4].Style.Fg == chromeColor("muted"), v.agentsActions[n] == "agents-open:"+ids[2]; dimmed != want {
+			t.Fatalf("row %q dimmed=%v, want %v", plain, dimmed, want)
 		}
 	}
+	// List header carries title + summary count and muted rule.
+	header := r.inspectorHeader(60, 10, 0, 0)
+	if header.rows != 2 {
+		t.Fatalf("list header rows=%d, want 2: %q", header.rows, plainStyledText(header.text))
+	}
+	if title := headerTitle(header.text); !strings.HasPrefix(title, "Agents") || !strings.Contains(title, "1 approval") || !strings.Contains(title, "1 running") || !strings.Contains(title, "1 done") {
+		t.Fatalf("list header: %q", title)
+	}
+
 	listTarget := r.workspace().inspector.target
 	state := r.workspace().viewState(listTarget)
 	state.top = 1
@@ -86,19 +93,20 @@ func TestAgentsInspectorListNavigationAndRefresh(t *testing.T) {
 	if state.agents.selected != ids[0] {
 		t.Fatal("back lost selected agent")
 	}
-	// A newly settled agent remains selectable, after the live agents.
+	// A newly settled agent moves below active agents while keeping selection.
 	r.model.approval = nil
 	s := r.visibleTab().swarmSnapshot
 	s.Executions[ids[0]].Status = "completed"
 	s.Tasks[ids[0]].Status = "done"
 	r.refreshInspector(160)
-	if got := r.workspace().inspector.current.agentsActions; !slices.Equal(got, []string{"agents-open:" + ids[1], "", "agents-open:" + ids[0], "", "agents-open:" + ids[2]}) {
+	if got := r.workspace().inspector.current.agentsActions; !slices.Equal(got, []string{"agents-open:" + ids[1], "agents-open:" + ids[0], "agents-open:" + ids[2]}) {
 		t.Fatalf("newly settled agent list: %v", got)
 	}
 	if state.agents.selected != ids[0] {
 		t.Fatal("settled agent lost selection")
 	}
-	// Opening the same agent independently must not inherit the list's back link.
+	// Opening an agent directly (e.g. from a transcript link) still steps back
+	// to the Agents list, selecting that agent.
 	r.inspectorAction("agents-open:" + ids[1])
 	waitInspector(t, r, 160)
 	independent := r.workspace().inspector.target
@@ -106,8 +114,16 @@ func TestAgentsInspectorListNavigationAndRefresh(t *testing.T) {
 	r.inspect(independent)
 	waitInspector(t, r, 160)
 	r.inspectorAction("parent")
+	if !r.workspace().inspector.open || r.workspace().inspector.target.kind != agentsViewKind {
+		t.Fatal("back from independently opened agent did not return to Agents list")
+	}
+	if r.workspace().viewState(listTarget).agents.selected != ids[1] {
+		t.Fatal("back from independently opened agent did not select it in list")
+	}
+	// Stepping back again from the Agents list closes the panel.
+	r.inspectorAction("parent")
 	if r.workspace().inspector.open {
-		t.Fatal("independent agent retained stale list parent")
+		t.Fatal("back from Agents list did not close panel")
 	}
 	// No runtime or lease was acquired by listing or inspecting a child.
 	if sessionInUse(t, r.state.sessionStore, "Reviewer") || r.state.swarm != nil {
@@ -115,23 +131,21 @@ func TestAgentsInspectorListNavigationAndRefresh(t *testing.T) {
 	}
 }
 
-func TestAgentsInspectorNavigationSkipsSpacing(t *testing.T) {
+func TestAgentsInspectorKeyboardNavigation(t *testing.T) {
 	r, ids := agentsInspectorFixture(t)
 	r.visibleTab().swarmSnapshot.Executions[ids[2]].Status = "paused"
 	r.openAgentsInspector()
 	r.refreshAgentsInspector(viewGeometry{width: 36})
 	state := r.workspace().viewState(r.workspace().inspector.target)
-	// With one visible body row, keeping a trailing spacer on screen would
-	// incorrectly scroll the selected agent's header out of view.
-	r.surface.inner = image.Rect(0, 0, 36, 2)
-	r.surface.headerRows = 1
+	r.surface.inner = image.Rect(0, 0, 36, 3)
+	r.surface.headerRows = 2
 	for _, step := range []struct {
 		key string
 		id  int
 		top int
 	}{
-		{"<Home>", 0, 0}, {"<Down>", 1, 2}, {"<Up>", 0, 0},
-		{"<PageDown>", 1, 2}, {"<End>", 2, 4}, {"<PageUp>", 1, 2},
+		{"<Home>", 0, 0}, {"<Down>", 1, 1}, {"<Up>", 0, 0},
+		{"<PageDown>", 1, 1}, {"<End>", 2, 2}, {"<PageUp>", 1, 1},
 	} {
 		r.navigateAgentsInspector(step.key)
 		if state.agents.selected != ids[step.id] || state.top != step.top {
@@ -139,7 +153,7 @@ func TestAgentsInspectorNavigationSkipsSpacing(t *testing.T) {
 		}
 	}
 	if r.agentsInspectorAction("") || state.agents.selected != ids[1] {
-		t.Fatal("spacer activated an agent")
+		t.Fatal("empty action activated an agent")
 	}
 	r.navigateAgentsInspector("<Enter>")
 	if r.workspace().inspector.target.session.ID != ids[1] {
@@ -194,20 +208,13 @@ func TestAgentsInspectorFromChildUsesRootSnapshot(t *testing.T) {
 	child.workspaceRoot = false
 	root.swarmSnapshot = &swarm.State{
 		Members: map[string]*swarm.Member{"member": {ID: "member", Name: "Worker", Label: "Worker"}},
-		Messages: map[string]*swarm.Mail{"mail": {
-			ID: "mail", From: root.viewID(), To: "member", Text: "Check cancellation", Delivered: true,
-		}},
 	}
 	r.openAgentsInspector()
 	if r.workspace().inspector.target.session.ID != root.viewID() {
 		t.Fatal("child inspector did not target its root")
 	}
-	entry, ok := r.agentsInspectorEntries(80)["member"]
-	if !ok {
+	if _, ok := r.agentsInspectorEntries()["member"]; !ok {
 		t.Fatal("child inspector omitted root agents")
-	}
-	if entry.message == nil || entry.message.outgoing || entry.message.peer != "parent" || entry.message.text != "Check cancellation" {
-		t.Fatalf("child inspector lost root message: %+v", entry.message)
 	}
 }
 
@@ -236,7 +243,7 @@ func TestAgentsInspectorStableOrderAndWidth(t *testing.T) {
 	r.workspace().inspector.focused = true
 	r.model.approval = nil
 	r.surface.inner = image.Rect(0, 0, 36, 10)
-	r.surface.headerRows = 1
+	r.surface.headerRows = 2
 	r.navigateAgentsInspector("<End>")
 	r.navigateAgentsInspector("<Enter>")
 	if r.workspace().inspector.target.session.ID != ids[2] {
@@ -251,7 +258,6 @@ func TestAgentsInspectorMouseAndEmptyState(t *testing.T) {
 	root := r.visibleTab()
 	root.viewTarget.ID = "root"
 	root.swarmSnapshot = decisionSnapshot()
-	// Newly settled and paused agents both retain clickable rows.
 	root.swarmSnapshot.Members["done"] = &swarm.Member{ID: "done", Name: "done", Label: "Completed", Execution: "done", Task: "done"}
 	root.swarmSnapshot.Executions["done"] = &swarm.Execution{ID: "done", Member: "done", Status: "completed"}
 	root.swarmSnapshot.Tasks["done"] = &swarm.Task{ID: "done", Owner: "done", Status: "done"}
@@ -268,38 +274,10 @@ func TestAgentsInspectorMouseAndEmptyState(t *testing.T) {
 		r.handleEvent(ui.Event{Type: ui.MouseEvent, ID: "<MouseLeft>", Payload: ui.Mouse{X: rect.Min.X, Y: rect.Min.Y}})
 	}
 	if headerButton(r.surface.buttons, "agents-open:done").Empty() {
-		t.Fatal("newly finished agent is not clickable")
+		t.Fatal("finished agent is not clickable")
 	}
 	if headerButton(r.surface.buttons, "agents-open:paused").Empty() {
 		t.Fatal("paused agent row not clickable")
-	}
-	first := headerButton(r.surface.buttons, "agents-open:m")
-	gap := image.Pt(first.Min.X, first.Max.Y)
-	for _, button := range r.surface.buttons {
-		if gap.In(button.rect) {
-			t.Fatalf("spacer has a hit target: %+v", button)
-		}
-	}
-	r.handleEvent(ui.Event{Type: ui.MouseEvent, ID: "<MouseLeft>", Payload: ui.Mouse{X: gap.X, Y: gap.Y}})
-	if r.workspace().inspector.target.kind != agentsViewKind {
-		t.Fatal("clicking spacing opened an agent")
-	}
-	clock := root.agentIdle["done"]
-	clock.since = time.Now().Add(-agentsFinishedDelay)
-	root.agentIdle["done"] = clock
-	r.render()
-	if !headerButton(r.surface.buttons, "agents-open:done").Empty() {
-		t.Fatal("collapsed finished agent still clickable")
-	}
-	click(agentsFinishedAction)
-	r.render()
-	if headerButton(r.surface.buttons, "agents-open:done").Empty() {
-		t.Fatal("click did not reveal the finished agent")
-	}
-	click(agentsFinishedAction)
-	r.render()
-	if !headerButton(r.surface.buttons, "agents-open:done").Empty() {
-		t.Fatal("click did not collapse Finished")
 	}
 	click("agents-open:m")
 	if r.workspace().inspector.target.session.ID != "m" {

@@ -198,10 +198,7 @@ func TestInspectorLiveSourceAndLimitsInHeader(t *testing.T) {
 		v.live = status
 		header := r.inspectorHeader(100, 20, 0, 0)
 		text := plainStyledText(header.text)
-		if strings.Contains(text, "Live transcript") || strings.Contains(text, "same process") || strings.Contains(text, "\n\n") {
-			t.Fatalf("routine live label or blank row remains: %q", text)
-		}
-		if headerSaved(header.text) == status.active || strings.Contains(text, "buffer limit") != status.truncated || strings.Contains(text, "incomplete") != status.incomplete {
+		if header.rows != 2 || strings.Contains(text, "Live transcript") || strings.Contains(text, "same process") || strings.Contains(text, "saved") || strings.Contains(text, "\n\n") {
 			t.Fatalf("status=%+v header=%q", status, text)
 		}
 	}

@@ -89,7 +89,7 @@ func TestInspectorHeaderAgentControlsReflectRuntime(t *testing.T) {
 		}
 	}
 	// The actions follow the name; the status ends the row, right-aligned.
-	if title := headerTitle(header.text); !strings.Contains(title, " · Stop · Review approval  ") || !strings.HasSuffix(title, "  approval needed") {
+	if title := headerTitle(header.text); !strings.Contains(title, "‹ agent · Stop · Approve  ") || !strings.HasSuffix(title, "  approval") {
 		t.Fatalf("unexpected title actions: %q", title)
 	}
 	for _, action := range []string{"root", "back", "forward", "find", "narrower", "wider", "maximize", "prev", "next", "args", "raw"} {
@@ -105,8 +105,8 @@ func TestInspectorHeaderAgentControlsReflectRuntime(t *testing.T) {
 	if !headerButton(header.buttons, "stop").Empty() || !headerButton(header.buttons, "review").Empty() {
 		t.Fatal("inactive agent still shows stop/approval controls")
 	}
-	if header.rows != 1 || strings.Contains(plainStyledText(header.text), "Live transcript") {
-		t.Fatalf("inactive agent header should retain only its title: %q", plainStyledText(header.text))
+	if header.rows != 2 || strings.Contains(plainStyledText(header.text), "Live transcript") {
+		t.Fatalf("inactive agent header should retain only its title and rule: %q", plainStyledText(header.text))
 	}
 	checkInspectorHeaderGeometry(t, header, image.Rect(90, 3, 140, 3+header.rows))
 	if strings.Contains(plainStyledText(header.text), "F6") {
@@ -115,22 +115,25 @@ func TestInspectorHeaderAgentControlsReflectRuntime(t *testing.T) {
 	child.model.lastOutcome, child.model.lastElapsed = turnOutcomeDone, 41800*time.Millisecond
 	defer func() { child.model.lastOutcome, child.model.lastElapsed = turnOutcomeNone, 0 }()
 	header = r.inspectorHeader(50, 20, 90, 3)
-	if !strings.Contains(plainStyledText(header.text), "done · 41.8s") {
-		t.Fatalf("settled agent outcome missing: %q", header.text)
+	if !strings.HasSuffix(headerTitle(header.text), "  done") {
+		t.Fatalf("settled agent outcome missing: %q", headerTitle(header.text))
 	}
 	child.model.lastOutcome = turnOutcomeCanceled
 	header = r.inspectorHeader(50, 20, 90, 3)
-	if !strings.Contains(plainStyledText(header.text), "canceled") || strings.Contains(plainStyledText(header.text), "41.8") {
-		t.Fatalf("canceled agent header: %q", header.text)
+	if !strings.HasSuffix(headerTitle(header.text), "  canceled") || strings.Contains(plainStyledText(header.text), "41.8") {
+		t.Fatalf("canceled agent header: %q", headerTitle(header.text))
 	}
 	child.model.busy, child.model.canceling = true, true
 	header = r.inspectorHeader(50, 20, 90, 3)
 	if !headerButton(header.buttons, "stop").Empty() || !strings.Contains(headerTitle(header.text), " · Stop") {
 		t.Fatalf("canceling agent should have a visible, disabled Stop: %q", header.text)
 	}
-	// Search keeps the title but replaces its actions, including Stop.
+	// Search replaces the header row and leaves actions inert.
 	r.workspace().inspector.searching = true
 	header = r.inspectorHeader(50, 20, 90, 3)
+	if header.rows != 2 {
+		t.Fatalf("search header rows=%d, want 2", header.rows)
+	}
 	for _, action := range []string{"stop", "review"} {
 		if !headerButton(header.buttons, action).Empty() {
 			t.Fatalf("search left %s clickable", action)
@@ -139,7 +142,7 @@ func TestInspectorHeaderAgentControlsReflectRuntime(t *testing.T) {
 	checkInspectorHeaderGeometry(t, header, image.Rect(90, 3, 140, 3+header.rows))
 }
 
-func TestInspectorHeaderShowsChildSandboxRestrictions(t *testing.T) {
+func TestInspectorHeaderOmitsSandboxRestrictionsLine(t *testing.T) {
 	r, ids := agentsInspectorFixture(t)
 	member := r.visibleTab().swarmSnapshot.Members[ids[2]]
 	member.SandboxPresets = []string{"workspace+private-home", "readonly"}
@@ -148,14 +151,9 @@ func TestInspectorHeaderShowsChildSandboxRestrictions(t *testing.T) {
 	for _, width := range []int{30, 100} {
 		header := r.inspectorHeader(width, 20, 0, 0)
 		checkInspectorHeaderGeometry(t, header, image.Rect(0, 0, width, header.rows))
-		text := strings.ReplaceAll(plainStyledText(header.text), "\n", "")
-		if !strings.Contains(text, "Sandbox restrictions:") || !strings.Contains(text, "readonly") {
-			t.Fatalf("missing retained sandbox restrictions: %q", text)
+		if header.rows != 2 || strings.Contains(plainStyledText(header.text), "Sandbox restrictions:") {
+			t.Fatalf("sandbox restrictions cluttered 1-line header: %q", plainStyledText(header.text))
 		}
-	}
-	member.SandboxPresets = nil
-	if header := r.inspectorHeader(100, 20, 0, 0); strings.Contains(plainStyledText(header.text), "Sandbox restrictions:") {
-		t.Fatalf("invented child policy on legacy member: %q", header.text)
 	}
 }
 
@@ -249,9 +247,9 @@ func TestInspectorHeaderAgentTitleSurvivesRuntimeRetirement(t *testing.T) {
 	checkTitle := func(want string) {
 		t.Helper()
 		header := r.inspectorHeader(120, 20, 120, 0)
-		// A saved view ends the title row with its one status word.
 		line := headerTitle(header.text)
-		if rest := strings.TrimSpace(strings.TrimPrefix(line, want)); !strings.HasPrefix(line, want) || rest != "" && !strings.HasSuffix(rest, "saved") || strings.Contains(line, "sly-hare") {
+		rest := strings.TrimSpace(strings.TrimPrefix(line, "‹ "+want))
+		if !strings.HasPrefix(line, "‹ "+want) || (rest != "" && rest != "read-only") || strings.Contains(line, "sly-hare") {
 			t.Fatalf("unexpected agent heading: %q", line)
 		}
 		checkInspectorHeaderGeometry(t, header, image.Rect(120, 0, 240, header.rows))
