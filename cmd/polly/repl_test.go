@@ -9,6 +9,7 @@ import (
 	"image"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/style"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/termimg"
+	"github.com/alexschlessinger/pollytool/internal/filelock"
 	"github.com/alexschlessinger/pollytool/messages"
 	"github.com/alexschlessinger/pollytool/tools"
 	rw "github.com/mattn/go-runewidth"
@@ -1103,6 +1105,146 @@ func TestInitHistoryTrimsAndPersists(t *testing.T) {
 	}
 	if last := reloaded[len(reloaded)-1]; last != "fresh" {
 		t.Fatalf("appended entry not persisted; last = %q", last)
+	}
+}
+
+func TestInitHistoryReadsLockedHandleAcrossRestart(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "hist")
+	moved := filepath.Join(dir, "hist.moved")
+	t.Setenv("POLLY_HISTORY_FILE", path)
+
+	var b strings.Builder
+	for i := 0; i < maxPersistedHistory+5; i++ {
+		fmt.Fprintf(&b, "cmd%d\n", i)
+	}
+	b.WriteString("\ninspect [image #3]\n")
+	if err := os.WriteFile(path, []byte(b.String()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	origLock := lockHistoryFile
+	origUnlock := unlockHistoryFile
+	t.Cleanup(func() {
+		lockHistoryFile = origLock
+		unlockHistoryFile = origUnlock
+	})
+
+	var lockCalls, unlockCalls int
+	lockHistoryFile = func(f *os.File) error {
+		if err := origLock(f); err != nil {
+			return err
+		}
+		lockCalls++
+
+		// Prove f holds an exclusive lock on path.
+		probe, err := os.OpenFile(path, os.O_RDWR, 0)
+		if err != nil {
+			t.Errorf("open probe handle: %v", err)
+		} else {
+			lockErr := filelock.TryLock(probe)
+			if lockErr == nil {
+				_ = filelock.Unlock(probe)
+				t.Errorf("probe handle acquired lock while initHistory held it")
+			} else if !errors.Is(lockErr, filelock.ErrLocked) && !errors.Is(lockErr, filelock.ErrUnsupported) {
+				t.Errorf("probe TryLock = %v, want ErrLocked", lockErr)
+			}
+			_ = probe.Close()
+		}
+
+		// On Windows, mandatory LockFileEx already blocks second-handle reads.
+		// On Unix, hide path while the lock is held so any second-handle read
+		// by path (such as os.ReadFile) would fail and reproduce the Windows
+		// history-wipe bug.
+		if runtime.GOOS == "windows" {
+			if _, readErr := os.ReadFile(path); readErr == nil {
+				t.Errorf("expected second-handle ReadFile to fail under Windows LockFileEx")
+			}
+		} else if err := os.Rename(path, moved); err != nil {
+			return err
+		}
+		return nil
+	}
+	unlockHistoryFile = func(f *os.File) error {
+		unlockCalls++
+		err := origUnlock(f)
+		if runtime.GOOS != "windows" {
+			if renameErr := os.Rename(moved, path); renameErr != nil && err == nil {
+				err = renameErr
+			}
+		}
+		return err
+	}
+
+	first := newManagedREPL(&Config{}, "ctx", 0, 0)
+	first.initHistory()
+
+	if len(first.model.hist.entries) != maxPersistedHistory {
+		t.Fatalf("first initHistory loaded %d entries, want %d", len(first.model.hist.entries), maxPersistedHistory)
+	}
+	if first.model.hist.entries[0] != "cmd5" || first.model.hist.entries[maxPersistedHistory-1] != fmt.Sprintf("cmd%d", maxPersistedHistory+4) {
+		t.Fatalf("unexpected trimmed bounds: first=%q last=%q", first.model.hist.entries[0], first.model.hist.entries[maxPersistedHistory-1])
+	}
+
+	// Verify the on-disk file was rewritten from offset 0 (no NUL holes, exact line count).
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.ContainsRune(raw, 0) {
+		t.Fatal("rewritten history file contains NUL bytes")
+	}
+	rawLines := strings.Split(strings.TrimSuffix(string(raw), "\n"), "\n")
+	if len(rawLines) != maxPersistedHistory || rawLines[0] != "cmd5" || rawLines[len(rawLines)-1] != fmt.Sprintf("cmd%d", maxPersistedHistory+4) {
+		t.Fatalf("on-disk trimmed lines = %d (first=%q last=%q)", len(rawLines), rawLines[0], rawLines[len(rawLines)-1])
+	}
+
+	// Append after trim, close, and reopen in a fresh REPL session.
+	first.appendHistory("after-restart")
+	first.closeHistory()
+
+	second := newManagedREPL(&Config{}, "ctx", 0, 0)
+	second.initHistory()
+	if len(second.model.hist.entries) != maxPersistedHistory {
+		t.Fatalf("second initHistory loaded %d entries, want %d", len(second.model.hist.entries), maxPersistedHistory)
+	}
+	if second.model.hist.entries[0] != "cmd6" || second.model.hist.entries[maxPersistedHistory-1] != "after-restart" {
+		t.Fatalf("restarted bounds = first=%q last=%q", second.model.hist.entries[0], second.model.hist.entries[maxPersistedHistory-1])
+	}
+	second.appendHistory("second-session")
+	second.closeHistory()
+
+	// Verify a third open preserves both sessions' appends cleanly.
+	third := newManagedREPL(&Config{}, "ctx", 0, 0)
+	third.initHistory()
+	defer third.closeHistory()
+	if got := third.model.hist.entries[len(third.model.hist.entries)-2:]; strings.Join(got, ",") != "after-restart,second-session" {
+		t.Fatalf("tail after third open = %v", got)
+	}
+	if lockCalls != 3 || unlockCalls != 3 {
+		t.Fatalf("lock/unlock calls = %d/%d, want 3/3", lockCalls, unlockCalls)
+	}
+
+	// Also verify a small canonical history file (no trim needed) survives restart without reopening while locked.
+	smallPath := filepath.Join(dir, "small")
+	path = smallPath
+	t.Setenv("POLLY_HISTORY_FILE", smallPath)
+	if err := os.WriteFile(smallPath, []byte("alpha\nbeta\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	small1 := newManagedREPL(&Config{}, "ctx", 0, 0)
+	small1.initHistory()
+	if strings.Join(small1.model.hist.entries, ",") != "alpha,beta" {
+		t.Fatalf("small1 entries = %v", small1.model.hist.entries)
+	}
+	small1.appendHistory("gamma")
+	small1.closeHistory()
+
+	small2 := newManagedREPL(&Config{}, "ctx", 0, 0)
+	small2.initHistory()
+	defer small2.closeHistory()
+	if strings.Join(small2.model.hist.entries, ",") != "alpha,beta,gamma" {
+		t.Fatalf("small2 entries = %v", small2.model.hist.entries)
 	}
 }
 

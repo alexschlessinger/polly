@@ -7,8 +7,8 @@ import (
 	"github.com/alexschlessinger/pollytool/internal/filelock"
 )
 
-// lockFile takes an exclusive advisory lock on f, released by unlockFile.
-// It is a no-op where advisory file locks are unavailable.
+// lockFile takes an exclusive file lock on f, released by unlockFile.
+// It is a no-op on platforms without file locking support.
 func lockFile(f *os.File) error {
 	err := filelock.Lock(f)
 	if errors.Is(err, filelock.ErrUnsupported) {
