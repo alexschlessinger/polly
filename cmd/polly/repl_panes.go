@@ -55,6 +55,14 @@ const (
 // proxy to connect before polly retires the block and falls back.
 var paneConnectTimeout = 3 * time.Second
 
+// paneWriteBufferMax bounds how many unwritten bytes a satellite pane may queue
+// before polly treats it as stalled and drops the connection asynchronously.
+var paneWriteBufferMax = 256 << 10
+
+// paneCloseFlushTimeout bounds how long Close waits for buffered restore bytes
+// (such as tcell Fini output) to flush to a healthy pane before closing.
+var paneCloseFlushTimeout = 200 * time.Millisecond
+
 // paneExecTimeout bounds how long an unclaimed paneExec entry (which carries
 // the owner's environment) remains redeemable before expiring.
 var paneExecTimeout = paneOpenTimeout + paneConnectTimeout
@@ -903,7 +911,8 @@ type paneEvent struct {
 }
 
 // paneTty is a tcell terminal backed by a pane proxy's connection: input and
-// size arrive in frames, output goes back as it is written.
+// size arrive in frames, output is buffered and written off the event loop so
+// a stalled satellite pane cannot block main-screen rendering.
 type paneTty struct {
 	conn net.Conn
 	in   *io.PipeReader
@@ -912,14 +921,62 @@ type paneTty struct {
 	mu     sync.Mutex
 	size   tty.WindowSize
 	resize chan<- bool
+
+	outMu     sync.Mutex
+	outBuf    []byte
+	outClosed bool
+	outErr    error
+	outReady  chan struct{}
+	outDone   chan struct{}
+	closeOnce sync.Once
 }
 
 func newPaneTty(conn net.Conn, size paneSize) *paneTty {
 	in, inW := io.Pipe()
-	t := &paneTty{conn: conn, in: in, inW: inW}
+	t := &paneTty{
+		conn:     conn,
+		in:       in,
+		inW:      inW,
+		outReady: make(chan struct{}, 1),
+		outDone:  make(chan struct{}),
+	}
 	t.setSize(size)
 	go t.demux()
+	go t.writeLoop()
 	return t
+}
+
+func (t *paneTty) writeLoop() {
+	defer close(t.outDone)
+	for {
+		t.outMu.Lock()
+		for len(t.outBuf) == 0 && !t.outClosed {
+			t.outMu.Unlock()
+			<-t.outReady
+			t.outMu.Lock()
+		}
+		if len(t.outBuf) == 0 && t.outClosed {
+			t.outMu.Unlock()
+			return
+		}
+		chunk := t.outBuf
+		t.outBuf = nil
+		t.outMu.Unlock()
+
+		_ = t.conn.SetWriteDeadline(time.Now().Add(paneWriteTimeout))
+		if _, err := t.conn.Write(chunk); err != nil {
+			t.outMu.Lock()
+			t.outClosed = true
+			if t.outErr == nil {
+				t.outErr = err
+			}
+			t.outBuf = nil
+			t.outMu.Unlock()
+			// Ending the connection ends demux, and Read reports the pane lost.
+			_ = t.conn.Close()
+			return
+		}
+	}
 }
 
 // demux feeds input frames to Read and applies resizes until the connection
@@ -979,18 +1036,56 @@ func (t *paneTty) WindowSize() (tty.WindowSize, error) {
 func (t *paneTty) Read(p []byte) (int, error) { return t.in.Read(p) }
 
 func (t *paneTty) Write(p []byte) (int, error) {
-	_ = t.conn.SetWriteDeadline(time.Now().Add(paneWriteTimeout))
-	n, err := t.conn.Write(p)
-	if err != nil {
-		// Ending the connection ends demux, and Read reports the pane lost.
-		_ = t.conn.Close()
+	if len(p) == 0 {
+		return 0, nil
 	}
-	return n, err
+	t.outMu.Lock()
+	if t.outClosed {
+		err := t.outErr
+		t.outMu.Unlock()
+		if err == nil {
+			err = net.ErrClosed
+		}
+		return 0, err
+	}
+	if len(t.outBuf)+len(p) > paneWriteBufferMax {
+		err := errors.New("pane output buffer full")
+		t.outClosed = true
+		t.outErr = err
+		t.outBuf = nil
+		t.outMu.Unlock()
+		// Dropping the connection wakes demux so tcell reports the pane lost
+		// without ever blocking the event loop on socket I/O.
+		_ = t.conn.Close()
+		nudge(t.outReady)
+		return 0, err
+	}
+	t.outBuf = append(t.outBuf, p...)
+	t.outMu.Unlock()
+	nudge(t.outReady)
+	return len(p), nil
 }
 
 func (t *paneTty) Close() error {
-	_ = t.in.Close()
-	return t.conn.Close()
+	var closeErr error
+	t.closeOnce.Do(func() {
+		t.outMu.Lock()
+		hadBuffered := len(t.outBuf) > 0 && t.outErr == nil
+		t.outClosed = true
+		t.outMu.Unlock()
+		nudge(t.outReady)
+		if hadBuffered {
+			timer := time.NewTimer(paneCloseFlushTimeout)
+			select {
+			case <-t.outDone:
+			case <-timer.C:
+			}
+			timer.Stop()
+		}
+		_ = t.in.Close()
+		closeErr = t.conn.Close()
+	})
+	return closeErr
 }
 
 // startPanes arms pane support for an interactive run inside a host: tmux or
@@ -999,6 +1094,10 @@ func (t *paneTty) Close() error {
 // one inside another, and only the innermost has polly's terminal: tmux says
 // which terminal its pane is, so a tmux whose pane is not polly's own is
 // around another host, and is passed over.
+//
+// Subprocess probes for tmux and Zellij run off the startup path so the first
+// frame renders immediately; once a host answers, it is installed on the event
+// loop.
 func (r *managedREPL) startPanes() {
 	h := &r.panes
 	// Which panels the user keeps docked holds on polly's own screen too.
@@ -1006,31 +1105,58 @@ func (r *managedREPL) startPanes() {
 	if !paneProxySupported || r.headless != nil {
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), paneHelloTimeout)
-	defer cancel()
-	var tmux *tmuxPanes
-	if pane, server := os.Getenv("TMUX_PANE"), os.Getenv("TMUX"); pane != "" && server != "" {
-		if host := newTmuxPanes(pane, server); host.mine(ctx) {
-			tmux = host
+	tmuxPane, tmuxServer := os.Getenv("TMUX_PANE"), os.Getenv("TMUX")
+	zellijPane, zellijSession := os.Getenv("ZELLIJ_PANE_ID"), os.Getenv("ZELLIJ_SESSION_NAME")
+	rexAnchor := os.Getenv("REX_BLOCK")
+	needsProbe := (tmuxPane != "" && tmuxServer != "") || (zellijPane != "" && zellijSession != "")
+	if !needsProbe {
+		if rexAnchor == "" {
+			return
+		}
+		r.installPaneHost(newRexPanes(rexAnchor), rexAnchor, false)
+		return
+	}
+	r.background(func() {
+		ctx, cancel := context.WithTimeout(r.work.ctx, paneHelloTimeout)
+		defer cancel()
+		opener, block, floatless := probePaneHost(ctx, tmuxPane, tmuxServer, zellijPane, zellijSession, rexAnchor)
+		if opener == nil {
+			return
+		}
+		r.postUI(r.work.ctx, func() {
+			if r.quitting || r.panes.opener != nil {
+				return
+			}
+			r.installPaneHost(opener, block, floatless)
+		})
+	})
+}
+
+func probePaneHost(ctx context.Context, tmuxPane, tmuxServer, zellijPane, zellijSession, rexAnchor string) (opener paneOpener, block string, floatless bool) {
+	if tmuxPane != "" && tmuxServer != "" {
+		if host := newTmuxPanes(tmuxPane, tmuxServer); host.mine(ctx) {
+			return host, host.block(), !host.floats(ctx)
 		}
 	}
-	if tmux != nil {
-		h.opener, h.block = tmux, tmux.block()
-		// Only a recent tmux floats panes; tmux has no promptHost.
-		h.floatless = !tmux.floats(ctx)
-	} else if pane, session := os.Getenv("ZELLIJ_PANE_ID"), os.Getenv("ZELLIJ_SESSION_NAME"); pane != "" && session != "" {
-		host := newZellijPanes(pane, session)
+	if zellijPane != "" && zellijSession != "" {
+		host := newZellijPanes(zellijPane, zellijSession)
 		// Everything asked of Zellij starts from its list of panes, which an
 		// older one does not give: polly's own screen does without it.
 		if _, _, err := host.home(ctx); err != nil {
-			return
+			return nil, "", false
 		}
-		h.opener, h.block = host, host.block()
-	} else if anchor := os.Getenv("REX_BLOCK"); anchor != "" {
-		h.opener, h.block = newRexPanes(anchor), anchor
-	} else {
-		return
+		return host, host.block(), false
 	}
+	if rexAnchor != "" {
+		return newRexPanes(rexAnchor), rexAnchor, false
+	}
+	return nil, "", false
+}
+
+func (r *managedREPL) installPaneHost(opener paneOpener, block string, floatless bool) {
+	h := &r.panes
+	h.opener, h.block = opener, block
+	h.floatless = floatless
 	h.store, _ = defaultStorePath()
 	// Listening from the start lets another polly find the sessions open
 	// here (see askPanes). Panes are still tried without it.
@@ -1167,17 +1293,9 @@ func (r *managedREPL) listenPanes() error {
 	}
 	socket := filepath.Join(root, fmt.Sprintf("pane-%d.sock", os.Getpid()))
 	// A polly that was killed leaves its socket behind, perhaps under this
-	// pid. Nothing answers at those; a living polly's is left alone.
+	// pid. Remove our own stale path immediately; sweep other stale sockets
+	// off the event loop so dialing dead peers never delays startup.
 	_ = os.Remove(socket)
-	stale, _ := filepath.Glob(filepath.Join(root, "pane-*.sock"))
-	for _, path := range stale {
-		conn, err := net.DialTimeout("unix", path, time.Second)
-		if err != nil {
-			_ = os.Remove(path)
-			continue
-		}
-		_ = conn.Close()
-	}
 	listener, err := net.Listen("unix", socket)
 	if err != nil {
 		return err
@@ -1185,6 +1303,11 @@ func (r *managedREPL) listenPanes() error {
 	// The root already keeps other users out; the socket need not rely on it.
 	_ = os.Chmod(socket, 0600)
 	h.listener, h.socket = listener, socket
+	if r.work != nil {
+		r.background(func() {
+			sweepStalePaneSockets(r.work.ctx, root, socket)
+		})
+	}
 	go func() {
 		for {
 			conn, err := listener.Accept()
@@ -1195,6 +1318,24 @@ func (r *managedREPL) listenPanes() error {
 		}
 	}()
 	return nil
+}
+
+func sweepStalePaneSockets(ctx context.Context, root, ownSocket string) {
+	stale, _ := filepath.Glob(filepath.Join(root, "pane-*.sock"))
+	dialer := net.Dialer{Timeout: time.Second}
+	for _, path := range stale {
+		if path == ownSocket || ctx.Err() != nil {
+			continue
+		}
+		conn, err := dialer.DialContext(ctx, "unix", path)
+		if err != nil {
+			if ctx.Err() == nil {
+				_ = os.Remove(path)
+			}
+			continue
+		}
+		_ = conn.Close()
+	}
 }
 
 // greetPane turns a proxy's connection into a screen off the event loop,
