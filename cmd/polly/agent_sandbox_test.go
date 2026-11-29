@@ -22,8 +22,9 @@ func TestAgentSandboxFlagKeepsParentPolicySeparate(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var parsed *Config
-			flags, groups := defineFlagsWithGroups()
-			cmd := &cli.Command{Flags: flags, MutuallyExclusiveFlags: groups, Action: func(_ context.Context, cmd *cli.Command) error {
+			tracker := newFlagTracker()
+			flags, groups := defineFlagsWithGroups(tracker)
+			cmd := &cli.Command{Flags: flags, MutuallyExclusiveFlags: groups, Metadata: tracker.metadata(), Action: func(_ context.Context, cmd *cli.Command) error {
 				parsed = parseConfig(cmd)
 				return validateSandboxFlagCombination(cmd, parsed)
 			}}

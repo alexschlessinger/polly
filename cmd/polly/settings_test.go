@@ -132,7 +132,7 @@ func TestSettingSpecMetadataRoundTrip(t *testing.T) {
 // TestSettingSpecFlagsExist catches a flagged row whose key names no CLI
 // flag (a renamed flag leaving a stale row behind).
 func TestSettingSpecFlagsExist(t *testing.T) {
-	flags, _ := defineFlagsWithGroups()
+	flags, _ := defineFlagsWithGroups(nil)
 	names := map[string]bool{}
 	for _, f := range flags {
 		for _, n := range f.Names() {

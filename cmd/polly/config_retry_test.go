@@ -31,7 +31,8 @@ func TestRetryConfigurationReachesRequests(t *testing.T) {
 			t.Setenv("POLLYTOOL_RETRIES", tc.envRetries)
 			t.Setenv("POLLYTOOL_RETRY_BUDGET", tc.envBudget)
 			var config *Config
-			cmd := &cli.Command{Flags: modelConfigFlags(), Action: func(_ context.Context, cmd *cli.Command) error { config = parseConfig(cmd); return nil }}
+			tracker := newFlagTracker()
+			cmd := &cli.Command{Flags: modelConfigFlags(tracker), Metadata: tracker.metadata(), Action: func(_ context.Context, cmd *cli.Command) error { config = parseConfig(cmd); return nil }}
 			err := cmd.Run(context.Background(), append([]string{"polly"}, tc.args...))
 			if tc.invalid {
 				if err == nil {
