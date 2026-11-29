@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net"
 	"net/url"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -210,7 +211,13 @@ func (r *agentRun) build(ctx context.Context, admitted []messages.ChatMessage) (
 	}
 	baseReq := r.loopReq
 	baseReq.Tools = list
-	baseReq.Messages = withSandboxContext(WithModelContext(append(contextView(r.msgs, r.projectionTools(viewTools)), admitted...), baseReq.Model), sandbox)
+	msgs := contextViewWithExtra(r.msgs, r.projectionTools(viewTools), len(admitted)+1)
+	if len(admitted) > 0 {
+		msgs = append(msgs, admitted...)
+	}
+	msgs = withModelContextInPlace(msgs, baseReq.Model)
+	msgs = withSandboxContextInPlace(msgs, sandbox)
+	baseReq.Messages = msgs
 	prepared, notes, err := prepareWithCapabilities(&baseReq, caps, !r.summaryOnly && (a.config.RequireResponseToolSuccess || a.config.ResponseTool != ""))
 	if err != nil {
 		return CompletionRequest{}, 0, err
@@ -234,7 +241,7 @@ func (r *agentRun) build(ctx context.Context, admitted []messages.ChatMessage) (
 	r.state.images.omit = req.Capabilities != nil && omitsImages(*req.Capabilities)
 	r.state.shape.reseed(req.Messages)
 	r.state.shape.prepareTools(req.Tools)
-	projected, stats, err := projectCompletionRequest(ctx, &req, a.artifactStore, r.state)
+	projected, stats, err := projectCompletionRequestOwned(ctx, &req, a.artifactStore, r.state, true)
 	if err != nil {
 		r.onError(err)
 		return CompletionRequest{}, 0, err
@@ -250,25 +257,44 @@ func (r *agentRun) build(ctx context.Context, admitted []messages.ChatMessage) (
 	return req, stats.CountedTokens, nil
 }
 
+var emptyCheckpointMessages = []messages.ChatMessage{}
+
 // commitRequest commits req, known to be sendable: it checkpoints the
 // generated prefix with the admitted input, commits that input, derives the
 // prompt-cache key and reports the projection.
 func (r *agentRun) commitRequest(ctx context.Context, req *CompletionRequest, admitted []messages.ChatMessage, iteration int) error {
 	// Admission is persisted before append observes it. Stamp the candidate
 	// now so both boundaries receive exactly the same identities.
-	admitted = cloneMessages(admitted)
-	for i := range admitted {
-		ensureDisplayID(&admitted[i])
+	if len(admitted) > 0 {
+		admitted = cloneMessages(admitted)
+		for i := range admitted {
+			ensureDisplayID(&admitted[i])
+		}
 	}
 	if r.cb != nil && r.cb.Checkpoint != nil {
-		candidate := append(cloneMessages(r.generated), admitted...)
+		r.syncCheckpointSnapshots()
+		base := len(r.generatedSnapshots)
+		for i := range admitted {
+			r.generatedSnapshots = append(r.generatedSnapshots, admitted[i].Clone())
+		}
+		candidate := emptyCheckpointMessages
+		if n := len(r.generatedSnapshots); n > 0 {
+			// Cap at n so a callback appending to Generated cannot write into
+			// r.generatedSnapshots' spare capacity.
+			candidate = r.generatedSnapshots[:n:n]
+		}
 		if err := r.cb.Checkpoint(ctx, AgentCheckpoint{Generated: candidate, Iterations: iteration, Request: true}); err != nil {
+			// Clip without clearing past base so a failed admission is dropped
+			// from snapshots without clobbering any slice the callback retained.
+			r.generatedSnapshots = slices.Clip(r.generatedSnapshots[:base])
 			return err
 		}
 		r.persisted = len(candidate)
 	}
-	r.append(admitted...)
-	r.agent.indexArtifactMessages(admitted)
+	if len(admitted) > 0 {
+		r.append(admitted...)
+		r.agent.indexArtifactMessages(admitted)
+	}
 	r.keyPromptCache(req)
 	if r.cb != nil && r.cb.OnRequestProjection != nil {
 		r.cb.OnRequestProjection(iteration, r.lastProjection)

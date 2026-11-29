@@ -167,12 +167,25 @@ func cloneTurnAudit(a TurnAudit) TurnAudit {
 }
 
 // ModelVisible returns the messages of history a provider may see: every
-// message that is not an internal marker.
+// message that is not an internal marker. When no internal messages are
+// present, history is returned directly without allocating; callers that
+// modify the returned slice in place must copy it first.
 func ModelVisible(history []ChatMessage) []ChatMessage {
-	visible := make([]ChatMessage, 0, len(history))
-	for _, msg := range history {
-		if msg.Role != MessageRoleInternal {
-			visible = append(visible, msg)
+	first := -1
+	for i := range history {
+		if history[i].Role == MessageRoleInternal {
+			first = i
+			break
+		}
+	}
+	if first < 0 {
+		return history
+	}
+	visible := make([]ChatMessage, first, len(history)-1)
+	copy(visible, history[:first])
+	for i := first + 1; i < len(history); i++ {
+		if history[i].Role != MessageRoleInternal {
+			visible = append(visible, history[i])
 		}
 	}
 	return visible

@@ -107,7 +107,7 @@ func (r *agentRun) dispatch(ctx context.Context, response *messages.ChatMessage,
 			if iteration+1 >= r.maxIterations {
 				// Keep the answer intact instead of appending input that no
 				// remaining model call can answer.
-				stampMaxIterations(r.generated)
+				r.stampMaxIterations()
 				response.StopReason = messages.StopReasonMaxIterations
 				r.onError(ErrMaxIterations)
 				return false, ErrMaxIterations

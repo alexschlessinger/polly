@@ -1,8 +1,6 @@
 package llm
 
 import (
-	"slices"
-
 	"github.com/alexschlessinger/pollytool/messages"
 	"github.com/alexschlessinger/pollytool/tools"
 )
@@ -21,22 +19,11 @@ func WithSandboxContext(history []messages.ChatMessage, registry *tools.ToolRegi
 
 // withSandboxContext is WithSandboxContext with the permissions resolved.
 func withSandboxContext(history []messages.ChatMessage, context string) []messages.ChatMessage {
-	if context == "" {
-		return history
-	}
-	out := slices.Clone(history)
-	if len(out) > 0 && out[0].Role == messages.MessageRoleSystem {
-		if len(out[0].Parts) > 0 {
-			out[0].Parts = slices.Clone(out[0].Parts)
-			promoteMessageContentToTextPart(&out[0])
-			out[0].Parts = append(out[0].Parts, messages.ContentPart{Type: "text", Text: "\n\n" + context})
-		} else {
-			if out[0].Content != "" {
-				out[0].Content += "\n\n"
-			}
-			out[0].Content += context
-		}
-		return out
-	}
-	return append([]messages.ChatMessage{{Role: messages.MessageRoleSystem, Content: context}}, out...)
+	return appendSystemContext(history, context)
+}
+
+// withSandboxContextInPlace adds resolved sandbox permissions to an
+// already-owned request slice without cloning the whole slice.
+func withSandboxContextInPlace(out []messages.ChatMessage, context string) []messages.ChatMessage {
+	return appendSystemContextInPlace(out, context)
 }

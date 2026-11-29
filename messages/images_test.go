@@ -98,3 +98,95 @@ func TestPortableImageRequestValidatesPortableWithoutMutating(t *testing.T) {
 		t.Fatalf("unexpected PortableImageRequest output: %+v", out)
 	}
 }
+
+func TestModelVisibleFastPathAndFiltering(t *testing.T) {
+	if got := ModelVisible(nil); len(got) != 0 {
+		t.Fatalf("ModelVisible(nil) len = %d, want 0", len(got))
+	}
+	if got := ModelVisible([]ChatMessage{}); len(got) != 0 {
+		t.Fatalf("ModelVisible(empty) len = %d, want 0", len(got))
+	}
+
+	plain := []ChatMessage{
+		{Role: MessageRoleSystem, Content: "rules"},
+		{Role: MessageRoleUser, Content: "hello"},
+		{Role: MessageRoleAssistant, Content: "hi"},
+		{Role: MessageRoleTool, ToolCallID: "c1", ToolName: "read_file", Content: "ok"},
+	}
+	got := ModelVisible(plain)
+	if len(got) != len(plain) || &got[0] != &plain[0] {
+		t.Fatalf("ModelVisible copied a history with no internal messages")
+	}
+	if allocs := testing.AllocsPerRun(100, func() {
+		if v := ModelVisible(plain); len(v) != len(plain) {
+			t.Fatalf("len = %d, want %d", len(v), len(plain))
+		}
+	}); allocs != 0 {
+		t.Fatalf("ModelVisible without internal messages allocated %.1f allocs/run, want 0", allocs)
+	}
+
+	mixed := []ChatMessage{
+		{Role: MessageRoleInternal, Content: "start"},
+		{Role: MessageRoleSystem, Content: "rules"},
+		{Role: MessageRoleUser, Content: "q"},
+		{Role: MessageRoleInternal, Content: "mid"},
+		{Role: MessageRoleAssistant, Content: "a"},
+		{Role: MessageRoleInternal, Content: "end"},
+	}
+	filtered := ModelVisible(mixed)
+	if len(filtered) != 3 || filtered[0].Content != "rules" || filtered[1].Content != "q" || filtered[2].Content != "a" {
+		t.Fatalf("ModelVisible(mixed) = %+v", filtered)
+	}
+	if &filtered[0] == &mixed[0] || &filtered[0] == &mixed[1] {
+		t.Fatal("ModelVisible aliased input slice when filtering internal messages")
+	}
+	if mixed[0].Role != MessageRoleInternal || mixed[3].Role != MessageRoleInternal || mixed[5].Role != MessageRoleInternal {
+		t.Fatalf("ModelVisible mutated input slice: %+v", mixed)
+	}
+
+	allInternal := []ChatMessage{
+		{Role: MessageRoleInternal, Content: "a"},
+		{Role: MessageRoleInternal, Content: "b"},
+	}
+	if empty := ModelVisible(allInternal); len(empty) != 0 {
+		t.Fatalf("ModelVisible(allInternal) = %+v, want empty", empty)
+	}
+}
+
+func BenchmarkModelVisible(b *testing.B) {
+	makeHistory := func(n int, withInternal bool) []ChatMessage {
+		out := make([]ChatMessage, 0, n+2)
+		out = append(out, ChatMessage{Role: MessageRoleSystem, Content: "system"})
+		for i := range n {
+			if withInternal && i == n/2 {
+				out = append(out, ChatMessage{Role: MessageRoleInternal, Metadata: map[string]any{MetadataKeyUsageOnly: true}})
+			}
+			role := MessageRoleAssistant
+			if i%2 == 1 {
+				role = MessageRoleTool
+			}
+			out = append(out, ChatMessage{Role: role, Content: "payload"})
+		}
+		return out
+	}
+	for _, tc := range []struct {
+		name         string
+		withInternal bool
+	}{
+		{name: "no_internal", withInternal: false},
+		{name: "with_internal", withInternal: true},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			history := makeHistory(400, tc.withInternal)
+			b.ReportAllocs()
+			b.ResetTimer()
+			var sink []ChatMessage
+			for range b.N {
+				sink = ModelVisible(history)
+			}
+			if len(sink) == 0 {
+				b.Fatal("unexpected empty result")
+			}
+		})
+	}
+}

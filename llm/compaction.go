@@ -60,9 +60,13 @@ Write only the summary, in plain prose and lists. Do not answer the user or cont
 // tool results the clear markers cover cleared. The result is a fresh slice;
 // messages share their content with history.
 func contextView(history []messages.ChatMessage, p projectionTools) []messages.ChatMessage {
+	return contextViewWithExtra(history, p, 1)
+}
+
+func contextViewWithExtra(history []messages.ChatMessage, p projectionTools, extra int) []messages.ChatMessage {
 	summary := lastSummary(history, len(history))
 	cleared := clearedThrough(history)
-	out := make([]messages.ChatMessage, 0, len(history)+1)
+	out := make([]messages.ChatMessage, 0, len(history)+extra)
 	start := 0
 	if summary >= 0 {
 		c, _ := history[summary].Compaction()
@@ -140,10 +144,15 @@ func CompactionPoint(budget int) int {
 
 // lastSummary is the index of the last summary marker before end, or -1.
 func lastSummary(history []messages.ChatMessage, end int) int {
-	return lastIndex(history[:end], func(msg messages.ChatMessage) bool {
-		c, ok := msg.Compaction()
-		return ok && c.Summary != ""
-	})
+	for i := end - 1; i >= 0; i-- {
+		if history[i].Role != messages.MessageRoleInternal {
+			continue
+		}
+		if c, ok := history[i].Compaction(); ok && c.Summary != "" {
+			return i
+		}
+	}
+	return -1
 }
 
 // keptTurnStart is where the turn in progress before end begins: the last
@@ -170,8 +179,11 @@ func summaryStart(history []messages.ChatMessage, summary int) int {
 // before it.
 func clearedThrough(history []messages.ChatMessage) int {
 	through := -1
-	for m, msg := range history {
-		c, ok := msg.Compaction()
+	for m := range history {
+		if history[m].Role != messages.MessageRoleInternal {
+			continue
+		}
+		c, ok := history[m].Compaction()
 		if !ok || c.ClearThrough == "" {
 			continue
 		}

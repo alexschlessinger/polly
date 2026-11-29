@@ -38,9 +38,14 @@ func (t *readArtifactTool) RecallStub() string {
 	return "[read_artifact result elided to save space; the call above shows its arguments. Call read_artifact again to re-read.]"
 }
 
-func (t *readArtifactTool) GetSchema() *schema.ToolSchema {
+var (
+	readArtifactSchemaLocal  = buildReadArtifactSchema(false)
+	readArtifactSchemaShared = buildReadArtifactSchema(true)
+)
+
+func buildReadArtifactSchema(shared bool) *schema.ToolSchema {
 	description := "Read a bounded section of a text artifact, search it literally, page raw bytes, or return stored image/binary media. IDs must come from this conversation."
-	if t.open != nil {
+	if shared {
 		description = "Read a bounded section of a text artifact, search it literally, page raw bytes, or return stored image/binary media. IDs may come from this conversation or evidence explicitly shared with it. Private artifacts remain inaccessible."
 	}
 	return schema.Tool(
@@ -55,6 +60,13 @@ func (t *readArtifactTool) GetSchema() *schema.ToolSchema {
 		},
 		"id",
 	)
+}
+
+func (t *readArtifactTool) GetSchema() *schema.ToolSchema {
+	if t.open != nil {
+		return readArtifactSchemaShared
+	}
+	return readArtifactSchemaLocal
 }
 
 func (t *readArtifactTool) Execute(ctx context.Context, args map[string]any) (string, error) {
@@ -164,14 +176,16 @@ func (t *listArtifactsTool) RecallStub() string {
 	return "[list_artifacts result elided; call list_artifacts again for the current catalog.]"
 }
 
+var listArtifactsSchema = schema.Tool(
+	"list_artifacts",
+	"List the artifacts referenced by this conversation, in the order first referenced, including ones from context that is no longer shown. Read one with read_artifact.",
+	schema.Params{
+		"offset": schema.Int("1-based starting position in the list (default 1)"),
+	},
+)
+
 func (t *listArtifactsTool) GetSchema() *schema.ToolSchema {
-	return schema.Tool(
-		"list_artifacts",
-		"List the artifacts referenced by this conversation, in the order first referenced, including ones from context that is no longer shown. Read one with read_artifact.",
-		schema.Params{
-			"offset": schema.Int("1-based starting position in the list (default 1)"),
-		},
-	)
+	return listArtifactsSchema
 }
 
 func (t *listArtifactsTool) Execute(ctx context.Context, raw map[string]any) (string, error) {
