@@ -95,39 +95,79 @@ type invocation struct {
 // workspaces, and durable coordination state.
 //
 // Lock ordering (always acquire strictly from outermost to innermost; never
-// acquire an earlier lock while holding a later one):
+// acquire an earlier lock while holding a later one, except for the explicit
+// non-blocking TryLock and post-slice settlement rules noted below):
 //
+//  0. contextLock.mu — per-context mutex (map entries live in contextLocks).
+//     Outermost Runtime mutex: once held, callers acquire launchMu
+//     (releaseWorkspacesLocked, workflowHost.release), parentTools
+//     (executeSlice/finish, Followup, prepareRefreshWorkspace,
+//     startLocked/continueExecution, releaseWorkspacesLocked,
+//     workflowHost.release), prepareMu, editing, and mu.
+//     Blocking lockContext is only called with no Runtime mutexes held: it
+//     looks up or creates the entry and increments users under mu, drops mu
+//     before blocking on entry.mu.Lock(), and unlocks entry.mu before
+//     releaseContextLock re-acquires mu. Any caller already holding launchMu,
+//     parentTools, or mu (Followup, prepareRefreshWorkspace, ensureWorkspace,
+//     cleanupLocked), or acquiring multiple contexts (releaseWorkspacesLocked,
+//     cleanupLocked), uses only non-blocking tryLockContext (entry.mu.TryLock()
+//     under mu), preventing any blocking cycle. (The maintenance channel lock,
+//     acquired via lockMaintenance, sits outside both contextLock.mu and
+//     launchMu; it only briefly takes and drops releaseMu before blocking.)
 //  1. launchMu    — serializes member/workflow launches, resumes, stops,
-//     cleanup, workspace release gates, and shutdown.
+//     cleanup, workspace release marks, and shutdown.
 //  2. parentTools — RWMutex: exclusive for parent read-then-edit operations
-//     (tasks, reviews, applies, launches, resumes, cleanup);
-//     shared (RLock) for member finish edits.
-//  3. prepareMu   — serializes one-time durable promotion and crash recovery.
+//     (tasks, reviews, applies, launches, resumes, cleanup, workspace release
+//     marks, member edit-snapshot capture); shared (RLock) for member finish
+//     edits.
+//  3. prepareMu   — serializes one-time durable promotion and crash recovery
+//     (prepare); acquired under contextLock.mu, launchMu, or parentTools and
+//     released before editOn enters editing.
 //  4. editing     — RWMutex guarding in-memory StateCache reads (RLock) vs
 //     batched single-leader edits (Lock, queued via edits).
-//  5. mu          — fast state-map mutex guarding active invocations,
-//     watchers, workflow cancels/hosts, settled transcripts,
-//     context process groups, context locks map, and notify.
-//  6. Per-entry leaf locks:
-//     - invocation.activity.mu, invocation.transcript.mu (taken under mu in
-//     LiveActivities / settleTranscript; LiveTranscript drops mu first).
-//     - contextLock.mu (lockContext drops mu before locking; tryLockContext
-//     uses non-blocking TryLock under mu).
+//  5. mu          — fast state-map mutex guarding closed, active invocations,
+//     watchers, workflow cancels/hosts, settled transcripts, context process
+//     groups, contextLocks map, notify, and yield.
+//  6. Per-entry true leaf locks (never acquire another Runtime lock):
+//     - invocation.activity.mu (taken under mu in LiveActivities, or
+//     standalone in slice callbacks).
 //     - StateCache.mu (taken under editing), EditQueue.mu (leaf).
 //
+// Non-leaf per-invocation exception:
+//   - invocation.transcript.mu is NOT a strict leaf lock:
+//     During an active slice (under contextLock.mu),
+//     TranscriptBinding.Checkpoint holds i.transcript.mu across commit()
+//     (editOn/editAhead -> editing -> mu via batched edits and post-edit
+//     pokes/changed, plus EditQueue.mu and StateCache.mu; it never acquires
+//     launchMu, parentTools, or prepareMu). LiveTranscript looks up the
+//     tracker under mu and drops mu before calling tracker.Snapshot()
+//     (i.transcript.mu), avoiding a mu -> i.transcript.mu vs
+//     i.transcript.mu -> editing -> mu cycle against a concurrent Checkpoint.
+//     settleTranscript acquires mu -> i.transcript.mu in execute's outer defer
+//     strictly after executeSlice (and all of i's Checkpoint calls) has
+//     returned on the same goroutine; another active invocation j's Checkpoint
+//     holds a distinct j.transcript.mu.
+//
 // Independent leaf locks (never acquire another Runtime lock while held):
-//   - releaseMu  (may be acquired under launchMu during Close; never acquires
-//     mu, parentTools, editing, or launchMu)
-//   - worktreeMu (lazy Git worktree manager init; may be acquired under
-//     launchMu or parentTools)
-//   - defaultsMu (RWMutex guarding runtime model/request defaults)
-//   - parentTurn.mu (parent turn lifecycle tracker)
+//   - releaseMu       (may be acquired under contextLock.mu, launchMu, or
+//     parentTools; lockMaintenance and releaseFailure drop it before blocking
+//     on maintenance or calling edit)
+//   - worktreeMu      (lazy Git worktree manager init; may be acquired under
+//     contextLock.mu, launchMu, or parentTools, never under editing or mu)
+//   - defaultsMu      (RWMutex guarding runtime model/request defaults; may be
+//     acquired under contextLock.mu, launchMu, parentTools, or editing)
+//   - parentTurn.mu   (parent turn lifecycle tracker)
+//   - workflowHost.mu (per-workflow tool bindings; unbindContext drops mu
+//     before calling host.unbind)
 //
 // WaitGroup / shutdown invariant:
-//   - All background goroutines (member execute, workflow run, wakeIdleMember,
-//     apply lock, release pass) call wg.Add(1) while holding launchMu (with
-//     closing == false) or mu (with closed == false), and Close marks both
-//     closing and closed under launchMu -> mu before calling wg.Wait().
+//   - All background goroutines and tracked operations (member execute,
+//     workflow run, wakeIdleMember, apply lock, refreshFollowup, release
+//     pass/workspace) call wg.Add(1) while holding launchMu (with
+//     closing == false), mu (with closed == false), or releaseMu (with
+//     releaseStopped == false), and Close marks closing, closed, and
+//     releaseStopped under launchMu -> mu and launchMu -> releaseMu before
+//     calling wg.Wait().
 type Runtime struct {
 	// Immutable identity, configuration, and parent handles.
 	ID     string
