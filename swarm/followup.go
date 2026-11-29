@@ -87,11 +87,11 @@ func (r *Runtime) Followup(ctx context.Context, controller string, req FollowupR
 		if c.Release == WorkspaceRetained {
 			return nil, fail("workspace_retained", c.Reason)
 		}
-		lock := r.contextMutex(c.ID)
-		if !lock.TryLock() {
+		unlock, ok := r.tryLockContext(c.ID)
+		if !ok {
 			return nil, fail("context_busy", "workspace is being used or released; retry")
 		}
-		defer lock.Unlock()
+		defer unlock()
 		actual, root := workspaceSource(c)
 		if !sameBaseline(s, actual, snapshot) || root != source {
 			return nil, workspaceMismatch(s, c, snapshot, source)

@@ -245,8 +245,7 @@ func TestExplicitReleaseWaitIsCancelable(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	lock := r.contextMutex(first.Context)
-	lock.Lock()
+	unlock := r.lockContext(first.Context)
 	wait, cancel := context.WithCancel(ctx)
 	done := make(chan error, 1)
 	go func() {
@@ -262,7 +261,7 @@ func TestExplicitReleaseWaitIsCancelable(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("release wait ignored cancellation")
 	}
-	lock.Unlock()
+	unlock()
 	r.notifyRelease(first.Context)
 }
 

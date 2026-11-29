@@ -10,6 +10,7 @@ import (
 	"maps"
 	"runtime"
 	"runtime/debug"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -35,6 +36,20 @@ type editBase struct {
 	// cloned names the kinds whose map no reader holds, so a write needs no
 	// copy. It outlives the edit: see StateCache.lend.
 	cloned map[string]bool
+	// workflowSteps optionally names the exact step indices modified for a
+	// workflow ID during this edit, allowing workflowChanges to skip
+	// re-marshaling unchanged steps.
+	workflowSteps map[string][]int
+}
+
+func (s *State) noteWorkflowSteps(id string, indices []int) {
+	if s.editing == nil {
+		return
+	}
+	if s.editing.workflowSteps == nil {
+		s.editing.workflowSteps = map[string][]int{}
+	}
+	s.editing.workflowSteps[id] = indices
 }
 
 // has reports whether the edit already took record id of kind.
@@ -272,12 +287,35 @@ func (s *State) workflowChanges(out map[string]map[string]json.RawMessage, id st
 		}
 		return nil
 	}
-	headers, steps := detachWorkflowSteps(map[string]*workflow.Report{id: report})
-	if err := encodeChange(raw, out, "workflow", id, headers[id]); err != nil {
+	header := *report
+	header.Steps = nil
+	if err := encodeChange(raw, out, "workflow", id, &header); err != nil {
 		return err
 	}
-	for key, step := range steps {
-		if err := encodeChange(raw, out, "workflow_step", key, step); err != nil {
+	if indices, incremental := s.editing.workflowSteps[id]; incremental && was && len(report.Steps) >= len(previous.Steps) {
+		for _, index := range indices {
+			if index < 0 || index >= len(report.Steps) {
+				continue
+			}
+			if err := encodeChange(raw, out, "workflow_step", workflowStepKey(id, index), report.Steps[index]); err != nil {
+				return err
+			}
+		}
+		// Any newly appended steps beyond previous.Steps not explicitly listed
+		// must also be encoded so no step is ever dropped.
+		for index := len(previous.Steps); index < len(report.Steps); index++ {
+			key := workflowStepKey(id, index)
+			if _, written := out["workflow_step"][key]; written {
+				continue
+			}
+			if err := encodeChange(raw, out, "workflow_step", key, report.Steps[index]); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	for index, step := range report.Steps {
+		if err := encodeChange(raw, out, "workflow_step", workflowStepKey(id, index), step); err != nil {
 			return err
 		}
 	}
@@ -744,20 +782,102 @@ func (c *StateCache) advance(known, committed uint64, work *State, changed map[s
 		}
 	}
 	if len(changed["workflow"]) > 0 || len(changed["workflow_step"]) > 0 {
-		raw := &sessions.CoordinationState{Records: c.raw}
-		steps := map[string]*workflow.Step{}
-		if err := errors.Join(
-			decodeRecords(raw, "workflow", &work.Workflows, nil, nil),
-			decodeRecords(raw, "workflow_step", &steps, nil, nil),
-		); err != nil {
-			fail()
-			return
-		}
-		if err := attachWorkflowSteps(work.Workflows, steps); err != nil {
+		if err := c.advanceWorkflows(work, changed); err != nil {
 			fail()
 			return
 		}
 	}
 	c.revision, c.state, c.lent = committed, work, nil
 	c.check(site)
+}
+
+// advanceWorkflows decodes only the workflow headers and step keys touched by
+// changed, preserving all untouched workflows and unchanged steps.
+func (c *StateCache) advanceWorkflows(work *State, changed map[string]map[string]json.RawMessage) error {
+	type stepUpdate struct {
+		index int
+		data  json.RawMessage
+	}
+	affected := map[string]struct{}{}
+	stepUpdates := map[string][]stepUpdate{}
+	for id := range changed["workflow"] {
+		affected[id] = struct{}{}
+	}
+	for key, data := range changed["workflow_step"] {
+		id, num, ok := strings.Cut(key, "/")
+		index, err := strconv.Atoi(num)
+		if !ok || err != nil || index < 0 {
+			return fmt.Errorf("read swarm workflow_step: unexpected record %q", key)
+		}
+		affected[id] = struct{}{}
+		stepUpdates[id] = append(stepUpdates[id], stepUpdate{index: index, data: data})
+	}
+	if work.Workflows == nil {
+		work.Workflows = map[string]*workflow.Report{}
+	}
+	workflows := work.Workflows
+	for id := range affected {
+		headerRaw, exists := c.raw["workflow"][id]
+		if !exists || headerRaw == nil {
+			delete(workflows, id)
+			continue
+		}
+		var prevSteps []workflow.Step
+		if prev := c.state.Workflows[id]; prev != nil {
+			prevSteps = prev.Steps
+		}
+		var report *workflow.Report
+		if _, headerChanged := changed["workflow"][id]; headerChanged || c.state.Workflows[id] == nil {
+			report = &workflow.Report{}
+			if err := json.Unmarshal(headerRaw, report); err != nil {
+				return fmt.Errorf("read swarm workflow: %w", err)
+			}
+			if len(report.Steps) > 0 {
+				return fmt.Errorf("read swarm workflow %s: embedded steps: %w", id, ErrUnsupportedFormat)
+			}
+		} else {
+			copied := *c.state.Workflows[id]
+			report = &copied
+		}
+		updates := stepUpdates[id]
+		deleted := false
+		maxIdx := len(prevSteps) - 1
+		for _, u := range updates {
+			if u.data == nil {
+				deleted = true
+			} else if u.index > maxIdx {
+				maxIdx = u.index
+			}
+		}
+		if deleted {
+			// A step deletion shrinks the tail; rebuild contiguous steps for
+			// this single workflow from c.raw["workflow_step"].
+			steps := make([]workflow.Step, 0)
+			for i := 0; ; i++ {
+				rawStep, ok := c.raw["workflow_step"][workflowStepKey(id, i)]
+				if !ok || rawStep == nil {
+					break
+				}
+				var step workflow.Step
+				if err := json.Unmarshal(rawStep, &step); err != nil {
+					return fmt.Errorf("read swarm workflow_step: %w", err)
+				}
+				steps = append(steps, step)
+			}
+			report.Steps = steps
+		} else {
+			steps := make([]workflow.Step, maxIdx+1)
+			copy(steps, prevSteps)
+			for _, u := range updates {
+				var step workflow.Step
+				if err := json.Unmarshal(u.data, &step); err != nil {
+					return fmt.Errorf("read swarm workflow_step: %w", err)
+				}
+				steps[u.index] = step
+			}
+			report.Steps = steps
+		}
+		workflows[id] = report
+	}
+	return nil
 }
