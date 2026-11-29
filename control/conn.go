@@ -10,7 +10,12 @@ import (
 	"io"
 	"strconv"
 	"sync"
+	"time"
 )
+
+// cancelTimeout bounds how long an asynchronous cancel request waits for a
+// reply before pruning its pending map entry.
+var cancelTimeout = 5 * time.Second
 
 // MaxLineBytes is the longest line either end of a connection reads.
 const MaxLineBytes = 512 << 20
@@ -316,6 +321,9 @@ func (c *Conn) CallRaw(ctx context.Context, method string, params []byte) (json.
 		}
 		return reply.result, nil
 	case <-ctx.Done():
+		c.mu.Lock()
+		delete(c.pending, id)
+		c.mu.Unlock()
 		c.cancel(id)
 		return nil, ctx.Err()
 	}
@@ -341,15 +349,24 @@ func (c *Conn) Call(ctx context.Context, method string, params, result any) erro
 	return nil
 }
 
-// cancel asks the far side to cancel request id, without waiting.
+// cancel asks the far side to cancel request id, without waiting indefinitely.
 func (c *Conn) cancel(id uint64) {
 	params := []byte(`{"request":` + strconv.FormatUint(id, 10) + `}`)
 	go func() {
-		_, ch, err := c.send("cancel", params)
+		cancelID, ch, err := c.send("cancel", params)
 		if err != nil {
 			return
 		}
-		<-ch
+		timer := time.NewTimer(cancelTimeout)
+		defer timer.Stop()
+		select {
+		case <-ch:
+		case <-c.done:
+		case <-timer.C:
+			c.mu.Lock()
+			delete(c.pending, cancelID)
+			c.mu.Unlock()
+		}
 	}()
 }
 

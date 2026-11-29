@@ -282,6 +282,11 @@ func (f *remoteFollow) run(ctx context.Context, replies <-chan promptAnswer) (co
 			return a.reply, nil
 		case <-f.sub.Ready():
 			f.drain()
+			if errors.Is(f.sub.Err(), control.ErrSubscriptionBehind) {
+				if err := f.recoverBehind(ctx); err != nil {
+					return control.Reply{}, err
+				}
+			}
 			if replies == nil && f.view.ended {
 				return f.view.endAnswer()
 			}
@@ -345,6 +350,25 @@ func (f *remoteFollow) rejoin(ctx context.Context) error {
 		return err
 	}
 	lines, err := client.HistoryFrom(reachCtx, f.id, committed, nil)
+	if err != nil {
+		return err
+	}
+	f.view.catchUp(lines)
+	return nil
+}
+
+func (f *remoteFollow) recoverBehind(ctx context.Context) error {
+	if f.sub != nil {
+		f.sub.Close()
+	}
+	catchupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer cancel()
+	f.view.ui.AppendNotice("fell behind the backend; caught up from the session")
+	committed := f.view.committed
+	if err := f.watch(catchupCtx, true); err != nil {
+		return err
+	}
+	lines, err := f.client.HistoryFrom(catchupCtx, f.id, committed, nil)
 	if err != nil {
 		return err
 	}

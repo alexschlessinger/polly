@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/alexschlessinger/pollytool/control"
@@ -31,16 +32,26 @@ type remoteBackend struct {
 	// store reads sessions through the worker of the launch's own model.
 	store  *control.RPCStore
 	closed bool
+
+	// Dial hooks default to control.Reach / control.Rejoin; swappable in tests.
+	reachFn  func(context.Context, control.Bootstrap) (*control.Reached, error)
+	rejoinFn func(context.Context, control.Bootstrap) (*control.Client, error)
 }
 
 // remoteWorker is the connection to one setup's worker, reached on first use
 // and again after its connection ends.
+//
+// client is read lock-free via atomic.Pointer so storeClient and Close never
+// block behind a slow Reach/Rejoin dial on another worker. dialMu serializes
+// concurrent dials for this worker alone and is never acquired under b.mu.
 type remoteWorker struct {
 	backend *remoteBackend
 	boot    control.Bootstrap
 
-	mu     sync.Mutex
-	client *control.Client
+	client        atomic.Pointer[control.Client]
+	everConnected atomic.Bool
+	closed        atomic.Bool
+	dialMu        sync.Mutex
 }
 
 func newRemoteBackend(config *Config) (*remoteBackend, error) {
@@ -105,58 +116,96 @@ func (b *remoteBackend) workerFor(ctx context.Context, model string) (*remoteWor
 	return w, nil
 }
 
+func (w *remoteWorker) reach(ctx context.Context) (*control.Reached, error) {
+	if w.backend != nil && w.backend.reachFn != nil {
+		return w.backend.reachFn(ctx, w.boot)
+	}
+	return control.Reach(ctx, w.boot)
+}
+
+func (w *remoteWorker) rejoin(ctx context.Context) (*control.Client, error) {
+	if w.backend != nil && w.backend.rejoinFn != nil {
+		return w.backend.rejoinFn(ctx, w.boot)
+	}
+	return control.Rejoin(ctx, w.boot)
+}
+
 // conn is the worker's connection, reached where there is none and reached
 // again where the last one ended.
 func (w *remoteWorker) conn(ctx context.Context) (*control.Client, error) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	if w.client != nil && w.client.Err() == nil {
-		return w.client, nil
+	if w.closed.Load() {
+		return nil, errors.New("the control backend is closed")
 	}
-	if w.client != nil {
+	if c := w.client.Load(); c != nil && c.Err() == nil {
+		return c, nil
+	}
+	w.dialMu.Lock()
+	defer w.dialMu.Unlock()
+	if w.closed.Load() {
+		return nil, errors.New("the control backend is closed")
+	}
+	if c := w.client.Load(); c != nil && c.Err() == nil {
+		return c, nil
+	}
+	if w.everConnected.Load() {
 		// The worker was there: look for it again, and start it again only
 		// where it has gone.
-		if c, err := control.Rejoin(ctx, w.boot); err == nil {
-			w.client = c
+		if c, err := w.rejoin(ctx); err == nil {
+			if w.closed.Load() {
+				_ = c.Close()
+				return nil, errors.New("the control backend is closed")
+			}
+			w.client.Store(c)
 			return c, nil
 		}
 	}
-	reached, err := control.Reach(ctx, w.boot)
+	reached, err := w.reach(ctx)
 	if err != nil {
 		return nil, err
 	}
-	w.client = reached.Client
-	return w.client, nil
+	if w.closed.Load() {
+		_ = reached.Client.Close()
+		return nil, errors.New("the control backend is closed")
+	}
+	w.everConnected.Store(true)
+	w.client.Store(reached.Client)
+	return reached.Client, nil
 }
 
 // reconnect drops the worker's connection and reaches its worker again,
 // starting nothing: for a turn whose connection ended while it ran.
 func (w *remoteWorker) reconnect(ctx context.Context) (*control.Client, error) {
-	w.backend.mu.Lock()
-	closed := w.backend.closed
-	w.backend.mu.Unlock()
-	if closed {
+	if w.closed.Load() {
 		return nil, errors.New("the control backend is closed")
 	}
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	if w.client != nil && w.client.Err() == nil {
-		return w.client, nil
+	if c := w.client.Load(); c != nil && c.Err() == nil {
+		return c, nil
 	}
-	c, err := control.Rejoin(ctx, w.boot)
+	w.dialMu.Lock()
+	defer w.dialMu.Unlock()
+	if w.closed.Load() {
+		return nil, errors.New("the control backend is closed")
+	}
+	if c := w.client.Load(); c != nil && c.Err() == nil {
+		return c, nil
+	}
+	c, err := w.rejoin(ctx)
 	if err != nil {
 		return nil, err
 	}
-	w.client = c
+	if w.closed.Load() {
+		_ = c.Close()
+		return nil, errors.New("the control backend is closed")
+	}
+	w.everConnected.Store(true)
+	w.client.Store(c)
 	return c, nil
 }
 
 func (w *remoteWorker) close() {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	if w.client != nil {
-		_ = w.client.Close()
-		w.client = nil
+	w.closed.Store(true)
+	if c := w.client.Swap(nil); c != nil {
+		_ = c.Close()
 	}
 }
 
@@ -165,10 +214,7 @@ func (w *remoteWorker) close() {
 func (b *remoteBackend) storeClient(ctx context.Context) (*control.Client, error) {
 	b.mu.Lock()
 	for _, w := range b.workers {
-		w.mu.Lock()
-		c := w.client
-		w.mu.Unlock()
-		if c != nil && c.Err() == nil {
+		if c := w.client.Load(); c != nil && c.Err() == nil {
 			b.mu.Unlock()
 			return c, nil
 		}
@@ -303,13 +349,11 @@ func (b *remoteBackend) mastheadLine() string {
 	}
 	b.mu.Lock()
 	for _, w := range b.workers {
-		w.mu.Lock()
-		if w.client != nil && w.client.Welcome.Version != "" {
-			version, _, _ := strings.Cut(w.client.Welcome.Version, " (")
+		if c := w.client.Load(); c != nil && c.Welcome.Version != "" {
+			version, _, _ := strings.Cut(c.Welcome.Version, " (")
 			name += " " + version
+			break
 		}
-		w.mu.Unlock()
-		break
 	}
 	b.mu.Unlock()
 	line := "Backend " + name

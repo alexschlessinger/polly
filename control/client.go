@@ -74,15 +74,26 @@ func (c *Client) onNotify(n Notification) {
 	c.mu.Lock()
 	for s := range c.subs {
 		if s.match == nil || s.match(ev) {
-			s.push(ev)
+			if s.push(ev) {
+				delete(c.subs, s)
+			}
 		}
 	}
 	c.mu.Unlock()
 }
 
+// maxSubscriptionQueue bounds the buffered events a single Subscription holds
+// before marking the consumer as behind so a stalled subscriber cannot grow
+// memory without bound.
+var maxSubscriptionQueue = 8192
+
+// ErrSubscriptionBehind is returned by Subscription.Next / Subscription.Err
+// when a subscriber fell behind maxSubscriptionQueue buffered events and had
+// to be closed to bound memory.
+var ErrSubscriptionBehind = errors.New("control subscription fell behind")
+
 // Subscription receives the events of the agents it matches, in the order
-// the connection brought them. Its queue is unbounded so the reader never
-// waits on a slow consumer.
+// the connection brought them, up to maxSubscriptionQueue buffered events.
 type Subscription struct {
 	c      *Client
 	match  func(Event) bool
@@ -90,6 +101,7 @@ type Subscription struct {
 	queue  []Event
 	signal chan struct{}
 	closed bool
+	err    error
 }
 
 // Subscribe receives every event match accepts; nil accepts every event.
@@ -124,16 +136,35 @@ func (c *Client) SubscribeAgents(children bool, ids ...ID) *Subscription {
 	})
 }
 
-func (s *Subscription) push(ev Event) {
+// push appends ev to the queue, returning true if the subscription overflowed
+// and should be unsubscribed from its Client.
+func (s *Subscription) push(ev Event) bool {
+	overflowed := false
 	s.mu.Lock()
 	if !s.closed {
-		s.queue = append(s.queue, ev)
+		if maxSubscriptionQueue > 0 && len(s.queue) >= maxSubscriptionQueue {
+			s.closed = true
+			s.err = ErrSubscriptionBehind
+			s.queue = nil
+			overflowed = true
+		} else {
+			s.queue = append(s.queue, ev)
+		}
 	}
 	s.mu.Unlock()
 	select {
 	case s.signal <- struct{}{}:
 	default:
 	}
+	return overflowed
+}
+
+// Err reports why the subscription stopped early (such as ErrSubscriptionBehind),
+// or nil while healthy.
+func (s *Subscription) Err() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.err
 }
 
 // Close stops the subscription.
@@ -151,17 +182,32 @@ func (s *Subscription) Close() {
 // event it brought was taken.
 var ErrEndOfEvents = errors.New("control connection ended")
 
-// Next returns the next event, waiting for one until ctx ends or the
-// connection ends with nothing left.
+func (s *Subscription) popLocked() (Event, bool) {
+	if len(s.queue) == 0 {
+		return Event{}, false
+	}
+	ev := s.queue[0]
+	s.queue[0] = Event{}
+	s.queue = s.queue[1:]
+	if len(s.queue) == 0 {
+		s.queue = s.queue[:0]
+	}
+	return ev, true
+}
+
+// Next returns the next event, waiting for one until ctx ends, the
+// subscription falls behind, or the connection ends with nothing left.
 func (s *Subscription) Next(ctx context.Context) (Event, error) {
 	for {
 		s.mu.Lock()
-		if len(s.queue) > 0 {
-			ev := s.queue[0]
-			s.queue[0] = Event{}
-			s.queue = s.queue[1:]
+		if ev, ok := s.popLocked(); ok {
 			s.mu.Unlock()
 			return ev, nil
+		}
+		if s.err != nil {
+			err := s.err
+			s.mu.Unlock()
+			return Event{}, err
 		}
 		s.mu.Unlock()
 		select {
@@ -172,8 +218,12 @@ func (s *Subscription) Next(ctx context.Context) (Event, error) {
 			// Take what came before the end.
 			s.mu.Lock()
 			empty := len(s.queue) == 0
+			err := s.err
 			s.mu.Unlock()
 			if empty {
+				if err != nil {
+					return Event{}, err
+				}
 				return Event{}, ErrEndOfEvents
 			}
 		}
@@ -187,13 +237,7 @@ func (s *Subscription) Ready() <-chan struct{} { return s.signal }
 func (s *Subscription) TryNext() (Event, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if len(s.queue) == 0 {
-		return Event{}, false
-	}
-	ev := s.queue[0]
-	s.queue[0] = Event{}
-	s.queue = s.queue[1:]
-	return ev, true
+	return s.popLocked()
 }
 
 // ------------------------------------------------------------- requests
