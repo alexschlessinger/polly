@@ -317,7 +317,7 @@ func TestInspectionImagesLayOutInHorizontalStrips(t *testing.T) {
 		{"tallest thumbnail holds the strip", 100, []style.Image{wide, landscape}, 7, []slot{{0, 1, 2, 40, 2}, {1, 1, 44, 24, 6}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			m := &replModel{nativeImages: true, imageCellWidth: 10, imageCellHeight: 20}
+			m := &replModel{replTranscriptState: replTranscriptState{nativeImages: true, imageCellWidth: 10, imageCellHeight: 20}}
 			text := m.renderInspectionImages(tc.images, tc.width)
 			rows, spans := transcriptBlockRowsWithImages(text, false, tc.width, tc.images, true, 10, 20)
 			if len(rows) != tc.rows {
@@ -349,7 +349,7 @@ func TestInspectionImagesLayOutInHorizontalStrips(t *testing.T) {
 		})
 	}
 
-	m := &replModel{imageCellWidth: 10, imageCellHeight: 20}
+	m := &replModel{replTranscriptState: replTranscriptState{imageCellWidth: 10, imageCellHeight: 20}}
 	images := []style.Image{landscape, portrait}
 	if got, want := m.renderInspectionImages(images, 100), style.RenderInspectionImages(images); got != want {
 		t.Fatalf("caption-only fallback = %q, want the stacked captions %q", got, want)
