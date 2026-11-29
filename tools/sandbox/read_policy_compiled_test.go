@@ -172,3 +172,86 @@ func TestCompiledReadPolicyPrivateRootsCapturedAtCompile(t *testing.T) {
 		t.Fatalf("compiled policy after the roots changed = %v, want the compile-time root", err)
 	}
 }
+
+func TestCompiledReadPolicyFailsClosedWhenGrantMovedAndSymlinkedToSameInode(t *testing.T) {
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	vendor := filepath.Join(dir, "vendor")
+	moved := filepath.Join(dir, "moved")
+	mustMkdirAll(t, vendor)
+	cfg, err := PrepareConfig(Config{WritablePaths: []string{vendor}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	policy, err := CompileReadPolicy(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := policy.Allowed(filepath.Join(vendor, "f")); err != nil {
+		t.Fatalf("Allowed before move+symlink = %v, want allowed", err)
+	}
+	if err := os.Rename(vendor, moved); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(moved, vendor); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	if err := policy.Allowed(filepath.Join(vendor, "f")); err == nil || !strings.Contains(err.Error(), "rerouted") {
+		t.Fatalf("Allowed after grant was moved and symlinked = %v, want rerouted failure", err)
+	}
+}
+
+func TestCompiledReadPolicyBlocksCaseVariedMaskCreatedAfterCompile(t *testing.T) {
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	secret := filepath.Join(dir, "secret")
+	upper := filepath.Join(dir, "SECRET")
+	policy, err := CompileReadPolicy(Config{ReadPaths: []string{dir}, DenyPaths: []string{secret}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustMkdirAll(t, secret)
+	target := filepath.Join(secret, "key")
+	if err := os.WriteFile(target, []byte("top-secret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	lowerInfo, err := os.Stat(secret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	upperInfo, upperErr := os.Stat(upper)
+	caseInsensitive := upperErr == nil && os.SameFile(lowerInfo, upperInfo)
+	got := policy.Allowed(filepath.Join(upper, "key"))
+	if caseInsensitive && got == nil {
+		t.Fatal("Allowed(SECRET/key) on case-insensitive FS after secret was created = nil, want masked")
+	}
+	if !caseInsensitive && got != nil {
+		t.Fatalf("Allowed(SECRET/key) on case-sensitive FS = %v, want allowed", got)
+	}
+}
+
+func TestAllDeniedPathStringsMatchesAllDeniedPaths(t *testing.T) {
+	dir := t.TempDir()
+	extraDir := filepath.Join(dir, "denied-dir")
+	extraFile := filepath.Join(dir, "denied-file")
+	missing := filepath.Join(dir, "missing")
+	mustMkdirAll(t, extraDir)
+	if err := os.WriteFile(extraFile, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg := Config{DenyPaths: []string{extraDir, extraFile, missing}}
+	full := allDeniedPaths(cfg)
+	got := allDeniedPathStrings(cfg)
+	if len(got) != len(full) {
+		t.Fatalf("len(allDeniedPathStrings) = %d, want %d", len(got), len(full))
+	}
+	for i := range full {
+		if got[i] != full[i].Path {
+			t.Fatalf("entry %d = %q, want %q", i, got[i], full[i].Path)
+		}
+	}
+}

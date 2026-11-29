@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/alexschlessinger/pollytool/skills"
 	"github.com/alexschlessinger/pollytool/tools/sandbox"
@@ -82,11 +83,17 @@ type ToolRegistry struct {
 	// Sandbox factory and base config
 	sandboxFactory        func(sandbox.Config) (sandbox.Sandbox, error)
 	sandboxConfigMu       sync.Mutex
-	sandboxPolicyRevision uint64
+	sandboxPolicyRevision atomic.Uint64
 	baseSandboxCfg        sandbox.Config
 	baseSandboxPrepared   bool
 	baseSandboxPrepareErr error
 	unsafeNoSandbox       bool
+	// Cached compiled read policy and formatted sandbox context, keyed by the
+	// effective policy revision and host environment. Reads are lock-free;
+	// sandboxCacheMu is a leaf lock serializing cache writes and Close clears.
+	sandboxCacheMu      sync.Mutex
+	readPolicyCache     atomic.Pointer[cachedReadPolicy]
+	sandboxContextCache atomic.Pointer[cachedSandboxContext]
 	// Explicit child presets are immutable and remain a floor for descendants.
 	executionSandboxPresets []string
 	// sandboxLayers are the named overlays of the policy (see
@@ -602,6 +609,10 @@ func (r *ToolRegistry) Close() error {
 	r.viewAllowed = nil
 	r.denyParentOnly = false
 	delete(owner.sandboxDependents, r)
+	r.sandboxCacheMu.Lock()
+	r.readPolicyCache.Store(nil)
+	r.sandboxContextCache.Store(nil)
+	r.sandboxCacheMu.Unlock()
 	r.mu.Unlock()
 	owner.sandboxConfigMu.Unlock()
 

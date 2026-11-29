@@ -208,7 +208,7 @@ func (r *ToolRegistry) stagePreparedToolsChecked(ctx context.Context, state *mcp
 	owner.sandboxConfigMu.Lock()
 	r.mu.Lock()
 	err := ctx.Err()
-	if err == nil && (state.generation != r.closeGeneration || state.policy != owner.sandboxPolicyRevision) {
+	if err == nil && (state.generation != r.closeGeneration || state.policy != owner.sandboxPolicyRevision.Load()) {
 		err = errors.New("registry closed or sandbox policy changed during MCP construction")
 	}
 	if err == nil {
@@ -505,7 +505,7 @@ func (r *ToolRegistry) snapshotMCPLoad() *mcpLoadState {
 	defer owner.sandboxConfigMu.Unlock()
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	state := &mcpLoadState{generation: r.closeGeneration, policy: owner.sandboxPolicyRevision, version: r.nextToolVersion, servers: make(map[string][]string, len(r.serverTools))}
+	state := &mcpLoadState{generation: r.closeGeneration, policy: owner.sandboxPolicyRevision.Load(), version: r.nextToolVersion, servers: make(map[string][]string, len(r.serverTools))}
 	for spec, names := range r.serverTools {
 		state.servers[spec] = slices.Clone(names)
 	}
@@ -541,7 +541,7 @@ func (r *ToolRegistry) commitMCPLoad(ctx context.Context, state *mcpLoadState, r
 	owner.sandboxConfigMu.Lock()
 	r.mu.Lock()
 	err := ctx.Err()
-	if err == nil && (state.generation != r.closeGeneration || state.policy != owner.sandboxPolicyRevision) {
+	if err == nil && (state.generation != r.closeGeneration || state.policy != owner.sandboxPolicyRevision.Load()) {
 		err = errors.New("registry closed or sandbox policy changed during MCP construction")
 	}
 	checkName := func(name string) {

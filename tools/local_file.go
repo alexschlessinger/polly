@@ -115,27 +115,20 @@ func checkPathPolicy(registry *ToolRegistry, allowed func(sandbox.Config, string
 }
 
 // checkReadPolicy enforces the registry's base sandbox read policy on every
-// route of an in-process read.
+// route of an in-process read, reusing one revision-cached compiled ReadPolicy
+// across all routes.
 func checkReadPolicy(registry *ToolRegistry, routes ...string) error {
-	return checkPathPolicy(registry, sandbox.ReadAllowed, routes)
+	policy, err := registry.compiledReadPolicy()
+	if err != nil {
+		return err
+	}
+	return readRoutesAllowed(policy, routes...)
 }
 
-// compileReadPolicy is checkReadPolicy for a loop over many paths: the
-// registry's base read policy compiled once, or nil when sandboxing is
-// inactive and every read is allowed. Compile per loop, never keep one.
+// compileReadPolicy returns the registry's compiled base read policy, or nil
+// when sandboxing is inactive and every read is allowed.
 func compileReadPolicy(registry *ToolRegistry) (*sandbox.ReadPolicy, error) {
-	cfg, active, err := registry.SandboxReadPolicy()
-	if err != nil {
-		return nil, fmt.Errorf("resolve sandbox policy: %w", err)
-	}
-	if !active {
-		return nil, nil
-	}
-	policy, err := sandbox.CompileReadPolicy(cfg)
-	if err != nil {
-		return nil, err
-	}
-	return &policy, nil
+	return registry.compiledReadPolicy()
 }
 
 // readRoutesAllowed enforces a compiled read policy on every route of an

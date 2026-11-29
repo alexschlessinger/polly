@@ -141,3 +141,76 @@ func TestSandboxContextDoesNotConfuseGitPointerWithMetadata(t *testing.T) {
 		t.Fatalf("protected pointer mistaken for read-only metadata: %v\n%s", err, got)
 	}
 }
+
+func TestSandboxContextCacheInvalidatesOnDynamicChanges(t *testing.T) {
+	root := realTempDir(t)
+	other := realTempDir(t)
+	extra := realTempDir(t)
+	t.Chdir(root)
+	gitPath := filepath.Join(root, ".git")
+	registry := stubSandboxRegistry(t, sandbox.Config{
+		WritablePaths:  []string{root},
+		DenyWritePaths: []string{gitPath},
+		DenyHostTemp:   true,
+	})
+	defer registry.Close()
+	derived := registry.Derive()
+	defer derived.Close()
+
+	// 1. Initial call warms cache; second call hits cache with identical result.
+	first, err := registry.SandboxContext()
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := registry.SandboxContext()
+	if err != nil || second != first {
+		t.Fatalf("cached context mismatch: %v\n%s\n---\n%s", err, second, first)
+	}
+	if strings.Contains(first, "Git metadata: read-only") {
+		t.Fatalf("expected writable git metadata when .git is absent:\n%s", first)
+	}
+
+	// 2. Creating a protected .git directory invalidates the cached context.
+	if err := os.Mkdir(gitPath, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	withGitDir, err := registry.SandboxContext()
+	if err != nil || !strings.Contains(withGitDir, "Git metadata: read-only") {
+		t.Fatalf("expected read-only git metadata after .git dir creation: %v\n%s", err, withGitDir)
+	}
+
+	// 3. Removing .git and replacing it with a pointer file invalidates again.
+	if err := os.Remove(gitPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(gitPath, []byte("gitdir: elsewhere\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	withGitFile, err := registry.SandboxContext()
+	if err != nil || strings.Contains(withGitFile, "Git metadata: read-only") {
+		t.Fatalf("expected pointer file not to mark git metadata read-only: %v\n%s", err, withGitFile)
+	}
+
+	// 4. Working directory change invalidates unbound registry cache.
+	t.Chdir(other)
+	inOther, err := registry.SandboxContext()
+	if err != nil || !strings.Contains(inOther, other) || !strings.Contains(inOther, "Working directory: writes denied.") {
+		t.Fatalf("expected chdir to invalidate cached context: %v\n%s", err, inOther)
+	}
+
+	// 5. AppendBaseReadPaths invalidates both parent and derived registry caches.
+	derivedBefore, err := derived.SandboxContext()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(derivedBefore, extra) {
+		t.Fatalf("unexpected extra path before append:\n%s", derivedBefore)
+	}
+	if _, err := registry.AppendBaseReadPaths(extra); err != nil {
+		t.Fatal(err)
+	}
+	derivedAfter, err := derived.SandboxContext()
+	if err != nil || !strings.Contains(derivedAfter, extra) {
+		t.Fatalf("derived SandboxContext did not reflect AppendBaseReadPaths: %v\n%s", err, derivedAfter)
+	}
+}

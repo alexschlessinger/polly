@@ -15,17 +15,19 @@ import (
 // callers show the result so the choice stays visible, and nothing here
 // refuses it.
 func ExposedCredentials(cfg Config) (paths, env []string) {
-	masks, err := compileReadPolicy(Config{}, nil)
-	if err != nil {
-		return nil, nil
-	}
-	for _, path := range slices.Concat(cfg.ReadPaths, cfg.WritablePaths) {
-		if path == "" {
-			continue
+	if len(cfg.ReadPaths) > 0 || len(cfg.WritablePaths) > 0 {
+		masks, err := compileReadPolicy(Config{}, nil)
+		if err != nil {
+			return nil, nil
 		}
-		path = filepath.Clean(expandTilde(path))
-		if masks.Allowed(path) != nil && !slices.Contains(paths, path) {
-			paths = append(paths, path)
+		for _, path := range slices.Concat(cfg.ReadPaths, cfg.WritablePaths) {
+			if path == "" {
+				continue
+			}
+			path = filepath.Clean(expandTilde(path))
+			if masks.Allowed(path) != nil && !slices.Contains(paths, path) {
+				paths = append(paths, path)
+			}
 		}
 	}
 	names := cfg.PassEnv
