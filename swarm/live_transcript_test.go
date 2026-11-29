@@ -43,13 +43,13 @@ func TestLiveTranscriptOrderingRetryAndCopies(t *testing.T) {
 	if got := transcriptSnapshot(t, r); got.Ready || got.Execution != "execution" || got.Generation != 2 || got.SessionID != "session" {
 		t.Fatalf("initial snapshot: %+v", got)
 	}
-	if err := binding.checkpoint(llm.AgentCheckpoint{}, func() (int64, error) { return 3, nil }); err != nil {
+	if err := binding.Checkpoint(llm.AgentCheckpoint{}, func() (int64, error) { return 3, nil }); err != nil {
 		t.Fatal(err)
 	}
 	if got := transcriptSnapshot(t, r); got.Ready {
 		t.Fatal("base ready before first request checkpoint")
 	}
-	if err := binding.checkpoint(llm.AgentCheckpoint{Request: true}, func() (int64, error) { return 4, nil }); err != nil {
+	if err := binding.Checkpoint(llm.AgentCheckpoint{Request: true}, func() (int64, error) { return 4, nil }); err != nil {
 		t.Fatal(err)
 	}
 	cb.OnModelRequest(0, 0)
@@ -141,7 +141,7 @@ func TestLiveTranscriptCheckpointFenceAndAdmittedObserver(t *testing.T) {
 	cb.OnMessage(0, accepted)
 	before := transcriptSnapshot(t, r)
 	failed := errors.New("rolled back")
-	if err := binding.checkpoint(llm.AgentCheckpoint{Generated: []messages.ChatMessage{accepted}, Request: true}, func() (int64, error) { return 20, failed }); err != failed {
+	if err := binding.Checkpoint(llm.AgentCheckpoint{Generated: []messages.ChatMessage{accepted}, Request: true}, func() (int64, error) { return 20, failed }); err != failed {
 		t.Fatal(err)
 	}
 	if after := transcriptSnapshot(t, r); !reflect.DeepEqual(after, before) {
@@ -149,7 +149,7 @@ func TestLiveTranscriptCheckpointFenceAndAdmittedObserver(t *testing.T) {
 	}
 	admitted := liveMessage(messages.MessageRoleUser, "mail", "admitted")
 	generated := []messages.ChatMessage{accepted, admitted}
-	if err := binding.checkpoint(llm.AgentCheckpoint{Generated: generated, Request: true}, func() (int64, error) { return 8, nil }); err != nil {
+	if err := binding.Checkpoint(llm.AgentCheckpoint{Generated: generated, Request: true}, func() (int64, error) { return 8, nil }); err != nil {
 		t.Fatal(err)
 	}
 	cb.OnMessage(1, admitted) // Agent appends admitted input after its checkpoint.
@@ -165,7 +165,7 @@ func TestLiveTranscriptCheckpointFenceAndAdmittedObserver(t *testing.T) {
 	cb.OnContent("stale")
 	cb.OnMessage(2, liveMessage(messages.MessageRoleAssistant, "stale", "stale"))
 	cb.OnAttemptAborted(0, 0, failed)
-	if err := binding.checkpoint(llm.AgentCheckpoint{}, func() (int64, error) { t.Error("stale checkpoint committed"); return 0, nil }); err == nil {
+	if err := binding.Checkpoint(llm.AgentCheckpoint{}, func() (int64, error) { t.Error("stale checkpoint committed"); return 0, nil }); err == nil {
 		t.Fatal("stale checkpoint was not fenced")
 	}
 	if after := transcriptSnapshot(t, r); !reflect.DeepEqual(after, before) {
@@ -485,8 +485,8 @@ func TestLiveTranscriptCheckpointProjectionAndInterleaving(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := <-readDone
-	if got.BaseSequence != view.Sequence || !got.Ready || len(got.Messages) != 0 || binding.live.acked != len(generated) {
-		t.Fatalf("projection cursor/ack: %+v ack=%d", got, binding.live.acked)
+	if got.BaseSequence != view.Sequence || !got.Ready || len(got.Messages) != 0 || binding.Acked() != len(generated) {
+		t.Fatalf("projection cursor/ack: %+v ack=%d", got, binding.Acked())
 	}
 	cb.OnMessage(2, generated[2]) // admitted input callback after committed append
 	if got := transcriptSnapshot(t, r); len(got.Messages) != 0 {
@@ -526,11 +526,12 @@ func TestLiveTranscriptFirstCheckpointUncertainCommitDoesNotDuplicate(t *testing
 			marker := liveMessage(messages.MessageRoleInternal, "initial-marker", "compaction boundary")
 			generated := []messages.ChatMessage{marker}
 			cb.OnMessage(0, marker)
-			before := binding.live.snapshot
+			before, _ := binding.Snapshot()
 			if err := cb.Checkpoint(ctx, llm.AgentCheckpoint{Request: true, Generated: generated}); !errors.Is(err, failure) {
 				t.Fatalf("first checkpoint error=%v", err)
 			}
-			if binding.live.acked != 0 || !reflect.DeepEqual(binding.live.snapshot, before) || len(binding.live.entries) != 1 {
+			after, _ := binding.Snapshot()
+			if binding.Acked() != 0 || !reflect.DeepEqual(after, before) || binding.EntryCount() != 1 {
 				t.Fatal("uncertain checkpoint acknowledged live output")
 			}
 			err = cb.Checkpoint(ctx, llm.AgentCheckpoint{Final: true, Generated: generated})
@@ -540,10 +541,10 @@ func TestLiveTranscriptFirstCheckpointUncertainCommitDoesNotDuplicate(t *testing
 			if !committed && err != nil {
 				t.Fatalf("rolled-back first append could not retry: %v", err)
 			}
-			if committed && (binding.live.acked != 0 || len(binding.live.entries) != 1) {
+			if committed && (binding.Acked() != 0 || binding.EntryCount() != 1) {
 				t.Fatal("fenced retry acknowledged live output")
 			}
-			if !committed && (binding.live.acked != len(generated) || len(binding.live.entries) != 0) {
+			if !committed && (binding.Acked() != len(generated) || binding.EntryCount() != 0) {
 				t.Fatal("successful retry did not acknowledge output")
 			}
 			view, err := r.config.Store.(sessions.ViewStore).ReadView(ctx, sessions.ViewTarget{ID: r.parent.ViewID()}, "")
@@ -582,7 +583,7 @@ func TestLiveTranscriptConcurrentSnapshotsAndCallbacks(t *testing.T) {
 		}()
 	}
 	wg.Wait()
-	if err := binding.checkpoint(llm.AgentCheckpoint{Request: true}, func() (int64, error) { return 5, nil }); err != nil {
+	if err := binding.Checkpoint(llm.AgentCheckpoint{Request: true}, func() (int64, error) { return 5, nil }); err != nil {
 		t.Fatal(err)
 	}
 	r.mu.Lock()

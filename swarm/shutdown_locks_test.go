@@ -8,12 +8,13 @@ import (
 
 	"github.com/alexschlessinger/pollytool/llm"
 	"github.com/alexschlessinger/pollytool/messages"
+	swarmstate "github.com/alexschlessinger/pollytool/swarm/internal/state"
 	"github.com/alexschlessinger/pollytool/workflow"
 )
 
 func TestSharedChangeCheckEnabledInTests(t *testing.T) {
 	t.Parallel()
-	if !failOnSharedChange {
+	if !swarmstate.FailOnSharedChange {
 		t.Fatalf("expected failOnSharedChange to be enabled in package tests")
 	}
 }

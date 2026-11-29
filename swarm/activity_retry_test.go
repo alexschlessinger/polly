@@ -53,20 +53,20 @@ func TestActivityRetryWaitAndAbortComposeHostCallbacks(t *testing.T) {
 	next := time.Now().Add(time.Second)
 	event := llm.RetryEvent{Err: failure, RetryCount: 3, NextRetryAt: next, Delay: time.Second, Waiting: true}
 	cb.OnRetry(event) // HTTP wait: not a new stream attempt.
-	a := i.activity.snapshot
+	a := i.activity.Snapshot("", 0)
 	if a.Phase != "retrying" || a.RetryCount != 3 || !a.NextRetryAt.Equal(next) || a.Attempt != 1 || a.RequestActive || a.RetryReason != failure.Error() {
 		t.Fatalf("missing HTTP wait: %+v", a)
 	}
 	event.Waiting = false
 	cb.OnRetry(event)
-	a = i.activity.snapshot
+	a = i.activity.Snapshot("", 0)
 	if a.RetryCount != 0 || !a.NextRetryAt.IsZero() || a.RetryReason != "" || !a.RequestActive || a.Attempt != 1 {
 		t.Fatalf("HTTP wait did not clear: %+v", a)
 	}
 	cb.OnContent("failed partial")
 	cb.OnUsageProgress(llm.UsageUpdate{OutputTokens: 4})
 	cb.OnAttemptAborted(2, 0, failure)
-	a = i.activity.snapshot
+	a = i.activity.Snapshot("", 0)
 	if aborted != 1 || notified != 2 || a.RequestActive || a.StreamedBytes != 0 || a.OutputTokens != 0 {
 		t.Fatalf("abort did not reset/compose: %+v, aborted=%d notified=%d", a, aborted, notified)
 	}
@@ -74,8 +74,8 @@ func TestActivityRetryWaitAndAbortComposeHostCallbacks(t *testing.T) {
 	cb.OnRetry(event)
 	event.Waiting = false // cancellation also clears the countdown.
 	cb.OnRetry(event)
-	if i.activity.snapshot.RequestActive || i.activity.snapshot.RetryCount != 0 {
-		t.Fatalf("stream wait resurrected failed request: %+v", i.activity.snapshot)
+	if snap := i.activity.Snapshot("", 0); snap.RequestActive || snap.RetryCount != 0 {
+		t.Fatalf("stream wait resurrected failed request: %+v", snap)
 	}
 }
 
@@ -106,7 +106,7 @@ func TestActivityRetryConcurrentAndStaleWaitNotifications(t *testing.T) {
 	next.OnModelRequest(0, 0)
 	cb.OnRetry(llm.RetryEvent{Waiting: true, RetryCount: 99, NextRetryAt: time.Now()})
 	cb.OnAttemptAborted(0, 0, errors.New("old generation"))
-	if a := i.activity.snapshot; a.Phase != "requesting" || a.RetryCount != 0 || !a.RequestActive {
+	if a := i.activity.Snapshot("", 0); a.Phase != "requesting" || a.RetryCount != 0 || !a.RequestActive {
 		t.Fatalf("old invocation changed current activity: %+v", a)
 	}
 }

@@ -68,7 +68,7 @@ func (r *Runtime) contextCleanupTree(ctx context.Context, s *State, c *Execution
 func (r *Runtime) markReleasing(ctx context.Context, contexts []*ExecutionContext) error {
 	return r.edit(ctx, func(s *State) error {
 		for _, c := range contexts {
-			stored := s.ownContext(c.ID)
+			stored := ownContext(s, c.ID)
 			if stored == nil {
 				return errors.New("unknown execution context")
 			}
@@ -130,7 +130,7 @@ func (r *Runtime) finishRelease(ctx context.Context, contexts []*ExecutionContex
 			}
 			for _, id := range removed {
 				for _, key := range holders[id] {
-					member := s.ownMember(key)
+					member := ownMember(s, key)
 					if c := s.Contexts[id]; c != nil {
 						member.SandboxPresets = sandboxPresets(member.SandboxPresets, c.SandboxPresets...)
 					}

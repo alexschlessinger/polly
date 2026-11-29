@@ -8,32 +8,14 @@ import (
 	"time"
 
 	"github.com/alexschlessinger/pollytool/internal/scratch"
+	swarmstate "github.com/alexschlessinger/pollytool/swarm/internal/state"
 	"github.com/alexschlessinger/pollytool/workflow"
 	"sort"
 )
 
 // FollowupCall is launch provenance, not completion evidence. It is stored in
 // its own record keyed by message ID; Mail.Task/Execution remain delivery-only.
-type FollowupCall struct {
-	Member           string `json:"member"`
-	Refresh          bool   `json:"refresh"`
-	Phase            string `json:"phase"`
-	PreviousTask     string `json:"previousTask,omitempty"`
-	PreviousRevision int    `json:"previousRevision,omitempty"`
-	Operation        string `json:"operation,omitempty"`
-	Task             string `json:"task,omitempty"`
-	Execution        string `json:"execution,omitempty"`
-	Base             string `json:"base,omitempty"`
-	BaseOrigin       string `json:"baseOrigin,omitempty"`
-	Source           string `json:"source,omitempty"`
-	ErrorCode        string `json:"errorCode,omitempty"`
-	// HeldScratch is where a refresh parked the worker's previous scratch
-	// between releasing the old workspace and creating the new one; the
-	// launch adopts it into the new scratch and clears this. ScratchCarry
-	// records the outcome for the brief: "carried" or "lost".
-	HeldScratch  string `json:"heldScratch,omitempty"`
-	ScratchCarry string `json:"scratchCarry,omitempty"`
-}
+type FollowupCall = swarmstate.FollowupCall
 
 // FollowupView deliberately excludes both the brief and internal capture IDs.
 type FollowupView struct {
@@ -132,7 +114,7 @@ func bindFollowups(s *State, m *Member, t *Task, e *Execution) []*Mail {
 		if f.Refresh || f.Member != m.ID || f.Phase != "pending" || mail == nil || !mail.Start || mail.Delivered {
 			continue
 		}
-		f, mail = s.ownFollowup(id), s.ownMail(id)
+		f, mail = ownFollowup(s, id), ownMail(s, id)
 		f.Task, f.Execution, f.Base, f.Source = t.ID, e.ID, e.Base, e.SourceRoot
 		f.Phase = "launched"
 		if t.ID != f.PreviousTask {
@@ -180,7 +162,7 @@ func (r *Runtime) failFollowup(ctx context.Context, id string, cause error) erro
 	defer cancel()
 	held := ""
 	err := r.edit(finishCtx, func(s *State) error {
-		mail, f := s.ownMail(id), s.ownFollowup(id)
+		mail, f := ownMail(s, id), ownFollowup(s, id)
 		if mail == nil || f != nil && f.Phase == "launched" && f.Operation != "steer" {
 			return nil
 		}

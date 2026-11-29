@@ -352,7 +352,7 @@ func (r *Runtime) releaseWorkspacesLocked(ctx context.Context, only string) (int
 				continue
 			}
 			if ok, _ := r.releaseEligibleHeldNow(s, c, holds); ok || c.Release == WorkspaceReleasing {
-				c = s.ownContext(proof.ID)
+				c = ownContext(s, proof.ID)
 				c.Release = WorkspaceReleasing
 				c.Reason = ""
 				marked = append(marked, c)
@@ -406,7 +406,7 @@ func (r *Runtime) releaseFailure(ctx context.Context, c *ExecutionContext, err e
 	r.releaseMu.Unlock()
 	if retain {
 		saveErr := r.edit(ctx, func(s *State) error {
-			if saved := s.ownContext(c.ID); saved != nil {
+			if saved := ownContext(s, c.ID); saved != nil {
 				saved.Release = WorkspaceRetained
 				saved.Reason = fmt.Sprintf("%v; inspect the workspace or /swarm cleanup %s", err, c.ID)
 			}

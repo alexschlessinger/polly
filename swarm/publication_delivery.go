@@ -8,6 +8,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	swarmstate "github.com/alexschlessinger/pollytool/swarm/internal/state"
 )
 
 // Publication kinds retain their original default scopes: findings are local
@@ -122,12 +124,12 @@ func advancePublicationMark(s *State, reader string, p *Publication) error {
 	if p == nil {
 		return errors.New("publication admission changed")
 	}
-	before := publicationMark(s, reader).before(p)
+	before := swarmstate.PublicationMarkBefore(publicationMark(s, reader), p)
 	if p.DuplicateOf != "" {
 		if slices.Contains(p.AdmittedTo, reader) {
 			return errors.New("publication admission changed")
 		}
-		p = s.ownPublication(p.ID)
+		p = ownPublication(s, p.ID)
 		p.AdmittedTo = append(p.AdmittedTo, reader)
 		if !before {
 			return nil
@@ -137,13 +139,13 @@ func advancePublicationMark(s *State, reader string, p *Publication) error {
 	}
 	mark := PublicationMark{Posted: p.Posted, ID: p.ID}
 	if s.Members[reader] != nil {
-		s.ownMember(reader).Publications = mark
+		ownMember(s, reader).Publications = mark
 		return nil
 	}
 	if s.Parents == nil {
 		s.Parents = map[string]*ParentRecord{}
 	}
-	record := s.ownParent(reader)
+	record := ownParent(s, reader)
 	if record == nil {
 		record = &ParentRecord{}
 		put(s, "parent", &s.Parents, reader, record)
@@ -175,7 +177,7 @@ func pendingPublications(s *State, reader, run string) []*Publication {
 		if s.Members[reader] == nil {
 			visible = scope != PublicationScopeRun
 		}
-		unread := mark.before(p)
+		unread := swarmstate.PublicationMarkBefore(mark, p)
 		if p.DuplicateOf != "" {
 			unread = !slices.Contains(p.AdmittedTo, reader)
 		}
@@ -208,12 +210,12 @@ func publicationReaders(s *State, p *Publication) []string {
 	host := publicationScope(p) == PublicationScopeMachine
 	readers := []string{}
 	for id, m := range s.Members {
-		if id != p.Author && !m.Publications.before(p) && (host || memberRun(s, m) == p.Run) {
+		if id != p.Author && !swarmstate.PublicationMarkBefore(m.Publications, p) && (host || memberRun(s, m) == p.Run) {
 			readers = append(readers, id)
 		}
 	}
 	for id, record := range s.Parents {
-		if publicationScope(p) != PublicationScopeRun && !record.Publications.before(p) {
+		if publicationScope(p) != PublicationScopeRun && !swarmstate.PublicationMarkBefore(record.Publications, p) {
 			readers = append(readers, id)
 		}
 	}
