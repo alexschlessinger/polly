@@ -1,4 +1,4 @@
-package main
+package plandraft
 
 import (
 	"errors"
@@ -12,6 +12,32 @@ import (
 
 	"github.com/alexschlessinger/pollytool/sessions"
 )
+
+func testDraft(t *testing.T) string {
+	t.Helper()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	path, err := NewPath(func(exists func(string) (bool, error)) (string, error) {
+		for i := 0; ; i++ {
+			name := "calm-otter"
+			if i > 0 {
+				name = fmt.Sprintf("calm-otter-%d", i)
+			}
+			taken, err := exists(name)
+			if err != nil {
+				return "", err
+			}
+			if !taken {
+				return name, nil
+			}
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
 
 func assertDraftFile(t *testing.T, path, want string) {
 	t.Helper()
@@ -40,7 +66,7 @@ func interruptedDraft(t *testing.T, path string) (root *os.Root, name, stage, pe
 func TestPlanDraftRestoresPendingOriginalAfterInterruption(t *testing.T) {
 	path := testDraft(t)
 	const original = "the last published draft"
-	rev, err := writePlanDraft(path, sessions.PlanRevision(""), original)
+	rev, err := Write(path, sessions.PlanRevision(""), original)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -54,7 +80,7 @@ func TestPlanDraftRestoresPendingOriginalAfterInterruption(t *testing.T) {
 	if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("canonical draft should be missing at this boundary: %v", err)
 	}
-	if text, recoveredRev, err := readPlanDraft(path); err != nil || text != original || recoveredRev != rev {
+	if text, recoveredRev, err := Read(path); err != nil || text != original || recoveredRev != rev {
 		t.Fatalf("recover: %q, %s, %v", text, recoveredRev, err)
 	}
 	if restored, err := os.Lstat(path); err != nil || !os.SameFile(info, restored) {
@@ -62,13 +88,13 @@ func TestPlanDraftRestoresPendingOriginalAfterInterruption(t *testing.T) {
 	}
 	stagePath := filepath.Join(root.Name(), stage)
 	assertDraftFile(t, stagePath, "unpublished proposal")
-	if _, err := writePlanDraft(path, rev, "another proposal"); err == nil || !strings.Contains(err.Error(), strconv.Quote(stagePath)) {
+	if _, err := Write(path, rev, "another proposal"); err == nil || !strings.Contains(err.Error(), strconv.Quote(stagePath)) {
 		t.Fatalf("abandoned stage should require explicit cleanup: %v", err)
 	}
 	if err := os.Rename(stagePath, filepath.Join(t.TempDir(), "staged.md")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := writePlanDraft(path, rev, "after recovery"); err != nil {
+	if _, err := Write(path, rev, "after recovery"); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -84,7 +110,7 @@ func TestPlanDraftRecoveryDoesNotOverwriteConcurrentSave(t *testing.T) {
 	if err := installDraftReplacement(root, name, stage, sessions.PlanRevision("")); err == nil || !strings.Contains(err.Error(), strconv.Quote(pendingPath)) {
 		t.Fatalf("installation must reject the save and name the displaced draft: %v", err)
 	}
-	if _, _, err := readPlanDraft(path); err == nil || !strings.Contains(err.Error(), strconv.Quote(pendingPath)) {
+	if _, _, err := Read(path); err == nil || !strings.Contains(err.Error(), strconv.Quote(pendingPath)) {
 		t.Fatalf("interruption with both versions needs reconciliation: %v", err)
 	}
 	assertDraftFile(t, path, saved)
@@ -122,7 +148,7 @@ func TestPlanDraftRetainsLateEditorWrites(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer editor.Close()
-	rev, err := writePlanDraft(path, sessions.PlanRevision(""), "first revision")
+	rev, err := Write(path, sessions.PlanRevision(""), "first revision")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -133,7 +159,7 @@ func TestPlanDraftRetainsLateEditorWrites(t *testing.T) {
 	backup := filepath.Join(root.Name(), backups[0].name)
 	// The old handle can write not just after the final compare, but even
 	// after an additional revision has already been published.
-	rev, err = writePlanDraft(path, rev, "second revision")
+	rev, err = Write(path, rev, "second revision")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -142,10 +168,10 @@ func TestPlanDraftRetainsLateEditorWrites(t *testing.T) {
 	}
 	assertDraftFile(t, backup, "editor's late changes")
 	assertDraftFile(t, path, "second revision")
-	if _, _, err := readPlanDraft(path); err == nil || !strings.Contains(err.Error(), strconv.Quote(backup)) || !strings.Contains(err.Error(), "retained original changed") {
+	if _, _, err := Read(path); err == nil || !strings.Contains(err.Error(), strconv.Quote(backup)) || !strings.Contains(err.Error(), "retained original changed") {
 		t.Fatalf("read should identify the late save for reconciliation: %v", err)
 	}
-	if _, err := writePlanDraft(path, rev, "unmerged revision"); err == nil || !strings.Contains(err.Error(), strconv.Quote(backup)) {
+	if _, err := Write(path, rev, "unmerged revision"); err == nil || !strings.Contains(err.Error(), strconv.Quote(backup)) {
 		t.Fatalf("write should refuse to advance past the late save: %v", err)
 	}
 	assertDraftFile(t, backup, "editor's late changes")
@@ -165,7 +191,7 @@ func TestPlanDraftRecoversLegacyPrevious(t *testing.T) {
 				t.Fatal(err)
 			}
 			if !ambiguous {
-				if text, rev, err := readPlanDraft(path); err != nil || text != original || rev != sessions.PlanRevision(original) {
+				if text, rev, err := Read(path); err != nil || text != original || rev != sessions.PlanRevision(original) {
 					t.Fatalf("legacy recovery: %q, %s, %v", text, rev, err)
 				}
 				assertDraftFile(t, path, original)
@@ -175,10 +201,10 @@ func TestPlanDraftRecoversLegacyPrevious(t *testing.T) {
 			if err := os.WriteFile(other, []byte("another candidate"), 0600); err != nil {
 				t.Fatal(err)
 			}
-			if _, _, err := readPlanDraft(path); err == nil || !strings.Contains(err.Error(), strconv.Quote(old)) || !strings.Contains(err.Error(), strconv.Quote(other)) {
+			if _, _, err := Read(path); err == nil || !strings.Contains(err.Error(), strconv.Quote(old)) || !strings.Contains(err.Error(), strconv.Quote(other)) {
 				t.Fatalf("ambiguous history should name both candidates: %v", err)
 			}
-			if _, err := writePlanDraft(path, missingPlanDraftRevision, "must not mask recovery"); err == nil {
+			if _, err := Write(path, MissingRevision, "must not mask recovery"); err == nil {
 				t.Fatal("created over ambiguous history")
 			}
 			if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
@@ -208,7 +234,7 @@ func TestPlanDraftRejectsLinkedRecoveryEntry(t *testing.T) {
 			if err := link.create(other, old); err != nil {
 				t.Skip(err)
 			}
-			if _, _, err := readPlanDraft(path); err == nil || !strings.Contains(err.Error(), strconv.Quote(old)) {
+			if _, _, err := Read(path); err == nil || !strings.Contains(err.Error(), strconv.Quote(old)) {
 				t.Fatalf("must refuse linked backup without losing its location: %v", err)
 			}
 			if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
@@ -225,17 +251,17 @@ func TestPlanDraftRejectsLinkedRecoveryEntry(t *testing.T) {
 func TestPlanDraftBackupLimitRequiresExplicitRetirement(t *testing.T) {
 	path := testDraft(t)
 	rev, current := sessions.PlanRevision(""), ""
-	for i := 1; i <= maxPlanDraftBackups; i++ {
+	for i := 1; i <= MaxBackups; i++ {
 		current = fmt.Sprintf("revision %d", i)
 		var err error
-		if rev, err = writePlanDraft(path, rev, current); err != nil {
+		if rev, err = Write(path, rev, current); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if unchanged, err := writePlanDraft(path, rev, current); err != nil || unchanged != rev {
+	if unchanged, err := Write(path, rev, current); err != nil || unchanged != rev {
 		t.Fatalf("unchanged revision must not spend a backup slot: %s, %v", unchanged, err)
 	}
-	if _, err := writePlanDraft(path, rev, "extra revision"); err == nil || !strings.Contains(err.Error(), "backup limit") {
+	if _, err := Write(path, rev, "extra revision"); err == nil || !strings.Contains(err.Error(), "backup limit") {
 		t.Fatalf("expected explicit limit: %v", err)
 	}
 	assertDraftFile(t, path, current)
@@ -248,13 +274,13 @@ func TestPlanDraftBackupLimitRequiresExplicitRetirement(t *testing.T) {
 	}
 	defer root.Close()
 	backups, err := draftBackups(root, name)
-	if err != nil || len(backups) != maxPlanDraftBackups {
+	if err != nil || len(backups) != MaxBackups {
 		t.Fatalf("backup count: %d, %v", len(backups), err)
 	}
 	if err := os.Rename(filepath.Join(root.Name(), backups[0].name), filepath.Join(t.TempDir(), "reviewed.md")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := writePlanDraft(path, rev, "after explicit retirement"); err != nil {
+	if _, err := Write(path, rev, "after explicit retirement"); err != nil {
 		t.Fatal(err)
 	}
 }
