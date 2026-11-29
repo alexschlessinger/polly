@@ -51,11 +51,6 @@ func (m *MultiPass) SetModelMetadataCache(cache ModelMetadataCache) {
 	defer m.metadata.mu.Unlock()
 	m.metadata.cache = cache
 }
-func (a *Agent) SetModelMetadataCache(cache ModelMetadataCache) {
-	if m := a.multiPass(); m != nil {
-		m.SetModelMetadataCache(cache)
-	}
-}
 
 func (m *MultiPass) metadataTarget(t ModelTarget) (ModelTarget, providerSpec, error) {
 	if t.Provider == "" {
@@ -164,13 +159,9 @@ func mergeRoutedCatalog(detail, catalog ModelCatalog, model string) ModelCatalog
 	return detail
 }
 
-// CachedModelInfo reads only in-memory metadata. It neither waits for a fetch
+// cachedModelInfo reads only in-memory metadata. It neither waits for a fetch
 // nor accesses storage/network, so completion and settings rendering stay fast.
-func (a *Agent) CachedModelInfo(t ModelTarget) *ModelInfo {
-	m := a.multiPass()
-	if m == nil {
-		return nil
-	}
+func (m *MultiPass) cachedModelInfo(t ModelTarget) *ModelInfo {
 	t, spec, err := m.metadataTarget(t)
 	if err != nil {
 		return nil
@@ -191,25 +182,6 @@ func (a *Agent) CachedModelInfo(t ModelTarget) *ModelInfo {
 		return nil
 	}
 	return &detail.Models[0]
-}
-func (a *Agent) ListModels(ctx context.Context, t ModelTarget, refresh bool) (ModelCatalog, error) {
-	if m := a.multiPass(); m != nil {
-		return m.ListModels(ctx, t, refresh)
-	}
-	return ModelCatalog{}, ErrModelMetadataUnknown
-}
-func (a *Agent) LookupModel(ctx context.Context, t ModelTarget, refresh bool) (ModelCatalog, error) {
-	if m := a.multiPass(); m != nil {
-		return m.LookupModel(ctx, t, refresh)
-	}
-	if m, ok := a.client.(ModelMetadataProvider); ok {
-		info, err := m.GetModelInfo(ctx, t)
-		if info != nil {
-			return ModelCatalog{Models: []ModelInfo{*info}}, err
-		}
-		return ModelCatalog{}, err
-	}
-	return ModelCatalog{}, ErrModelMetadataUnknown
 }
 func (m *MultiPass) GetModelInfo(ctx context.Context, t ModelTarget) (*ModelInfo, error) {
 	cat, err := m.LookupModel(ctx, t, false)
@@ -362,12 +334,8 @@ func metadataKey(t ModelTarget, version string) string {
 	return hex.EncodeToString(hash[:])
 }
 
-// ModelMetadataIdentity is an opaque scope token used to fence asynchronous UI reads.
-func (a *Agent) ModelMetadataIdentity(t ModelTarget) string {
-	m := a.multiPass()
-	if m == nil {
-		return ""
-	}
+// modelMetadataIdentity is an opaque scope token used to fence asynchronous UI reads.
+func (m *MultiPass) modelMetadataIdentity(t ModelTarget) string {
 	t, spec, err := m.metadataTarget(t)
 	if err != nil {
 		return ""
