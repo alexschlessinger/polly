@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"strings"
@@ -118,7 +119,11 @@ func fakeLoginFlow(browser *fakeBrowserLogin, device *fakeDeviceLogin) (loginFlo
 func useFakeLoginFlow(t *testing.T, flow loginFlow) {
 	t.Helper()
 	old := newLoginFlow
-	newLoginFlow = func(string) (loginFlow, error) { return flow, nil }
+	newLoginFlow = func(provider string) (loginFlow, error) {
+		f := flow
+		f.label = cmp.Or(f.label, llm.LoginProviderLabel(provider))
+		return f, nil
+	}
 	t.Cleanup(func() { newLoginFlow = old })
 }
 

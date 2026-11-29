@@ -1,20 +1,56 @@
 package contract
 
 import (
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/alexschlessinger/pollytool/messages"
-	"github.com/alexschlessinger/pollytool/skills"
 )
+
+type stubSkillCatalog struct {
+	empty bool
+	block string
+}
+
+func (s *stubSkillCatalog) IsEmpty() bool {
+	if s == nil {
+		panic("IsEmpty called on typed-nil SkillCatalog")
+	}
+	return s.empty
+}
+
+func (s *stubSkillCatalog) RuntimeSystemPrompt(base string) string {
+	if base == "" {
+		return s.block
+	}
+	return base + "\n\n" + s.block
+}
 
 func TestResolvedMessagesNilSkills(t *testing.T) {
 	req := &CompletionRequest{
 		Messages: []messages.ChatMessage{
 			{Role: messages.MessageRoleUser, Content: "hello"},
 		},
+	}
+	if req.HasSkills() {
+		t.Fatal("HasSkills() = true, want false")
+	}
+	got := req.ResolvedMessages()
+	if len(got) != 1 || got[0].Content != "hello" {
+		t.Fatalf("expected unchanged copy, got %v", got)
+	}
+}
+
+func TestResolvedMessagesTypedNilSkills(t *testing.T) {
+	var nilCatalog *stubSkillCatalog
+	req := &CompletionRequest{
+		Messages: []messages.ChatMessage{
+			{Role: messages.MessageRoleUser, Content: "hello"},
+		},
+		Skills: nilCatalog,
+	}
+	if req.HasSkills() {
+		t.Fatal("HasSkills() = true for typed nil, want false")
 	}
 	got := req.ResolvedMessages()
 	if len(got) != 1 || got[0].Content != "hello" {
@@ -23,15 +59,14 @@ func TestResolvedMessagesNilSkills(t *testing.T) {
 }
 
 func TestResolvedMessagesEmptySkills(t *testing.T) {
-	catalog, err := skills.Discover([]string{t.TempDir()})
-	if err != nil {
-		t.Fatal(err)
-	}
 	req := &CompletionRequest{
 		Messages: []messages.ChatMessage{
 			{Role: messages.MessageRoleUser, Content: "hello"},
 		},
-		Skills: catalog,
+		Skills: &stubSkillCatalog{empty: true},
+	}
+	if req.HasSkills() {
+		t.Fatal("HasSkills() = true for empty catalog, want false")
 	}
 	got := req.ResolvedMessages()
 	if len(got) != 1 || got[0].Content != "hello" {
@@ -40,7 +75,7 @@ func TestResolvedMessagesEmptySkills(t *testing.T) {
 }
 
 func TestResolvedMessagesReplacesSystemMessage(t *testing.T) {
-	catalog := createTestCatalog(t)
+	catalog := createTestCatalog()
 	req := &CompletionRequest{
 		Messages: []messages.ChatMessage{
 			{Role: messages.MessageRoleSystem, Content: "Base prompt"},
@@ -61,7 +96,7 @@ func TestResolvedMessagesReplacesSystemMessage(t *testing.T) {
 }
 
 func TestResolvedMessagesPrependsSystemMessage(t *testing.T) {
-	catalog := createTestCatalog(t)
+	catalog := createTestCatalog()
 	req := &CompletionRequest{
 		Messages: []messages.ChatMessage{
 			{Role: messages.MessageRoleUser, Content: "hello"},
@@ -84,7 +119,7 @@ func TestResolvedMessagesPrependsSystemMessage(t *testing.T) {
 }
 
 func TestResolvedMessagesDoesNotMutateInput(t *testing.T) {
-	catalog := createTestCatalog(t)
+	catalog := createTestCatalog()
 	original := []messages.ChatMessage{
 		{Role: messages.MessageRoleSystem, Content: "Base prompt"},
 		{Role: messages.MessageRoleUser, Content: "hello"},
@@ -99,20 +134,8 @@ func TestResolvedMessagesDoesNotMutateInput(t *testing.T) {
 	}
 }
 
-func createTestCatalog(t *testing.T) *skills.Catalog {
-	t.Helper()
-	root := t.TempDir()
-	skillDir := filepath.Join(root, "test-skill")
-	if err := os.MkdirAll(skillDir, 0755); err != nil {
-		t.Fatal(err)
+func createTestCatalog() *stubSkillCatalog {
+	return &stubSkillCatalog{
+		block: "Use activate_skill to load skills.\n<available_skills><skill name=\"test-skill\"/></available_skills>",
 	}
-	content := "---\nname: test-skill\ndescription: a test skill\n---\nInstructions.\n"
-	if err := os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte(content), 0644); err != nil {
-		t.Fatal(err)
-	}
-	catalog, err := skills.Discover([]string{root})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return catalog
 }

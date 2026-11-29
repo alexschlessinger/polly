@@ -128,10 +128,10 @@ func (m *MultiPass) LookupModel(ctx context.Context, t ModelTarget, refresh bool
 	}()
 	detail, detailErr := m.modelMetadata(ctx, t, refresh, "")
 	catalog := <-catalogRead
-	return mergeOpenRouterCatalog(detail, catalog, t.Model), openRouterDetailError(detail, catalog, t.Model, detailErr)
+	return mergeRoutedCatalog(detail, catalog, t.Model), routedDetailError(detail, catalog, t.Model, detailErr)
 }
 
-func openRouterDetailError(detail, catalog ModelCatalog, model string, err error) error {
+func routedDetailError(detail, catalog ModelCatalog, model string, err error) error {
 	if len(detail.Models) > 0 {
 		return err
 	}
@@ -143,7 +143,7 @@ func openRouterDetailError(detail, catalog ModelCatalog, model string, err error
 	return err
 }
 
-func mergeOpenRouterCatalog(detail, catalog ModelCatalog, model string) ModelCatalog {
+func mergeRoutedCatalog(detail, catalog ModelCatalog, model string) ModelCatalog {
 	for _, info := range catalog.Models {
 		if info.ID != model {
 			continue
@@ -185,7 +185,7 @@ func (a *Agent) CachedModelInfo(t ModelTarget) *ModelInfo {
 	if spec.routedCatalog {
 		catalogTarget := t
 		catalogTarget.Model, catalogTarget.Host = "", ""
-		detail = mergeOpenRouterCatalog(detail, read(catalogTarget), t.Model)
+		detail = mergeRoutedCatalog(detail, read(catalogTarget), t.Model)
 	}
 	if len(detail.Models) == 0 {
 		return nil

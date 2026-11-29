@@ -137,7 +137,7 @@ func (r *managedREPL) openSetupFormAt(focus int) {
 		name = ""
 	}
 	model, host := name, ""
-	if provider == "openrouter" && r.state != nil {
+	if llm.ProviderSupportsHostRouting(provider) && r.state != nil {
 		host = r.state.settings.ModelHost
 		if host != "" {
 			name += ":" + host
@@ -398,7 +398,7 @@ func (f *modelForm) updateSuggestions() {
 		if textTools(base) || textTools(effective) || !textToolsRuledOut(base) && !textToolsRuledOut(effective) {
 			out = append(out, info.ID)
 		}
-		if f.provider == "openrouter" || f.provider == "huggingface" {
+		if llm.ProviderHasRoutedEndpoints(f.provider) {
 			for _, e := range info.Endpoints {
 				if liveModelHost(e) && textTools(info.EffectiveCapabilities(e.ID)) {
 					out = append(out, info.ID+":"+e.ID)
@@ -514,7 +514,7 @@ func (r *managedREPL) fetchFormDetails(f *modelForm, force bool) {
 		if f.requested[id] {
 			continue
 		}
-		if (query == strings.ToLower(id) && info.ContextWindow() == 0) || (f.provider == "ollama" && strings.Contains(strings.ToLower(id), query)) || (info.Routed && (query == strings.ToLower(id) || strings.HasPrefix(query, strings.ToLower(id)+":"))) {
+		if (query == strings.ToLower(id) && info.ContextWindow() == 0) || (llm.ProviderLazyCatalogDetails(f.provider) && strings.Contains(strings.ToLower(id), query)) || (info.Routed && (query == strings.ToLower(id) || strings.HasPrefix(query, strings.ToLower(id)+":"))) {
 			names = append(names, id)
 		}
 	}
@@ -759,7 +759,7 @@ func (f *modelForm) route() (string, string, error) {
 		return "", "", fmt.Errorf("Enter a model name without spaces")
 	}
 	host := ""
-	if f.provider == "openrouter" {
+	if llm.ProviderSupportsHostRouting(f.provider) {
 		for _, route := range []*modelFormRoute{f.initialRoute, f.selectedRoute} {
 			if route != nil && route.provider == f.provider && route.text == name {
 				return f.provider + "/" + route.model, route.host, nil
@@ -785,7 +785,7 @@ func (f *modelForm) route() (string, string, error) {
 			f.selectedRoute = &modelFormRoute{provider: f.provider, text: text, model: name, host: host}
 		}
 	}
-	if f.provider == "huggingface" && strings.HasSuffix(name, ":") {
+	if llm.ProviderSplitsHostSuffix(f.provider) && strings.HasSuffix(name, ":") {
 		return "", "", fmt.Errorf("Enter a host after the colon")
 	}
 	return f.provider + "/" + name, host, nil
