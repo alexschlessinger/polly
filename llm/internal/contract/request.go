@@ -72,8 +72,11 @@ type CompletionRequest struct {
 	// parameter from the upstream request — required for reasoning models
 	// (o1, o3, gpt-5.x) which 400 if temperature is supplied at all.
 	Temperature *float32
-	Model       string
-	MaxTokens   int
+	// Sampling holds the optional sampling controls beyond temperature. A
+	// zero field is not sent.
+	Sampling  Sampling
+	Model     string
+	MaxTokens int
 	// MaxContextTokens is the input budget Agent keeps the conversation
 	// within by compacting it. Direct provider clients ignore it. Zero
 	// compacts only when a provider rejects a request. A positive budget is
@@ -103,6 +106,23 @@ type CompletionRequest struct {
 	// shares one across its requests; nil converts without memoizing.
 	Replay *ReplayCache
 }
+
+// Sampling holds optional sampling controls. Each zero field is omitted from
+// the request, so the provider's default applies; zero is also each
+// setting's neutral value (top_k and min_p 0 disable the filter). TopP and
+// PresencePenalty are OpenAI's standard fields; TopK and MinP are the
+// extensions llama.cpp, vLLM, Ollama and OpenRouter accept. A provider sends
+// only the fields its API has, and Prepare drops those the model's catalog
+// rules out.
+type Sampling struct {
+	TopP            float64
+	TopK            int
+	MinP            float64
+	PresencePenalty float64
+}
+
+// IsZero reports whether no sampling control is set.
+func (s Sampling) IsZero() bool { return s == Sampling{} }
 
 const (
 	ServiceTierPriority  = "priority"

@@ -175,9 +175,12 @@ func (p *Provider) BuildRequest(req *contract.CompletionRequest) *MessageRequest
 	}
 
 	// Opus 4.7 rejects temperature/top_p/top_k with a 400.
-	if req.Temperature != nil && !rejectsSamplingParams(req.Model) {
-		temp := float64(*req.Temperature)
-		params.Temperature = &temp
+	if !rejectsSamplingParams(req.Model) {
+		if req.Temperature != nil {
+			temp := float64(*req.Temperature)
+			params.Temperature = &temp
+		}
+		params.TopP, params.TopK = req.Sampling.TopP, req.Sampling.TopK
 	}
 
 	// Enable thinking for supported models if requested

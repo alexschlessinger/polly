@@ -100,6 +100,21 @@ func PrepareCapabilities(req *CompletionRequest, c ModelCapabilities, requireToo
 		out.Temperature = nil
 		add("temperature", 1, "Temperature omitted: unsupported by this model")
 	}
+	for _, field := range []struct {
+		key   string
+		set   bool
+		clear func()
+	}{
+		{"top_p", out.Sampling.TopP != 0, func() { out.Sampling.TopP = 0 }},
+		{"top_k", out.Sampling.TopK != 0, func() { out.Sampling.TopK = 0 }},
+		{"min_p", out.Sampling.MinP != 0, func() { out.Sampling.MinP = 0 }},
+		{"presence_penalty", out.Sampling.PresencePenalty != 0, func() { out.Sampling.PresencePenalty = 0 }},
+	} {
+		if field.set && parameterUnsupported(field.key) {
+			field.clear()
+			add(field.key, 1, field.key+" omitted: unsupported by this model")
+		}
+	}
 	if note, omitted := omitServiceTier(providerTable(), &out, c); omitted {
 		notes = append(notes, note)
 	}

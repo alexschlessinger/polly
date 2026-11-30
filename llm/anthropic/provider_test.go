@@ -517,3 +517,18 @@ func TestMaxTokensZeroUsesDefault(t *testing.T) {
 		t.Fatalf("explicit max_tokens = %d, want 4096", explicit.MaxTokens)
 	}
 }
+
+// top_p and top_k ride with temperature: sent where the model accepts
+// sampling parameters, dropped where it rejects them.
+func TestSamplingFollowsTemperatureGate(t *testing.T) {
+	client := NewProvider("key", "")
+	sampling := contract.Sampling{TopP: 0.9, TopK: 40, MinP: 0.05}
+	accepted := client.BuildRequest(&contract.CompletionRequest{Model: "claude-sonnet-4-5", Messages: messages.User("hi"), Sampling: sampling})
+	if accepted.TopP != 0.9 || accepted.TopK != 40 {
+		t.Fatalf("sampling not sent: top_p %v top_k %v", accepted.TopP, accepted.TopK)
+	}
+	rejected := client.BuildRequest(&contract.CompletionRequest{Model: "claude-opus-4-7", Messages: messages.User("hi"), Sampling: sampling})
+	if rejected.TopP != 0 || rejected.TopK != 0 {
+		t.Fatalf("sampling sent to a model that rejects it: top_p %v top_k %v", rejected.TopP, rejected.TopK)
+	}
+}

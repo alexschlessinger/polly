@@ -214,6 +214,10 @@ func modelConfigFlags() []cli.Flag {
 			Sources:   envDefault("POLLYTOOL_TEMP"),
 			Validator: validateTemperature,
 		},
+		samplingFlag("topp", "Nucleus sampling top_p, 0-1 (0 = provider default)", validateTopP),
+		samplingFlag("topk", "Sample from the k likeliest tokens (0 = provider default); llama.cpp, vLLM, Ollama, Anthropic, Gemini, OpenRouter", validateTopK),
+		samplingFlag("minp", "Min-p sampling floor, 0-1 (0 = provider default); llama.cpp, vLLM, Ollama, OpenRouter", validateMinP),
+		samplingFlag("presencepenalty", "Presence penalty, -2 to 2 (0 = provider default)", validatePresencePenalty),
 		&cli.IntFlag{
 			Name:      "maxtokens",
 			Usage:     "Maximum tokens to generate, 0 = provider default; requests keep room for this much output, up to a quarter of the context window",
@@ -801,6 +805,45 @@ func validateModelWithProviders(model string, providers []string, example string
 func validateTemperature(temp float64) error {
 	if temp < 0.0 || temp > 2.0 {
 		return fmt.Errorf("temperature must be between 0.0 and 2.0, got %.1f", temp)
+	}
+	return nil
+}
+
+// samplingFlag declares a sampling control's flag; its environment default is
+// POLLYTOOL_<NAME>.
+func samplingFlag(name, usage string, validate func(float64) error) *cli.Float64Flag {
+	return &cli.Float64Flag{
+		Name:      name,
+		Usage:     usage,
+		Sources:   envDefault("POLLYTOOL_" + strings.ToUpper(name)),
+		Validator: validate,
+	}
+}
+
+func validateTopP(v float64) error {
+	if v < 0 || v > 1 {
+		return fmt.Errorf("topp must be between 0 and 1, got %g", v)
+	}
+	return nil
+}
+
+func validateTopK(v float64) error {
+	if v < 0 || v != float64(int(v)) {
+		return fmt.Errorf("topk must be a non-negative integer, got %g", v)
+	}
+	return nil
+}
+
+func validateMinP(v float64) error {
+	if v < 0 || v > 1 {
+		return fmt.Errorf("minp must be between 0 and 1, got %g", v)
+	}
+	return nil
+}
+
+func validatePresencePenalty(v float64) error {
+	if v < -2 || v > 2 {
+		return fmt.Errorf("presencepenalty must be between -2 and 2, got %g", v)
 	}
 	return nil
 }

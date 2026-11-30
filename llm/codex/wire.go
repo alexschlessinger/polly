@@ -60,6 +60,7 @@ func buildRequest(req *contract.CompletionRequest) *request {
 		out.ServiceTier = tier
 	}
 	out.Temperature = nil
+	out.TopP = 0
 	out.MaxOutputTokens = nil
 	if out.Reasoning == nil {
 		out.Reasoning = &openai.ReasoningParam{Summary: "auto"}

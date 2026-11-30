@@ -16,6 +16,7 @@ type Settings struct {
 	Model            string
 	ModelHost        string
 	Temperature      float64
+	Sampling         llm.Sampling // top_p, top_k, min_p, presence_penalty; zero = provider default
 	MaxTokens        int
 	MaxHistoryTokens int  // context limit requests are budgeted and compacted against
 	AutoMaxContext   bool // follow detected model capacity; MaxHistoryTokens is then a snapshot

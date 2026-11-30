@@ -169,6 +169,10 @@ type Metadata struct {
 	ModelHost        string                 `json:"modelHost,omitempty"`
 	Model            string                 `json:"model,omitempty"`
 	Temperature      float64                `json:"temperature,omitempty"`
+	TopP             float64                `json:"topP,omitempty"`
+	TopK             int                    `json:"topK,omitempty"`
+	MinP             float64                `json:"minP,omitempty"`
+	PresencePenalty  float64                `json:"presencePenalty,omitempty"`
 	MaxTokens        int                    `json:"maxTokens,omitempty"`
 	MaxHistoryTokens int                    `json:"maxHistoryTokens,omitempty"`
 	AutoMaxContext   bool                   `json:"autoMaxContext,omitempty"`

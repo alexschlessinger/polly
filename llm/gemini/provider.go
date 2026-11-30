@@ -93,6 +93,8 @@ func (g *Provider) ChatCompletionStream(ctx context.Context, req *contract.Compl
 			temp := *req.Temperature
 			config.Temperature = &temp
 		}
+		config.TopP, config.TopK = req.Sampling.TopP, req.Sampling.TopK
+		config.PresencePenalty = req.Sampling.PresencePenalty
 
 		// Thinking: map the provider-agnostic effort onto Gemini's config and
 		// request thought summaries so reasoning streams back (IncludeThoughts);

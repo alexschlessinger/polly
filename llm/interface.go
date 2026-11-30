@@ -22,6 +22,9 @@ type EventStreamProcessor = contract.EventStreamProcessor
 // CompletionRequest contains all parameters for a completion request
 type CompletionRequest = contract.CompletionRequest
 
+// Sampling holds optional sampling controls beyond temperature.
+type Sampling = contract.Sampling
+
 // StreamMode selects how the provider delivers a completion.
 type StreamMode = contract.StreamMode
 

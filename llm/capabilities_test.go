@@ -265,3 +265,24 @@ func TestTextOnlyToolContinuationRetainsOriginalMedia(t *testing.T) {
 		t.Fatal("durable tool image was lost")
 	}
 }
+
+// A sampling control the catalog rules out is dropped and reported; one the
+// catalog lists goes through.
+func TestCapabilitiesDropUnsupportedSampling(t *testing.T) {
+	req := &CompletionRequest{Model: "test/m", Messages: messages.User("hi"),
+		Sampling: Sampling{TopP: 0.9, TopK: 40, MinP: 0.05, PresencePenalty: 1}}
+	caps := ModelCapabilities{Parameters: map[string]bool{"top_p": true, "presence_penalty": true}, ParametersComplete: true}
+	out, notes, err := PrepareCapabilities(req, caps, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := (Sampling{TopP: 0.9, PresencePenalty: 1}); out.Sampling != want {
+		t.Fatalf("sampling = %+v, want %+v", out.Sampling, want)
+	}
+	if len(notes) != 2 || notes[0].Feature != "top_k" || notes[1].Feature != "min_p" {
+		t.Fatalf("notes = %+v", notes)
+	}
+	if req.Sampling.TopK != 40 {
+		t.Fatal("mutated caller")
+	}
+}

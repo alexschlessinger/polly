@@ -104,6 +104,14 @@ func (o *Provider) ChatCompletionStream(ctx context.Context, req *contract.Compl
 		if req.Temperature != nil {
 			options["temperature"] = *req.Temperature
 		}
+		for key, value := range map[string]float64{
+			"top_p": req.Sampling.TopP, "top_k": float64(req.Sampling.TopK),
+			"min_p": req.Sampling.MinP, "presence_penalty": req.Sampling.PresencePenalty,
+		} {
+			if value != 0 {
+				options[key] = value
+			}
+		}
 		chatReq := &ChatRequest{
 			Model:    req.Model,
 			Messages: ollamaMessages,

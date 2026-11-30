@@ -146,6 +146,12 @@ func validateBackendConfig(cmd *cli.Command, config *Config) error {
 	if config.Launch.ModelHost != "" && flagGiven(cmd, "modelhost") {
 		refused = append(refused, "--modelhost")
 	}
+	// The control contract carries temperature but no other sampling control.
+	for _, name := range []string{"topp", "topk", "minp", "presencepenalty"} {
+		if flagGiven(cmd, name) {
+			refused = append(refused, "--"+name)
+		}
+	}
 	if op := config.Management; op != nil && !slices.Contains(backendManagementFlags, op.name) {
 		refused = append(refused, "--"+op.name)
 	}

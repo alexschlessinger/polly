@@ -26,6 +26,7 @@ type requestShapeCache struct {
 	toolsPrepared bool
 	response      *cachedRequestSchema
 	shape         promptCacheShape
+	sampling      Sampling // shape.Sampling's value, for the reuse check
 	key           string
 	keyValid      bool
 }
@@ -138,7 +139,7 @@ func (c *requestShapeCache) promptCacheKey(req *CompletionRequest) (string, erro
 		c.keyValid = false
 	}
 	if c.keyValid && c.shape.Model == req.Model && c.shape.MaxTokens == req.MaxTokens &&
-		c.shape.ThinkingEffort == req.ThinkingEffort.String() && reflect.DeepEqual(c.shape.Temperature, req.Temperature) &&
+		c.shape.ThinkingEffort == req.ThinkingEffort.String() && reflect.DeepEqual(c.shape.Temperature, req.Temperature) && c.sampling == req.Sampling &&
 		reflect.DeepEqual(c.shape.OpenRouterThinking, reasoning) && c.shape.OpenRouterReplay == replay {
 		return c.key, nil
 	}
@@ -150,6 +151,11 @@ func (c *requestShapeCache) promptCacheKey(req *CompletionRequest) (string, erro
 	if req.Temperature != nil {
 		v := *req.Temperature
 		shape.Temperature = &v
+	}
+	c.sampling = req.Sampling
+	if !req.Sampling.IsZero() {
+		sampling := req.Sampling
+		shape.Sampling = &sampling
 	}
 	ordered := slices.Clone(c.tools)
 	slices.SortStableFunc(ordered, func(a, b *cachedRequestSchema) int {

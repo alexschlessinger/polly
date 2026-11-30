@@ -118,6 +118,8 @@ func BuildChatCompletionRequest(req *contract.CompletionRequest) *ChatCompletion
 		temp := float64(*req.Temperature)
 		params.Temperature = &temp
 	}
+	params.TopP, params.PresencePenalty = req.Sampling.TopP, req.Sampling.PresencePenalty
+	params.TopK, params.MinP = req.Sampling.TopK, req.Sampling.MinP
 
 	if req.MaxTokens > 0 {
 		maxTokens := int64(req.MaxTokens)
@@ -222,6 +224,8 @@ func buildResponsesRequest(req *contract.CompletionRequest, replay ReasoningRepl
 		temp := float64(*req.Temperature)
 		params.Temperature = &temp
 	}
+	// The Responses API has top_p but no other sampling control.
+	params.TopP = req.Sampling.TopP
 
 	if req.MaxTokens > 0 {
 		maxTokens := int64(req.MaxTokens)

@@ -129,6 +129,8 @@ type MessageRequest struct {
 	Messages     []MessageParam  `json:"messages"`
 	System       []*ContentBlock `json:"system,omitempty"`
 	Temperature  *float64        `json:"temperature,omitempty"`
+	TopP         float64         `json:"top_p,omitempty"`
+	TopK         int             `json:"top_k,omitempty"`
 	Thinking     *ThinkingConfig `json:"thinking,omitempty"`
 	OutputConfig *OutputConfig   `json:"output_config,omitempty"`
 	Tools        []*Tool         `json:"tools,omitempty"`

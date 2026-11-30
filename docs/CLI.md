@@ -649,8 +649,14 @@ the plan. For a different plan, start a new session.
 Use `/set` for session preferences: `/set` lists them, `/set <key>` inspects
 one, and `/set <key> <value>` changes it. Editable preferences come first,
 followed by the launch-only `system` and `skilldir` values. The editable keys
-are `model`, `modelhost`, `temp`, `maxtokens`, `maxcontext`, `compactmodel`,
-`effort`, `speed`, and `tooltimeout`. For example:
+are `model`, `modelhost`, `temp`, `topp`, `topk`, `minp`, `presencepenalty`,
+`maxtokens`, `maxcontext`, `compactmodel`, `effort`, `speed`, and
+`tooltimeout`. The four sampling keys default to `0`, which leaves the
+parameter to the provider; `/set topk default` clears one. `topk` and `minp`
+are for local and gateway endpoints (llama.cpp, vLLM, Ollama, OpenRouter);
+api.openai.com rejects them. The same settings are the `--topp`, `--topk`,
+`--minp`, and `--presencepenalty` flags, with `POLLYTOOL_TOPP`-style
+environment defaults; `--backend` refuses them. For example:
 
 ```text
 /set model openai/gpt-5.4
@@ -1118,7 +1124,7 @@ flags, and `POLLYTOOL_FAST` defaults still work.
 
 When a model's metadata explicitly says it lacks a feature, Polly adapts the
 outgoing request. It can leave out unsupported optional tools, temperature,
-or processing tiers, replace images with explanatory text, or turn completed tool
+sampling controls, or processing tiers, replace images with explanatory text, or turn completed tool
 exchanges into text. Each adaptation is reported once per model for the
 session. Your original messages and saved settings are untouched. An incompatible
 *required* response tool or schema is an error instead. The
