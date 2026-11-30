@@ -40,6 +40,9 @@ type keptLease struct {
 	// writes the session's row while no handle has it open.
 	sequence int64
 	known    bool
+	// hist carries decoded transcript messages across yield/wake retakes while
+	// this store continuously owns the member's lease.
+	hist historyCache
 }
 
 func (s *SQLiteStore) newSession(id, owner []byte, name string, expiry int64) *sqliteSession {
@@ -98,6 +101,7 @@ func (s *SQLiteStore) retake(name, expectedID string) *sqliteSession {
 	delete(s.kept, string(id))
 	session := s.newSession(kept.id, kept.token, name, kept.expiry)
 	session.coord.parent, session.coord.sequence, session.coord.known = []byte(kept.root), kept.sequence, kept.known
+	session.coord.hist = kept.hist
 	session.family.Store(&kept.root)
 	s.open[session] = struct{}{}
 	s.byID[string(id)] = session
@@ -107,8 +111,8 @@ func (s *SQLiteStore) retake(name, expectedID string) *sqliteSession {
 // keeps reports whether the lease on the session id is one the store keeps:
 // no handle has the session open.
 func (s *SQLiteStore) keeps(id []byte) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	return s.kept[string(id)] != nil
 }
 

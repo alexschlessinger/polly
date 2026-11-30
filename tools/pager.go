@@ -7,9 +7,19 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strconv"
 	"strings"
+	"sync"
 	"unicode/utf8"
 )
+
+const pageReaderBufSize = 64 << 10
+
+var pageReaderPool = sync.Pool{
+	New: func() any {
+		return bufio.NewReaderSize(nil, pageReaderBufSize)
+	},
+}
 
 // The bounded-paging limits shared by every tool that pages text into model
 // context (read_artifact, read_file). Responses stay under PageMaxBytes, about
@@ -56,8 +66,15 @@ func PageLines(ctx context.Context, r io.Reader, noun string, offset, limit int,
 	// Reserved room guarantees a truncation note always fits under the cap.
 	const noteReserve = 64
 	maxBytes := PageBytes(ctx)
-	br := bufio.NewReaderSize(r, 64<<10)
-	var out bytes.Buffer
+	br := pageReaderPool.Get().(*bufio.Reader)
+	br.Reset(r)
+	defer func() {
+		br.Reset(nil)
+		pageReaderPool.Put(br)
+	}()
+	var out strings.Builder
+	var lineBuf []byte
+	var numBuf [24]byte
 	lineNumber := 0
 	emitted := 0
 	var lineStart int64
@@ -70,10 +87,11 @@ func PageLines(ctx context.Context, r io.Reader, noun string, offset, limit int,
 		if lineNumber+1 < offset {
 			keep = 0
 		}
-		line, err := readPhysicalLine(ctx, br, keep, needle)
+		line, err := readPhysicalLine(ctx, br, keep, needle, lineBuf[:0])
 		if err != nil {
 			return "", fmt.Errorf("scan %s: %w", noun, err)
 		}
+		lineBuf = line.held
 		if !line.readAny {
 			break
 		}
@@ -102,11 +120,32 @@ func PageLines(ctx context.Context, r io.Reader, noun string, offset, limit int,
 			if len(display) > 0 && display[len(display)-1] == '\r' {
 				display = display[:len(display)-1]
 			}
-			entry = fmt.Sprintf("%d: %s\n", lineNumber, display)
+			prefixBuf := append(strconv.AppendInt(numBuf[:0], int64(lineNumber), 10), ':', ' ')
+			if out.Len()+len(prefixBuf)+len(display)+1 <= maxBytes-noteReserve {
+				out.Write(prefixBuf)
+				out.Write(display)
+				out.WriteByte('\n')
+				emitted++
+				if emitted >= limit {
+					if line.sawNewline {
+						if _, peekErr := br.Peek(1); peekErr == nil {
+							truncated = true
+						} else if peekErr != io.EOF {
+							return "", fmt.Errorf("scan %s: %w", noun, peekErr)
+						}
+					}
+					goto done
+				}
+				if !line.sawNewline {
+					goto done
+				}
+				continue
+			}
+			entry = string(prefixBuf) + string(display) + "\n"
 			partialAllowed = true
 		}
 		if out.Len()+len(entry) > maxBytes-noteReserve {
-			prefix := len(fmt.Sprintf("%d: ", lineNumber))
+			prefix := len(strconv.AppendInt(numBuf[:0], int64(lineNumber), 10)) + 2
 			continueAt = start
 			if room := maxBytes - noteReserve - out.Len(); partialAllowed && room > prefix {
 				// Back a cut that splits a rune up to its boundary so the
@@ -141,6 +180,7 @@ func PageLines(ctx context.Context, r io.Reader, noun string, offset, limit int,
 			break
 		}
 	}
+done:
 	if out.Len() == 0 {
 		if query != "" {
 			return CapPageText(ctx, fmt.Sprintf("No matches for %q at or after line %d.", query, offset)), nil
@@ -169,8 +209,8 @@ type physicalLine struct {
 // keep bytes and stream-discarding the rest while counting exact byte lengths.
 // The query is matched against the complete line via a carry search, so a hit
 // past the held window or spanning chunk boundaries is still found.
-func readPhysicalLine(ctx context.Context, br *bufio.Reader, keep int, query []byte) (physicalLine, error) {
-	var line physicalLine
+func readPhysicalLine(ctx context.Context, br *bufio.Reader, keep int, query, heldBuf []byte) (physicalLine, error) {
+	line := physicalLine{held: heldBuf}
 	var carry []byte
 	for {
 		if err := ctx.Err(); err != nil {
@@ -266,7 +306,7 @@ func PageByteWindow(ctx context.Context, r io.Reader, noun, name string, size, b
 			}
 		}
 	}
-	var out bytes.Buffer
+	var out strings.Builder
 	out.WriteString(header(end))
 	out.Write(data)
 	if end < size {
@@ -281,6 +321,9 @@ func PageByteWindow(ctx context.Context, r io.Reader, noun, name string, size, b
 func CapPageText(ctx context.Context, text string) string {
 	if n := PageBytes(ctx); len(text) > n {
 		text = text[:pageUTF8Boundary(text, n)]
+	}
+	if utf8.ValidString(text) {
+		return text
 	}
 	return string(bytes.ToValidUTF8([]byte(text), []byte("?")))
 }

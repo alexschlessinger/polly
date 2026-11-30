@@ -18,7 +18,7 @@ import (
 // polling a swarm between checkpoints pays for the comparison, not for
 // decoding megabytes of unchanged records.
 type Cache struct {
-	mu       sync.Mutex
+	mu       sync.RWMutex
 	raw      map[string]map[string]json.RawMessage
 	revision uint64
 	// state is the family's own: a Runtime's edits change its maps in place.
@@ -44,8 +44,8 @@ func (c *Cache) ReadView(ctx context.Context, store sessions.CoordinationViewSto
 // CacheAt returns the cached state when it was decoded from the records the
 // store calls revision.
 func CacheAt(c *Cache, revision uint64) *State {
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	c.mu.RLock()
+	defer c.mu.RUnlock()
 	if c.state == nil || revision == 0 || revision != c.revision {
 		return nil
 	}
@@ -80,8 +80,8 @@ func CacheDecode(c *Cache, raw *sessions.CoordinationState) (*State, error) {
 // CacheSnapshot returns the family's state with the records and revision it
 // was decoded from, for an edit.
 func CacheSnapshot(c *Cache) (*State, map[string]map[string]json.RawMessage, uint64) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	c.mu.RLock()
+	defer c.mu.RUnlock()
 	return c.state, c.raw, c.revision
 }
 
@@ -112,7 +112,7 @@ func CacheLend(c *Cache, s *State) *State {
 	}
 	if c.lent == nil {
 		lent := *s
-		lent.mailTo, lent.rootUse, lent.mailOn, lent.lazy = nil, nil, nil, &lazyIndex{}
+		lent.mailTo, lent.rootUse, lent.mailOn, lent.execCallID, lent.roCheckouts, lent.lazy = nil, nil, nil, nil, nil, &lazyIndex{}
 		c.lent, c.cloned = &lent, nil
 	}
 	return c.lent

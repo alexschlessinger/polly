@@ -20,11 +20,11 @@ type Client struct {
 }
 
 // NewClient returns a client for the given server. A nil httpClient uses
-// http.DefaultClient; polly passes one with a bearer-auth transport when an
-// API key is configured.
+// the shared default pooled HTTP client; polly passes one with a bearer-auth
+// transport when an API key is configured.
 func NewClient(base *url.URL, httpClient *http.Client) *Client {
 	if httpClient == nil {
-		httpClient = http.DefaultClient
+		httpClient = httpx.DefaultClient()
 	}
 	return &Client{base: base, httpClient: httpClient}
 }

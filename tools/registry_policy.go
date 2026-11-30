@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
 	"slices"
 	"sort"
 	"strings"
@@ -291,10 +292,101 @@ func (r *ToolRegistry) BaseSandboxPolicy() (cfg sandbox.Config, active bool, err
 // Derived views share the owner's revision. Reading it does not prepare a
 // sandbox; hosts can invalidate cached bindings without native construction.
 func (r *ToolRegistry) SandboxPolicyRevision() uint64 {
+	return r.sandboxPolicyOwner().sandboxPolicyRevision.Load()
+}
+
+// sandboxPolicyCacheRevision returns the revision key for caches on r: bound
+// registries have an immutable executionPolicy (fixed revision 0), while
+// unbound and derived registries follow their policy owner's revision.
+func (r *ToolRegistry) sandboxPolicyCacheRevision() uint64 {
+	if r.executionPolicy != nil {
+		return 0
+	}
+	return r.sandboxPolicyOwner().sandboxPolicyRevision.Load()
+}
+
+// sandboxReadPolicyWithRevision returns the effective read policy, whether
+// sandboxing is active, and the policy revision snapshot under which cfg was
+// read.
+func (r *ToolRegistry) sandboxReadPolicyWithRevision() (cfg sandbox.Config, rev uint64, active bool, err error) {
+	if r.executionPolicy != nil {
+		return *r.executionPolicy, 0, true, nil
+	}
+	if r.sandboxFactory == nil {
+		return sandbox.Config{}, 0, false, nil
+	}
 	owner := r.sandboxPolicyOwner()
 	owner.sandboxConfigMu.Lock()
-	defer owner.sandboxConfigMu.Unlock()
-	return owner.sandboxPolicyRevision
+	owner.trackSandboxDependentLocked(r)
+	base, err := owner.preparedBaseLocked()
+	if err != nil {
+		owner.sandboxConfigMu.Unlock()
+		return sandbox.Config{}, 0, true, fmt.Errorf("prepare base sandbox config: %w", err)
+	}
+	policy := sandboxPolicy{base: base, layers: owner.sandboxLayers}
+	rev = owner.sandboxPolicyRevision.Load()
+	owner.sandboxConfigMu.Unlock()
+	cfg, err = policy.processConfig()
+	return cfg, rev, true, err
+}
+
+type cachedReadPolicy struct {
+	revision uint64
+	homeDir  string
+	tempDir  string
+	policy   *sandbox.ReadPolicy
+}
+
+// compiledReadPolicy returns the registry's compiled sandbox read policy,
+// cached per policy revision and host home/temp environment, or nil when
+// sandboxing is inactive. ReadPolicy.Allowed still re-verifies frozen
+// authority paths on every query so a replaced or rerouted grant fails closed,
+// and a cached policy is handed out with its masks resolved again, so a
+// credential path created or replaced since compilation stays masked.
+func (r *ToolRegistry) compiledReadPolicy() (*sandbox.ReadPolicy, error) {
+	if r == nil || (r.executionPolicy == nil && r.sandboxFactory == nil) {
+		return nil, nil
+	}
+	rev := r.sandboxPolicyCacheRevision()
+	home, homeErr := os.UserHomeDir()
+	temp := os.TempDir()
+	if homeErr == nil {
+		if cached := r.readPolicyCache.Load(); cached != nil &&
+			cached.revision == rev && cached.homeDir == home && cached.tempDir == temp {
+			fresh := cached.policy.RefreshMasks()
+			return &fresh, nil
+		}
+	}
+	cfg, snapRev, active, err := r.sandboxReadPolicyWithRevision()
+	if err != nil {
+		return nil, fmt.Errorf("resolve sandbox policy: %w", err)
+	}
+	if !active {
+		return nil, nil
+	}
+	home, homeErr = os.UserHomeDir()
+	temp = os.TempDir()
+	compiled, err := sandbox.CompileReadPolicy(cfg)
+	if err != nil {
+		return nil, err
+	}
+	policy := &compiled
+	if homeErr == nil {
+		entry := &cachedReadPolicy{
+			revision: snapRev,
+			homeDir:  home,
+			tempDir:  temp,
+			policy:   policy,
+		}
+		r.sandboxCacheMu.Lock()
+		if r.sandboxPolicyCacheRevision() == snapRev {
+			if cur := r.readPolicyCache.Load(); cur == nil || snapRev >= cur.revision {
+				r.readPolicyCache.Store(entry)
+			}
+		}
+		r.sandboxCacheMu.Unlock()
+	}
+	return policy, nil
 }
 
 // SetSandboxLayer replaces the named layer of the registry's sandbox policy,
@@ -466,7 +558,7 @@ func (r *ToolRegistry) changeSandboxPolicy(change func(sandboxPolicy) (sandboxPo
 	result.Rebuilt = slices.Compact(result.Rebuilt)
 	r.baseSandboxCfg = next.base
 	r.sandboxLayers = next.layers
-	r.sandboxPolicyRevision++
+	r.sandboxPolicyRevision.Add(1)
 	return result, nil
 }
 

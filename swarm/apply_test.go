@@ -30,6 +30,16 @@ func hookedRegistry(cfg sandbox.Config, hook func(*exec.Cmd) error) *tools.ToolR
 
 func (f applySandbox) Wrap(cmd *exec.Cmd) error { return f(cmd) }
 
+// sandboxRuntime gives r a registry with a process sandbox, a pass-through
+// one. Read-only members share a checkout only under a sandbox, which is what
+// keeps their commands from writing the tree their siblings read.
+func sandboxRuntime(t testing.TB, r *Runtime) {
+	t.Helper()
+	registry := hookedRegistry(sandbox.Config{}, func(*exec.Cmd) error { return nil })
+	t.Cleanup(func() { registry.Close() })
+	useRegistry(&r.config, registry)
+}
+
 func applyFixture(t *testing.T, empty bool) (*Runtime, worktree.ApplyPlan) {
 	t.Helper()
 	return applyFixtureWithParent(t, empty, nil)

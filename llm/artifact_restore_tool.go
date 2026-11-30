@@ -21,16 +21,18 @@ type restoreArtifactTool struct {
 
 func (t *restoreArtifactTool) GetName() string { return BuiltinRestoreArtifact }
 
+var restoreArtifactSchema = schema.Tool(
+	BuiltinRestoreArtifact,
+	"Restore an authorized artifact's exact bytes into a NEW regular file. IDs must be referenced by this conversation or explicitly shared with it; private artifacts remain inaccessible. The destination directory must already exist and allow temporary sibling files. Refuses overwrites, validates size and SHA-256, and preserves no executable permissions. Does not execute the file.",
+	schema.Params{
+		"id":   schema.S("Artifact ID from this conversation or a shared publication"),
+		"path": schema.S("New destination file path, relative to the execution root or absolute"),
+	},
+	"id", "path",
+)
+
 func (t *restoreArtifactTool) GetSchema() *schema.ToolSchema {
-	return schema.Tool(
-		BuiltinRestoreArtifact,
-		"Restore an authorized artifact's exact bytes into a NEW regular file. IDs must be referenced by this conversation or explicitly shared with it; private artifacts remain inaccessible. The destination directory must already exist and allow temporary sibling files. Refuses overwrites, validates size and SHA-256, and preserves no executable permissions. Does not execute the file.",
-		schema.Params{
-			"id":   schema.S("Artifact ID from this conversation or a shared publication"),
-			"path": schema.S("New destination file path, relative to the execution root or absolute"),
-		},
-		"id", "path",
-	)
+	return restoreArtifactSchema
 }
 
 // BindExecutionContext must replace the registry pointer: keeping the source

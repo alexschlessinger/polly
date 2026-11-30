@@ -42,21 +42,21 @@ func (t *readFileTool) BindExecutionContext(bound *ToolRegistry, _ ExecutionCont
 	return rebindNative(bound, t.GetName())
 }
 
+var readFileSchema = schema.Tool(
+	"read_file",
+	"Read a bounded section of a local text file as numbered lines, search it literally, or page raw bytes. Truncated output reports the exact continuation offset. Use view_image for images.",
+	schema.Params{
+		"path":        schema.S("Filesystem path of the file to read"),
+		"offset":      schema.Int("1-based starting line (default 1)"),
+		"limit":       schema.Int("Maximum lines or matches (default 200, maximum 500)"),
+		"query":       schema.S("Optional case-sensitive literal search"),
+		"byte_offset": schema.Int("0-based byte position; returns a raw byte window instead of numbered lines (for files with very long lines)"),
+	},
+	"path",
+)
+
 func (t *readFileTool) GetSchema() *schema.ToolSchema {
-	description := "Read a bounded section of a local text file as numbered lines, search it literally, or page raw bytes."
-	description += " Truncated output reports the exact continuation offset. Use view_image for images."
-	return schema.Tool(
-		"read_file",
-		description,
-		schema.Params{
-			"path":        schema.S("Filesystem path of the file to read"),
-			"offset":      schema.Int("1-based starting line (default 1)"),
-			"limit":       schema.Int("Maximum lines or matches (default 200, maximum 500)"),
-			"query":       schema.S("Optional case-sensitive literal search"),
-			"byte_offset": schema.Int("0-based byte position; returns a raw byte window instead of numbered lines (for files with very long lines)"),
-		},
-		"path",
-	)
+	return readFileSchema
 }
 
 func (t *readFileTool) Execute(ctx context.Context, raw map[string]any) (string, error) {
@@ -71,16 +71,13 @@ func (t *readFileTool) Execute(ctx context.Context, raw map[string]any) (string,
 	}
 	defer f.Close()
 
-	probe := make([]byte, binarySniffBytes)
-	n, err := io.ReadFull(f, probe)
-	if err != nil && err != io.EOF && err != io.ErrUnexpectedEOF {
+	var probe [binarySniffBytes]byte
+	n, err := f.ReadAt(probe[:], 0)
+	if err != nil && err != io.EOF {
 		return "", fmt.Errorf("read %s: %w", abs, err)
 	}
 	if bytes.IndexByte(probe[:n], 0) >= 0 {
 		return fmt.Sprintf("%s looks like binary data (%d bytes); read_file only pages text. Use view_image for images.", abs, info.Size()), nil
-	}
-	if _, err := f.Seek(0, io.SeekStart); err != nil {
-		return "", fmt.Errorf("read %s: %w", abs, err)
 	}
 
 	if _, hasByteOffset := raw["byte_offset"]; hasByteOffset {

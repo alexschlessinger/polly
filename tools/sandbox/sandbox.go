@@ -1168,23 +1168,51 @@ func commandSummary(args []string) string {
 	return strings.Join(args, " ")
 }
 
-// allDeniedPaths combines the built-in deny list with cfg.DenyPaths, all
-// tilde-expanded. User entries get their kind from a stat (missing paths
-// default to file; platforms that need existence handle that themselves).
 // grantBoundaries lists the rules that can sit between two nested grants and
 // hide the inner one's tree: every denied path and every in-process private
 // root, in the canonical spelling the frozen grants use.
 func grantBoundaries(cfg Config) []string {
-	var boundaries []string
-	for _, denied := range allDeniedPaths(cfg) {
-		boundaries = append(boundaries, canonicalPolicyPath(denied.Path))
+	deniedPaths := allDeniedPathStrings(cfg)
+	roots := policyPrivateRoots(cfg)
+	boundaries := make([]string, 0, len(deniedPaths)+len(roots))
+	for _, denied := range deniedPaths {
+		boundaries = append(boundaries, canonicalPolicyPath(denied))
 	}
-	for _, root := range policyPrivateRoots(cfg) {
+	for _, root := range roots {
 		boundaries = append(boundaries, canonicalPolicyPath(expandTilde(root)))
 	}
 	return boundaries
 }
 
+// allDeniedPathStrings combines the built-in deny list with cfg.DenyPaths, all
+// tilde-expanded, without statting user entries for their DeniedPathKind.
+// Callers that only need path strings (maskRoutes, grantBoundaries) use this
+// instead of allDeniedPaths to avoid redundant os.Stat calls.
+func allDeniedPathStrings(cfg Config) []string {
+	home, homeErr := os.UserHomeDir()
+	capHint := len(cfg.DenyPaths)
+	if homeErr == nil {
+		capHint += len(DeniedPaths)
+	}
+	paths := make([]string, 0, capHint)
+	if homeErr == nil {
+		for _, p := range DeniedPaths {
+			path := p.Path
+			if strings.HasPrefix(path, "~/") {
+				path = filepath.Join(home, path[2:])
+			}
+			paths = append(paths, path)
+		}
+	}
+	for _, p := range cfg.DenyPaths {
+		paths = append(paths, expandTilde(p))
+	}
+	return paths
+}
+
+// allDeniedPaths combines the built-in deny list with cfg.DenyPaths, all
+// tilde-expanded. User entries get their kind from a stat (missing paths
+// default to file; platforms that need existence handle that themselves).
 func allDeniedPaths(cfg Config) []DeniedPath {
 	paths := ExpandHome(DeniedPaths)
 	for _, p := range cfg.DenyPaths {

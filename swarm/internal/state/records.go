@@ -432,9 +432,17 @@ type State struct {
 	rootUse map[string]int
 	// mailOn names the mail about each task, kept the same way.
 	mailOn mailIndex
+	// execCallID maps (run, callID) to execution IDs for O(1) spawn replay checks.
+	execCallID map[callIDKey]map[string]struct{}
+	// roCheckouts maps shared read-only checkout IDs to active context IDs holding them.
+	roCheckouts map[string]map[string]struct{}
 	// lazy is set on a state a reader keeps, which never changes: it builds
 	// mailOn for itself the first time it is asked.
 	lazy *lazyIndex
+}
+
+type callIDKey struct {
+	run, callID string
 }
 
 type lazyIndex struct {

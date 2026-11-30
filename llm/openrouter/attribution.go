@@ -1,14 +1,18 @@
 package openrouter
 
-import "net/http"
+import (
+	"net/http"
+
+	"github.com/alexschlessinger/pollytool/llm/internal/httpx"
+)
 
 // attributedClient leaves the shared client untouched: only OpenRouter
 // completions should carry its app-attribution headers.
 func attributedClient(client *http.Client) *http.Client {
-	var c http.Client
-	if client != nil {
-		c = *client
+	if client == nil {
+		client = httpx.DefaultClient()
 	}
+	c := *client
 	base := c.Transport
 	if base == nil {
 		base = http.DefaultTransport

@@ -40,15 +40,17 @@ func (t *viewImageTool) BindExecutionContext(bound *ToolRegistry, _ ExecutionCon
 	return NewViewImageTool(bound), nil
 }
 
+var viewImageSchema = schema.Tool(
+	"view_image",
+	"Attach an image to the conversation so you can see it. Use this to inspect a screenshot, figure, or other raster image file (PNG, JPEG, WebP, GIF, BMP) by filesystem path or http(s) URL.",
+	schema.Params{
+		"source": schema.S("Filesystem path or http(s) URL of the image to view"),
+	},
+	"source",
+)
+
 func (t *viewImageTool) GetSchema() *schema.ToolSchema {
-	return schema.Tool(
-		"view_image",
-		"Attach an image to the conversation so you can see it. Use this to inspect a screenshot, figure, or other raster image file (PNG, JPEG, WebP, GIF, BMP) by filesystem path or http(s) URL.",
-		schema.Params{
-			"source": schema.S("Filesystem path or http(s) URL of the image to view"),
-		},
-		"source",
-	)
+	return viewImageSchema
 }
 
 func (t *viewImageTool) Execute(ctx context.Context, args map[string]any) (string, error) {

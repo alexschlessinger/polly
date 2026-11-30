@@ -176,6 +176,10 @@ func (s *sqliteSession) holdFamily(ctx context.Context) ([]byte, func(), error) 
 }
 
 func (s *sqliteSession) ReadCoordination(ctx context.Context) (*CoordinationState, error) {
+	s.usedCoord.Store(true)
+	if s.closed.Load() {
+		return nil, s.closedErr(ctx)
+	}
 	_, release, err := s.holdFamily(ctx)
 	if err != nil {
 		return nil, err
@@ -387,12 +391,138 @@ func (s *sqliteSession) UpdateCoordinationFrom(ctx context.Context, known uint64
 	return s.updateCoordination(ctx, &known, fn)
 }
 
+// ErrTranscriptAppendFallback reports that a session cannot answer a
+// transcript-only append from memory right now (for example, the family is
+// not driven in memory, the lease needs renewal, or another write is in
+// flight); callers fall back to UpdateCoordinationFrom or UpdateCoordination.
+var ErrTranscriptAppendFallback = errors.New("transcript append requires full coordination update")
+
+// TranscriptAppend describes a transcript-only checkpoint on a leased session
+// of a driven family: no coordination records change, so concurrent members
+// append in parallel without serializing on the family's record lock.
+type TranscriptAppend struct {
+	Append           []messages.ChatMessage
+	ExpectedSequence *int64
+	Transcript       *TranscriptIdentity
+}
+
+// TranscriptAppendResult reports the sequence after a TranscriptAppend and any
+// wait required for crash durability.
+type TranscriptAppendResult struct {
+	Sequence int64
+	Written  func(context.Context) error
+}
+
+// CoordinationTranscriptSession is optional. It appends to a session's own
+// transcript and updates its transcript identity without mutating family
+// coordination records.
+type CoordinationTranscriptSession interface {
+	AppendTranscript(context.Context, TranscriptAppend) (TranscriptAppendResult, error)
+}
+
+func (s *sqliteSession) AppendTranscript(ctx context.Context, req TranscriptAppend) (TranscriptAppendResult, error) {
+	s.usedCoord.Store(true)
+	if req.Transcript != nil {
+		if err := req.Transcript.validate(); err != nil {
+			return TranscriptAppendResult{}, err
+		}
+	}
+	opCtx, cleanup, err := s.operationContext(ctx)
+	if err != nil {
+		return TranscriptAppendResult{}, err
+	}
+	defer cleanup()
+	if !s.leaseFresh() || !s.store.writer.healthy() {
+		return TranscriptAppendResult{}, ErrTranscriptAppendFallback
+	}
+	parent := s.family.Load()
+	if parent == nil {
+		return TranscriptAppendResult{}, ErrTranscriptAppendFallback
+	}
+	// Encode messages outside all locks so concurrent members serialize JSON
+	// in parallel across cores.
+	appended, err := encodeMessages(req.Append)
+	if err != nil {
+		return TranscriptAppendResult{}, err
+	}
+	release, err := s.store.coordination.holdFamilyShared(opCtx, *parent)
+	if err != nil {
+		return TranscriptAppendResult{}, s.mapError(ctx, err)
+	}
+	defer release()
+	if err := s.alive(opCtx); err != nil {
+		return TranscriptAppendResult{}, err
+	}
+	if !s.leaseFresh() || !s.store.writer.healthy() {
+		return TranscriptAppendResult{}, ErrTranscriptAppendFallback
+	}
+	root := s.store.driver(s, *parent)
+	if root == nil {
+		return TranscriptAppendResult{}, ErrTranscriptAppendFallback
+	}
+	if _, ok := s.store.coordination.family([]byte(*parent)); !ok {
+		return TranscriptAppendResult{}, ErrTranscriptAppendFallback
+	}
+
+	s.appendMu.Lock()
+	defer s.appendMu.Unlock()
+	s.coordMu.Lock()
+	known, writers, seq, parentBytes := s.coord.known, s.coord.writers, s.coord.sequence, s.coord.parent
+	s.coordMu.Unlock()
+	if !known || writers != 0 || parentBytes == nil {
+		return TranscriptAppendResult{}, ErrTranscriptAppendFallback
+	}
+	if req.ExpectedSequence != nil && *req.ExpectedSequence != seq {
+		return TranscriptAppendResult{}, errors.New("checkpoint sequence changed")
+	}
+	next := seq + int64(len(req.Append))
+	var written func(context.Context) error
+	if len(req.Append) > 0 || req.Transcript != nil {
+		update := &queuedUpdate{
+			parent: parentBytes, parentToken: root.ownerToken,
+			session: s.id, sessionToken: s.ownerToken,
+			sequence: seq, appended: appended, nowNS: time.Now().UnixNano(),
+		}
+		if req.Transcript != nil {
+			identity := *req.Transcript
+			identity.Sequence = next
+			update.transcript = &identity
+		}
+		writer := s.store.writer
+		place, kept, err := writer.accept(opCtx, update)
+		if err != nil {
+			return TranscriptAppendResult{}, s.mapError(ctx, err)
+		}
+		if !kept {
+			written = func(ctx context.Context) error {
+				return writer.wait(ctx, place, update.parentToken, update.sessionToken)
+			}
+		}
+	}
+	s.coordMu.Lock()
+	s.coord.sequence = next
+	if len(appended) > 0 {
+		if s.coord.hist.valid && s.coord.hist.seq == seq {
+			s.coord.hist.pending = append(s.coord.hist.pending, appended...)
+			s.coord.hist.seq = next
+		} else {
+			s.coord.hist = historyCache{}
+		}
+	}
+	s.coordMu.Unlock()
+	return TranscriptAppendResult{Sequence: next, Written: written}, nil
+}
+
 // updateCoordination runs one coordination transaction. With known set the
 // callback reports changes against that revision; otherwise it edits a copy
 // of the records and the difference is what gets written.
 func (s *sqliteSession) updateCoordination(ctx context.Context, known *uint64, fn func(*CoordinationState) error) error {
 	if fn == nil {
 		return errors.New("coordination update is required")
+	}
+	s.usedCoord.Store(true)
+	if s.closed.Load() {
+		return s.closedErr(ctx)
 	}
 	cache := s.store.coordination
 	rootID, release, err := s.holdFamily(ctx)
@@ -461,12 +591,18 @@ func (s *sqliteSession) updateCoordination(ctx context.Context, known *uint64, f
 	if err != nil {
 		s.coordMu.Lock()
 		s.coord.known = false
+		s.coord.hist = historyCache{}
 		s.coordMu.Unlock()
 		if committed != nil {
 			// The commit may or may not have landed; the table decides.
 			cache.forget(parent)
 		}
 		return err
+	}
+	if len(committed.Append) > 0 {
+		s.coordMu.Lock()
+		s.coord.hist = historyCache{}
+		s.coordMu.Unlock()
 	}
 	s.remember(parent, next)
 	if changed {
@@ -584,6 +720,7 @@ func (s *sqliteSession) updateRemembered(ctx context.Context, known uint64, fami
 			return s.mapError(ctx, err)
 		}
 	}
+	var appendedPayloads [][]byte
 	if len(state.Pins) > 0 {
 		err := s.leasedUntracked(ctx, true, func(opCtx context.Context, conn *sql.Conn) error {
 			if err := writeRecordDelta(opCtx, conn, parent, state.Changes); err != nil {
@@ -597,6 +734,7 @@ func (s *sqliteSession) updateRemembered(ctx context.Context, known uint64, fami
 			cache.forget(parent)
 			s.coordMu.Lock()
 			s.coord.known = false
+			s.coord.hist = historyCache{}
 			s.coordMu.Unlock()
 			return err
 		}
@@ -613,6 +751,7 @@ func (s *sqliteSession) updateRemembered(ctx context.Context, known uint64, fami
 		if update.appended, err = encodeMessages(state.Append); err != nil {
 			return err
 		}
+		appendedPayloads = update.appended
 		writer := s.store.writer
 		place, kept, err := writer.accept(opCtx, update)
 		if err != nil {
@@ -626,6 +765,14 @@ func (s *sqliteSession) updateRemembered(ctx context.Context, known uint64, fami
 	}
 	s.coordMu.Lock()
 	s.coord.sequence = next
+	if len(state.Append) > 0 {
+		if len(appendedPayloads) > 0 && s.coord.hist.valid && s.coord.hist.seq == state.Sequence {
+			s.coord.hist.pending = append(s.coord.hist.pending, appendedPayloads...)
+			s.coord.hist.seq = next
+		} else {
+			s.coord.hist = historyCache{}
+		}
+	}
 	s.coordMu.Unlock()
 	if changed {
 		// The family's maps belong to the cache; only the changed records move.

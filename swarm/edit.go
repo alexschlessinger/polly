@@ -68,6 +68,7 @@ func (r *Runtime) editLive(ctx context.Context, execution, status string, allowe
 	if err := r.prepare(ctx); err != nil {
 		return err
 	}
+	updated := false
 	err := r.editOn(ctx, r.parent, func(raw *sessions.CoordinationState, s *State) error {
 		e := s.Executions[execution]
 		if e == nil || e.Status == status || allowed != nil && !allowed(e) {
@@ -75,9 +76,10 @@ func (r *Runtime) editLive(ctx context.Context, execution, status string, allowe
 		}
 		ownExecution(s, execution).Status = status
 		volatile(raw, "execution", execution)
+		updated = true
 		return nil
 	})
-	if err == nil {
+	if err == nil && updated {
 		r.changed()
 	}
 	return err

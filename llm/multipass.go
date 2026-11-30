@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/alexschlessinger/pollytool/llm/anthropic"
 	"github.com/alexschlessinger/pollytool/llm/codex"
@@ -336,11 +337,21 @@ func providerFor(provider string) providerSpec {
 	return providerTable()[strings.ToLower(provider)]
 }
 
+type providerClientKey struct {
+	provider string
+	apiKey   string
+	baseURL  string
+}
+
+const maxCachedProviderClients = 64
+
 // MultiPass routes requests to different LLM providers based on model prefix.
 type MultiPass struct {
 	apiKeyMu       sync.RWMutex
 	apiKeys        map[string]string
 	runtimeAPIKeys map[string]string
+	clientMu       sync.Mutex
+	clients        atomic.Pointer[map[providerClientKey]LLM]
 	providers      map[string]providerSpec
 	metadata       *modelMetadataService
 }
@@ -379,14 +390,47 @@ func (m *MultiPass) SetAPIKey(provider, apiKey string) {
 	m.apiKeyMu.Lock()
 	m.runtimeAPIKeys[provider] = apiKey
 	m.apiKeyMu.Unlock()
+	m.evictProviderClients(provider)
 }
 
 // ClearAPIKey removes only the process-local override, revealing any key that
 // was supplied when MultiPass was constructed.
 func (m *MultiPass) ClearAPIKey(provider string) {
+	provider = strings.ToLower(strings.TrimSpace(provider))
 	m.apiKeyMu.Lock()
-	delete(m.runtimeAPIKeys, strings.ToLower(strings.TrimSpace(provider)))
+	delete(m.runtimeAPIKeys, provider)
 	m.apiKeyMu.Unlock()
+	m.evictProviderClients(provider)
+}
+
+func (m *MultiPass) evictProviderClients(provider string) {
+	m.clientMu.Lock()
+	defer m.clientMu.Unlock()
+	cur := m.clients.Load()
+	if cur == nil {
+		return
+	}
+	found := false
+	for k := range *cur {
+		if k.provider == provider {
+			found = true
+			break
+		}
+	}
+	if !found {
+		return
+	}
+	next := make(map[providerClientKey]LLM, len(*cur))
+	for k, v := range *cur {
+		if k.provider != provider {
+			next[k] = v
+		}
+	}
+	if len(next) == 0 {
+		m.clients.Store(nil)
+		return
+	}
+	m.clients.Store(&next)
 }
 
 // MissingAPIKey reports whether a request for model against baseURL would be
@@ -756,7 +800,7 @@ func (m *MultiPass) ChatCompletionStream(ctx context.Context, req *CompletionReq
 		return processor.ProcessMessagesToEvents(ctx, singleErrorMessage(err))
 	}
 
-	// Create a provider client for this request.
+	// Reuse or create a provider client for this request.
 	client, err := m.clientFor(provider, req.APIKey, req.BaseURL)
 	if err != nil {
 		return processor.ProcessMessagesToEvents(ctx, singleErrorMessage(err))
@@ -765,7 +809,10 @@ func (m *MultiPass) ChatCompletionStream(ctx context.Context, req *CompletionReq
 	return client.ChatCompletionStream(ctx, req, processor)
 }
 
-// clientFor creates a provider client for the current request.
+// clientFor returns a cached provider client for (provider, apiKey, baseURL),
+// building and storing one on first use. Readers consult an immutable map
+// snapshot so concurrent requests incur no lock contention or per-call client
+// allocations while keeping credentials and endpoints isolated.
 func (m *MultiPass) clientFor(provider, apiKey, baseURL string) (LLM, error) {
 	spec, ok := m.providers[provider]
 	if !ok {
@@ -775,7 +822,35 @@ func (m *MultiPass) clientFor(provider, apiKey, baseURL string) (LLM, error) {
 	if baseURL == "" {
 		baseURL = spec.defaultBaseURL
 	}
-	return spec.new(apiKey, baseURL)
+	key := providerClientKey{provider: provider, apiKey: apiKey, baseURL: baseURL}
+	if cur := m.clients.Load(); cur != nil {
+		if client := (*cur)[key]; client != nil {
+			return client, nil
+		}
+	}
+
+	m.clientMu.Lock()
+	defer m.clientMu.Unlock()
+	cur := m.clients.Load()
+	if cur != nil {
+		if client := (*cur)[key]; client != nil {
+			return client, nil
+		}
+	}
+	client, err := spec.new(apiKey, baseURL)
+	if err != nil {
+		return nil, err
+	}
+	var next map[providerClientKey]LLM
+	if cur == nil || len(*cur) >= maxCachedProviderClients {
+		next = map[providerClientKey]LLM{key: client}
+	} else {
+		next = make(map[providerClientKey]LLM, len(*cur)+1)
+		maps.Copy(next, *cur)
+		next[key] = client
+	}
+	m.clients.Store(&next)
+	return client, nil
 }
 
 func singleErrorMessage(err error) <-chan messages.ChatMessage {

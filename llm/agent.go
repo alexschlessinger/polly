@@ -625,6 +625,11 @@ type agentRun struct {
 	// caller receives back, including admitted input.
 	msgs      []messages.ChatMessage
 	generated []messages.ChatMessage
+	// generatedSnapshots is an append-only, deep-cloned prefix of generated
+	// handed to Checkpoint callbacks so request checkpoints clone each new
+	// message once instead of re-cloning the entire prefix on every iteration.
+	// Any mutation or truncation of generated must keep this prefix consistent.
+	generatedSnapshots []messages.ChatMessage
 	// observed is the generated prefix already delivered to OnMessage.
 	// Compaction defers notifications while its marker can be withdrawn.
 	observed              int
@@ -725,11 +730,29 @@ func (r *agentRun) onError(err error) {
 	}
 }
 
+// syncCheckpointSnapshots deep-clones any newly appended suffix of generated
+// into generatedSnapshots so Checkpoint callbacks receive isolated copies in
+// O(1) amortized work per iteration.
+func (r *agentRun) syncCheckpointSnapshots() {
+	if len(r.generatedSnapshots) >= len(r.generated) {
+		return
+	}
+	r.generatedSnapshots = slices.Grow(r.generatedSnapshots, len(r.generated)-len(r.generatedSnapshots))
+	for i := len(r.generatedSnapshots); i < len(r.generated); i++ {
+		r.generatedSnapshots = append(r.generatedSnapshots, r.generated[i].Clone())
+	}
+}
+
 // withdraw takes back the last message the run appended, from its history,
 // its result and the transcript.
 func (r *agentRun) withdraw() {
 	r.msgs = r.msgs[:len(r.msgs)-1]
 	r.generated = r.generated[:len(r.generated)-1]
+	if len(r.generatedSnapshots) > len(r.generated) {
+		// Clip so a future append cannot overwrite a prefix slice retained by
+		// an earlier checkpoint callback.
+		r.generatedSnapshots = slices.Clip(r.generatedSnapshots[:len(r.generated)])
+	}
 	a := r.agent
 	a.transcriptMu.Lock()
 	defer a.transcriptMu.Unlock()
@@ -849,10 +872,31 @@ func (a *Agent) Run(ctx context.Context, req *CompletionRequest, cb *AgentCallba
 	// exhausted the budget) so callers that persist AllMessages record why the
 	// turn ended. The stamp must land in generated itself — msgs holds
 	// separate copies that are never returned.
-	last := stampMaxIterations(r.generated)
+	last := r.stampMaxIterations()
 	r.onError(ErrMaxIterations)
 	// Return the partial response so the caller can save the history
 	return r.response(last, r.maxIterations), ErrMaxIterations
+}
+
+func (r *agentRun) stampMaxIterations() *messages.ChatMessage {
+	last := stampMaxIterations(r.generated)
+	if last == nil {
+		return nil
+	}
+	// The snapshots trail generated: stamp the same message, if they hold it.
+	for i := len(r.generated) - 1; i >= 0; i-- {
+		if &r.generated[i] != last {
+			continue
+		}
+		if i < len(r.generatedSnapshots) {
+			// Copy-on-write so any slice already retained by a prior
+			// checkpoint callback keeps its pre-stamp value.
+			r.generatedSnapshots = slices.Clone(r.generatedSnapshots)
+			r.generatedSnapshots[i].StopReason = messages.StopReasonMaxIterations
+		}
+		break
+	}
+	return last
 }
 
 // stampMaxIterations marks the last generated assistant message as ended by

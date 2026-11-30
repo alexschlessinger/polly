@@ -1,6 +1,10 @@
 package llm
 
-import "net/http"
+import (
+	"net/http"
+
+	"github.com/alexschlessinger/pollytool/llm/internal/httpx"
+)
 
 // ClientOption configures the provider router: the HTTP client requests go
 // through, and the sign-ins that providers served on an account rather
@@ -27,7 +31,7 @@ func resolveClientConfig(opts ...ClientOption) clientConfig {
 		}
 	}
 	if c.httpClient == nil {
-		c.httpClient = &http.Client{}
+		c.httpClient = httpx.DefaultClient()
 	}
 	return c
 }

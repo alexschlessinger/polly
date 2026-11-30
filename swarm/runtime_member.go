@@ -22,6 +22,7 @@ func (r *Runtime) execute(ctx context.Context, i *invocation) {
 	defer r.wg.Done()
 	defer func() {
 		i.cancel()
+		r.clearLiveCounts(i)
 		r.mu.Lock()
 		r.settleTranscript(i)
 		delete(r.active, i.member)
@@ -445,7 +446,7 @@ func (r *Runtime) executeMemberSlice(ctx context.Context, i *invocation, s *Stat
 		addResultGuidance(&req, delegationGuidance+"\nYour agent name is "+agentName(m)+"; your parent is /root.")
 	}
 	transcript := i.bindTranscript(cb, session.ViewID())
-	r.bindCheckpoint(session, i.id, e.Iterations, e.Generation, cb, structured, transcript)
+	r.bindCheckpointFor(session, i, i.id, e.Iterations, e.Generation, cb, structured, transcript)
 	checkpoint := cb.Checkpoint
 	cb.Checkpoint = func(persistCtx context.Context, c llm.AgentCheckpoint) error {
 		if c.Final {
@@ -602,7 +603,11 @@ type executionCounts struct {
 }
 
 func countsNote(e *Execution) string {
-	data, err := json.Marshal(executionCounts{e.Iterations, e.Usage})
+	return countsNoteValues(e.Iterations, e.Usage)
+}
+
+func countsNoteValues(iterations int, usage Usage) string {
+	data, err := json.Marshal(executionCounts{iterations, usage})
 	if err != nil {
 		return ""
 	}

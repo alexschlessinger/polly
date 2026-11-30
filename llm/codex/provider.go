@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/alexschlessinger/pollytool/llm/internal/contract"
+	"github.com/alexschlessinger/pollytool/llm/internal/httpx"
 	"github.com/alexschlessinger/pollytool/llm/openai"
 	"github.com/alexschlessinger/pollytool/llm/streaming"
 	"github.com/alexschlessinger/pollytool/messages"
@@ -49,7 +50,7 @@ func NewProvider(login contract.Login, baseURL string, opts ...Option) *Provider
 		opt(p)
 	}
 	if p.httpClient == nil {
-		p.httpClient = &http.Client{}
+		p.httpClient = httpx.DefaultClient()
 	}
 	return p
 }

@@ -6,10 +6,13 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
+	"math"
 	"sort"
 	"strings"
 	"testing"
 
+	"github.com/alexschlessinger/pollytool/artifacts"
 	"github.com/alexschlessinger/pollytool/messages"
 	"github.com/alexschlessinger/pollytool/schema"
 	"github.com/alexschlessinger/pollytool/tools"
@@ -223,4 +226,238 @@ func BenchmarkRequestShapeCache(b *testing.B) {
 			}
 		})
 	}
+}
+
+type mutableNativeTool struct {
+	tools.NativeTool
+	name   string
+	schema *schema.ToolSchema
+}
+
+func (t *mutableNativeTool) GetName() string { return t.name }
+func (t *mutableNativeTool) GetSchema() *schema.ToolSchema {
+	return t.schema
+}
+func (t *mutableNativeTool) Execute(context.Context, map[string]any) (string, error) {
+	return "", nil
+}
+
+func TestRequestShapeCacheFastPathsImmutableBuiltins(t *testing.T) {
+	registry := tools.NewToolRegistry(nil, tools.WithNativeTools(), tools.WithUnsafeNoSandbox())
+	defer registry.Close()
+	for _, name := range []string{"bash", "list_dir", "write_file", "edit_file"} {
+		if _, err := registry.LoadToolAuto(name); err != nil {
+			t.Fatalf("load %s: %v", name, err)
+		}
+	}
+	store := newTestArtifactStore()
+	agent := NewAgent(nil, registry, AgentConfig{
+		ArtifactStore: store,
+		OpenArtifact:  func(context.Context, string) (artifacts.Ref, io.ReadCloser, error) { return artifacts.Ref{}, nil, nil },
+	})
+	defer agent.Close()
+
+	// Verify agent-private builtin tools also return cached immutable schema pointers.
+	for _, name := range BuiltinToolNames() {
+		tool, ok := agent.ToolRegistry().Get(name)
+		if !ok {
+			t.Fatalf("missing agent builtin %s", name)
+		}
+		s1, s2 := tool.GetSchema(), tool.GetSchema()
+		if s1 == nil || s1 != s2 {
+			t.Fatalf("%s GetSchema() did not return cached singleton pointer", name)
+		}
+	}
+	localAgent := NewAgent(nil, tools.NewToolRegistry(nil), AgentConfig{ArtifactStore: store})
+	defer localAgent.Close()
+	localRead, _ := localAgent.ToolRegistry().Get(BuiltinReadArtifact)
+	sharedRead, _ := agent.ToolRegistry().Get(BuiltinReadArtifact)
+	if localRead.GetSchema() == sharedRead.GetSchema() {
+		t.Fatal("read_artifact local and shared schemas must remain distinct")
+	}
+
+	allBuiltins := agent.ToolRegistry().All()
+	req := &CompletionRequest{
+		Model:    "model",
+		Tools:    allBuiltins,
+		Messages: []messages.ChatMessage{{Role: messages.MessageRoleSystem, Content: "rules"}, {Role: messages.MessageRoleUser, Content: "hi"}},
+	}
+	shape := newRequestShapeCache(req.Messages)
+	shape.prepareTools(req.Tools)
+	firstKey, err := derivePromptCacheKey(req, req.Messages, shape)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantKey, err := derivePromptCacheKey(req, req.Messages, nil)
+	if err != nil || firstKey != wantKey {
+		t.Fatalf("key = %q, want %q: %v", firstKey, wantKey, err)
+	}
+	for i, entry := range shape.tools {
+		if entry.immutableSchema == nil {
+			t.Fatalf("builtin tool %s was not fast-pathed as immutable", req.Tools[i].GetName())
+		}
+	}
+
+	// A second fresh requestShapeCache should share the same precomputed entries.
+	other := newRequestShapeCache(req.Messages)
+	other.prepareTools(req.Tools)
+	for i := range shape.tools {
+		if other.tools[i] != shape.tools[i] {
+			t.Fatalf("fresh cache did not reuse shared entry for builtin %s", req.Tools[i].GetName())
+		}
+	}
+
+	// Steady-state prepareTools + derivePromptCacheKey must not allocate for unchanged builtins.
+	if allocs := testing.AllocsPerRun(100, func() {
+		shape.prepareTools(req.Tools)
+		if _, err := derivePromptCacheKey(req, req.Messages, shape); err != nil {
+			t.Fatal(err)
+		}
+	}); allocs != 0 {
+		t.Fatalf("steady-state builtin prepareTools+derivePromptCacheKey allocated %.1f allocs/run, want 0", allocs)
+	}
+
+	// Loading read_file changes bash's dynamic schema pointer and must invalidate the cache.
+	if _, err := registry.LoadToolAuto("read_file"); err != nil {
+		t.Fatalf("load read_file: %v", err)
+	}
+	req.Tools = agent.ToolRegistry().All()
+	shape.prepareTools(req.Tools)
+	afterKey, err := derivePromptCacheKey(req, req.Messages, shape)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantAfter, err := derivePromptCacheKey(req, req.Messages, nil)
+	if err != nil || afterKey != wantAfter {
+		t.Fatalf("updated key = %q, want %q: %v", afterKey, wantAfter, err)
+	}
+	if afterKey == firstKey {
+		t.Fatal("loading read_file did not invalidate prompt cache key")
+	}
+}
+
+func TestRequestShapeCacheDetectsMutableNativeTool(t *testing.T) {
+	// Even a custom user tool embedding tools.NativeTool (GetType="native",
+	// GetSource="builtin") must NOT skip structural change detection.
+	enum := []string{"alpha", "beta"}
+	rawSchema := schema.Tool("user_native", "v1", schema.Params{
+		"mode": map[string]any{"type": "string", "enum": enum},
+	}, "mode")
+	custom := &mutableNativeTool{name: "user_native", schema: rawSchema}
+	req := &CompletionRequest{
+		Model:    "model",
+		Tools:    []tools.Tool{custom},
+		Messages: messages.User("go"),
+	}
+	shape := newRequestShapeCache(req.Messages)
+	shape.prepareTools(req.Tools)
+	if shape.tools[0].immutableSchema != nil {
+		t.Fatal("custom tool embedding tools.NativeTool was misclassified as immutable builtin")
+	}
+	before, err := derivePromptCacheKey(req, req.Messages, shape)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Mutate Raw and nested slice in place while keeping the same *schema.ToolSchema pointer.
+	enum[0] = "gamma"
+	shape.prepareTools(req.Tools)
+	afterSlice, err := derivePromptCacheKey(req, req.Messages, shape)
+	if err != nil || afterSlice == before {
+		t.Fatalf("in-place slice mutation missed: before=%q after=%q err=%v", before, afterSlice, err)
+	}
+	rawSchema.Raw["description"] = "v2"
+	shape.prepareTools(req.Tools)
+	afterMap, err := derivePromptCacheKey(req, req.Messages, shape)
+	if err != nil || afterMap == afterSlice {
+		t.Fatalf("in-place map mutation missed: before=%q after=%q err=%v", afterSlice, afterMap, err)
+	}
+	rawSchema.Strict = true
+	shape.prepareTools(req.Tools)
+	afterStrict, err := derivePromptCacheKey(req, req.Messages, shape)
+	if err != nil || afterStrict == afterMap {
+		t.Fatalf("in-place Strict mutation missed: before=%q after=%q err=%v", afterMap, afterStrict, err)
+	}
+	want, err := derivePromptCacheKey(req, req.Messages, nil)
+	if err != nil || afterStrict != want {
+		t.Fatalf("cached key = %q, want %q: %v", afterStrict, want, err)
+	}
+}
+
+func TestSchemaMapEqualSemantics(t *testing.T) {
+	if !schemaMapEqual(nil, nil) {
+		t.Fatal("nil maps should be equal")
+	}
+	if schemaMapEqual(nil, map[string]any{}) || schemaMapEqual(map[string]any{}, nil) {
+		t.Fatal("nil and empty maps must not be equal")
+	}
+	if schemaMapEqual(map[string]any{"a": nil}, map[string]any{"b": nil}) {
+		t.Fatal("different keys with nil values must not be equal")
+	}
+	if schemaMapEqual(map[string]any{"a": []string(nil)}, map[string]any{"a": []string{}}) {
+		t.Fatal("nil and empty []string must not be equal")
+	}
+	if schemaMapEqual(map[string]any{"a": []any(nil)}, map[string]any{"a": []any{}}) {
+		t.Fatal("nil and empty []any must not be equal")
+	}
+	if schemaMapEqual(map[string]any{"a": []string{"x"}}, map[string]any{"a": []any{"x"}}) {
+		t.Fatal("[]string and []any must not be equal")
+	}
+	if schemaMapEqual(map[string]any{"n": 1}, map[string]any{"n": float64(1)}) {
+		t.Fatal("int and float64 must not be equal")
+	}
+	if schemaMapEqual(map[string]any{"n": math.NaN()}, map[string]any{"n": math.NaN()}) {
+		t.Fatal("NaN must not equal NaN")
+	}
+	if !schemaMapEqual(map[string]any{"k": int64(42)}, map[string]any{"k": int64(42)}) {
+		t.Fatal("fallback equal int64 failed")
+	}
+	if schemaMapEqual(map[string]any{"k": int64(42)}, map[string]any{"k": int64(43)}) {
+		t.Fatal("fallback unequal int64 matched")
+	}
+}
+
+func BenchmarkRequestShapeCacheBuiltins(b *testing.B) {
+	registry := tools.NewToolRegistry(nil, tools.WithNativeTools(), tools.WithUnsafeNoSandbox())
+	defer registry.Close()
+	for _, name := range []string{"bash", "read_file", "list_dir", "write_file", "edit_file"} {
+		if _, err := registry.LoadToolAuto(name); err != nil {
+			b.Fatalf("load %s: %v", name, err)
+		}
+	}
+	agent := NewAgent(nil, registry, AgentConfig{ArtifactStore: newTestArtifactStore()})
+	defer agent.Close()
+	req := &CompletionRequest{
+		Model:    "openai/gpt-5",
+		Tools:    agent.ToolRegistry().All(),
+		Messages: []messages.ChatMessage{{Role: messages.MessageRoleSystem, Content: strings.Repeat("instructions ", 1000)}},
+	}
+
+	b.Run("steady", func(b *testing.B) {
+		shape := newRequestShapeCache(req.Messages)
+		shape.prepareTools(req.Tools)
+		if _, err := derivePromptCacheKey(req, req.Messages, shape); err != nil {
+			b.Fatal(err)
+		}
+		b.ReportAllocs()
+		b.ResetTimer()
+		for range b.N {
+			shape.reseed(req.Messages)
+			shape.prepareTools(req.Tools)
+			if _, err := derivePromptCacheKey(req, req.Messages, shape); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
+
+	b.Run("fresh_run", func(b *testing.B) {
+		// Prime once so we measure steady-state fresh Agent.Run slices.
+		warm := newRequestShapeCache(req.Messages)
+		warm.prepareTools(req.Tools)
+		b.ReportAllocs()
+		b.ResetTimer()
+		for range b.N {
+			shape := newRequestShapeCache(req.Messages)
+			shape.prepareTools(req.Tools)
+		}
+	})
 }

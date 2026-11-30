@@ -124,6 +124,7 @@ func (r *Runtime) applyPlanLocked(ctx context.Context, plan worktree.ApplyPlan, 
 	writeCtx, cancelWrite := context.WithTimeout(r.config.Parent.Context(), r.config.ApplyTimeout)
 	finishing := context.AfterFunc(ctx, func() { r.event("integration", "", "finishing apply "+plan.ID) })
 	err = m.WriteApply(writeCtx, plan)
+	r.snapshotGen.Add(1)
 	finishing()
 	cancelWrite()
 	record.Status = "applied"

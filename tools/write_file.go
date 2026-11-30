@@ -34,16 +34,18 @@ func (t *writeFileTool) BindExecutionContext(bound *ToolRegistry, _ ExecutionCon
 	return rebindNative(bound, t.GetName())
 }
 
+var writeFileSchema = schema.Tool(
+	"write_file",
+	"Write content to a local file, creating it (and any missing parent directories) or replacing its contents entirely. For a partial change to an existing file use edit_file instead.",
+	schema.Params{
+		"path":    schema.S("Filesystem path of the file to write"),
+		"content": schema.S("Complete content to write to the file"),
+	},
+	"path", "content",
+)
+
 func (t *writeFileTool) GetSchema() *schema.ToolSchema {
-	return schema.Tool(
-		"write_file",
-		"Write content to a local file, creating it (and any missing parent directories) or replacing its contents entirely. For a partial change to an existing file use edit_file instead.",
-		schema.Params{
-			"path":    schema.S("Filesystem path of the file to write"),
-			"content": schema.S("Complete content to write to the file"),
-		},
-		"path", "content",
-	)
+	return writeFileSchema
 }
 
 func (t *writeFileTool) Execute(ctx context.Context, raw map[string]any) (string, error) {

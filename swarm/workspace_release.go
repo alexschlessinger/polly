@@ -310,6 +310,7 @@ func (r *Runtime) releaseWorkspacesLocked(ctx context.Context, only string) (int
 		}
 	}()
 	holds := memberHolds(s)
+	proofMemo := map[cleanupProofKey]cleanupProofResult{}
 	for _, id := range sortedInspectionIDs(s.Contexts) {
 		if only != "" && id != only {
 			continue
@@ -324,7 +325,7 @@ func (r *Runtime) releaseWorkspacesLocked(ctx context.Context, only string) (int
 		}
 		held = append(held, unlock)
 		heldIDs = append(heldIDs, id)
-		tree, err := r.contextCleanupTree(ctx, s, c)
+		tree, err := r.contextCleanupTreeCached(ctx, s, c, proofMemo)
 		if err != nil {
 			errs = append(errs, r.releaseFailure(ctx, c, err))
 			r.notifyRelease(id)

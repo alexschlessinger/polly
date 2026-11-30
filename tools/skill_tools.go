@@ -56,11 +56,13 @@ func (t *SkillActivateTool) GetName() string {
 	return "activate_skill"
 }
 
+var skillActivateSchema = schema.Tool("activate_skill", "Load a skill's instructions and list any bundled scripts for this run.",
+	schema.Params{"name": schema.S("The skill name from the available_skills list.")},
+	"name",
+)
+
 func (t *SkillActivateTool) GetSchema() *schema.ToolSchema {
-	return schema.Tool("activate_skill", "Load a skill's instructions and list any bundled scripts for this run.",
-		schema.Params{"name": schema.S("The skill name from the available_skills list.")},
-		"name",
-	)
+	return skillActivateSchema
 }
 
 func (t *SkillActivateTool) bashWritablePaths() []string {
@@ -376,14 +378,16 @@ func (t *SkillReadFileTool) GetName() string {
 	return "read_skill_file"
 }
 
+var skillReadFileSchema = schema.Tool("read_skill_file", "Read a file relative to a discovered skill root.",
+	schema.Params{
+		"skill": schema.S("The skill name."),
+		"path":  schema.S("The relative file path within the skill directory."),
+	},
+	"skill", "path",
+)
+
 func (t *SkillReadFileTool) GetSchema() *schema.ToolSchema {
-	return schema.Tool("read_skill_file", "Read a file relative to a discovered skill root.",
-		schema.Params{
-			"skill": schema.S("The skill name."),
-			"path":  schema.S("The relative file path within the skill directory."),
-		},
-		"skill", "path",
-	)
+	return skillReadFileSchema
 }
 
 // readPolicy applies the registry's sandbox read policy to the canonical path

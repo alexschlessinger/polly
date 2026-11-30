@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 )
 
@@ -79,14 +80,28 @@ func DeniedBy(denyPaths []string, path string) bool {
 // queries. Route tables, route identities, the private roots and the frozen
 // authority identities are captured at compile time; each query then costs
 // one resolution of the queried path. Compile one at the start of a loop and
-// discard it afterwards: never cache a ReadPolicy across captures or configs,
-// since a route created or replaced after compilation is judged by its
-// compile-time identity. A frozen grant replaced after compilation still
-// fails every query closed. The zero value denies everything.
+// discard it afterwards: a route created or replaced after compilation is
+// judged by its compile-time identity, so a policy kept across loops must be
+// taken through RefreshMasks before each one. A frozen grant replaced after
+// compilation still fails every query closed. The zero value denies
+// everything.
 type ReadPolicy struct {
 	compiled             bool
 	authority            []authorityPathIdentity
 	roots, grants, masks compiledRoutes
+	// maskPaths are the denied paths masks was compiled from.
+	maskPaths []string
+}
+
+// RefreshMasks returns p with its mask routes resolved again, canonical
+// spelling and identity both, so a denied path created, replaced or rerouted
+// since compilation is masked as a fresh compile would mask it. Grants and
+// private roots keep their compile-time routes: a stale one only denies.
+func (p ReadPolicy) RefreshMasks() ReadPolicy {
+	if p.compiled {
+		p.masks = compileRoutes(policyRoutes(p.maskPaths...))
+	}
+	return p
 }
 
 // CompileReadPolicy compiles cfg's read policy, including the platform's
@@ -100,12 +115,14 @@ func compileReadPolicy(cfg Config, privateRoots []string) (ReadPolicy, error) {
 	if err := validateAuthorityPathIdentities(cfg.authorityPaths); err != nil {
 		return ReadPolicy{}, err
 	}
+	maskPaths := allDeniedPathStrings(cfg)
 	return ReadPolicy{
 		compiled:  true,
 		authority: cfg.authorityPaths,
 		roots:     compileRoutes(policyRoutes(privateRoots...)),
 		grants:    compileRoutes(readGrantRoutes(cfg, privateRoots)),
-		masks:     compileRoutes(maskRoutes(cfg)),
+		masks:     compileRoutes(policyRoutes(maskPaths...)),
+		maskPaths: maskPaths,
 	}, nil
 }
 
@@ -135,32 +152,23 @@ func (p ReadPolicy) Allowed(path string) error {
 }
 
 // checkAuthorityPathsInPlace is the per-query form of
-// validateAuthorityPathIdentities: one Stat per frozen authority path,
-// compared by identity, so a grant replaced after compilation fails closed
-// without resolving every component again.
+// validateAuthorityPathIdentities: one Lstat per frozen authority path,
+// rejecting symlink retargeting and inode replacement so a grant replaced
+// after compilation fails closed without resolving every component again.
 func checkAuthorityPathsInPlace(identities []authorityPathIdentity) error {
 	for _, identity := range identities {
-		info, err := os.Stat(identity.path)
+		info, err := os.Lstat(identity.path)
 		if err != nil {
 			return fmt.Errorf("inspect frozen sandbox authority path %q: %w", identity.path, err)
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("frozen sandbox authority path %q was rerouted", identity.path)
 		}
 		if !os.SameFile(identity.info, info) {
 			return fmt.Errorf("frozen sandbox authority path %q was replaced", identity.path)
 		}
 	}
 	return nil
-}
-
-// readPolicyCandidates is the lexical path plus its canonical route when that
-// differs. A path that does not exist yet resolves through its deepest
-// existing ancestor, so a query spelled through a symlink alias still meets
-// the canonical rules that normalization produced.
-func readPolicyCandidates(path string) []string {
-	candidates := []string{path}
-	if canonical := canonicalPolicyPath(path); canonical != path {
-		candidates = append(candidates, canonical)
-	}
-	return candidates
 }
 
 // routeQuery is one candidate spelling of a queried path together with the
@@ -175,18 +183,28 @@ type routeQuery struct {
 	alt []os.FileInfo
 }
 
-// newRouteQueries is readPolicyCandidates with each candidate's ancestor
-// identities attached.
+// newRouteQueries returns the lexical path plus (when different) its canonical
+// route, each with its ancestor identities attached. A path that does not exist
+// yet resolves through its deepest existing ancestor, so a query spelled
+// through a symlink alias still meets canonical rules. When path is already
+// canonical with no symlinks along its prefix, the identity chain is reused
+// from the single Lstat traversal.
 func newRouteQueries(path string) []routeQuery {
-	candidates := readPolicyCandidates(path)
-	queries := make([]routeQuery, len(candidates))
-	for i, candidate := range candidates {
-		queries[i] = routeQuery{path: candidate, chain: ancestorIdentityChain(candidate)}
+	clean := filepath.Clean(path)
+	if resolved, chain, ok, err := resolveExistingPathPrefixDetail(clean, nil, true); err == nil {
+		resolved = filepath.Clean(resolved)
+		if ok && resolved == clean {
+			return []routeQuery{{path: clean, chain: chain}}
+		}
+		if resolved != clean {
+			canonicalChain := ancestorIdentityChain(resolved)
+			return []routeQuery{
+				{path: clean, chain: ancestorIdentityChain(clean), alt: canonicalChain},
+				{path: resolved, chain: canonicalChain},
+			}
+		}
 	}
-	if len(queries) == 2 {
-		queries[0].alt = queries[1].chain
-	}
-	return queries
+	return []routeQuery{{path: clean, chain: ancestorIdentityChain(clean)}}
 }
 
 // ancestorIdentityChain lists the identities of path and its existing
@@ -194,8 +212,8 @@ func newRouteQueries(path string) []routeQuery {
 // components that do not exist, or that sit below a file, are skipped, and
 // any other error ends the walk there.
 func ancestorIdentityChain(path string) []os.FileInfo {
-	var chain []os.FileInfo
 	current := filepath.Clean(path)
+	chain := make([]os.FileInfo, 0, pathDepth(current)+1)
 	for {
 		info, err := os.Stat(current)
 		if err == nil {
@@ -239,15 +257,83 @@ func compileRoutes(routes []policyRoute) compiledRoutes {
 }
 
 // contains is pathWithinPolicy(query.path, r.path) with the route's identity
-// and the query's ancestor walks hoisted out of the per-route loop.
+// and the query's ancestor walks hoisted out of the per-route loop. When a
+// query spells a route with different casing (e.g. on case-insensitive APFS)
+// and the route was created or replaced after compilation, a lazy os.Stat
+// refreshes the identity comparison so cached ReadPolicies stay fail-closed.
 func (r compiledRoute) contains(q routeQuery) bool {
-	if PathWithin(q.path, r.path) {
+	if cleanPathWithin(q.path, r.path) {
 		return true
 	}
-	if r.info == nil {
+	if r.info != nil && (sameFileAny(r.info, q.chain) || sameFileAny(r.info, q.alt)) {
+		return true
+	}
+	if pathWithinFold(q.path, r.path) {
+		if info, err := os.Stat(r.path); err == nil {
+			return sameFileAny(info, q.chain) || sameFileAny(info, q.alt)
+		}
+	}
+	return false
+}
+
+// cleanPathWithin is PathWithin for paths already cleaned with filepath.Clean.
+// On Unix it avoids filepath.Rel's per-call allocation while preserving exact
+// lexical containment semantics (including rejecting non-absolute paths).
+func cleanPathWithin(path, parent string) bool {
+	if filepath.Separator != '/' {
+		return PathWithin(path, parent)
+	}
+	if len(path) == 0 || path[0] != '/' || len(parent) == 0 || parent[0] != '/' {
 		return false
 	}
-	return sameFileAny(r.info, q.chain) || sameFileAny(r.info, q.alt)
+	if parent == "/" {
+		return true
+	}
+	if len(path) < len(parent) {
+		return false
+	}
+	if len(path) == len(parent) {
+		return path == parent
+	}
+	return path[len(parent)] == '/' && path[:len(parent)] == parent
+}
+
+// pathWithinFold reports whether clean absolute path lexically equals or lies
+// beneath parent under Unicode case-folding, without allocating.
+func pathWithinFold(path, parent string) bool {
+	if filepath.Separator != '/' {
+		if !filepath.IsAbs(path) || !filepath.IsAbs(parent) || len(path) < len(parent) {
+			return false
+		}
+		if len(path) == len(parent) {
+			return strings.EqualFold(path, parent)
+		}
+		if parent[len(parent)-1] == filepath.Separator {
+			return strings.EqualFold(path[:len(parent)], parent)
+		}
+		return path[len(parent)] == filepath.Separator && strings.EqualFold(path[:len(parent)], parent)
+	}
+	if len(path) == 0 || path[0] != '/' || len(parent) == 0 || parent[0] != '/' {
+		return false
+	}
+	if parent == "/" {
+		return true
+	}
+	p, q := parent[1:], path[1:]
+	for {
+		pSeg, pRest, pHasSep := strings.Cut(p, "/")
+		qSeg, qRest, qHasSep := strings.Cut(q, "/")
+		if !strings.EqualFold(qSeg, pSeg) {
+			return false
+		}
+		if !pHasSep {
+			return true
+		}
+		if !qHasSep {
+			return false
+		}
+		p, q = pRest, qRest
+	}
 }
 
 func sameFileAny(info os.FileInfo, chain []os.FileInfo) bool {
@@ -305,11 +391,7 @@ func readGrantRoutes(cfg Config, privateRoots []string) []policyRoute {
 // maskRoutes lists the denied paths in lexical and canonical spellings. Entries
 // are kept whether or not they exist, so a historical path stays masked.
 func maskRoutes(cfg Config) []policyRoute {
-	var paths []string
-	for _, denied := range allDeniedPaths(cfg) {
-		paths = append(paths, denied.Path)
-	}
-	return policyRoutes(paths...)
+	return policyRoutes(allDeniedPathStrings(cfg)...)
 }
 
 // policyRoute is one spelling of a policy path together with the depth of its

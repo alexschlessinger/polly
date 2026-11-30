@@ -133,24 +133,49 @@ func ResolveExistingPathPrefix(path string) (string, error) {
 // component by component so that dot-dot entries apply after earlier symlinks,
 // matching kernel path resolution rather than lexical filepath.Clean behavior.
 func resolveExistingPathPrefixObserved(path string, observe func(string) error) (string, error) {
+	resolved, _, _, err := resolveExistingPathPrefixDetail(path, observe, false)
+	return resolved, err
+}
+
+func finishIdentityChain(root string, forward []os.FileInfo) []os.FileInfo {
+	chain := make([]os.FileInfo, 0, len(forward)+1)
+	for i := len(forward) - 1; i >= 0; i-- {
+		chain = append(chain, forward[i])
+	}
+	if rootInfo, err := os.Stat(root); err == nil {
+		chain = append(chain, rootInfo)
+	}
+	return chain
+}
+
+// resolveExistingPathPrefixDetail implements resolveExistingPathPrefixObserved.
+// When collectChain is true and path resolves with no symlinks to itself, it
+// also returns the ancestor identity chain collected from the single Lstat walk
+// (deepest first, matching ancestorIdentityChain), avoiding a second Stat pass.
+func resolveExistingPathPrefixDetail(path string, observe func(string) error, collectChain bool) (string, []os.FileInfo, bool, error) {
 	path = filepath.Clean(path)
 	if !filepath.IsAbs(path) {
-		return "", fmt.Errorf("path %q is not absolute", path)
+		return "", nil, false, fmt.Errorf("path %q is not absolute", path)
 	}
 	root, pending := absolutePathComponents(path)
 	resolved := root
 	symlinks := 0
+	var forward []os.FileInfo
+	if collectChain {
+		forward = make([]os.FileInfo, 0, len(pending)+1)
+	}
 	for len(pending) > 0 {
 		component := pending[0]
 		pending = pending[1:]
 		if component == ".." {
 			resolved = filepath.Dir(resolved)
+			collectChain = false
 			continue
 		}
 		candidate := filepath.Join(resolved, component)
 		if observe != nil {
 			if err := observe(candidate); err != nil {
-				return "", err
+				return "", nil, false, err
 			}
 		}
 		info, err := os.Lstat(candidate)
@@ -159,31 +184,40 @@ func resolveExistingPathPrefixObserved(path string, observe func(string) error) 
 			for _, trailing := range pending {
 				if trailing == ".." {
 					resolved = filepath.Dir(resolved)
+					collectChain = false
 					continue
 				}
 				resolved = filepath.Join(resolved, trailing)
 				if observe != nil {
 					if err := observe(resolved); err != nil {
-						return "", err
+						return "", nil, false, err
 					}
 				}
 			}
-			return filepath.Clean(resolved), nil
+			final := filepath.Clean(resolved)
+			if collectChain && symlinks == 0 && final == path {
+				return final, finishIdentityChain(root, forward), true, nil
+			}
+			return final, nil, false, nil
 		}
 		if err != nil {
-			return "", err
+			return "", nil, false, err
 		}
 		if info.Mode()&os.ModeSymlink == 0 {
 			resolved = candidate
+			if collectChain && symlinks == 0 {
+				forward = append(forward, info)
+			}
 			continue
 		}
 		symlinks++
+		forward = nil
 		if symlinks > 255 {
-			return "", fmt.Errorf("too many symlinks while resolving %q", path)
+			return "", nil, false, fmt.Errorf("too many symlinks while resolving %q", path)
 		}
 		target, err := os.Readlink(candidate)
 		if err != nil {
-			return "", err
+			return "", nil, false, err
 		}
 		targetRoot, targetComponents := absolutePathComponents(target)
 		if filepath.IsAbs(target) {
@@ -193,7 +227,11 @@ func resolveExistingPathPrefixObserved(path string, observe func(string) error) 
 		}
 		pending = append(targetComponents, pending...)
 	}
-	return filepath.Clean(resolved), nil
+	final := filepath.Clean(resolved)
+	if collectChain && symlinks == 0 && final == path {
+		return final, finishIdentityChain(root, forward), true, nil
+	}
+	return final, nil, false, nil
 }
 
 func absolutePathComponents(path string) (string, []string) {
