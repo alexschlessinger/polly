@@ -113,6 +113,7 @@ These are the `llm.CompletionRequest` fields you'll use most:
 | `MaxTokens` | Output allowance |
 | `MaxContextTokens` | Input budget the agent compacts the conversation to stay within; zero compacts only when a provider rejects a request |
 | `Temperature` | `*float32`; nil omits it, `llm.Float32Ptr(0.7)` sets it |
+| `Sampling` | `llm.Sampling{TopP, TopK, MinP, PresencePenalty}`; each zero field is omitted |
 | `Timeout`, `Deadline` | Stream stall budget and hard call limit; zero disables each |
 | `ThinkingEffort` | `EffortOff`, `EffortLevel`, `EffortBudget`, or `EffortDynamic` |
 | `ServiceTier` | Set `llm.ServiceTierUltrafast` for a [supported OpenAI Responses model or a Codex model whose account catalog offers Ultrafast](CLI.md#processing-speed), or `llm.ServiceTierPriority` for OpenAI priority processing or Codex fast mode. `Prepare` omits unsupported tiers with a note; use `llm.ServiceTierFor` to check before selection. |
@@ -124,7 +125,27 @@ These are the `llm.CompletionRequest` fields you'll use most:
 `StreamMode` only changes how the upstream delivers the response. Both modes
 use the same event channel and work with `Complete` and `Collect`.
 `Temperature` is a pointer so that "unset" and zero stay distinct: nil leaves
-the parameter out, and `llm.Float32Ptr(0)` explicitly sends zero.
+the parameter out, and `llm.Float32Ptr(0)` explicitly sends zero. The
+`Sampling` fields need no such distinction, since zero is each one's neutral
+value. Each provider sends the fields its API and the model take:
+
+- Chat Completions endpoints (OpenAI-compatible servers such as llama.cpp and
+  vLLM, OpenRouter, DeepSeek, Qwen Cloud, Hugging Face) send all four. `top_k`
+  and `min_p` are extensions api.openai.com rejects.
+- The OpenAI Responses API has `top_p` alone, and a request that carries a
+  reasoning block sends none: reasoning models refuse it.
+- Anthropic takes `top_p` and `top_k` on the models that accept temperature.
+  While thinking is on, `top_k` is left off and so is a `top_p` under 0.95. A
+  `top_p` that is sent replaces temperature, which those models refuse beside
+  it.
+- Gemini takes `top_p` and `top_k`, and a presence penalty on the generations
+  before Gemini 3.
+- Ollama takes all four, and Codex none.
+
+`Prepare` clears a field the provider or the model's catalog rules out and
+reports it as a `RequestAdaptation`. A provider called without `Prepare`
+leaves the same fields off without a note. A swarm member on a model other
+than its parent's gets none of the parent's sampling controls.
 
 A `ChatMessage` carries `Role`, `Content`, multimodal `Parts`, `ToolCalls`,
 `ToolCallID`, `ToolName`, `Reasoning`, `TextBlocks`, `Metadata`, and `StopReason`; use the
@@ -488,7 +509,7 @@ incomplete tool batch), and makes no continuation request. Its summary requests
 carry a text transcript without tools or a response schema. Endpoint, timeout,
 deadline and stream-mode settings are retained; the request's own model also
 retains its model host, key, capabilities, cache-session identity, output limit,
-reasoning, temperature and service tier. Another compaction model uses
+reasoning, temperature, sampling and service tier. Another compaction model uses
 its own model-specific defaults instead. Serialize calls with `Run`, other
 `Compact` calls and configuration changes on the same agent.
 

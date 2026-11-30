@@ -200,3 +200,21 @@ func TestMessagesToContent_MultiSystemAndParts(t *testing.T) {
 		t.Fatalf("FunctionResponse = %+v, want response JSON", fr)
 	}
 }
+
+// Gemini has no min_p, and only the generations before Gemini 3 take a
+// presence penalty.
+func TestAdaptSamplingByGeneration(t *testing.T) {
+	all := contract.Sampling{TopP: 0.9, TopK: 40, MinP: 0.05, PresencePenalty: 1}
+
+	req := &contract.CompletionRequest{Sampling: all}
+	notes := AdaptSampling(req, "gemini-2.5-flash")
+	if want := (contract.Sampling{TopP: 0.9, TopK: 40, PresencePenalty: 1}); len(notes) != 1 || notes[0].Feature != "min_p" || req.Sampling != want {
+		t.Fatalf("gemini 2.5: notes %+v, sampling %+v", notes, req.Sampling)
+	}
+
+	req = &contract.CompletionRequest{Sampling: all}
+	notes = AdaptSampling(req, "gemini-3-pro-preview")
+	if want := (contract.Sampling{TopP: 0.9, TopK: 40}); len(notes) != 2 || notes[1].Feature != "presence_penalty" || req.Sampling != want {
+		t.Fatalf("gemini 3: notes %+v, sampling %+v", notes, req.Sampling)
+	}
+}

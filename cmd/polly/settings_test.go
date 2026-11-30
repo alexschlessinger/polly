@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"reflect"
 	"slices"
 	"strings"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/alexschlessinger/pollytool/llm"
 	"github.com/alexschlessinger/pollytool/sessions"
+	"github.com/urfave/cli/v3"
 )
 
 // TestSettingSpecGateMembership pins the copy gates and the derived key
@@ -22,12 +24,12 @@ func TestSettingSpecGateMembership(t *testing.T) {
 		}
 	}
 	pin("replSettingKeys", replSettingKeys,
-		[]string{"model", "modelhost", "temp", "maxtokens", "maxcontext", "compactmodel", "effort", "speed", "tooltimeout", "system", "skilldir"})
+		[]string{"model", "modelhost", "temp", "topp", "topk", "minp", "presencepenalty", "maxtokens", "maxcontext", "compactmodel", "effort", "speed", "tooltimeout", "system", "skilldir"})
 	pin("replLaunchOnlyKeys", replLaunchOnlyKeys, []string{"system", "skilldir"})
 	pin("replSettableKeys", replSettableKeys,
-		[]string{"model", "modelhost", "temp", "maxtokens", "maxcontext", "compactmodel", "effort", "speed", "tooltimeout"})
+		[]string{"model", "modelhost", "temp", "topp", "topk", "minp", "presencepenalty", "maxtokens", "maxcontext", "compactmodel", "effort", "speed", "tooltimeout"})
 	pin("flagged rows", settingKeysWhere(func(s settingSpec) bool { return s.flagged() }),
-		[]string{"model", "modelhost", "temp", "maxtokens", "maxcontext", "compactmodel", "effort", "speed", "tooltimeout", "system", "skilldir", "maxiterations"})
+		[]string{"model", "modelhost", "temp", "topp", "topk", "minp", "presencepenalty", "maxtokens", "maxcontext", "compactmodel", "effort", "speed", "tooltimeout", "system", "skilldir", "maxiterations"})
 	pin("postReplSet hooks", settingKeysWhere(func(s settingSpec) bool { return s.postReplSet != nil }),
 		[]string{"compactmodel", "tooltimeout"})
 	pin("setWords completions", settingKeysWhere(func(s settingSpec) bool { return s.setWords != nil }),
@@ -66,6 +68,7 @@ func TestSettingSpecMetadataRoundTrip(t *testing.T) {
 	src.Model = "anthropic/claude-test"
 	src.ModelHost = "example/turbo"
 	src.Temperature = 0.42
+	src.Sampling = llm.Sampling{TopP: 0.95, TopK: 40, MinP: 0.05, PresencePenalty: 1.5}
 	src.MaxTokens = 1234
 	src.MaxHistoryTokens = 5678
 	src.ThinkingEffort = "high"
@@ -79,18 +82,22 @@ func TestSettingSpecMetadataRoundTrip(t *testing.T) {
 		cfg  func(*Settings) any
 		meta func(*sessions.Metadata) any
 	}{
-		"model":         {func(c *Settings) any { return c.Model }, func(m *sessions.Metadata) any { return m.Model }},
-		"modelhost":     {func(c *Settings) any { return c.ModelHost }, func(m *sessions.Metadata) any { return m.ModelHost }},
-		"temp":          {func(c *Settings) any { return c.Temperature }, func(m *sessions.Metadata) any { return m.Temperature }},
-		"maxtokens":     {func(c *Settings) any { return c.MaxTokens }, func(m *sessions.Metadata) any { return m.MaxTokens }},
-		"maxcontext":    {func(c *Settings) any { return c.MaxHistoryTokens }, func(m *sessions.Metadata) any { return m.MaxHistoryTokens }},
-		"effort":        {func(c *Settings) any { return c.ThinkingEffort }, func(m *sessions.Metadata) any { return m.ThinkingEffort }},
-		"speed":         {func(c *Settings) any { return c.ServiceTier }, func(m *sessions.Metadata) any { return m.ServiceTier }},
-		"compactmodel":  {func(c *Settings) any { return c.CompactModel }, func(m *sessions.Metadata) any { return m.CompactModel }},
-		"system":        {func(c *Settings) any { return c.SystemPrompt }, func(m *sessions.Metadata) any { return m.SystemPrompt }},
-		"tooltimeout":   {func(c *Settings) any { return c.ToolTimeout }, func(m *sessions.Metadata) any { return m.ToolTimeout }},
-		"skilldir":      {func(c *Settings) any { return c.SkillDirs }, func(m *sessions.Metadata) any { return m.SkillDirs }},
-		"maxiterations": {func(c *Settings) any { return c.MaxIterations }, func(m *sessions.Metadata) any { return m.MaxIterations }},
+		"model":           {func(c *Settings) any { return c.Model }, func(m *sessions.Metadata) any { return m.Model }},
+		"modelhost":       {func(c *Settings) any { return c.ModelHost }, func(m *sessions.Metadata) any { return m.ModelHost }},
+		"temp":            {func(c *Settings) any { return c.Temperature }, func(m *sessions.Metadata) any { return m.Temperature }},
+		"topp":            {func(c *Settings) any { return c.Sampling.TopP }, func(m *sessions.Metadata) any { return m.TopP }},
+		"topk":            {func(c *Settings) any { return c.Sampling.TopK }, func(m *sessions.Metadata) any { return m.TopK }},
+		"minp":            {func(c *Settings) any { return c.Sampling.MinP }, func(m *sessions.Metadata) any { return m.MinP }},
+		"presencepenalty": {func(c *Settings) any { return c.Sampling.PresencePenalty }, func(m *sessions.Metadata) any { return m.PresencePenalty }},
+		"maxtokens":       {func(c *Settings) any { return c.MaxTokens }, func(m *sessions.Metadata) any { return m.MaxTokens }},
+		"maxcontext":      {func(c *Settings) any { return c.MaxHistoryTokens }, func(m *sessions.Metadata) any { return m.MaxHistoryTokens }},
+		"effort":          {func(c *Settings) any { return c.ThinkingEffort }, func(m *sessions.Metadata) any { return m.ThinkingEffort }},
+		"speed":           {func(c *Settings) any { return c.ServiceTier }, func(m *sessions.Metadata) any { return m.ServiceTier }},
+		"compactmodel":    {func(c *Settings) any { return c.CompactModel }, func(m *sessions.Metadata) any { return m.CompactModel }},
+		"system":          {func(c *Settings) any { return c.SystemPrompt }, func(m *sessions.Metadata) any { return m.SystemPrompt }},
+		"tooltimeout":     {func(c *Settings) any { return c.ToolTimeout }, func(m *sessions.Metadata) any { return m.ToolTimeout }},
+		"skilldir":        {func(c *Settings) any { return c.SkillDirs }, func(m *sessions.Metadata) any { return m.SkillDirs }},
+		"maxiterations":   {func(c *Settings) any { return c.MaxIterations }, func(m *sessions.Metadata) any { return m.MaxIterations }},
 	}
 
 	nonZeroFields := func(v reflect.Value) int {
@@ -172,5 +179,64 @@ func TestCompactModelSettingRefusesAModelWithoutAccess(t *testing.T) {
 	}
 	if err := validateCompactModelAccess(ctx, "auto"); err != nil {
 		t.Fatalf("auto = %v", err)
+	}
+}
+
+func TestSamplingSettingParse(t *testing.T) {
+	spec := func(key string) settingSpec {
+		for _, s := range settingSpecs {
+			if s.key == key {
+				return s
+			}
+		}
+		t.Fatalf("no %q row", key)
+		return settingSpec{}
+	}
+	s := &Settings{}
+	for key, value := range map[string]string{"topp": "0.9", "topk": "40", "minp": "0.05", "presencepenalty": "-1.5"} {
+		if err := spec(key).parse(s, value); err != nil {
+			t.Fatalf("/set %s %s: %v", key, value, err)
+		}
+		if got := spec(key).show(nil, s); got != value {
+			t.Fatalf("%s shows %q, want %q", key, got, value)
+		}
+	}
+	if want := (llm.Sampling{TopP: 0.9, TopK: 40, MinP: 0.05, PresencePenalty: -1.5}); s.Sampling != want {
+		t.Fatalf("sampling = %+v, want %+v", s.Sampling, want)
+	}
+	for key, value := range map[string]string{"topp": "1.5", "topk": "2.5", "minp": "-0.1", "presencepenalty": "3", "topk ": "x"} {
+		if err := spec(strings.TrimSpace(key)).parse(s, value); err == nil {
+			t.Fatalf("/set %s %s accepted", key, value)
+		}
+	}
+	if err := spec("topk").parse(s, "default"); err != nil || s.Sampling.TopK != 0 || spec("topk").show(nil, s) != "default" {
+		t.Fatalf("/set topk default: err %v, topk %d", err, s.Sampling.TopK)
+	}
+}
+
+// NaN is in no range: /set and the flags refuse it with the range error
+// rather than store a value JSON cannot encode.
+func TestNumericSettingsRefuseNaN(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	for _, key := range []string{"temp", "topp", "topk", "minp", "presencepenalty"} {
+		spec, ok := settingSpecFor(key)
+		if !ok {
+			t.Fatalf("no %q row", key)
+		}
+		for _, value := range []string{"NaN", "nan"} {
+			s := &Settings{}
+			if err := spec.parse(s, value); err == nil || !strings.Contains(err.Error(), "must be") {
+				t.Fatalf("/set %s %s = %v, want a range error", key, value, err)
+			}
+			if !s.Sampling.IsZero() || s.Temperature != 0 {
+				t.Fatalf("/set %s %s stored a value: %+v", key, value, s)
+			}
+		}
+		cmd := getCommand()
+		cmd.Action = func(context.Context, *cli.Command) error { return nil }
+		err := cmd.Run(context.Background(), normalizeCommandArgs([]string{"polly", "--" + key, "nan"}))
+		if err == nil || !strings.Contains(err.Error(), "must be") {
+			t.Fatalf("--%s nan = %v, want a range error", key, err)
+		}
 	}
 }

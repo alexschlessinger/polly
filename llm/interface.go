@@ -22,6 +22,9 @@ type EventStreamProcessor = contract.EventStreamProcessor
 // CompletionRequest contains all parameters for a completion request
 type CompletionRequest = contract.CompletionRequest
 
+// Sampling holds optional sampling controls beyond temperature.
+type Sampling = contract.Sampling
+
 // SkillCatalog supplies optional runtime skill guidance injected into a
 // completion request's system prompt. *skills.Catalog satisfies it.
 type SkillCatalog = contract.SkillCatalog

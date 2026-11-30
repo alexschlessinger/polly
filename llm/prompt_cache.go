@@ -15,6 +15,7 @@ type promptCacheShape struct {
 	Tools               []promptCacheTool  `json:"tools"`
 	ResponseSchema      *promptCacheSchema `json:"response_schema,omitempty"`
 	Temperature         *float32           `json:"temperature,omitempty"`
+	Sampling            *Sampling          `json:"sampling,omitempty"`
 	MaxTokens           int                `json:"max_tokens,omitempty"`
 	ThinkingEffort      string             `json:"thinking_effort"`
 	ProviderFingerprint string             `json:"provider_fingerprint,omitempty"`

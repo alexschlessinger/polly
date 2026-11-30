@@ -99,6 +99,12 @@ type providerSpec struct {
 	// PrepareCapabilities and returns any user-facing adaptation notice.
 	// nil uses the default adaptation.
 	adaptRequestThinking func(req *CompletionRequest, c ModelCapabilities) string
+	// adaptSampling clears from a request the sampling controls the
+	// provider's API or the target model would not take, and returns a note
+	// for each one cleared. The wire builder applies the same rules, so
+	// preparing a request only makes the omission visible. nil sends every
+	// control.
+	adaptSampling func(req *CompletionRequest, target ModelTarget) []RequestAdaptation
 	// promptCacheFingerprint returns extra provider-specific request identity
 	// folded into the prompt cache key. nil adds none.
 	promptCacheFingerprint func(req *CompletionRequest, target ModelTarget) string
@@ -560,8 +566,16 @@ func defaultProviderEntries(deps providerDeps) []providerEntry {
 				new: func(apiKey, baseURL string) (LLM, error) {
 					return openai.NewProvider(apiKey, baseURL, openai.WithHTTPClient(httpClient)), nil
 				},
-				keyless:             customEndpointKeyless,
-				supportsTier:        openai.SupportsServiceTier,
+				keyless:      customEndpointKeyless,
+				supportsTier: openai.SupportsServiceTier,
+				adaptSampling: func(req *CompletionRequest, target ModelTarget) []RequestAdaptation {
+					// A custom endpoint uses Chat Completions, which carries
+					// every control.
+					if strings.TrimSpace(target.BaseURL) != "" {
+						return nil
+					}
+					return openai.AdaptResponsesSampling(req)
+				},
 				reasoningReplayKeys: []string{openai.ResponsesReasoningItemsKey},
 				reasoningTokens: func(msg messages.ChatMessage, target ModelTarget) int {
 					// A custom endpoint uses Chat Completions, not Responses.
@@ -578,11 +592,14 @@ func defaultProviderEntries(deps providerDeps) []providerEntry {
 		{
 			name: "anthropic",
 			spec: providerSpec{
-				controlBackend:      true,
-				metadata:            anthropic.ListModels,
-				defaultBaseURL:      "https://api.anthropic.com/v1",
-				nativeEndpoint:      true,
-				schemaViaTool:       true,
+				controlBackend: true,
+				metadata:       anthropic.ListModels,
+				defaultBaseURL: "https://api.anthropic.com/v1",
+				nativeEndpoint: true,
+				schemaViaTool:  true,
+				adaptSampling: func(req *CompletionRequest, target ModelTarget) []RequestAdaptation {
+					return anthropic.AdaptSampling(req, target.Model)
+				},
 				reasoningReplayKeys: []string{anthropic.ThinkingBlocksKey},
 				reasoningTokens: func(msg messages.ChatMessage, _ ModelTarget) int {
 					n := 0
@@ -599,10 +616,13 @@ func defaultProviderEntries(deps providerDeps) []providerEntry {
 		{
 			name: "gemini",
 			spec: providerSpec{
-				metadata:            gemini.ListModels,
-				defaultBaseURL:      "https://generativelanguage.googleapis.com/v1beta",
-				nativeEndpoint:      true,
-				inputWindow:         true,
+				metadata:       gemini.ListModels,
+				defaultBaseURL: "https://generativelanguage.googleapis.com/v1beta",
+				nativeEndpoint: true,
+				inputWindow:    true,
+				adaptSampling: func(req *CompletionRequest, target ModelTarget) []RequestAdaptation {
+					return gemini.AdaptSampling(req, target.Model)
+				},
 				reasoningReplayKeys: []string{gemini.ThoughtSignaturesKey},
 				reasoningTokens: func(msg messages.ChatMessage, _ ModelTarget) int {
 					n := 0
@@ -728,6 +748,9 @@ func defaultProviderEntries(deps providerDeps) []providerEntry {
 				catalogVersion: "service-tiers-v2",
 				supportsTier: func(_ string, tier string, caps ModelCapabilities) bool {
 					return codex.SupportsServiceTier(tier, caps)
+				},
+				adaptSampling: func(req *CompletionRequest, _ ModelTarget) []RequestAdaptation {
+					return codex.AdaptSampling(req)
 				},
 				signIn:              true,
 				login:               deps.logins["codex"],

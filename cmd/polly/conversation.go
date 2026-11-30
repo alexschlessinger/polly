@@ -493,6 +493,7 @@ func createCompletionRequest(config *Config, settings *Settings, history []messa
 		Deadline:         config.Deadline,
 		RetryPolicy:      config.RetryPolicy,
 		Temperature:      llm.Float32Ptr(float32(settings.Temperature)),
+		Sampling:         settings.Sampling,
 		Model:            settings.Model,
 		ModelHost:        settings.ModelHost,
 		MaxTokens:        settings.MaxTokens,

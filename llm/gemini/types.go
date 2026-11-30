@@ -164,6 +164,9 @@ type Schema struct {
 type GenerationConfig struct {
 	MaxOutputTokens  int32           `json:"maxOutputTokens,omitempty"`
 	Temperature      *float32        `json:"temperature,omitempty"`
+	TopP             float64         `json:"topP,omitempty"`
+	TopK             int             `json:"topK,omitempty"`
+	PresencePenalty  float64         `json:"presencePenalty,omitempty"`
 	ResponseMIMEType string          `json:"responseMimeType,omitempty"`
 	ResponseSchema   *Schema         `json:"responseSchema,omitempty"`
 	ThinkingConfig   *ThinkingConfig `json:"thinkingConfig,omitempty"`

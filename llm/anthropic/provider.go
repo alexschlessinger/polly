@@ -57,6 +57,46 @@ func rejectsSamplingParams(model string) bool {
 		!strings.HasPrefix(model, "claude-sonnet-4-6")
 }
 
+// minThinkingTopP is the lowest top_p the API takes while thinking is on.
+const minThinkingTopP = 0.95
+
+// AdaptSampling clears from req the sampling controls the Messages API would
+// refuse for model, and returns a note for each one cleared. BuildRequest
+// applies it, so preparing a request with it only makes the omissions
+// visible. The API has no min_p or presence_penalty; a model that rejects
+// sampling parameters takes none; thinking rules out top_k and a top_p under
+// 0.95; and temperature gives way to a top_p that is sent, since models from
+// the 4.5 generation on refuse the two together. Temperature leaves without
+// a note at 1, where it says nothing.
+func AdaptSampling(req *contract.CompletionRequest, model string) []contract.RequestAdaptation {
+	notes := req.Sampling.Omit("not in the Anthropic API", contract.ParameterMinP, contract.ParameterPresencePenalty)
+	if rejectsSamplingParams(model) {
+		return append(notes, req.Sampling.Omit("this model takes no sampling parameters", contract.ParameterTopP, contract.ParameterTopK)...)
+	}
+	if thinks(req, model) {
+		notes = append(notes, req.Sampling.Omit("not accepted while thinking is on", contract.ParameterTopK)...)
+		if req.Sampling.TopP < minThinkingTopP {
+			notes = append(notes, req.Sampling.Omit("thinking allows top_p only from 0.95 to 1", contract.ParameterTopP)...)
+		}
+	}
+	if req.Sampling.TopP != 0 && req.Temperature != nil {
+		if *req.Temperature != 1 {
+			notes = append(notes, contract.RequestAdaptation{Feature: "temperature", Count: 1, Message: "Temperature omitted: not sent together with top_p"})
+		}
+		req.Temperature = nil
+	}
+	return notes
+}
+
+// thinks reports whether BuildRequest sends a thinking block for req.
+func thinks(req *contract.CompletionRequest, model string) bool {
+	maxTokens := req.MaxTokens
+	if maxTokens <= 0 {
+		maxTokens = defaultMaxTokens
+	}
+	return req.ThinkingEffort.IsEnabled() && thinkingConfig(req.ThinkingEffort, model, maxTokens) != nil
+}
+
 // mapEffort converts a ThinkingEffort to the Anthropic output_config effort
 // level used with adaptive thinking. Callers must guard with
 // ThinkingEffort.IsEnabled() and skip Dynamic (which uses adaptive thinking
@@ -174,11 +214,15 @@ func (p *Provider) BuildRequest(req *contract.CompletionRequest) *MessageRequest
 		params.CacheControl = &CacheControl{Type: "ephemeral"}
 	}
 
-	// Opus 4.7 rejects temperature/top_p/top_k with a 400.
-	if req.Temperature != nil && !rejectsSamplingParams(req.Model) {
-		temp := float64(*req.Temperature)
+	// Opus 4.7 rejects temperature/top_p/top_k with a 400; AdaptSampling
+	// holds the rest of what the API refuses.
+	sampled := *req
+	AdaptSampling(&sampled, req.Model)
+	if sampled.Temperature != nil && !rejectsSamplingParams(req.Model) {
+		temp := float64(*sampled.Temperature)
 		params.Temperature = &temp
 	}
+	params.TopP, params.TopK = sampled.Sampling.TopP, sampled.Sampling.TopK
 
 	// Enable thinking for supported models if requested
 	if req.ThinkingEffort.IsEnabled() {

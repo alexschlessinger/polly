@@ -62,6 +62,7 @@ func TestRequestShapeCacheTracksMutableSchemas(t *testing.T) {
 		{"strict", func() { definition.Strict = !definition.Strict }},
 		{"response schema", func() { req.ResponseSchema.Raw["description"] = "new response description" }},
 		{"temperature pointer", func() { *req.Temperature = 0.8 }},
+		{"sampling", func() { req.Sampling.TopK = 40 }},
 		{"model", func() { req.Model = "other-model" }},
 		{"tool addition", func() {
 			req.Tools = append(req.Tools, testTool{name: "new", schema: schema.Tool("new", "new tool", nil)})

@@ -265,3 +265,64 @@ func TestTextOnlyToolContinuationRetainsOriginalMedia(t *testing.T) {
 		t.Fatal("durable tool image was lost")
 	}
 }
+
+// A sampling control the catalog rules out is dropped and reported; one the
+// catalog lists goes through.
+func TestCapabilitiesDropUnsupportedSampling(t *testing.T) {
+	req := &CompletionRequest{Model: "test/m", Messages: messages.User("hi"),
+		Sampling: Sampling{TopP: 0.9, TopK: 40, MinP: 0.05, PresencePenalty: 1}}
+	caps := ModelCapabilities{Parameters: map[string]bool{"top_p": true, "presence_penalty": true}, ParametersComplete: true}
+	out, notes, err := PrepareCapabilities(req, caps, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := (Sampling{TopP: 0.9, PresencePenalty: 1}); out.Sampling != want {
+		t.Fatalf("sampling = %+v, want %+v", out.Sampling, want)
+	}
+	if len(notes) != 2 || notes[0].Feature != "top_k" || notes[1].Feature != "min_p" {
+		t.Fatalf("notes = %+v", notes)
+	}
+	if req.Sampling.TopK != 40 {
+		t.Fatal("mutated caller")
+	}
+}
+
+// A control the provider's API or the model would not take is cleared and
+// reported in preparation, with or without a catalog entry for the model.
+func TestPrepareReportsProviderSamplingRules(t *testing.T) {
+	features := func(notes []RequestAdaptation) string {
+		var names []string
+		for _, note := range notes {
+			names = append(names, note.Feature)
+		}
+		return strings.Join(names, ",")
+	}
+	all := Sampling{TopP: 0.9, TopK: 40, MinP: 0.05, PresencePenalty: 1}
+	for _, tc := range []struct {
+		model, baseURL string
+		effort         ThinkingEffort
+		caps           *ModelCapabilities
+		want           string
+		left           Sampling
+	}{
+		{model: "anthropic/claude-opus-4-7", want: "min_p,presence_penalty,top_p,top_k"},
+		{model: "anthropic/claude-sonnet-4-5", effort: EffortLevel(LevelHigh), caps: &ModelCapabilities{}, want: "min_p,presence_penalty,top_k,top_p"},
+		{model: "gemini/gemini-3-pro-preview", want: "min_p,presence_penalty", left: Sampling{TopP: 0.9, TopK: 40}},
+		{model: "openai/gpt-5.5", effort: EffortLevel(LevelHigh), want: "top_k,min_p,presence_penalty,top_p"},
+		{model: "openai/local", baseURL: "http://127.0.0.1:8080/v1", effort: EffortLevel(LevelHigh), left: all},
+		{model: "codex/gpt-5.5", want: "top_p,top_k,min_p,presence_penalty"},
+		{model: "ollama/qwen3", left: all},
+	} {
+		req := &CompletionRequest{Model: tc.model, BaseURL: tc.baseURL, Messages: messages.User("hi"), MaxTokens: 8192, ThinkingEffort: tc.effort, Sampling: all}
+		out, notes, err := prepareWithCapabilities(req, tc.caps, false)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.model, err)
+		}
+		if got := features(notes); got != tc.want || out.Sampling != tc.left {
+			t.Fatalf("%s: notes %q, want %q; sampling %+v, want %+v", tc.model, got, tc.want, out.Sampling, tc.left)
+		}
+		if req.Sampling != all {
+			t.Fatalf("%s: mutated caller", tc.model)
+		}
+	}
+}

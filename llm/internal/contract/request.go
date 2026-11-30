@@ -80,8 +80,11 @@ type CompletionRequest struct {
 	// parameter from the upstream request — required for reasoning models
 	// (o1, o3, gpt-5.x) which 400 if temperature is supplied at all.
 	Temperature *float32
-	Model       string
-	MaxTokens   int
+	// Sampling holds the optional sampling controls beyond temperature. A
+	// zero field is not sent.
+	Sampling  Sampling
+	Model     string
+	MaxTokens int
 	// MaxContextTokens is the input budget Agent keeps the conversation
 	// within by compacting it. Direct provider clients ignore it. Zero
 	// compacts only when a provider rejects a request. A positive budget is
@@ -110,6 +113,55 @@ type CompletionRequest struct {
 	// Replay memoizes provider-side message conversions for one run. Agent.Run
 	// shares one across its requests; nil converts without memoizing.
 	Replay *ReplayCache
+}
+
+// Sampling holds optional sampling controls. Each zero field is omitted from
+// the request, so the provider's default applies; zero is also each
+// setting's neutral value (top_k and min_p 0 disable the filter). TopP and
+// PresencePenalty are OpenAI's standard fields; TopK and MinP are the
+// extensions llama.cpp, vLLM, Ollama and OpenRouter accept. A provider sends
+// only the fields its API has, and Prepare drops those the model's catalog
+// rules out.
+type Sampling struct {
+	TopP            float64
+	TopK            int
+	MinP            float64
+	PresencePenalty float64
+}
+
+// IsZero reports whether no sampling control is set.
+func (s Sampling) IsZero() bool { return s == Sampling{} }
+
+// The wire names of the sampling controls, as Omit and a model's catalog
+// parameters spell them.
+const (
+	ParameterTopP            = "top_p"
+	ParameterTopK            = "top_k"
+	ParameterMinP            = "min_p"
+	ParameterPresencePenalty = "presence_penalty"
+)
+
+// Omit clears each named control that is set and returns a note for it,
+// "<name> omitted: <reason>". A control that was not set yields none.
+func (s *Sampling) Omit(reason string, names ...string) []RequestAdaptation {
+	var notes []RequestAdaptation
+	for _, name := range names {
+		set := false
+		switch name {
+		case ParameterTopP:
+			set, s.TopP = s.TopP != 0, 0
+		case ParameterTopK:
+			set, s.TopK = s.TopK != 0, 0
+		case ParameterMinP:
+			set, s.MinP = s.MinP != 0, 0
+		case ParameterPresencePenalty:
+			set, s.PresencePenalty = s.PresencePenalty != 0, 0
+		}
+		if set {
+			notes = append(notes, RequestAdaptation{Feature: name, Count: 1, Message: name + " omitted: " + reason})
+		}
+	}
+	return notes
 }
 
 const (

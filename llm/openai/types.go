@@ -111,9 +111,15 @@ type StreamOptions struct {
 // ChatCompletionRequest is the body for POST chat/completions. Gateways
 // with extra fields embed it; see ChatBody.
 type ChatCompletionRequest struct {
-	Model               string          `json:"model"`
-	Messages            []ChatMessage   `json:"messages"`
-	Temperature         *float64        `json:"temperature,omitempty"`
+	Model           string        `json:"model"`
+	Messages        []ChatMessage `json:"messages"`
+	Temperature     *float64      `json:"temperature,omitempty"`
+	TopP            float64       `json:"top_p,omitempty"`
+	PresencePenalty float64       `json:"presence_penalty,omitempty"`
+	// TopK and MinP are not OpenAI fields; llama.cpp, vLLM and OpenRouter
+	// accept them on this endpoint.
+	TopK                int             `json:"top_k,omitempty"`
+	MinP                float64         `json:"min_p,omitempty"`
 	MaxCompletionTokens *int64          `json:"max_completion_tokens,omitempty"`
 	ReasoningEffort     ReasoningEffort `json:"reasoning_effort,omitempty"`
 	ServiceTier         string          `json:"service_tier,omitempty"`
@@ -378,6 +384,7 @@ type ResponsesRequest struct {
 	Input           []ResponseInputItem `json:"input"`
 	Instructions    string              `json:"instructions,omitempty"`
 	Temperature     *float64            `json:"temperature,omitempty"`
+	TopP            float64             `json:"top_p,omitempty"`
 	MaxOutputTokens *int64              `json:"max_output_tokens,omitempty"`
 	Reasoning       *ReasoningParam     `json:"reasoning,omitempty"`
 	Text            *TextConfig         `json:"text,omitempty"`

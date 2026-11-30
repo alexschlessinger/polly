@@ -325,6 +325,8 @@ func TestBackendConfigFailsClosed(t *testing.T) {
 		{[]string{"--backend", "unix:///tmp/x.sock", "--sandbox", "workspace"}, "polly's sandbox does not reach"},
 		{[]string{"--backend", "unix:///tmp/x.sock", "--writepath", "/tmp"}, "polly's sandbox does not reach"},
 		{[]string{"--backend", "unix:///tmp/x.sock", "--confirm"}, "--confirm"},
+		{[]string{"--backend", "unix:///tmp/x.sock", "--topp", "0.9", "--topk", "40"}, "--topp, --topk"},
+		{[]string{"--backend", "unix:///tmp/x.sock", "--minp", "0.05", "--presencepenalty", "1"}, "--minp, --presencepenalty"},
 		{[]string{"--backend", "unix:///tmp/x.sock", "--delete", "x"}, "--delete"},
 		{[]string{"--backend", "unix:///tmp/x.sock", "-m", "gemini/flash"}, "not served by the control backend"},
 		{[]string{"--backend", "ssh://box/sock"}, "not supported"},
@@ -775,5 +777,56 @@ func TestBackendTurnTotalsCountAgentsItsEventsMissed(t *testing.T) {
 	}
 	if snap := ui.agg.snapshot(); snap.in != 1700 || snap.out != 85 {
 		t.Fatalf("totals = %d in, %d out; want 1700 and 85 with the agent's 700 and 60", snap.in, snap.out)
+	}
+}
+
+// A sampling control is a flag the backend refuses, and a default it does
+// not apply: neither the environment nor /set leaves a value in a backend
+// session's settings that its turns would not carry.
+func TestBackendSessionsCarryNoSampling(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	for _, name := range []string{envVarSandbox, envVarBackend, envVarWorkspace} {
+		t.Setenv(name, "")
+		os.Unsetenv(name)
+	}
+	t.Setenv("POLLYTOOL_TOPP", "0.9")
+	t.Setenv("POLLYTOOL_TOPK", "40")
+	launch := func(args ...string) llm.Sampling {
+		cmd := getCommand()
+		var got llm.Sampling
+		cmd.Action = func(ctx context.Context, c *cli.Command) error {
+			config := parseConfig(c)
+			if err := validateBackendConfig(c, config); err != nil {
+				return err
+			}
+			got = config.Launch.Sampling
+			return nil
+		}
+		if err := cmd.Run(context.Background(), normalizeCommandArgs(append([]string{"polly"}, args...))); err != nil {
+			t.Fatalf("%v: %v", args, err)
+		}
+		return got
+	}
+	if got, want := launch(), (llm.Sampling{TopP: 0.9, TopK: 40}); got != want {
+		t.Fatalf("in-process launch: sampling %+v, want the defaults %+v", got, want)
+	}
+	if got := launch("--backend", "unix:///tmp/x.sock"); !got.IsZero() {
+		t.Fatalf("backend launch: sampling %+v, want none", got)
+	}
+
+	remote := &replCommandContext{state: &conversationState{remote: &remoteSession{}}}
+	for _, key := range []string{"topp", "topk", "minp", "presencepenalty"} {
+		draft := Settings{}
+		if err := parseReplSetting(remote, &draft, key, "1"); err == nil || !strings.Contains(err.Error(), key+" is not supported with --backend") {
+			t.Fatalf("/set %s 1 on a backend session = %v", key, err)
+		}
+		for _, clear := range []string{"default", "0"} {
+			if err := parseReplSetting(remote, &draft, key, clear); err != nil {
+				t.Fatalf("/set %s %s on a backend session: %v", key, clear, err)
+			}
+		}
+		if err := parseReplSetting(&replCommandContext{state: &conversationState{}}, &draft, key, "1"); err != nil {
+			t.Fatalf("/set %s 1 in process: %v", key, err)
+		}
 	}
 }

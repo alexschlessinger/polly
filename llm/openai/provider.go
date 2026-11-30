@@ -117,6 +117,8 @@ func BuildChatCompletionRequest(req *contract.CompletionRequest) *ChatCompletion
 		temp := float64(*req.Temperature)
 		params.Temperature = &temp
 	}
+	params.TopP, params.PresencePenalty = req.Sampling.TopP, req.Sampling.PresencePenalty
+	params.TopK, params.MinP = req.Sampling.TopK, req.Sampling.MinP
 
 	if req.MaxTokens > 0 {
 		maxTokens := int64(req.MaxTokens)
@@ -165,7 +167,23 @@ type ReasoningReplay func(msg messages.ChatMessage, model string) []ResponseInpu
 // BuildResponsesRequest converts a completion request into the Responses API
 // wire shape, replaying OpenAI's encrypted reasoning items.
 func BuildResponsesRequest(req *contract.CompletionRequest) *ResponsesRequest {
-	return buildResponsesRequest(req, ReplayReasoningItems, wireServiceTier(req, true))
+	sampled := *req
+	AdaptResponsesSampling(&sampled)
+	return buildResponsesRequest(&sampled, ReplayReasoningItems, wireServiceTier(req, true))
+}
+
+// AdaptResponsesSampling clears from req the sampling controls the native
+// Responses API would not take, and returns a note for each one cleared.
+// BuildResponsesRequest applies it, so preparing a request with it only makes
+// the omissions visible. The API has top_p alone, and a reasoning model
+// answers it with "Unsupported parameter": top_p goes whenever the request
+// carries a reasoning block.
+func AdaptResponsesSampling(req *contract.CompletionRequest) []contract.RequestAdaptation {
+	notes := req.Sampling.Omit("not in the OpenAI Responses API", contract.ParameterTopK, contract.ParameterMinP, contract.ParameterPresencePenalty)
+	if responsesReasoning(req) != nil {
+		notes = append(notes, req.Sampling.Omit("unsupported by OpenAI reasoning models", contract.ParameterTopP)...)
+	}
+	return notes
 }
 
 // BuildResponsesRequestWith builds a gateway Responses body with its own
@@ -221,6 +239,9 @@ func buildResponsesRequest(req *contract.CompletionRequest, replay ReasoningRepl
 		temp := float64(*req.Temperature)
 		params.Temperature = &temp
 	}
+	// The Responses API has top_p but no other sampling control. A gateway
+	// takes it as given; the native builder has adapted it already.
+	params.TopP = req.Sampling.TopP
 
 	if req.MaxTokens > 0 {
 		maxTokens := int64(req.MaxTokens)

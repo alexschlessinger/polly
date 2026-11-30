@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/alexschlessinger/pollytool/control"
+	"github.com/alexschlessinger/pollytool/llm"
 	"github.com/urfave/cli/v3"
 )
 
@@ -146,12 +147,21 @@ func validateBackendConfig(cmd *cli.Command, config *Config) error {
 	if config.Launch.ModelHost != "" && flagGiven(cmd, "modelhost") {
 		refused = append(refused, "--modelhost")
 	}
+	// The control contract carries temperature but no other sampling control.
+	for _, name := range []string{"topp", "topk", "minp", "presencepenalty"} {
+		if flagGiven(cmd, name) {
+			refused = append(refused, "--"+name)
+		}
+	}
 	if op := config.Management; op != nil && !slices.Contains(backendManagementFlags, op.name) {
 		refused = append(refused, "--"+op.name)
 	}
 	if len(refused) > 0 {
 		return fmt.Errorf("not supported with --backend: %s", strings.Join(refused, ", "))
 	}
+	// A sampling default from the environment or the configuration file is
+	// not a request to refuse: it does not apply to a backend session.
+	config.Launch.Sampling = llm.Sampling{}
 	if (b.Attach || b.Stop) && (config.PromptSet || config.Management != nil) {
 		return errors.New("--attach and --stop take no prompt and no other context operation")
 	}

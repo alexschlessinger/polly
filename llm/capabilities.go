@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/alexschlessinger/pollytool/llm/internal/contract"
 	"github.com/alexschlessinger/pollytool/messages"
 )
 
@@ -30,8 +31,11 @@ func prepareWithCapabilities(req *CompletionRequest, caps *ModelCapabilities, re
 		}
 		prepared.Capabilities = caps
 		out, notes = *prepared, adapted
-	} else if note, omitted := omitServiceTier(providerTable(), &out, ModelCapabilities{}); omitted {
-		notes = append(notes, note)
+	} else {
+		if note, omitted := omitServiceTier(providerTable(), &out, ModelCapabilities{}); omitted {
+			notes = append(notes, note)
+		}
+		notes = append(notes, adaptSampling(&out)...)
 	}
 	if out.HasSkills() {
 		out.Messages = out.ResolvedMessages()
@@ -102,6 +106,11 @@ func PrepareCapabilities(req *CompletionRequest, c ModelCapabilities, requireToo
 		out.Temperature = nil
 		add("temperature", 1, "Temperature omitted: unsupported by this model")
 	}
+	for _, key := range []string{contract.ParameterTopP, contract.ParameterTopK, contract.ParameterMinP, contract.ParameterPresencePenalty} {
+		if parameterUnsupported(key) {
+			notes = append(notes, out.Sampling.Omit("unsupported by this model", key)...)
+		}
+	}
 	if note, omitted := omitServiceTier(providerTable(), &out, c); omitted {
 		notes = append(notes, note)
 	}
@@ -124,7 +133,21 @@ func PrepareCapabilities(req *CompletionRequest, c ModelCapabilities, requireToo
 			add("reasoning", 1, "Requested reasoning setting omitted: unsupported by this model")
 		}
 	}
+	// After thinking is settled: a provider's sampling rules can turn on it.
+	notes = append(notes, adaptSampling(&out)...)
 	return &out, notes, nil
+}
+
+// adaptSampling applies the target provider's own sampling rules to out,
+// reporting each control they clear. The wire builder would leave the same
+// controls off; clearing them here is what tells the caller.
+func adaptSampling(out *CompletionRequest) []RequestAdaptation {
+	target := targetForRequest(out)
+	adapt := providerFor(target.Provider).adaptSampling
+	if adapt == nil {
+		return nil
+	}
+	return adapt(out, target)
 }
 
 // omitServiceTier clears both representations when a tier cannot reach the

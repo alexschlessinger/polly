@@ -46,6 +46,14 @@ func SupportsServiceTier(tier string, caps contract.ModelCapabilities) bool {
 	return false
 }
 
+// AdaptSampling clears every sampling control from req and returns a note
+// for each one that was set: the backend refuses them all, and buildRequest
+// sends none.
+func AdaptSampling(req *contract.CompletionRequest) []contract.RequestAdaptation {
+	return req.Sampling.Omit("the Codex backend takes no sampling parameters",
+		contract.ParameterTopP, contract.ParameterTopK, contract.ParameterMinP, contract.ParameterPresencePenalty)
+}
+
 // buildRequest converts a completion request into the backend's body. The
 // backend serves a plan, not metered tokens, and refuses sampling and
 // output-length knobs ("Unsupported parameter"); it expects a reasoning
@@ -60,6 +68,7 @@ func buildRequest(req *contract.CompletionRequest) *request {
 		out.ServiceTier = tier
 	}
 	out.Temperature = nil
+	out.TopP = 0
 	out.MaxOutputTokens = nil
 	if out.Reasoning == nil {
 		out.Reasoning = &openai.ReasoningParam{Summary: "auto"}

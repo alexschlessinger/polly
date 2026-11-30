@@ -157,6 +157,14 @@ var settingSpecs = []settingSpec{
 		fromMeta: func(s *Settings, md *sessions.Metadata) { s.Temperature = md.Temperature },
 		toMeta:   func(s *Settings, md *sessions.Metadata) { md.Temperature = s.Temperature },
 	},
+	samplingSetting("topp", validateTopP,
+		func(s *llm.Sampling) *float64 { return &s.TopP }, func(md *sessions.Metadata) *float64 { return &md.TopP }),
+	samplingSetting("topk", validateTopK,
+		func(s *llm.Sampling) *int { return &s.TopK }, func(md *sessions.Metadata) *int { return &md.TopK }),
+	samplingSetting("minp", validateMinP,
+		func(s *llm.Sampling) *float64 { return &s.MinP }, func(md *sessions.Metadata) *float64 { return &md.MinP }),
+	samplingSetting("presencepenalty", validatePresencePenalty,
+		func(s *llm.Sampling) *float64 { return &s.PresencePenalty }, func(md *sessions.Metadata) *float64 { return &md.PresencePenalty }),
 	{
 		key: "maxtokens",
 		parse: func(s *Settings, value string) error {
@@ -385,6 +393,51 @@ var settingSpecs = []settingSpec{
 		fromMeta: func(s *Settings, md *sessions.Metadata) { s.MaxIterations = md.MaxIterations },
 		toMeta:   func(s *Settings, md *sessions.Metadata) { md.MaxIterations = s.MaxIterations },
 	},
+}
+
+// samplingSetting builds the row for one sampling control: field and meta
+// locate its value in Settings and in session metadata. Zero leaves the field
+// off the request, so the provider default applies; "default" is accepted as
+// a spelling of zero. A session of a control backend accepts no other value.
+func samplingSetting[T float64 | int](key string, validate func(float64) error,
+	field func(*llm.Sampling) *T, meta func(*sessions.Metadata) *T) settingSpec {
+	return settingSpec{
+		key: key,
+		// A backend's turns cannot carry the control, so only clearing one
+		// is accepted there: a value that is saved must be a value in use.
+		validate: func(ctx *replCommandContext, value string) error {
+			if ctx == nil || ctx.state == nil || ctx.state.remote == nil {
+				return nil
+			}
+			if f, err := strconv.ParseFloat(value, 64); strings.EqualFold(value, "default") || (err == nil && f == 0) {
+				return nil
+			}
+			return fmt.Errorf("%s is not supported with --backend: the control contract carries no sampling control but temperature", key)
+		},
+		parse: func(s *Settings, value string) error {
+			f := 0.0
+			if !strings.EqualFold(value, "default") {
+				var err error
+				if f, err = strconv.ParseFloat(value, 64); err != nil {
+					return fmt.Errorf("%s must be a number (0 or default = provider default), got %q", key, value)
+				}
+				if err := validate(f); err != nil {
+					return err
+				}
+			}
+			*field(&s.Sampling) = T(f)
+			return nil
+		},
+		show: func(_ *replCommandContext, s *Settings) string {
+			if v := *field(&s.Sampling); v != 0 {
+				return strconv.FormatFloat(float64(v), 'g', -1, 64)
+			}
+			return "default"
+		},
+		fromCmd:  func(s *Settings, cmd *cli.Command) { *field(&s.Sampling) = T(cmd.Float64(key)) },
+		fromMeta: func(s *Settings, md *sessions.Metadata) { *field(&s.Sampling) = *meta(md) },
+		toMeta:   func(s *Settings, md *sessions.Metadata) { *meta(md) = *field(&s.Sampling) },
+	}
 }
 
 // The REPL key lists are derived from the table so contents and order can
