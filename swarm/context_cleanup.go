@@ -30,7 +30,7 @@ func (r *Runtime) contextCleanupTree(ctx context.Context, s *State, c *Execution
 		return "", nil
 	}
 	if c.Release == WorkspaceReleasing {
-		present, err := m.CheckoutPresent(*c.Checkout)
+		present, err := m.CheckoutPresent(ctx, *c.Checkout)
 		if err != nil {
 			return "", err
 		}

@@ -115,8 +115,8 @@ func (h *workflowHost) release(ctx context.Context, id string) (any, error) {
 		if c.Release == WorkspaceRetained {
 			return nil, retainedReleaseError(c)
 		}
-		lock := r.contextMutex(id)
-		if !lock.TryLock() {
+		unlock, ok := r.tryLockContext(id)
+		if !ok {
 			if c.Release != WorkspaceReleasing {
 				return nil, fail("context_busy", "context still has an active agent or tool")
 			}
@@ -128,7 +128,7 @@ func (h *workflowHost) release(ctx context.Context, id string) (any, error) {
 			}
 		}
 		result, err := h.releaseHeld(ctx, id)
-		lock.Unlock()
+		unlock()
 		r.notifyRelease(id)
 		return result, err
 	}

@@ -32,22 +32,51 @@ func (s *SQLiteStore) Location() (StoreMode, string) {
 // transaction, then atomically redirects all existing handles. All source
 // operations, including artifact pages and heartbeats, share dbMu's read gate.
 func (s *SQLiteStore) Promote(ctx context.Context, path string) error {
+	// Flush updates already accepted in memory before acquiring the exclusive
+	// database gate, so copyTable carries them directly into destination.
+	if err := s.writer.settle(ctx); err != nil {
+		return err
+	}
+	old, err := s.promoteLocked(ctx, path)
+	if err != nil || old == nil {
+		return err
+	}
+	// Any update accepted between the pre-settle above and promoteLocked was
+	// never written to the disk update log (which opened during swap). Settle
+	// after releasing dbMu so all pre-promotion state is durable on disk before
+	// Promote returns nil.
+	return errors.Join(old.Close(), s.writer.settle(ctx))
+}
+
+func (s *SQLiteStore) promoteLocked(ctx context.Context, path string) (*sql.DB, error) {
 	s.dbMu.Lock()
 	defer s.dbMu.Unlock()
 	if err := s.ensureOpen(); err != nil {
-		return err
+		return nil, err
 	}
 	if s.mode == ModeDisk {
-		return nil
+		return nil, nil
 	}
 	destination, err := OpenStore(StoreConfig{Mode: ModeDisk, Path: path, DefaultMetadata: s.defaults, AutoSessionTTL: s.autoTTL, CleanupInterval: s.cleanup})
 	if err != nil {
-		return err
+		return nil, err
 	}
 	transferred := false
 	defer func() {
 		if !transferred {
 			_ = destination.Close()
+		}
+	}()
+	// Open this store's disk update log before mutating or swapping handles so
+	// a log-setup failure leaves the memory store untouched and surfaces to the
+	// caller instead of degrading silently.
+	log, err := openUpdateLog(destination.path)
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		if !transferred {
+			_ = log.close(true)
 		}
 	}()
 	// Foreign keys are checked at commit so self-referential parent rows can
@@ -82,7 +111,7 @@ func (s *SQLiteStore) Promote(ctx context.Context, path string) error {
 		return nil
 	})
 	if err != nil {
-		return err
+		return nil, err
 	}
 	destination.cancel(ErrStoreClosed)
 	destination.wg.Wait()
@@ -93,12 +122,9 @@ func (s *SQLiteStore) Promote(ctx context.Context, path string) error {
 	s.db, s.readers = destination.db, destination.readers
 	s.mode = ModeDisk
 	s.path = destination.path
+	s.writer.attachLog(log)
 	transferred = true
-	// From here on an update answered from memory is logged first. The ones
-	// accepted in memory were never logged, so a checkpoint writes them now.
-	s.writer.openLog(s.path)
-	s.writer.checkpointSoon()
-	return old.Close()
+	return old, nil
 }
 
 // copyTable inserts every row of table from source into conn. A session whose

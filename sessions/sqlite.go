@@ -135,11 +135,11 @@ type sqliteSession struct {
 	// out, in Unix nanoseconds. Until then no other handle can have taken it.
 	leaseExpiry atomic.Int64
 	// coord is what coordination updates answered from memory need to know
-	// about this session's row. The coordination cache's holder owns it.
-	// family is coord.parent for CoordinationRevision, which reads it
-	// without holding the cache.
-	family atomic.Pointer[string]
-	coord  struct {
+	// about this session's row. coordMu guards coord; family is coord.parent
+	// for CoordinationRevision, which reads it without holding the family lock.
+	family  atomic.Pointer[string]
+	coordMu sync.Mutex
+	coord   struct {
 		// parent is the family's root; it never changes once known.
 		parent []byte
 		// sequence is the transcript's next sequence while known is set,
@@ -1556,7 +1556,7 @@ func (s *SQLiteStore) Acquire(ctx context.Context, name string, options AcquireO
 			// What this store remembers of a family the session roots was
 			// read while anyone could change it. From here on the store
 			// drives the family, and reads it once more to start from.
-			s.coordination.held <- struct{}{}
+			release := s.coordination.holdFamilyUninterruptible(string(id))
 			s.coordination.forget(id)
 			if created != nil && options.Member {
 				// A member's handle knows the row just written for it, so
@@ -1564,7 +1564,7 @@ func (s *SQLiteStore) Acquire(ctx context.Context, name string, options AcquireO
 				// nothing, and the store can keep its lease when it closes.
 				session.remember(created.root, created.sequence)
 			}
-			<-s.coordination.held
+			release()
 			return session, nil
 		}
 		if err != nil && !isSQLiteBusy(err) {
@@ -2250,24 +2250,32 @@ func (s *sqliteSession) leasedSettled(ctx context.Context, fn func(context.Conte
 func (s *sqliteSession) leasedWrite(ctx context.Context, write, settle bool, fn func(context.Context, *sql.Conn) error) error {
 	if write {
 		// A write may move the row a coordination update answers from
-		// memory. Counting it under the cache's hold means every update
-		// accepted before it is queued ahead of the wait in withTransaction.
-		cache := s.store.coordination
-		// The cache may be held across another caller's whole transaction,
-		// so the wait for it ends with this caller's context.
-		if ctx == nil {
-			ctx = context.Background()
+		// memory. When this session belongs to a known family, serialize
+		// briefly against that family's lock so every update accepted before
+		// this write is queued ahead of the wait in withTransaction; standalone
+		// sessions take only their own leaf coordMu.
+		s.coordMu.Lock()
+		parent := s.coord.parent
+		if parent == nil {
+			s.coord.writers++
+			s.coord.known = false
+			s.coordMu.Unlock()
+		} else {
+			s.coordMu.Unlock()
+			release, err := s.store.coordination.holdFamily(ctx, string(parent))
+			if err != nil {
+				return err
+			}
+			s.coordMu.Lock()
+			s.coord.writers++
+			s.coord.known = false
+			s.coordMu.Unlock()
+			release()
 		}
-		if err := cache.hold(ctx); err != nil {
-			return err
-		}
-		s.coord.writers++
-		s.coord.known = false
-		<-cache.held
 		defer func() {
-			cache.held <- struct{}{}
+			s.coordMu.Lock()
 			s.coord.writers--
-			<-cache.held
+			s.coordMu.Unlock()
 		}()
 	}
 	if !write || settle {
@@ -2497,6 +2505,7 @@ func (s *sqliteSession) Clear(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
+		s.store.writer.noteReset(s.id)
 		next, err := replaceSessionContents(ctx, conn, s.id, metadata)
 		if err != nil {
 			return err
@@ -2551,6 +2560,7 @@ func (s *sqliteSession) storeSettings(ctx context.Context, info *Metadata, repla
 		next := snap.nextSeq
 		if replace {
 			metadata.Transcript = nil
+			s.store.writer.noteReset(s.id)
 			if next, err = replaceSessionContents(ctx, conn, s.id, metadata); err != nil {
 				return err
 			}
@@ -2755,14 +2765,22 @@ func (s *sqliteSession) close(cause error) error {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	// An update answered from memory runs under the cache's hold and checks
-	// this handle first, so after one turn at the cache none is under way on
+	// An update answered from memory runs under its family's lock and checks
+	// this handle first, so after one turn at that lock none is under way on
 	// this session or on a family it roots.
 	cache := s.store.coordination
-	cache.held <- struct{}{}
+	s.coordMu.Lock()
+	parent := s.coord.parent
+	s.coordMu.Unlock()
+	lockRoot := string(s.id)
+	if parent != nil {
+		lockRoot = string(parent)
+	}
+	release := cache.holdFamilyUninterruptible(lockRoot)
 	// A family this session rooted is no longer the store's to answer for
 	// from memory, where it may hold values that were never written.
 	cache.forget(s.id)
+	s.coordMu.Lock()
 	kept := &keptLease{
 		lease:    lease{id: s.id, token: s.ownerToken},
 		name:     s.name.Load(),
@@ -2772,7 +2790,8 @@ func (s *sqliteSession) close(cause error) error {
 		sequence: s.coord.sequence,
 		known:    s.coord.known && s.coord.writers == 0,
 	}
-	<-cache.held
+	s.coordMu.Unlock()
+	release()
 	if orderly && s.store.keep(s, kept) {
 		return nil
 	}

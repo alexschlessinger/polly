@@ -1020,6 +1020,9 @@ func (m *Manager) retainSnapshot(ctx context.Context, s Snapshot) (Snapshot, err
 
 // CleanupSnapshotRefs removes only references recorded in this runtime's
 // manifests. Call after every retained checkout and publication is retired.
+// If the batch transaction fails (for example, because a single ref was
+// externally pruned), it falls back to per-ref cleanup so unaffected refs and
+// manifests are still retired while mismatched refs stay guarded.
 func (m *Manager) CleanupSnapshotRefs(ctx context.Context) error {
 	defer lockWorktree(ctx, &m.mu, "manager")()
 	files, err := filepath.Glob(filepath.Join(m.Directory, "snapshot-*.json"))
@@ -1029,6 +1032,12 @@ func (m *Manager) CleanupSnapshotRefs(ctx context.Context) error {
 	if len(files) == 0 {
 		return nil
 	}
+	type entry struct {
+		file     string
+		ref      string
+		snapshot Snapshot
+	}
+	entries := make([]entry, 0, len(files))
 	// One transaction deletes every recorded ref, each guarded by the
 	// commit its manifest names, instead of one git process per snapshot.
 	var deletes []byte
@@ -1044,17 +1053,76 @@ func (m *Manager) CleanupSnapshotRefs(ctx context.Context) error {
 		if snapshot.ID == "" || filepath.Base(file) != "snapshot-"+snapshot.ID+".json" {
 			return errors.New("invalid snapshot manifest")
 		}
-		deletes = append(deletes, "delete refs/polly/snapshots/"+snapshot.ID+"\x00"+snapshot.Commit+"\x00"...)
+		ref := "refs/polly/snapshots/" + snapshot.ID
+		entries = append(entries, entry{file: file, ref: ref, snapshot: snapshot})
+		deletes = append(deletes, "delete "+ref+"\x00"+snapshot.Commit+"\x00"...)
 	}
-	if _, err := m.git(ctx, m.Root, nil, deletes, "update-ref", "--no-deref", "-z", "--stdin"); err != nil {
+	if _, err := m.git(ctx, m.Root, nil, deletes, "update-ref", "--no-deref", "-z", "--stdin"); err == nil {
+		for _, item := range entries {
+			if err := os.Remove(item.file); err != nil {
+				return err
+			}
+		}
+		return nil
+	} else if ctx.Err() != nil {
 		return err
 	}
-	for _, file := range files {
-		if err := os.Remove(file); err != nil {
-			return err
+	// Batch failed (for instance, one ref was already pruned externally). Query
+	// existing refs via for-each-ref so exit 0 with an absent entry proves the
+	// ref is gone, whereas any Git, exec, or sandbox failure aborts cleanly
+	// without deleting manifests.
+	const maxForEachRefBatch = 256
+	live := make(map[string]string, len(entries))
+	for start := 0; start < len(entries); start += maxForEachRefBatch {
+		end := min(start+maxForEachRefBatch, len(entries))
+		args := make([]string, 0, 3+end-start)
+		args = append(args, "for-each-ref", "--format=%(refname) %(objectname)", "--")
+		for _, item := range entries[start:end] {
+			args = append(args, item.ref)
+		}
+		out, refErr := m.git(ctx, m.Root, nil, nil, args...)
+		if refErr != nil {
+			return refErr
+		}
+		for _, line := range strings.Split(string(out), "\n") {
+			line = strings.TrimSpace(line)
+			if line == "" {
+				continue
+			}
+			ref, oid, ok := strings.Cut(line, " ")
+			if !ok || ref == "" || oid == "" {
+				return fmt.Errorf("unexpected git for-each-ref output: %q", line)
+			}
+			live[ref] = oid
 		}
 	}
-	return nil
+	var errs []error
+	for _, item := range entries {
+		if ctx.Err() != nil {
+			errs = append(errs, ctx.Err())
+			break
+		}
+		current, exists := live[item.ref]
+		if !exists {
+			// Ref is already absent; retire the stale manifest.
+			if rmErr := removeIfPresent(item.file); rmErr != nil {
+				errs = append(errs, rmErr)
+			}
+			continue
+		}
+		if current != item.snapshot.Commit {
+			errs = append(errs, fmt.Errorf("snapshot ref %s points to %s, expected %s", item.ref, current, item.snapshot.Commit))
+			continue
+		}
+		if _, delErr := m.git(ctx, m.Root, nil, nil, "update-ref", "--no-deref", "-d", item.ref, item.snapshot.Commit); delErr != nil {
+			errs = append(errs, delErr)
+			continue
+		}
+		if rmErr := removeIfPresent(item.file); rmErr != nil {
+			errs = append(errs, rmErr)
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // checkSourcePath admits one path of a capture and returns its file
@@ -1364,8 +1432,13 @@ func removeIfPresent(path string) error {
 
 // CheckoutPresent distinguishes a release interrupted after removal from a
 // still-present checkout. It never gives an old record authority over a reused slot.
-func (m *Manager) CheckoutPresent(c Checkout) (bool, error) {
-	ctx := context.Background()
+func (m *Manager) CheckoutPresent(ctx context.Context, c Checkout) (bool, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
 	defer lockWorktree(ctx, m.mu.RLocker(), "manager")()
 	unlock, err := m.reserveSource(ctx, c.Path)
 	if err != nil {

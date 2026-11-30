@@ -14,7 +14,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"testing"
 	"time"
 
 	"github.com/alexschlessinger/pollytool/artifacts"
@@ -817,8 +816,9 @@ func (c *StateCache) decode(raw *sessions.CoordinationState) (*State, error) {
 }
 
 // failOnSharedChange makes a test confirm the shared state on every read of
-// it and after every edit.
-var failOnSharedChange = testing.Testing()
+// it and after every edit. Enabled from package tests so production builds do
+// not import testing.
+var failOnSharedChange bool
 
 // check confirms, in a test, that the shared state is what its records
 // decode to: nothing changed a record but an edit through own, put or drop.

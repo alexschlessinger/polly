@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"unicode/utf8"
 
 	"github.com/alexschlessinger/pollytool/llm"
@@ -39,9 +40,10 @@ const resultShapeRules = "Spell keys exactly as the schema declares them, case i
 
 type completionCallKey struct{}
 
-// Tool callbacks finish before the loop's continuation/checkpoint callbacks.
-// Completion is exclusive, so no two tool goroutines modify this state.
+// Tool callbacks may run concurrently across a tool batch, so mu guards the
+// mutable completion/correction fields.
 type structuredResultState struct {
+	mu              sync.Mutex
 	validator       *jsonschema.Resolved
 	toolValueSchema map[string]any
 	toolEnabled     bool
@@ -346,12 +348,15 @@ func (s *structuredResultState) bind(cb *llm.AgentCallbacks) {
 				return nil, err
 			}
 		}
-		if s.pendingInput != "" {
-			input = append(input, s.correctionMessage(s.pendingInput))
+		s.mu.Lock()
+		pending := s.pendingInput
+		if pending != "" {
 			// Failed admission stops the slice; durable pending input survives
 			// until the checkpoint actually includes this message.
 			s.pendingInput = ""
+			input = append(input, s.correctionMessage(pending))
 		}
+		s.mu.Unlock()
 		return input, nil
 	}
 	before := cb.BeforeToolExecute
@@ -366,8 +371,10 @@ func (s *structuredResultState) bind(cb *llm.AgentCallbacks) {
 	}
 	usage := cb.OnIterationUsage
 	cb.OnIterationUsage = func(iteration, input, output int) {
+		s.mu.Lock()
 		s.candidate, s.accepted = nil, nil
 		s.lastError = "missing typed completion; finish with " + completionToolName
+		s.mu.Unlock()
 		if usage != nil {
 			usage(iteration, input, output)
 		}
@@ -377,13 +384,18 @@ func (s *structuredResultState) bind(cb *llm.AgentCallbacks) {
 		if call.Name == completionToolName {
 			if success, known := receipt.ToolSucceeded(); known && success {
 				value, err := s.decode(call.Arguments, true)
+				s.mu.Lock()
 				if err == nil {
 					s.candidate = &StructuredCompletion{Task: s.task, CallID: call.ID, Value: value}
 				} else {
 					s.lastError = err.Error()
 				}
+				s.mu.Unlock()
 			} else {
-				s.lastError = elideMiddle(receipt.Content, resultErrorBytes)
+				errText := elideMiddle(receipt.Content, resultErrorBytes)
+				s.mu.Lock()
+				s.lastError = errText
+				s.mu.Unlock()
 			}
 		}
 		if result != nil {
@@ -404,6 +416,8 @@ func (s *structuredResultState) bind(cb *llm.AgentCallbacks) {
 		if response != nil && response.StopReason == messages.StopReasonMaxTokens {
 			return nil, errors.New("structured completion was truncated")
 		}
+		s.mu.Lock()
+		defer s.mu.Unlock()
 		if !s.toolEnabled && response != nil {
 			if len(response.ToolCalls) != 0 {
 				return nil, errors.New("tool execution is disabled")
@@ -454,6 +468,8 @@ func (s *structuredResultState) correctionMessage(text string) messages.ChatMess
 
 // applyCheckpoint runs inside the same transaction as receipts and usage.
 func (s *structuredResultState) applyCheckpoint(state *State, e *Execution, appended []messages.ChatMessage) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	if e.Request.Schema == nil {
 		return errors.New("structured execution lost its schema")
 	}

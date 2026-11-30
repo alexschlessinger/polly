@@ -35,12 +35,12 @@ func (r *Runtime) ensureWorkspace(ctx context.Context, s *State, m *Member, task
 		}
 		c = fresh
 	}
-	lock := r.contextMutex(c.ID)
-	if !lock.TryLock() {
+	var ok bool
+	unlock, ok = r.tryLockContext(c.ID)
+	if !ok {
 		err = fail("context_busy", "workspace is being used or released; retry")
 		return
 	}
-	unlock = lock.Unlock
 	actual, root := workspaceSource(c)
 	if !sameBaseline(s, actual, snapshot) || root != source {
 		err = workspaceMismatch(s, c, snapshot, source)

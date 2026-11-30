@@ -265,10 +265,9 @@ func TestSessionWriteDoesNotWaitForTheCheckpoint(t *testing.T) {
 		})
 	}()
 	// The checkpoint gets the connection once the write is under way.
-	cache := store.coordination
 	eventually(t, "the write never started", func() bool {
-		cache.held <- struct{}{}
-		defer func() { <-cache.held }()
+		writer.coordMu.Lock()
+		defer writer.coordMu.Unlock()
 		return writer.coord.writers == 1
 	})
 	free()

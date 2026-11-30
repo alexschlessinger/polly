@@ -103,8 +103,7 @@ func TestReleaseBatchUsesTwoTransactionsAndSkipsLockedWorkspace(t *testing.T) {
 		results = append(results, a)
 	}
 	admitParent(t, r)
-	lock := r.contextMutex(results[0].Context)
-	lock.Lock()
+	unlock := r.lockContext(results[0].Context)
 	before := counter.updates.Load()
 	if n, err := r.releaseWorkspaces(ctx); err != nil || n != 1 {
 		t.Fatalf("locked pass: %d %v", n, err)
@@ -112,7 +111,7 @@ func TestReleaseBatchUsesTwoTransactionsAndSkipsLockedWorkspace(t *testing.T) {
 	if got := counter.updates.Load() - before; got != 2 {
 		t.Fatalf("one release used %d transactions", got)
 	}
-	lock.Unlock()
+	unlock()
 	before = counter.updates.Load()
 	if n, err := r.releaseWorkspaces(ctx); err != nil || n != 1 {
 		t.Fatalf("unlocked pass: %d %v", n, err)
@@ -200,8 +199,7 @@ func TestReleaseWaitAllowsUnrelatedLaunchAndReceivesCompletion(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	lock := r.contextMutex(a.Context)
-	lock.Lock()
+	unlock := r.lockContext(a.Context)
 	finished := make(chan error, 1)
 	go func() {
 		_, err := (&workflowHost{runtime: r, controller: "owner"}).release(ctx, a.Context)
@@ -210,14 +208,14 @@ func TestReleaseWaitAllowsUnrelatedLaunchAndReceivesCompletion(t *testing.T) {
 	// The waiter must not acquire either global lock while removal owns the context.
 	b, err := r.Agent(ctx, "", AgentRequest{Label: "Test agent", Task: "unrelated", ReadOnly: true})
 	if err != nil {
-		lock.Unlock()
+		unlock()
 		t.Fatal(err)
 	}
 	if b.Session == a.Session {
-		lock.Unlock()
+		unlock()
 		t.Fatal("fixture reused the member")
 	}
-	lock.Unlock()
+	unlock()
 	r.notifyRelease(a.Context)
 	select {
 	case err := <-finished:
