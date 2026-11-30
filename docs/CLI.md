@@ -687,10 +687,13 @@ are `model`, `modelhost`, `temp`, `topp`, `topk`, `minp`, `presencepenalty`,
 `maxtokens`, `maxcontext`, `compactmodel`, `effort`, `speed`, and
 `tooltimeout`. The four sampling keys default to `0`, which leaves the
 parameter to the provider; `/set topk default` clears one. `topk` and `minp`
-are for local and gateway endpoints (llama.cpp, vLLM, Ollama, OpenRouter);
-api.openai.com rejects them. The same settings are the `--topp`, `--topk`,
-`--minp`, and `--presencepenalty` flags, with `POLLYTOOL_TOPP`-style
-environment defaults; `--backend` refuses them. For example:
+are for local and gateway endpoints (llama.cpp, vLLM, Ollama, OpenRouter). A
+control the provider or the model does not take is left off the request, with
+a note the first time, and an agent on another model than its parent's starts
+without them. The same settings are the `--topp`, `--topk`, `--minp`, and
+`--presencepenalty` flags, with `POLLYTOOL_TOPP`-style environment defaults.
+A `--backend` session has none of them: the flags and `/set` are refused
+there, and the defaults do not apply. For example:
 
 ```text
 /set model openai/gpt-5.4

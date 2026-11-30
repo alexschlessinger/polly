@@ -127,13 +127,25 @@ use the same event channel and work with `Complete` and `Collect`.
 `Temperature` is a pointer so that "unset" and zero stay distinct: nil leaves
 the parameter out, and `llm.Float32Ptr(0)` explicitly sends zero. The
 `Sampling` fields need no such distinction, since zero is each one's neutral
-value. Each provider sends the fields its API has: Chat Completions endpoints
-(OpenAI-compatible servers such as llama.cpp and vLLM, OpenRouter, DeepSeek,
-Qwen Cloud, Hugging Face) all four, where `top_k` and `min_p` are extensions
-api.openai.com rejects; the OpenAI Responses API `top_p`; Anthropic `top_p` and
-`top_k`, under the same model gate as temperature; Gemini all but `min_p`;
-Ollama all four; Codex none. `Prepare` drops a field the model's catalog rules
-out, with a note.
+value. Each provider sends the fields its API and the model take:
+
+- Chat Completions endpoints (OpenAI-compatible servers such as llama.cpp and
+  vLLM, OpenRouter, DeepSeek, Qwen Cloud, Hugging Face) send all four. `top_k`
+  and `min_p` are extensions api.openai.com rejects.
+- The OpenAI Responses API has `top_p` alone, and a request that carries a
+  reasoning block sends none: reasoning models refuse it.
+- Anthropic takes `top_p` and `top_k` on the models that accept temperature.
+  While thinking is on, `top_k` is left off and so is a `top_p` under 0.95. A
+  `top_p` that is sent replaces temperature, which those models refuse beside
+  it.
+- Gemini takes `top_p` and `top_k`, and a presence penalty on the generations
+  before Gemini 3.
+- Ollama takes all four, and Codex none.
+
+`Prepare` clears a field the provider or the model's catalog rules out and
+reports it as a `RequestAdaptation`. A provider called without `Prepare`
+leaves the same fields off without a note. A swarm member on a model other
+than its parent's gets none of the parent's sampling controls.
 
 A `ChatMessage` carries `Role`, `Content`, multimodal `Parts`, `ToolCalls`,
 `ToolCallID`, `ToolName`, `Reasoning`, `TextBlocks`, `Metadata`, and `StopReason`; use the

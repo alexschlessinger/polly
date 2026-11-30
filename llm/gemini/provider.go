@@ -51,6 +51,20 @@ func usesLegacyThinkingBudget(model string) bool {
 	return false
 }
 
+// AdaptSampling clears from req the sampling controls the Gemini API would
+// not take for model, and returns a note for each one cleared. The provider
+// applies it when it builds a request, so preparing a request with it only
+// makes the omissions visible. The API has no min_p, and Gemini 3 and newer
+// models answer a presence penalty with a 400; only the generations before
+// them still take one.
+func AdaptSampling(req *contract.CompletionRequest, model string) []contract.RequestAdaptation {
+	notes := req.Sampling.Omit("not in the Gemini API", contract.ParameterMinP)
+	if !usesLegacyThinkingBudget(model) {
+		notes = append(notes, req.Sampling.Omit("rejected by Gemini 3 and newer models", contract.ParameterPresencePenalty)...)
+	}
+	return notes
+}
+
 // thinkingConfig builds Gemini's thinking configuration from a
 // provider-agnostic effort. Gemini 3.x and newer use a ThinkingLevel enum (no
 // xhigh/max, so those clamp to high); legacy Gemini 2.5 and older use an
@@ -117,8 +131,10 @@ func (g *Provider) ChatCompletionStream(ctx context.Context, req *contract.Compl
 			temp := *req.Temperature
 			config.Temperature = &temp
 		}
-		config.TopP, config.TopK = req.Sampling.TopP, req.Sampling.TopK
-		config.PresencePenalty = req.Sampling.PresencePenalty
+		sampled := *req
+		AdaptSampling(&sampled, req.Model)
+		config.TopP, config.TopK = sampled.Sampling.TopP, sampled.Sampling.TopK
+		config.PresencePenalty = sampled.Sampling.PresencePenalty
 
 		// Thinking: map the provider-agnostic effort onto Gemini's config and
 		// request thought summaries so reasoning streams back (IncludeThoughts);

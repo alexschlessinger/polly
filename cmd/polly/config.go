@@ -792,8 +792,13 @@ func validateModelWithProviders(model string, providers []string, example string
 	return nil
 }
 
+// outside reports whether v lies outside [lo, hi]. NaN, which every
+// comparison answers false, counts as outside: a range check written as
+// v < lo || v > hi would let it through to fail later as unencodable JSON.
+func outside(v, lo, hi float64) bool { return !(v >= lo && v <= hi) }
+
 func validateTemperature(temp float64) error {
-	if temp < 0.0 || temp > 2.0 {
+	if outside(temp, 0, 2) {
 		return fmt.Errorf("temperature must be between 0.0 and 2.0, got %.1f", temp)
 	}
 	return nil
@@ -811,7 +816,7 @@ func samplingFlag(tracker *flagTracker, name, usage string, validate func(float6
 }
 
 func validateTopP(v float64) error {
-	if v < 0 || v > 1 {
+	if outside(v, 0, 1) {
 		return fmt.Errorf("topp must be between 0 and 1, got %g", v)
 	}
 	return nil
@@ -825,14 +830,14 @@ func validateTopK(v float64) error {
 }
 
 func validateMinP(v float64) error {
-	if v < 0 || v > 1 {
+	if outside(v, 0, 1) {
 		return fmt.Errorf("minp must be between 0 and 1, got %g", v)
 	}
 	return nil
 }
 
 func validatePresencePenalty(v float64) error {
-	if v < -2 || v > 2 {
+	if outside(v, -2, 2) {
 		return fmt.Errorf("presencepenalty must be between -2 and 2, got %g", v)
 	}
 	return nil

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"reflect"
 	"slices"
 	"strings"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/alexschlessinger/pollytool/llm"
 	"github.com/alexschlessinger/pollytool/sessions"
+	"github.com/urfave/cli/v3"
 )
 
 // TestSettingSpecGateMembership pins the copy gates and the derived key
@@ -209,5 +211,32 @@ func TestSamplingSettingParse(t *testing.T) {
 	}
 	if err := spec("topk").parse(s, "default"); err != nil || s.Sampling.TopK != 0 || spec("topk").show(nil, s) != "default" {
 		t.Fatalf("/set topk default: err %v, topk %d", err, s.Sampling.TopK)
+	}
+}
+
+// NaN is in no range: /set and the flags refuse it with the range error
+// rather than store a value JSON cannot encode.
+func TestNumericSettingsRefuseNaN(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	for _, key := range []string{"temp", "topp", "topk", "minp", "presencepenalty"} {
+		spec, ok := settingSpecFor(key)
+		if !ok {
+			t.Fatalf("no %q row", key)
+		}
+		for _, value := range []string{"NaN", "nan"} {
+			s := &Settings{}
+			if err := spec.parse(s, value); err == nil || !strings.Contains(err.Error(), "must be") {
+				t.Fatalf("/set %s %s = %v, want a range error", key, value, err)
+			}
+			if !s.Sampling.IsZero() || s.Temperature != 0 {
+				t.Fatalf("/set %s %s stored a value: %+v", key, value, s)
+			}
+		}
+		cmd := getCommand()
+		cmd.Action = func(context.Context, *cli.Command) error { return nil }
+		err := cmd.Run(context.Background(), normalizeCommandArgs([]string{"polly", "--" + key, "nan"}))
+		if err == nil || !strings.Contains(err.Error(), "must be") {
+			t.Fatalf("--%s nan = %v, want a range error", key, err)
+		}
 	}
 }

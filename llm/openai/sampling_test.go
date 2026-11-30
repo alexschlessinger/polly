@@ -53,3 +53,31 @@ func TestResponsesSendsOnlyTopP(t *testing.T) {
 		}
 	}
 }
+
+// A reasoning model answers top_p with "Unsupported parameter", so the
+// native body drops it whenever it carries a reasoning block; a gateway's
+// body keeps what it was given.
+func TestResponsesOmitsTopPWhenReasoning(t *testing.T) {
+	req := &contract.CompletionRequest{Model: "gpt-5.5", Messages: messages.User("hi"),
+		ThinkingEffort: contract.EffortLevel(contract.LevelHigh), Sampling: contract.Sampling{TopP: 0.9, TopK: 64}}
+	if got := wireFields(t, BuildResponsesRequest(req)); got["top_p"] != nil || got["reasoning"] == nil {
+		t.Fatalf("native reasoning body: top_p %v, reasoning %v", got["top_p"], got["reasoning"])
+	}
+	if req.Sampling.TopP != 0.9 {
+		t.Fatal("mutated caller")
+	}
+	if got := wireFields(t, BuildResponsesRequestWith(req, ReplayReasoningItems)); got["top_p"] != 0.9 {
+		t.Fatalf("gateway body: top_p %v, want 0.9", got["top_p"])
+	}
+
+	notes := AdaptResponsesSampling(req)
+	if len(notes) != 2 || notes[0].Feature != "top_k" || notes[1].Feature != "top_p" || !req.Sampling.IsZero() {
+		t.Fatalf("notes = %+v, sampling %+v", notes, req.Sampling)
+	}
+	known := false
+	plain := &contract.CompletionRequest{ThinkingEffort: contract.EffortLevel(contract.LevelHigh),
+		Capabilities: &contract.ModelCapabilities{Reasoning: &known}, Sampling: contract.Sampling{TopP: 0.9}}
+	if notes := AdaptResponsesSampling(plain); len(notes) != 0 || plain.Sampling.TopP != 0.9 {
+		t.Fatalf("model known not to reason: notes %+v, top_p %v", notes, plain.Sampling.TopP)
+	}
+}

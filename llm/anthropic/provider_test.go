@@ -1,6 +1,7 @@
 package anthropic
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/alexschlessinger/pollytool/llm/internal/contract"
@@ -562,5 +563,63 @@ func TestMessagesToParams_MultiSystemAndParts(t *testing.T) {
 	toolBlocks := params[1].Content
 	if len(toolBlocks) != 1 || toolBlocks[0].Type != "tool_result" || len(toolBlocks[0].Content) != 1 || toolBlocks[0].Content[0].Text != "part tool result" {
 		t.Fatalf("tool_result content = %+v, want text block with 'part tool result'", toolBlocks)
+	}
+}
+
+// What the Messages API refuses is left off: top_k and a low top_p while
+// thinking, and temperature next to a top_p that is sent.
+func TestSamplingYieldsToThinkingAndTopP(t *testing.T) {
+	client := NewProvider("key", "")
+	build := func(effort contract.ThinkingEffort, temp float32, sampling contract.Sampling) *MessageRequest {
+		return client.BuildRequest(&contract.CompletionRequest{Model: "claude-sonnet-4-5", Messages: messages.User("hi"),
+			MaxTokens: 8192, ThinkingEffort: effort, Temperature: contract.Float32Ptr(temp), Sampling: sampling})
+	}
+	thinking := contract.EffortLevel(contract.LevelMedium)
+
+	low := build(thinking, 1, contract.Sampling{TopP: 0.9, TopK: 40})
+	if low.Thinking == nil || low.TopK != 0 || low.TopP != 0 || low.Temperature == nil {
+		t.Fatalf("thinking request: thinking %v top_k %v top_p %v temperature %v", low.Thinking, low.TopK, low.TopP, low.Temperature)
+	}
+	high := build(thinking, 1, contract.Sampling{TopP: 0.97})
+	if high.TopP != 0.97 || high.Temperature != nil {
+		t.Fatalf("thinking with top_p 0.97: top_p %v temperature %v", high.TopP, high.Temperature)
+	}
+	plain := build(contract.EffortOff(), 0.7, contract.Sampling{TopP: 0.9, TopK: 40})
+	if plain.TopP != 0.9 || plain.TopK != 40 || plain.Temperature != nil {
+		t.Fatalf("no thinking: top_p %v top_k %v temperature %v", plain.TopP, plain.TopK, plain.Temperature)
+	}
+}
+
+// AdaptSampling names every control it clears, and leaves the caller's
+// request the way BuildRequest would send it.
+func TestAdaptSamplingReportsWhatItClears(t *testing.T) {
+	features := func(notes []contract.RequestAdaptation) string {
+		var names []string
+		for _, note := range notes {
+			names = append(names, note.Feature)
+		}
+		return strings.Join(names, ",")
+	}
+	all := contract.Sampling{TopP: 0.9, TopK: 40, MinP: 0.05, PresencePenalty: 1}
+
+	req := &contract.CompletionRequest{Sampling: all, Temperature: contract.Float32Ptr(1)}
+	if got := features(AdaptSampling(req, "claude-opus-4-7")); got != "min_p,presence_penalty,top_p,top_k" || !req.Sampling.IsZero() {
+		t.Fatalf("model that rejects sampling: notes %q, sampling %+v", got, req.Sampling)
+	}
+
+	req = &contract.CompletionRequest{Sampling: all, Temperature: contract.Float32Ptr(1), MaxTokens: 8192, ThinkingEffort: contract.EffortLevel(contract.LevelHigh)}
+	if got := features(AdaptSampling(req, "claude-sonnet-4-5")); got != "min_p,presence_penalty,top_k,top_p" || !req.Sampling.IsZero() || req.Temperature == nil {
+		t.Fatalf("thinking: notes %q, sampling %+v, temperature %v", got, req.Sampling, req.Temperature)
+	}
+
+	// A temperature of 1 gives way to top_p without a note; another value is
+	// a setting lost, and says so.
+	req = &contract.CompletionRequest{Sampling: contract.Sampling{TopP: 0.9}, Temperature: contract.Float32Ptr(1)}
+	if got := features(AdaptSampling(req, "claude-sonnet-4-5")); got != "" || req.Temperature != nil || req.Sampling.TopP != 0.9 {
+		t.Fatalf("top_p with default temperature: notes %q, temperature %v, top_p %v", got, req.Temperature, req.Sampling.TopP)
+	}
+	req = &contract.CompletionRequest{Sampling: contract.Sampling{TopP: 0.9}, Temperature: contract.Float32Ptr(0.7)}
+	if got := features(AdaptSampling(req, "claude-sonnet-4-5")); got != "temperature" || req.Temperature != nil {
+		t.Fatalf("top_p with temperature 0.7: notes %q, temperature %v", got, req.Temperature)
 	}
 }

@@ -365,6 +365,11 @@ func (r *Runtime) executeMemberSlice(ctx context.Context, i *invocation, s *Stat
 	req.Model = m.Model
 	req.ModelHost = m.ModelHost
 	req.Capabilities = nil
+	// Sampling is tuned to the parent's model. A member on another model
+	// runs at its provider's defaults, as a compaction model does.
+	if m.Model != defaults.request.Model {
+		req.Sampling = llm.Sampling{}
+	}
 	req.ResponseSchema = nil
 	// The binding renders its own tool guidance; an inherited catalog would
 	// insert it twice.

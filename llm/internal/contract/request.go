@@ -132,6 +132,38 @@ type Sampling struct {
 // IsZero reports whether no sampling control is set.
 func (s Sampling) IsZero() bool { return s == Sampling{} }
 
+// The wire names of the sampling controls, as Omit and a model's catalog
+// parameters spell them.
+const (
+	ParameterTopP            = "top_p"
+	ParameterTopK            = "top_k"
+	ParameterMinP            = "min_p"
+	ParameterPresencePenalty = "presence_penalty"
+)
+
+// Omit clears each named control that is set and returns a note for it,
+// "<name> omitted: <reason>". A control that was not set yields none.
+func (s *Sampling) Omit(reason string, names ...string) []RequestAdaptation {
+	var notes []RequestAdaptation
+	for _, name := range names {
+		set := false
+		switch name {
+		case ParameterTopP:
+			set, s.TopP = s.TopP != 0, 0
+		case ParameterTopK:
+			set, s.TopK = s.TopK != 0, 0
+		case ParameterMinP:
+			set, s.MinP = s.MinP != 0, 0
+		case ParameterPresencePenalty:
+			set, s.PresencePenalty = s.PresencePenalty != 0, 0
+		}
+		if set {
+			notes = append(notes, RequestAdaptation{Feature: name, Count: 1, Message: name + " omitted: " + reason})
+		}
+	}
+	return notes
+}
+
 const (
 	ServiceTierPriority  = "priority"
 	ServiceTierUltrafast = "ultrafast"
