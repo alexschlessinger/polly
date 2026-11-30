@@ -198,6 +198,30 @@ func (h *Rex) Focus(ctx context.Context, id string) error {
 // asked to select the tab itself. It agrees only with Remote Control turned
 // on in its settings; its refusal comes back as a *BehindError.
 func (h *Rex) show(ctx context.Context, c *rex.Client, block string) error {
+	if block == h.Anchor {
+		// Polly's own block, focused from its own tab, as when a dialog
+		// over it closes: FocusBlock already moved focus here. Coming back
+		// from another tab is Front's.
+		return nil
+	}
+	return h.selectTab(ctx, c, block, false)
+}
+
+// Front brings polly's own terminal forward from another tab, such as the
+// wall's: it moves the keys there as Focus does, and has the app select
+// polly's tab, which Focus leaves alone for polly's own block.
+func (h *Rex) Front(ctx context.Context) error {
+	c := h.cli()
+	if _, err := c.FocusBlock(ctx, h.Anchor, h.Anchor); err != nil {
+		return err
+	}
+	return h.selectTab(ctx, c, h.Anchor, true)
+}
+
+// selectTab asks the app showing polly to select the tab that holds block.
+// Unless elsewhere says the user is known to be on another tab, a block in
+// polly's own tab needs no selecting.
+func (h *Rex) selectTab(ctx context.Context, c *rex.Client, block string, elsewhere bool) error {
 	app := h.app(ctx, c)
 	if app == "" {
 		return nil // Nobody is looking: there is no front to bring it to.
@@ -209,6 +233,9 @@ func (h *Rex) show(ctx context.Context, c *rex.Client, block string) error {
 	for _, window := range view.Windows {
 		if !windowHolds(window, block) {
 			continue
+		}
+		if !elsewhere && windowHolds(window, h.Anchor) {
+			return nil // Same tab as polly: FocusBlock already moved focus here.
 		}
 		if err := c.SelectWindow(ctx, app, view.SessionID, window.WindowID); err != nil {
 			return RexBehindError(err)
@@ -306,7 +333,25 @@ func blockRect(node *rex.LayoutNodeView, block string) (rex.Rect, bool) {
 	return blockRect(node.Split.After, block)
 }
 
-func (h *Rex) Float(ctx context.Context, argv []string, label string, spot [4]float64) (string, error) {
+// relayTerminal builds TerminalOptions for a pane running `polly pane`. Rex
+// keeps a terminal whose program exits within its quick-exit threshold
+// (250ms by default) open with an "Exited" badge so errors can be read; a
+// rapidly toggled panel exits cleanly inside that window and would otherwise
+// stay stuck on screen. Always close immediately when the proxy exits.
+func relayTerminal(argv []string) *rex.TerminalOptions {
+	always := true
+	never := uint32(0)
+	return &rex.TerminalOptions{
+		Shell:   "none",
+		Command: argv,
+		Exit: &rex.TerminalExitOptions{
+			OnCompletion:         &always,
+			QuickExitThresholdMS: &never,
+		},
+	}
+}
+
+func (h *Rex) Float(ctx context.Context, argv []string, label string, spot [4]float64, focus bool) (string, error) {
 	c := h.cli()
 	window, rect, err := h.home(ctx, c)
 	if err != nil {
@@ -317,7 +362,8 @@ func (h *Rex) Float(ctx context.Context, argv []string, label string, spot [4]fl
 		SessionID: h.Anchor,
 		WindowID:  window.WindowID,
 		Bounds:    at,
-		Layout:    rex.ShellLayout(label, &rex.TerminalOptions{Shell: "none", Command: argv}),
+		Focus:     focus,
+		Layout:    rex.ShellLayout(label, relayTerminal(argv)),
 	})
 	if err != nil {
 		return "", err
@@ -374,7 +420,7 @@ func (h *Rex) Dock(ctx context.Context, argv []string, label, under string, shar
 		Direction: rex.DirectionHorizontal,
 		Side:      rex.SideAfter,
 		Ratio:     1 - share,
-		Layout:    rex.ShellLayout(label, &rex.TerminalOptions{Shell: "none", Command: argv}),
+		Layout:    rex.ShellLayout(label, relayTerminal(argv)),
 	}
 	if under != "" {
 		req.AnchorID, req.Direction, req.Ratio = under, rex.DirectionVertical, 0
@@ -466,7 +512,7 @@ func windowHolds(window rex.WindowView, block string) bool {
 func (h *Rex) Tile(ctx context.Context, label string, argvs [][]string) ([]string, error) {
 	blocks := make([]*rex.Layout, len(argvs))
 	for n, argv := range argvs {
-		blocks[n] = rex.ShellLayout(label, &rex.TerminalOptions{Shell: "none", Command: argv})
+		blocks[n] = rex.ShellLayout(label, relayTerminal(argv))
 	}
 	// Columns of near-equal height, as close to square as the count allows.
 	columns := 1
@@ -509,7 +555,7 @@ func (h *Rex) Grow(ctx context.Context, beside string, stacked bool, argv []stri
 		AnchorID:  beside,
 		Direction: direction,
 		Side:      rex.SideAfter,
-		Layout:    rex.ShellLayout(TabLabel, &rex.TerminalOptions{Shell: "none", Command: argv}),
+		Layout:    rex.ShellLayout(TabLabel, relayTerminal(argv)),
 	})
 	if err != nil {
 		return "", err

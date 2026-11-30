@@ -1,9 +1,11 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/headlessscreen"
 	"github.com/alexschlessinger/pollytool/swarm"
@@ -221,5 +223,41 @@ func TestWallNeedsRunningAgents(t *testing.T) {
 	}
 	if text := plainStyledText(strings.Join(transcriptTexts(r.model), "\n")); !strings.Contains(text, "No agents are running") {
 		t.Fatalf("the user was not told why: %s", text)
+	}
+}
+
+// frontingPanes is a host whose Focus on polly's own terminal leaves the tab
+// on screen alone, as Rex's does, and which can be asked for the tab too.
+type frontingPanes struct {
+	*fakePanes
+	fronted chan struct{}
+}
+
+func (f *frontingPanes) Front(context.Context) error {
+	f.fronted <- struct{}{}
+	return nil
+}
+
+// Something a wall pane asked for opens on polly's own screen, in another
+// tab than the one the user is looking at. A plain host's Focus changes the
+// tab; one that leaves it alone is asked to bring polly's tab forward.
+func TestComeForwardBringsPollysTabBackFromTheWall(t *testing.T) {
+	r, fake, _ := paneTestREPL(t)
+	r.panes.block = "block-of-polly"
+	r.comeForward()
+	if focused := fake.waitFocused(t, 1); focused[0] != "block-of-polly" {
+		t.Fatalf("a plain host focused %q, want polly's own block", focused[0])
+	}
+
+	front := &frontingPanes{fakePanes: fake, fronted: make(chan struct{}, 1)}
+	r.panes.opener = front
+	r.comeForward()
+	select {
+	case <-front.fronted:
+	case <-time.After(time.Second):
+		t.Fatal("a host that leaves the tab alone was not asked to bring polly's forward")
+	}
+	if focused := fake.waitFocused(t, 1); len(focused) != 1 {
+		t.Fatalf("the fronting host was also focused: %v", focused)
 	}
 }

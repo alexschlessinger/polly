@@ -30,6 +30,18 @@ type sessionsPicker struct {
 	listing    bool
 	flashID    string
 	flashUntil time.Time
+	width      int
+	external   bool
+}
+
+func (p *sessionsPicker) needsTick(now time.Time) bool {
+	if p == nil {
+		return false
+	}
+	if !p.flashUntil.IsZero() && now.Before(p.flashUntil) {
+		return true
+	}
+	return !p.listing && now.Sub(p.listedAt) >= sessionsPickerRelist
 }
 
 type sessionsPickerRow struct {
@@ -67,9 +79,14 @@ func (r *managedREPL) sessionLocked(info sessions.SessionSummary) bool {
 }
 
 // openSessionsPicker lets the user pick a session: from the pane host's own
-// list where there is one (see repl_pane_pick.go), and from the Sessions
+// list where there is one (see repl_pane_pick.go), unless Sessions is already
+// open as a panel or kept docked by the user, and from the Sessions panel or
 // modal otherwise. Caller holds the visible model's lock.
 func (r *managedREPL) openSessionsPicker() {
+	if r.panes.floatOf(floatSessions) != nil || r.panes.docks[floatSessions] {
+		r.openSessionsPickerSelected("")
+		return
+	}
 	if !r.pickSessionInHost() {
 		r.openSessionsPickerSelected("")
 	}
@@ -145,10 +162,20 @@ func (r *managedREPL) listSessions() (*sessionsPicker, bool) {
 	return p, true
 }
 
-// openSessionsPickerSelected opens the Sessions modal on what listSessions
-// lists, with preferred selected, or the visible session when it names none.
-// Caller holds the visible model's lock.
+// openSessionsPickerSelected opens the Sessions panel or modal on what
+// listSessions lists, with preferred selected, or the visible session when it
+// names none. Caller holds the visible model's lock.
 func (r *managedREPL) openSessionsPickerSelected(preferred string) {
+	if preferred == "" {
+		if pane := r.panes.floatOf(floatSessions); pane != nil && pane.panel != nil && pane.panel.modal.sessions != nil {
+			if pane.own {
+				r.giveKeys(pane)
+			} else if !pane.popup && pane.blockID != "" {
+				r.focusHostPane(pane.blockID)
+			}
+			return
+		}
+	}
 	p, ok := r.listSessions()
 	if !ok {
 		return
@@ -160,9 +187,12 @@ func (r *managedREPL) openSessionsPickerSelected(preferred string) {
 			target = info.Metadata.Name
 		}
 	}
-	m := &replModal{
-		title:    "Sessions",
-		hideHelp: true,
+	var m *replModal
+	m = &replModal{
+		title:         "Sessions",
+		hideHelp:      true,
+		sessions:      p,
+		noReturnFocus: true,
 		canSubmit: func(name string) bool {
 			info, ok := p.named(name)
 			if ok && r.sessionLocked(info) {
@@ -175,11 +205,13 @@ func (r *managedREPL) openSessionsPickerSelected(preferred string) {
 				if !r.jumpToHolder(sessions.ViewTarget{ID: info.ID, Name: info.Metadata.Name}, func(jumped bool) {
 					r.model.mu.Lock()
 					defer r.model.mu.Unlock()
-					if r.sessionsPicker != p || r.model.modal != p.modal {
+					if r.sessionsPicker != p || !r.modalActive(p.modal) {
 						return
 					}
 					if jumped {
-						r.closeModal()
+						if pane := r.hostedDialogPane(p.modal); pane == nil || !pane.docked {
+							r.closeDialog(p.modal, false)
+						}
 					} else {
 						refuse()
 					}
@@ -192,14 +224,30 @@ func (r *managedREPL) openSessionsPickerSelected(preferred string) {
 		},
 		onSubmit: func(name string) {
 			info, ok := p.named(name)
-			if !ok || info.ID == p.current {
+			if !ok {
+				return
+			}
+			pane := r.hostedDialogPane(m)
+			returnFocus := func() {
+				if pane != nil && pane.own {
+					r.yieldPanelKeys()
+				} else if (pane != nil && !pane.popup) || (pane == nil && p.external) {
+					r.focusHostPane(r.panes.block)
+				}
+			}
+			if info.ID == p.current {
+				returnFocus()
 				return
 			}
 			if r.sessionLocked(info) {
 				r.model.appendErrorLine(name + " is open in another polly")
 				return
 			}
+			inProcess := r.summaryTab(info) >= 0 || r.panes.opener == nil || r.panes.tabless
 			r.requestOpenTargetLocked(sessions.ViewTarget{ID: info.ID, Name: info.Metadata.Name})
+			if inProcess {
+				returnFocus()
+			}
 		},
 		onEditTitle: func(name string) {
 			if info, ok := p.named(name); ok {
@@ -218,7 +266,30 @@ func (r *managedREPL) openSessionsPickerSelected(preferred string) {
 			break
 		}
 	}
-	r.openModal(m)
+	if pane := r.panes.floatOf(floatSessions); pane != nil {
+		if pane.own {
+			r.openOwnSessionsSidebar(m)
+			return
+		}
+		if pane.docked {
+			m.width = sessionsDockWant.columns
+		}
+		r.swapDialogModal(pane, m)
+		return
+	}
+	if r.panes.docks[floatSessions] {
+		m.width = sessionsDockWant.columns
+		if !r.openDialogPanel(floatSessions, m, panelSpecs[floatSessions].label, sessionsDockWant) {
+			if !r.openOwnSessionsSidebar(m) {
+				m.width = sessionsPickerModalWidth
+				r.openModal(m)
+			}
+		}
+		return
+	}
+	if !r.openDialogPanel(floatSessions, m, panelSpecs[floatSessions].label, dynamicSessionsWant(len(m.items))) {
+		r.openModal(m)
+	}
 }
 
 // refreshSessionsPicker brings the open picker up to date before a paint:
@@ -228,15 +299,15 @@ func (r *managedREPL) openSessionsPickerSelected(preferred string) {
 func (r *managedREPL) refreshSessionsPicker(p *sessionsPicker, m *replModal) {
 	if !p.listing && time.Since(p.listedAt) >= sessionsPickerRelist && r.state != nil && r.state.sessionStore != nil {
 		p.listing = true
-		store, owner := r.state.sessionStore, r.model
+		store := r.state.sessionStore
 		if !r.background(func() {
 			summaries, err := store.ListSummaries(r.work.ctx)
 			r.postUI(context.Background(), func() {
-				owner.mu.Lock()
-				defer owner.mu.Unlock()
+				r.model.mu.Lock()
+				defer r.model.mu.Unlock()
 				p.listing = false
 				p.listedAt = time.Now()
-				if err == nil && owner == r.model && owner.modal == m {
+				if err == nil && r.modalActive(m) {
 					selected := pickerSelection(m)
 					p.merge(summaries, m.expanded)
 					r.refreshSessionsPickerItems(p, m, selected)
@@ -259,7 +330,9 @@ func pickerSelection(m *replModal) string {
 
 func (r *managedREPL) refreshSessionsPickerItems(p *sessionsPicker, m *replModal, selected string) {
 	m.items = r.sessionsPickerItems(p)
-	m.width = sessionsPickerModalWidth
+	if p.width <= 0 {
+		m.width = sessionsPickerModalWidth
+	}
 	items := m.filteredItems()
 	m.selected = max(0, min(m.selected, len(items)-1))
 	for i, item := range items {
@@ -344,10 +417,13 @@ func (r *managedREPL) sessionsPickerItems(p *sessionsPicker) []replModalItem {
 		lengthWidth = max(lengthWidth, rw.StringWidth(formatSessionMessageCount(summary.MessageCount)))
 	}
 	// Reserve borders, selection marker, trailing padding, column gaps, and age.
-	terminalWidth, _ := ui.TerminalDimensions()
-	width := sessionsPickerModalWidth
-	if terminalWidth > 0 {
-		width = modalWidthForTerminal(terminalWidth, width)
+	width := p.width
+	if width <= 0 {
+		terminalWidth, _ := ui.TerminalDimensions()
+		width = sessionsPickerModalWidth
+		if terminalWidth > 0 {
+			width = modalWidthForTerminal(terminalWidth, width)
+		}
 	}
 	nameWidth := max(1, width-5-4-4-lengthWidth)
 	items := make([]replModalItem, 0, len(p.rows))

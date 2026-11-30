@@ -73,6 +73,7 @@ type paneHost struct {
 	wallless  bool
 	dockless  bool
 	floatless bool
+	popupless bool
 	listless  bool
 
 	listener net.Listener
@@ -168,6 +169,25 @@ func (h *paneHost) prompts() (panes.PromptHost, bool) {
 	return p, ok
 }
 
+// popups returns the host's transient focused overlay capability when available.
+func (h *paneHost) popups() (panes.PopupHost, bool) {
+	if h.opener == nil || h.popupless {
+		return nil, false
+	}
+	p, ok := h.opener.(panes.PopupHost)
+	return p, ok
+}
+
+// hostsDialog reports whether the host can open a floating or popup dialog
+// window outside polly's own screen.
+func (h *paneHost) hostsDialog() bool {
+	if _, ok := h.windows(); ok && !h.floatless {
+		return true
+	}
+	_, ok := h.popups()
+	return ok
+}
+
 // satellitePane is an open pane: screen is nil until its proxy connects.
 type satellitePane struct {
 	token        string
@@ -199,6 +219,11 @@ type satellitePane struct {
 	want          floatWant
 	spot          [4]float64
 	loose, docked bool
+	// focus requests keyboard focus immediately on window creation (interactive
+	// dialogs); popup and popupCancel track a transient PopupHost overlay.
+	focus       bool
+	popup       bool
+	popupCancel context.CancelFunc
 	// own is a window polly draws on its own screen (see repl_pane_own.go):
 	// rect is where the last frame put it, closeAt the mark that closes it,
 	// and pinAt the word that docks it or floats it.
@@ -282,6 +307,20 @@ func (r *managedREPL) installPaneHost(opener panes.Opener, block string, floatle
 	// Listening from the start lets another polly find the sessions open
 	// here (see askPanes). Panes are still tried without it.
 	_ = r.listenPanes()
+	// If startup --setup opened an in-TUI setup form while an async tmux or
+	// Zellij probe was running and the user has not interacted with it yet,
+	// promote it into a floating dialog without losing its in-flight catalog.
+	if h.hostsDialog() && r.model != nil {
+		r.model.mu.Lock()
+		if m := r.model.modal; m != nil && m.modelForm != nil && m.modelForm.startupPending && !m.modelForm.interacted {
+			m.modelForm.startupPending = false
+			r.model.modal = nil
+			if !r.openDialogPanel(floatSetup, m, "polly setup", setupWant) {
+				r.model.modal = m
+			}
+		}
+		r.model.mu.Unlock()
+	}
 }
 
 // closePanes ends the pane and the listener as the run ends.
@@ -522,8 +561,10 @@ func (r *managedREPL) attachPane(token string, screen tcell.Screen, err error) {
 		}
 		return
 	}
-	// Motion reports carry hover and scrollbar drags, as on the main screen.
+	// Motion reports carry hover and scrollbar drags, as on the main screen;
+	// bracketed paste keeps pasted keys, URLs, and titles from submitting.
 	screen.EnableMouse(tcell.MouseButtonEvents | tcell.MouseMotionEvents)
+	screen.EnablePaste()
 	p.native = screen
 	p.screen = themedScreen{p.painter.track(screen)}
 	if p == r.panes.pane {
@@ -745,6 +786,8 @@ func (r *managedREPL) endPane(p *satellitePane) {
 	close(p.done)
 	if p.native != nil {
 		p.native.Fini()
+	} else if p.popupCancel != nil {
+		p.popupCancel()
 	} else if p.blockID != "" {
 		r.closePaneBlock(p.blockID)
 	}
@@ -859,7 +902,7 @@ func (r *managedREPL) handlePaneEvent(e paneEvent) bool {
 	if !r.panes.has(p) || p.screen == nil {
 		return false
 	}
-	if e.ev.Type == ui.ResizeEvent && p.view == nil {
+	if e.ev.Type == ui.ResizeEvent && p.view == nil && !p.popup && (p.panel == nil || !p.panel.dialog || p.panel.kind == floatSessions) {
 		// Docking a window, or floating one, is what resizes it most.
 		r.locateWindows()
 	}

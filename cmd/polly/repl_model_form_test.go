@@ -1129,7 +1129,7 @@ func TestModelFormDocksInTheComposersPlace(t *testing.T) {
 		t.Fatalf("layout with the form: %+v (form %d rows, closed %+v)", l, rows, closed)
 	}
 	r.render()
-	if got := screenRow(screen, l.composerRow(0)); !strings.HasPrefix(got, " Setup  launch defaults") {
+	if got := screenRow(screen, l.composerRow(0)); !strings.HasPrefix(got, " Setup") || strings.Contains(got, "launch defaults") || strings.Contains(got, "↑↓ move") || strings.Contains(got, "←→ change") {
 		t.Fatalf("the form's first row is not under the rule: %q", got)
 	}
 	if got := screenRow(screen, l.composerRow(0)-1); !strings.Contains(got, "─") {

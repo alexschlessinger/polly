@@ -77,9 +77,10 @@ const (
 
 // Opener is the core terminal-host contract: open a terminal running argv,
 // close it, bring a terminal to the front, and name the tab polly is in.
-// Optional capabilities—floating/docked windows (WindowHost), tiled agent
-// walls (WallHost), and host command-palette prompts (PromptHost)—are
-// discovered by interface assertion on the host.
+// Optional capabilities—floating/docked windows (WindowHost), transient
+// focused overlays (PopupHost), tiled agent walls (WallHost), and host
+// command-palette prompts (PromptHost)—are discovered by interface assertion
+// on the host.
 //
 // A terminal that is meant to be in front (a tab, the wall, one focused) and
 // that the host has but would not show is reported with a *BehindError: the
@@ -115,10 +116,11 @@ const (
 // WindowHost is implemented by hosts that can float and dock panel terminals
 // alongside polly's own pane.
 type WindowHost interface {
-	// Float runs argv in a window that floats over polly's own pane, without
-	// the keys. spot is its top left corner and its size, each as a share of
-	// that pane's width and height.
-	Float(ctx context.Context, argv []string, label string, spot [4]float64) (id string, err error)
+	// Float runs argv in a window that floats over polly's own pane. When
+	// focus is true, the window takes keyboard focus immediately; otherwise
+	// keys stay where they are. spot is its top left corner and its size,
+	// each as a share of that pane's width and height.
+	Float(ctx context.Context, argv []string, label string, spot [4]float64, focus bool) (id string, err error)
 	// Arrange moves floating windows to new spots over polly's pane, and
 	// reports for each whether it was moved or left alone: one that is no
 	// longer floating where polly put it, because the user moved, resized or
@@ -130,6 +132,23 @@ type WindowHost interface {
 	// Docked reports whether each terminal is docked, floating, or absent
 	// (DockUnknown) so a closed pane is not mistaken for one the user floated.
 	Docked(ctx context.Context, ids []string) ([]DockState, error)
+}
+
+// Fronter is a Host whose Focus on polly's own terminal moves the keys there
+// and leaves the tab on screen alone, which is right when polly's tab is the
+// one showing. Front is for a caller that knows the user is looking at
+// another of polly's tabs, such as the wall: it brings polly's tab forward
+// too.
+type Fronter interface {
+	Front(ctx context.Context) error
+}
+
+// PopupHost is implemented by hosts that can show a transient focused
+// overlay running argv when floating panes are unavailable (such as
+// tmux 3.2–3.7 display-popup). Popup blocks until the overlay exits or
+// ctx is cancelled.
+type PopupHost interface {
+	Popup(ctx context.Context, argv []string, label string, spot [4]float64) error
 }
 
 // WallHost is implemented by hosts that can tile multiple agent panes in a

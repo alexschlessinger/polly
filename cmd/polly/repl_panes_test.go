@@ -103,8 +103,11 @@ type fakePanes struct {
 	lists     [][]panes.Choice
 	answer    func(context.Context, panes.Question) (panes.Answer, error)
 	choose    func([]panes.Choice) (string, error)
-	// floats are the windows floated, by the place in the tab each was given.
-	floats [][4]float64
+	// floats are the windows floated, by the place in the tab each was given,
+	// alongside whether each requested immediate focus and its label.
+	floats      [][4]float64
+	floatFocus  []bool
+	floatLabels []string
 	// moves are the windows moved since, and held the ones the user has
 	// taken hold of, by id: the fake leaves those where they are.
 	moves []panes.Move
@@ -157,11 +160,13 @@ func (f *fakePanes) asked() panes.Question {
 }
 
 // The fake's own terms for a place are polly's: a window is where it was put.
-func (f *fakePanes) Float(_ context.Context, argv []string, _ string, spot [4]float64) (string, error) {
+func (f *fakePanes) Float(_ context.Context, argv []string, label string, spot [4]float64, focus bool) (string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.opened = append(f.opened, argv)
 	f.floats = append(f.floats, spot)
+	f.floatFocus = append(f.floatFocus, focus)
+	f.floatLabels = append(f.floatLabels, label)
 	id := fmt.Sprintf("pane-%d", len(f.opened))
 	if f.err == nil {
 		if f.panes == nil {
@@ -170,6 +175,18 @@ func (f *fakePanes) Float(_ context.Context, argv []string, _ string, spot [4]fl
 		f.panes[id] = panes.DockFloating
 	}
 	return id, f.err
+}
+
+func (f *fakePanes) getFloatFocus() []bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.floatFocus)
+}
+
+func (f *fakePanes) getFloatLabels() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.floatLabels)
 }
 
 func (f *fakePanes) Dock(_ context.Context, argv []string, _, under string, share float64) (string, error) {

@@ -12,6 +12,7 @@ func TestModelFormOmitsPersistenceProse(t *testing.T) {
 	text := plainStyledText(f.text(30, 80))
 	for _, unwanted := range []string{
 		"Key override",
+		"launch defaults",
 		"saved as launch defaults",
 		"saved to the current session",
 		"apply now",

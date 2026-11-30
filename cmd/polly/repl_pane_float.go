@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"image"
 	"os"
 	"slices"
@@ -28,7 +29,7 @@ import (
 // cannot float one hands the panel back to polly's screen for the rest of
 // the run.
 
-// floatKind names a side panel that can float or dock across hosts.
+// floatKind names a panel or dialog window hosted across multiplexers.
 type floatKind int
 
 const (
@@ -36,11 +37,23 @@ const (
 	floatContext
 	// floatView is the inspected view, whose external window is paneHost.pane.
 	floatView
+	// floatSessions is the sessions list: centered transient dialog when
+	// floating, or a persistent dockable sidebar when docked (Alt-P).
+	floatSessions
+	// Transient interactive dialog panels (never docked, never persisted in
+	// POLLYTOOL_PANES, never part of the right-hand side-panel column):
+	floatSetup
+	floatAsk
+	floatTheme
+	floatHelp
+	floatLogin
 )
 
-// panelOrder is the canonical top-to-bottom column order for the three side
-// panels across every host (Polly's own screen, Rex, tmux, and Zellij).
-var panelOrder = []floatKind{floatChecklist, floatView, floatContext}
+// panelOrder is the canonical top-to-bottom column order for dockable panels
+// across every host (Polly's own screen, Rex, tmux, and Zellij). Floating
+// floatSessions is centered and excluded from the right-hand floating column;
+// once docked it participates in canonical column order and Tab cycling.
+var panelOrder = []floatKind{floatChecklist, floatView, floatContext, floatSessions}
 
 // panelSpec describes one side panel's persistent name, host title, and
 // baseline layout dimensions.
@@ -68,36 +81,111 @@ const arrangeTries = 3
 var arrangeRetryEvery = 2 * time.Second
 
 // floatPanel is a window's content: modal holds the dialog's rows and scroll
-// position, built for owner's session, and page paints them.
+// position, built for owner's session, and page paints them. dialog marks an
+// interactive dialog surface driven by handleModalEventFor rather than the
+// passive side-panel dispatcher.
 type floatPanel struct {
-	kind  floatKind
-	modal *replModal
-	owner *replModel
-	page  *modalParagraph
+	kind   floatKind
+	modal  *replModal
+	owner  *replModel
+	page   *modalParagraph
+	dialog bool
 }
 
 // floatWant is the room a window asks for: columns and rows of text, within
 // least and most shares of the tab's width and height. One that fills takes
-// the height the others leave, and one at the bottom sits above the footer
-// rather than under the tab's top.
+// the height the others leave, one at the bottom sits above the footer rather
+// than under the tab's top, and one with center floats centered over polly's
+// pane without touching the right-hand side-panel column.
 type floatWant struct {
 	columns, rows int
 	least, most   [2]float64
 	fill, bottom  bool
+	center        bool
 }
 
 // The room each window asks for. The checklist adds a row per task.
 var (
-	checklistWant = floatWant{columns: 60, rows: 4, least: [2]float64{0.2, 0.1}, most: [2]float64{0.6, 0.7}}
-	viewWant      = floatWant{columns: 100, least: [2]float64{0.4, 0.4}, most: [2]float64{0.6, 1}, fill: true}
-	contextWant   = floatWant{columns: 54, rows: 34, least: [2]float64{0.2, 0.1}, most: [2]float64{0.6, 0.8}, bottom: true}
+	checklistWant    = floatWant{columns: 60, rows: 4, least: [2]float64{0.2, 0.1}, most: [2]float64{0.6, 0.7}}
+	viewWant         = floatWant{columns: 100, least: [2]float64{0.4, 0.4}, most: [2]float64{0.6, 1}, fill: true}
+	contextWant      = floatWant{columns: 54, rows: 34, least: [2]float64{0.2, 0.1}, most: [2]float64{0.6, 0.8}, bottom: true}
+	sessionsDockWant = floatWant{columns: 52, rows: 22, least: [2]float64{0.2, 0.25}, most: [2]float64{0.5, 0.85}}
+
+	setupWant    = floatWant{columns: 92, rows: 14, least: [2]float64{0.55, 0.25}, most: [2]float64{0.92, 0.70}, center: true}
+	sessionsWant = floatWant{columns: 96, rows: 22, least: [2]float64{0.55, 0.35}, most: [2]float64{0.92, 0.80}, center: true}
+	askWant      = floatWant{columns: 76, rows: 18, least: [2]float64{0.45, 0.25}, most: [2]float64{0.85, 0.75}, center: true}
+	themeWant    = floatWant{columns: 64, rows: 18, least: [2]float64{0.35, 0.30}, most: [2]float64{0.70, 0.75}, center: true}
+	helpWant     = floatWant{columns: 92, rows: 26, least: [2]float64{0.55, 0.40}, most: [2]float64{0.92, 0.85}, center: true}
+	loginWant    = floatWant{columns: 90, rows: 16, least: [2]float64{0.55, 0.30}, most: [2]float64{0.92, 0.70}, center: true}
 
 	panelSpecs = map[floatKind]panelSpec{
 		floatChecklist: {kind: floatChecklist, name: "todo", label: "polly todo", want: checklistWant},
 		floatView:      {kind: floatView, name: "agents", label: "polly view", want: viewWant},
 		floatContext:   {kind: floatContext, name: "context", label: "polly context", want: contextWant},
+		floatSessions:  {kind: floatSessions, name: "sessions", label: "polly sessions", want: sessionsDockWant},
 	}
 )
+
+func dynamicSessionsWant(count int) floatWant {
+	w := sessionsWant
+	w.rows = min(28, max(10, count+4))
+	return w
+}
+
+func dynamicAskWant(q panes.Question) floatWant {
+	w := askWant
+	if q.Text {
+		w.columns = 72
+		w.rows = 6
+		w.least = [2]float64{0.45, 0.16}
+		w.most = [2]float64{0.80, 0.35}
+		return w
+	}
+	w.rows = min(22, max(8, len(q.Choices)+4))
+	return w
+}
+
+func dialogLabelFor(kind floatKind, m *replModal) string {
+	switch kind {
+	case floatSetup:
+		return "polly setup"
+	case floatSessions:
+		return "polly sessions"
+	case floatTheme:
+		return "polly theme"
+	case floatLogin:
+		return "polly login"
+	case floatHelp:
+		if m != nil && m.title != "" {
+			return "polly " + strings.ToLower(m.title)
+		}
+		return "polly help"
+	case floatAsk:
+		if m != nil && m.title != "" {
+			return "polly " + strings.ToLower(m.title)
+		}
+		return "polly ask"
+	default:
+		if spec, ok := panelSpecs[kind]; ok {
+			return spec.label
+		}
+		return "polly"
+	}
+}
+
+// centeredSpot places a centered floating dialog over polly's pane, clearing
+// footerRows at the bottom and staying within floatInset margins.
+func centeredSpot(width, height, footerRows int, want floatWant) [4]float64 {
+	cells := [2]float64{float64(max(1, width)), float64(max(1, height))}
+	footer := float64(max(floatFooterRows, footerRows))
+	room := max(0.2, 1-floatInset-footer/cells[1])
+	w := min(want.most[0], max(want.least[0], float64(want.columns)/cells[0]))
+	w = min(1-2*floatInset, w)
+	h := min(want.most[1], room, max(want.least[1], float64(want.rows)/cells[1]))
+	x := max(floatInset, (1-w)/2)
+	y := max(floatInset, floatInset+(room-h)/2)
+	return [4]float64{x, y, w, h}
+}
 
 // floatLayout places windows in one column at the tab's right, leaving at
 // least floatFooterRows clear at the bottom.
@@ -194,21 +282,35 @@ func (h *paneHost) panelOf(kind floatKind) *satellitePane {
 	return h.floatOf(kind)
 }
 
-// floatWindows is the windows polly places, in canonical order from the top
-// down: the checklist, the inspected view, the context popover. One the user
-// has moved or docked is theirs to place, and is left out.
+// floatWindows is the right-hand column windows polly places, in canonical
+// order from the top down: the checklist, the inspected view, the context
+// popover. Centered dialogs and windows the user has moved or docked are left
+// out so they never squeeze the side-panel stack.
 func (h *paneHost) floatWindows() []*satellitePane {
 	var windows []*satellitePane
 	for _, kind := range panelOrder {
-		if p := h.panelOf(kind); p != nil && !p.loose && !p.docked && !p.own {
+		if p := h.panelOf(kind); p != nil && !p.loose && !p.docked && !p.own && !p.popup && !p.want.center {
 			windows = append(windows, p)
 		}
 	}
 	return windows
 }
 
-// floatSpots is where each of those windows belongs now, clearing footerRows at
-// the bottom of polly's pane.
+// centeredFloatWindows returns open centered floating dialogs that polly still
+// positions on resize.
+func (h *paneHost) centeredFloatWindows() []*satellitePane {
+	var windows []*satellitePane
+	for _, p := range h.floats {
+		if p.want.center && !p.loose && !p.docked && !p.own && !p.popup {
+			windows = append(windows, p)
+		}
+	}
+	return windows
+}
+
+// floatSpots is where each managed floating window belongs now, clearing
+// footerRows at the bottom of polly's pane. Right-column side panels and
+// centered dialog panels are laid out independently.
 func (h *paneHost) floatSpots(footerRows int) ([]*satellitePane, [][4]float64) {
 	windows := h.floatWindows()
 	wants := make([]floatWant, len(windows))
@@ -216,11 +318,21 @@ func (h *paneHost) floatSpots(footerRows int) ([]*satellitePane, [][4]float64) {
 		wants[n] = p.want
 	}
 	width, height := ui.TerminalDimensions()
-	return windows, floatLayoutWithFooter(width, height, footerRows, wants)
+	spots := floatLayoutWithFooter(width, height, footerRows, wants)
+	for _, p := range h.centeredFloatWindows() {
+		windows = append(windows, p)
+		spots = append(spots, centeredSpot(width, height, footerRows, p.want))
+	}
+	return windows, spots
 }
 
 // spotFor is where p, just added to the windows, opens.
 func (h *paneHost) spotFor(p *satellitePane, footerRows int) [4]float64 {
+	if p.want.center {
+		width, height := ui.TerminalDimensions()
+		p.spot = centeredSpot(width, height, footerRows, p.want)
+		return p.spot
+	}
 	windows, spots := h.floatSpots(footerRows)
 	if n := slices.Index(windows, p); n >= 0 {
 		p.spot = spots[n]
@@ -369,6 +481,153 @@ func (r *managedREPL) floatModal(kind floatKind, modal *replModal, label string,
 	}
 }
 
+// swapDialogModal replaces the modal inside an already-open dialog window
+// in-place (for example, F2 title edit inside Sessions) without creating a
+// second host window or sending a redundant Focus IPC call. Caller holds the
+// visible model's lock.
+func (r *managedREPL) swapDialogModal(p *satellitePane, modal *replModal) {
+	if p == nil || p.panel == nil {
+		return
+	}
+	if p.panel.modal != modal {
+		p.panel.modal.wipe()
+		p.panel.modal = modal
+		p.panel.owner = r.model
+	}
+	if modal.sessions != nil {
+		modal.sessions.external = !p.popup && !p.own
+	}
+}
+
+// openDialogPanel opens modal in a focused host window (floating or docked
+// for floatSessions when docked) or a PopupHost overlay (tmux 3.2–3.7). If a
+// host window for kind is already open, it swaps the modal in-place and focuses
+// it without creating a second window. Returns false when no host capability
+// can present the dialog so the caller falls back to r.openModal(modal).
+// Caller holds the visible model's lock.
+func (r *managedREPL) openDialogPanel(kind floatKind, modal *replModal, label string, want floatWant) bool {
+	h := &r.panes
+	if p := h.floatOf(kind); p != nil && !p.own {
+		if p.panel.modal != modal {
+			p.panel.modal.wipe()
+			p.panel.modal = modal
+			p.panel.owner = r.model
+		}
+		if modal.sessions != nil {
+			modal.sessions.external = !p.popup
+		}
+		if !p.docked {
+			p.want = want
+		}
+		if !p.popup && p.blockID != "" {
+			r.focusHostPane(p.blockID)
+		}
+		return true
+	}
+	dock := kind == floatSessions && h.docks[kind]
+	_, hasWin := h.windows()
+	useDock := dock && hasWin && !h.dockless
+	useFloat := !dock && hasWin && !h.floatless
+	usePopup := false
+	if !useDock && !useFloat && !dock {
+		if _, ok := h.popups(); ok {
+			usePopup = true
+		}
+	}
+	if !useDock && !useFloat && !usePopup {
+		return false
+	}
+	var token [16]byte
+	if _, err := rand.Read(token[:]); err != nil {
+		return false
+	}
+	p := newSatellitePane(hex.EncodeToString(token[:]))
+	page := newModalParagraph()
+	noBorder(&page.Block)
+	if useDock {
+		want = panelSpecs[kind].want
+	}
+	p.panel = &floatPanel{kind: kind, modal: modal, owner: r.model, page: page, dialog: true}
+	p.want = want
+	p.focus = true
+	if modal.sessions != nil {
+		modal.sessions.external = !usePopup
+	}
+	h.floats = append(h.floats, p)
+	ok := false
+	if usePopup {
+		ok = r.hostPopup(p, label)
+	} else {
+		ok = r.hostFloat(p, label)
+	}
+	if !ok {
+		if i := slices.Index(h.floats, p); i >= 0 {
+			h.floats = slices.Delete(h.floats, i, i+1)
+		}
+		return false
+	}
+	return true
+}
+
+// hostPopup asks a PopupHost (such as tmux 3.2–3.7 display-popup) to present p
+// in a transient centered overlay. False means the popup could not be started.
+func (r *managedREPL) hostPopup(p *satellitePane, label string) bool {
+	h := &r.panes
+	popups, ok := h.popups()
+	if !ok || r.work == nil {
+		return false
+	}
+	exe, err := os.Executable()
+	if err == nil {
+		err = r.listenPanes()
+	}
+	if err != nil {
+		return false
+	}
+	spot := h.spotFor(p, max(floatFooterRows, h.footerRows))
+	ctx, cancel := context.WithCancel(r.work.ctx)
+	p.popup, p.popupCancel = true, cancel
+	h.await(p.token)
+	argv := []string{exe, "pane", h.socket, p.token}
+	if !r.background(func() {
+		defer cancel()
+		err := popups.Popup(ctx, argv, label, spot)
+		r.postUI(r.work.ctx, func() {
+			if !r.panes.has(p) || p.native != nil {
+				return
+			}
+			if err == nil {
+				err = errors.New("popup closed before connecting")
+			}
+			r.failFloat(p, err)
+		})
+	}) {
+		cancel()
+		p.popup, p.popupCancel = false, nil
+		h.forget(p.token)
+		return false
+	}
+	r.watchPaneConnect(p)
+	return true
+}
+
+// discardDialog ends a dialog that has nowhere left to show, as Escape would:
+// its draft is kept and its cancel hook hears of it, so whoever waits on the
+// dialog is answered. A dialog that stands in for another inside its window
+// (keepHostOnClose) only cancels by bringing that one back, which has no
+// window to come back to. Caller holds the lock of the model the dialog was
+// opened on.
+func discardDialog(m *replModal) {
+	cancel := m.onCancel
+	if m.onDraft != nil {
+		m.onDraft(m.input.text())
+	}
+	m.wipe()
+	if cancel != nil && !m.keepHostOnClose {
+		cancel()
+	}
+}
+
 // hostFloat asks the host outside polly's screen for p's window. False means
 // it has none to give.
 func (r *managedREPL) hostFloat(p *satellitePane, label string) bool {
@@ -405,9 +664,11 @@ func (r *managedREPL) hostFloat(p *satellitePane, label string) bool {
 	return true
 }
 
-// failFloat gives up on the host's windows for this run and draws p's on
-// polly's own screen instead. A window already closed is not the run's
-// failure. No lock is held.
+// failFloat gives up on the host's windows for this run and falls back to
+// polly's own screen: dialog panels fall back to r.openModal (or popup/own
+// sidebar where applicable) without wiping their modal; passive side panels
+// become ownWindow boxes. A window already closed is not the run's failure.
+// No lock is held.
 func (r *managedREPL) failFloat(p *satellitePane, err error) {
 	if !r.panes.has(p) || p.own {
 		return
@@ -415,6 +676,47 @@ func (r *managedREPL) failFloat(p *satellitePane, err error) {
 	if p.connectTimer != nil {
 		p.connectTimer.Stop()
 		p.connectTimer = nil
+	}
+	if p.panel != nil && p.panel.dialog {
+		what := "floating window"
+		switch {
+		case p.popup:
+			r.panes.popupless, what = true, "popup"
+		case p.docked:
+			r.panes.dockless, what = true, "pane"
+		default:
+			r.panes.floatless = true
+		}
+		name := r.panes.opener.Words().Name
+		kind, m, want := p.panel.kind, p.panel.modal, p.want
+		owner := p.panel.owner
+		wasPopup, wasDocked := p.popup, p.docked
+		r.endFloat(p, false)
+		if owner != nil && owner != r.model {
+			// Its session has left the screen: the dialog ends there rather
+			// than open over another session.
+			owner.mu.Lock()
+			discardDialog(m)
+			owner.mu.Unlock()
+			return
+		}
+		r.model.mu.Lock()
+		defer r.model.mu.Unlock()
+		if !wasPopup && !wasDocked {
+			if _, ok := r.panes.popups(); ok && r.openDialogPanel(kind, m, dialogLabelFor(kind, m), want) {
+				return
+			}
+		}
+		r.model.appendNoticeLine(name + " " + what + " unavailable, showing it here · " + err.Error())
+		if kind == floatSessions && wasDocked && r.openOwnSessionsSidebar(m) {
+			return
+		}
+		if r.model.modal == nil {
+			r.openModal(m)
+		} else {
+			discardDialog(m)
+		}
+		return
 	}
 	what := "floating window"
 	if p.docked {
@@ -456,30 +758,75 @@ func (r *managedREPL) renderFloats() {
 			continue
 		}
 		panel := p.panel
+		page := panel.page
 		r.model.mu.Lock()
 		m := panel.modal
-		if m.context != nil {
-			// The window's terminal draws no images of ours.
-			r.refreshContext(m, now, false)
+		if m.modelForm != nil {
+			// Setup renders full-bleed (no extra title row) so form bounds
+			// match f.hits coordinates 1:1.
+			text := m.modelForm.text(height, width)
+			m.bounds = image.Rect(0, 0, width, height)
+			m.listBounds = image.Rectangle{}
+			page.scrollbar = scrollbar{}
+			page.Text = text
+			r.model.mu.Unlock()
+		} else {
+			if m.context != nil {
+				// The window's terminal draws no images of ours.
+				r.refreshContext(m, now, false)
+			}
+			if m.sessions != nil {
+				m.sessions.width = width + 2
+				if p.docked {
+					m.titleNotice, m.titleNoticeRole = "filter · F2 rename · Alt-P float · Tab back", "muted"
+				} else {
+					m.titleNotice, m.titleNoticeRole = "type to filter · F2 rename · Alt-P dock · Esc", "muted"
+				}
+			}
+			if m.refresh != nil {
+				m.refresh()
+			}
+			maxRows := max(1, height-1)
+			if m.details == nil && !m.inputMode && m.login == nil {
+				if len(m.body) > 0 {
+					maxRows -= len(m.body) + 1
+				}
+				if !m.hideHelp {
+					maxRows -= 2
+				} else if m.input.text() != "" {
+					maxRows -= 1
+				}
+				maxRows = max(1, maxRows)
+			}
+			modalWidth := width + 2
+			if m.helpLines != nil && width > 2 {
+				modalWidth = width + 1
+			}
+			// The first row is the title, where the dialog has its border; the
+			// rows are as wide as the window, where the dialog loses two columns
+			// to that border.
+			text := m.text(maxRows, modalWidth)
+			title := style.Styled(style.Truncate(m.title, max(1, width-1)), "accent", "bold")
+			if strings.HasPrefix(text, " ") {
+				// Rows that keep a margin get a title that keeps it too.
+				title = " " + title
+			}
+			if notice := strings.TrimSpace(m.titleNotice); notice != "" {
+				title += " " + style.Styled(notice, m.titleNoticeRole, "")
+			}
+			m.bounds = image.Rect(0, 0, width, height)
+			listTop := 1 + m.bodyRows
+			m.listBounds = image.Rect(0, listTop, width, min(height, listTop+m.visible))
+			if m.details == nil && !m.inputMode && m.login == nil && width > 2 && m.visible > 0 {
+				track := image.Rect(width-1, m.listBounds.Min.Y, width, m.listBounds.Max.Y)
+				page.scrollbar = newScrollbar(track, len(m.filteredItems()), m.visible, m.top)
+			} else {
+				page.scrollbar = scrollbar{}
+			}
+			page.Text = title + "\n" + text
+			r.model.mu.Unlock()
 		}
-		// The first row is the title, where the dialog has its border; the
-		// rows are as wide as the window, where the dialog loses two columns
-		// to that border.
-		text := m.text(max(1, height-1), width+2)
-		title := style.Styled(style.Truncate(m.title, max(1, width-1)), "accent", "bold")
-		if strings.HasPrefix(text, " ") {
-			// Rows that keep a margin get a title that keeps it too.
-			title = " " + title
-		}
-		if notice := strings.TrimSpace(m.titleNotice); notice != "" {
-			title += " " + style.Styled(notice, m.titleNoticeRole, "")
-		}
-		m.bounds = image.Rect(0, 0, width, height)
-		m.listBounds = image.Rect(0, 1, width, min(height, 1+m.visible))
-		r.model.mu.Unlock()
-		page := panel.page
 		page.refreshRoles()
-		page.Text = title + "\n" + text
 		page.SetRect(0, 0, width, height)
 		if themed, ok := p.screen.(themedScreen); ok {
 			themed.syncSurface()
@@ -492,7 +839,14 @@ func (r *managedREPL) renderFloats() {
 // floatsNeedTick reports whether a window animates or reads on a timer.
 func (r *managedREPL) floatsNeedTick(now time.Time) bool {
 	for _, p := range r.panes.floats {
-		if d := p.panel.modal.context; d != nil && (p.screen != nil || p.own) && d.wantsTick(now) {
+		if p.screen == nil && !p.own {
+			continue
+		}
+		m := p.panel.modal
+		if d := m.context; d != nil && d.wantsTick(now) {
+			return true
+		}
+		if s := m.sessions; s != nil && s.needsTick(now) {
 			return true
 		}
 	}
@@ -502,6 +856,56 @@ func (r *managedREPL) floatsNeedTick(now time.Time) bool {
 // floatInput applies an event from a remote window's terminal to its panel.
 // It reports whether anything may have changed.
 func (r *managedREPL) floatInput(p *satellitePane, e paneEvent) bool {
+	if p.panel.dialog {
+		if e.lost {
+			owner := p.panel.owner
+			owner.mu.Lock()
+			r.dismissDialog(p.panel.modal, false)
+			owner.mu.Unlock()
+			return true
+		}
+		ev := e.ev
+		if ev.Type == ui.ResizeEvent {
+			return true
+		}
+		if ev.Type == ui.MouseEvent {
+			mouse, ok := ev.Payload.(ui.Mouse)
+			if !ok || mouse.Drag {
+				return false
+			}
+			switch ev.ID {
+			case "<MouseLeft>", "<MouseWheelUp>", "<MouseWheelDown>":
+			default:
+				return false
+			}
+		}
+		r.model.mu.Lock()
+		defer r.model.mu.Unlock()
+		if p.panel.owner != r.model {
+			return true
+		}
+		if p.panel.kind == floatSessions && ev.Type == ui.KeyboardEvent && !p.panel.modal.inputMode {
+			if ev.ID == "<M-p>" {
+				r.redockHostPanel(p)
+				return true
+			}
+			if p.docked && ev.ID == "<Tab>" {
+				r.tabToNextPanel(floatSessions, true)
+				return true
+			}
+		}
+		m := p.panel.modal
+		r.handleModalEventFor(m, ev, true)
+		if m != nil && r.modalActive(m) {
+			if f := m.modelForm; f != nil && f.pasting {
+				return false
+			}
+			if l := m.login; l != nil && l.pasting {
+				return false
+			}
+		}
+		return true
+	}
 	if e.lost {
 		// The window is gone, usually closed in the host.
 		r.endFloat(p, true)

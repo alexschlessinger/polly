@@ -347,16 +347,24 @@ own TUI with the same layout and shortcuts.
   (below 120 columns, the agent panel uses the full width and docking is
   unavailable). Press `Alt-P` on a focused panel—or click `◨` / `❐` in its
   border—to dock it beside the conversation as a split pane or float it again.
-  Polly remembers each panel's preference across launches in `POLLYTOOL_PANES`
-  (comma-separated: `agents`, `todo`, `context`) in `~/.pollytool/config`, which
-  the `POLLYTOOL_PANES` environment variable overrides.
-- **Quick pickers.** `/help` opens a filterable command and skill launcher
-  (commands with no arguments run immediately; commands needing arguments or
-  skills populate the composer; the last row opens the full keybinding
-  reference). `/model` lists models for the current provider and switches the
-  session to your choice (falling back to `/setup` if the catalog is
-  unavailable). `/title` with no argument prompts to edit the current session
-  title.
+  `/sessions` (`Ctrl-G`) also supports `Alt-P` to dock as a persistent live
+  sessions sidebar that stays open as you switch between sessions (or float back
+  to a centered dialog). Polly remembers each panel's preference across launches
+  in `POLLYTOOL_PANES` (comma-separated: `agents`, `todo`, `context`,
+  `sessions`) in `~/.pollytool/config`, which the `POLLYTOOL_PANES` environment
+  variable overrides.
+- **Interactive dialogs & quick pickers.** `/setup` (and `/keys`), `/sessions`,
+  `/theme` (with live preview over your unobstructed transcript), `/help`
+  (command/skill launcher and full keybinding reference), `/model`, `/title`,
+  and `/login` open as centered, immediately focused floating windows inside
+  Rex, tmux (3.8+ floating panes or 3.2–3.7 `display-popup`), and Zellij, and
+  fall back to Polly's in-TUI modals everywhere else. In `/help`, commands with
+  no arguments run immediately, commands needing arguments or skills populate
+  the composer, and the last row opens the full keybinding reference. `/model`
+  lists models for the current provider and switches the session to your choice
+  (falling back to `/setup` if the catalog is unavailable). `/title` with no
+  argument prompts to edit the current session title. Turn-awaited approvals
+  and model questions stay in Polly's TUI.
 - **Agent wall (`/wall`).** Inside Rex, tmux, or Zellij, `/wall` opens a
   dedicated tab or window tiled with live panes for up to nine active or
   waiting agents; new agents reuse panes left by finished ones unless you've
@@ -373,11 +381,14 @@ request, Polly falls back to its own TUI.
 
 Across all three hosts, Polly delegates:
 
-- **Panels:** TODO, agent panel, and context open as native floating panes or
-  docked splits, controlled with the same `Tab` and `Alt-P` shortcuts and
-  remembered in `POLLYTOOL_PANES` (context request history renders in text in
-  hosted panes rather than as an image). Moving or resizing a floating pane
-  manually pins it where you put it.
+- **Panels & dialogs:** TODO, agent panel, context, and docked sessions open as
+  native floating panes or docked splits, controlled with the same `Tab` and
+  `Alt-P` shortcuts and remembered in `POLLYTOOL_PANES` (context request history
+  renders in text in hosted panes rather than as an image). Interactive dialogs
+  (`/setup`, `/sessions`, `/theme`, `/help`, `/model`, `/title`, `/login`) open
+  as centered floating windows that take keyboard focus immediately (and return
+  focus when dismissed or applied). Moving or resizing a floating pane manually
+  pins it where you put it.
 - **Sessions as tabs/windows:** `/new` and `/sessions` launch another Polly
   instance in its own tab or window with your current flags and environment.
   Picking a session already open in another Polly on the same multiplexer host
@@ -430,34 +441,41 @@ Across all three hosts, Polly delegates:
   }
   ```
 
-  Without this action, Polly uses its own built-in pickers. Tool approvals and
-  model questions always appear in Polly first, then mirror to the Rex palette
-  immediately if Polly isn't focused or after 15 seconds of inactivity (using a
-  harmless first row so stray keystrokes can't accidentally approve a tool).
-  Whichever side you answer first resolves the prompt. Note that renaming
-  another session with `F2` is only available in Polly's built-in session
-  picker.
+  Without this action (or when `/sessions` is docked via `Alt-P`), Polly opens
+  its built-in pickers in floating Rex windows (or a docked sidebar). Tool
+  approvals and model questions always appear in Polly first, then mirror to the
+  Rex palette immediately if Polly isn't focused or after 15 seconds of
+  inactivity (using a harmless first row so stray keystrokes can't accidentally
+  approve a tool). Whichever side you answer first resolves the prompt. Note
+  that renaming another session with `F2` is only available in Polly's built-in
+  session picker.
 
 #### tmux
 
 - Works out of the box with no configuration.
-- **Floating panes** require tmux 3.8+ (`new-pane`). On older tmux versions,
-  floating panels draw inside Polly's TUI while docked splits, session windows,
-  `/plan edit`, and `/wall` still use tmux natively.
-- Dock or float panels with `Alt-P`, `join-pane`, or `break-pane -W`.
-- Interactive pickers, approvals, and model questions stay in Polly's TUI.
+- **Floating panes & dialogs:** tmux 3.8+ uses native floating panes (`new-pane`)
+  for both side panels and interactive dialogs. On tmux 3.2–3.7, interactive
+  dialogs (`/setup`, `/sessions`, `/theme`, `/help`, `/model`, `/title`,
+  `/login`) open in native centered `display-popup` overlays, while passive
+  floating side panels draw inside Polly's TUI and docked splits (including
+  docked `/sessions`), session windows, `/plan edit`, and `/wall` use tmux
+  natively.
+- Dock or float panels (including `/sessions`) with `Alt-P`, `join-pane`, or
+  `break-pane -W`.
+- Turn-awaited approvals and model questions stay in Polly's TUI.
 
 #### Zellij
 
 - Works out of the box on Zellij versions that support
   `zellij action list-panes` (older versions stay inside Polly's TUI).
 - Floating panels open as pinned floating panes so they stay visible while you
-  type. Embedded panels split side-by-side beside Polly rather than stacking
+  type; interactive dialogs open as focused floating panes and return focus when
+  closed. Embedded panels split side-by-side beside Polly rather than stacking
   vertically.
 - If Zellij binds `Alt-P`, use Zellij's own embed/float keybinding instead.
 - `/plan edit` opens a pane beside Polly for graphical editors as well, since
   Zellij doesn't expose whether a command claimed the terminal.
-- Interactive pickers, approvals, and model questions stay in Polly's TUI.
+- Turn-awaited approvals and model questions stay in Polly's TUI.
 
 ### Keys
 
@@ -949,18 +967,17 @@ use their own endpoints.
 
 Click the model in the status bar or run `/setup` with no argument to open the
 setup form. It opens in the composer's place, under the rule, with the
-conversation still visible above it. The title row names its scope
-(`launch defaults`) and lists the keys; an error that stops Apply takes the
-place of the scope.
+conversation still visible above it. The title row lists the keys; an error
+that stops Apply takes their place.
 
 `/setup` lists one row per field: provider, model, key, context, endpoint,
 effort, theme, and sandbox. For a provider you sign in to, the key row shows
-the account instead; `/login` signs in. Up/Down moves between rows, Left/Right
-steps the provider, effort, theme, and sandbox, and Tab completes a model name
-and cycles through matches (Shift-Tab goes backward; typing starts a fresh
-cycle). Enter applies from any row, and Escape, Ctrl-C, or a click outside the
-form discards the draft. Notes on the right say where the key comes from, the
-model's prices and context window, and what a sandbox choice means; a sandbox
+the account instead; `/login` signs in. Left/Right steps the provider, effort,
+theme, and sandbox, and Tab completes a model name and cycles through matches
+(Shift-Tab goes backward; typing starts a fresh cycle). Enter applies from any
+row, and Escape, Ctrl-C, or a click outside the form discards the draft. Notes
+on the right say where the key comes from, the model's prices and context
+window, and what a sandbox choice means; a sandbox
 change takes effect from the next launch.
 
 ### Discovery and completion
