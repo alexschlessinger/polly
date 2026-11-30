@@ -744,3 +744,36 @@ func TestRemoteChildrenCountReplayedDeltasOnce(t *testing.T) {
 		}
 	}
 }
+
+type aggregateTurnUIRecorder struct {
+	recordingTurnUI
+	agg *turnAggregate
+}
+
+func (u *aggregateTurnUIRecorder) SetTurnAggregate(agg *turnAggregate) { u.agg = agg }
+
+// An agent whose events this view never saw, as after attaching late or a
+// dropped connection, is still in the turn's own record of what its agents
+// used: the totals take it from there.
+func TestBackendTurnTotalsCountAgentsItsEventsMissed(t *testing.T) {
+	rig := newBackendRig(t, func(ctx context.Context, tt *controltest.Turn) control.Reply {
+		tt.Text(control.TextAnswer, "done")
+		tt.EndText()
+		iter := uint32(0)
+		tt.Message(controltest.Assistant("done"), &iter, &control.LineUsage{InputTokens: 1000, OutputTokens: 25, TokensReported: true})
+		tt.Commit()
+		return control.Reply{Stop: control.StopEndTurn, Usage: control.Spent{InputTokens: 1000, OutputTokens: 25}, ModelCalls: 1,
+			Agents: control.AgentsSpent{Spawned: 1, InputTokens: 700, OutputTokens: 60}}
+	})
+	state := rig.open(t, "unseen-agent")
+	ui := &aggregateTurnUIRecorder{}
+	if code, err := runRemoteTurn(context.Background(), rig.config, state, messages.ChatMessage{Role: "user", Content: "delegate"}, nil, nil, ui); err != nil || code != 0 {
+		t.Fatalf("turn = %d, %v", code, err)
+	}
+	if ui.agg == nil {
+		t.Fatal("the turn bound no aggregate")
+	}
+	if snap := ui.agg.snapshot(); snap.in != 1700 || snap.out != 85 {
+		t.Fatalf("totals = %d in, %d out; want 1700 and 85 with the agent's 700 and 60", snap.in, snap.out)
+	}
+}

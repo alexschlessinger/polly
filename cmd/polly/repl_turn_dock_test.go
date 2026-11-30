@@ -652,3 +652,27 @@ func TestQueuedPromptEchoNeverTakesAnotherTurnsTime(t *testing.T) {
 		})
 	}
 }
+
+// A turn binds its aggregate only once its request is prepared. One that
+// fails before then has spent nothing, and must not settle with the totals
+// the last turn's aggregate still holds.
+func TestTurnFailingBeforeItsAggregateSettlesWithoutTheLastTurnsUsage(t *testing.T) {
+	withDisplayTTY(t)
+	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	m := r.model
+	m.beginTurn("first")
+	agg := newTurnAggregate()
+	(&gotuiTurnUI{repl: r, model: m, config: r.config, turnID: m.turnID}).SetTurnAggregate(agg)
+	agg.setParent(2000, 200, 200, false, false, turnCost{usd: 0.02, known: true})
+	agg.finish()
+	r.endTurn(nil)
+	if m.lastIn != 2000 || m.lastOut != 200 {
+		t.Fatalf("first turn settled %d in, %d out; want 2000 and 200", m.lastIn, m.lastOut)
+	}
+
+	m.beginTurn("second")
+	r.endTurn(errors.New("could not prepare the request"))
+	if m.lastIn != 0 || m.lastOut != 0 || m.lastCost.known || m.lastThroughput.known {
+		t.Fatalf("failed turn inherited the last turn's usage: %d in, %d out, cost %+v, throughput %+v", m.lastIn, m.lastOut, m.lastCost, m.lastThroughput)
+	}
+}

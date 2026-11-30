@@ -722,6 +722,7 @@ func summaryText(response *messages.ChatMessage) (string, error) {
 // run, naming model when it is not req's, and OnCompactionUsage.
 func (r *agentRun) recordSummary(req *CompletionRequest, model string, response *messages.ChatMessage) {
 	usage := response.UsageRecord()
+	usage.Metadata[messages.MetadataKeyUsageCompaction] = true
 	if model != req.Model {
 		usage.Metadata[messages.MetadataKeyUsageModel] = model
 	}

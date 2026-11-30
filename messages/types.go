@@ -137,6 +137,11 @@ const (
 	// response it accounts for, when that is not the conversation's.
 	MetadataKeyUsageModel = "usage_model"
 
+	// MetadataKeyUsageCompaction marks a usage record as a compaction
+	// summary's. A failed attempt and a response whose tool calls were all
+	// denied leave usage records too, and those are the model's own output.
+	MetadataKeyUsageCompaction = "usage_compaction"
+
 	// MetadataKeyRequestEstimate records, on a model response, the agent's
 	// estimate of the request it answered, so the provider's count of that
 	// request can size the next one by what changed in between.

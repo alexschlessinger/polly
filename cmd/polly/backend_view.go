@@ -381,6 +381,9 @@ func (v *remoteTurnView) finish(ctx context.Context, config *Config, schema *llm
 	v.totalOut = max(v.totalOut, out)
 	v.liveOutGuess = 0
 	v.syncParentAggregate(false)
+	// The agents' totals so far came from their live events alone, and
+	// catching up reads only the root's lines. The reply counts them all.
+	v.agg.reconcileMembers(int(reply.Agents.InputTokens), int(reply.Agents.OutputTokens))
 	v.agg.finish()
 	v.ui.RecordTurnTokens(in, out, false)
 	if reply.Context.Used > 0 {

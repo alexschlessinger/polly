@@ -294,11 +294,13 @@ func (u *turnUsage) settle(response *llm.AgentResponse) {
 			continue
 		}
 		rates := u.rates
-		if msg.IsUsageRecord() {
+		// Only a summary's output is bookkeeping. A failed attempt's record
+		// is output the model generated, in time the turn counted.
+		if msg.IsCompactionUsage() {
 			u.compactionOut += msg.GetOutputTokens()
-			if msg.UsageModel() != "" {
-				rates = u.compactRates
-			}
+		}
+		if msg.IsUsageRecord() && msg.UsageModel() != "" {
+			rates = u.compactRates
 		}
 		cost, reported := msg.GetReportedCost()
 		u.addCost(priceUsage(rates, cost, reported, msg.GetInputTokens(), msg.GetOutputTokens(), msg.GetCacheReadInputTokens(), msg.GetCacheWriteInputTokens()))
@@ -645,6 +647,40 @@ func (a *turnAggregate) memberCompaction(id string, in, out int, cost turnCost) 
 	} else if in > 0 || out > 0 {
 		m.missingCost = true
 	}
+}
+
+// unseenMembers keys what reconcileMembers adds: usage of agents whose events
+// never arrived. No agent id is empty-prefixed, so it cannot collide.
+const unseenMembers = "\x00unseen"
+
+// reconcileMembers tops the members' totals up to in and out, what the
+// finished turn's own record says its agents used. A view that attached late
+// or lost its connection while an agent ran never saw that agent's events, so
+// the live tallies fall short. The shortfall joins the totals but not the
+// generated output: the time it took to generate went unseen too, and
+// counting one without the other would inflate tok/s.
+func (a *turnAggregate) reconcileMembers(in, out int) {
+	if a == nil {
+		return
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for _, m := range a.members {
+		in -= m.committedIn
+		out -= m.committedOut
+		if m.live {
+			in -= m.liveIn
+			out -= max(m.liveOutReported, m.liveOutGuess)
+		}
+	}
+	in, out = max(in, 0), max(out, 0)
+	if in == 0 && out == 0 {
+		return
+	}
+	m := a.memberLocked(unseenMembers)
+	m.committedIn += in
+	m.committedOut += out
+	m.missingCost = true
 }
 
 func (a *turnAggregate) memberTokens(id string) (in, out int) {

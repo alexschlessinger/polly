@@ -2,6 +2,7 @@ package main
 
 import (
 	"testing"
+	"time"
 
 	"github.com/alexschlessinger/pollytool/llm"
 	"github.com/alexschlessinger/pollytool/messages"
@@ -88,6 +89,7 @@ func TestTurnUsagePricesCallsSeparately(t *testing.T) {
 					}
 					u.compacted(model, update)
 					calls[i] = msg.UsageRecord()
+					calls[i].Metadata[messages.MetadataKeyUsageCompaction] = true
 					if model != "" {
 						calls[i].Metadata[messages.MetadataKeyUsageModel] = model
 					}
@@ -134,5 +136,50 @@ func TestMemberRetrySpendResetsAndCountsAbortsOnce(t *testing.T) {
 	m.abortAttempt() // Unknown usage must not be recorded as an exact free call.
 	if !s.missing {
 		t.Fatal("unknown failed spend was treated as zero")
+	}
+}
+
+// A failed attempt and a compaction summary both settle as usage records, but
+// only the summary is bookkeeping: the failed attempt's output was generated
+// in time the turn counted, so tok/s must keep it.
+func TestSettledGeneratedOutputKeepsFailedAttemptsAndDropsSummaries(t *testing.T) {
+	failed := turnUsageTestMessage(80, 7).UsageRecord()
+	denied := turnUsageTestMessage(85, 4).UsageRecord()
+	summary := turnUsageTestMessage(60, 30).UsageRecord()
+	summary.Metadata[messages.MetadataKeyUsageCompaction] = true
+	other := turnUsageTestMessage(50, 20).UsageRecord()
+	other.Metadata[messages.MetadataKeyUsageCompaction] = true
+	other.Metadata[messages.MetadataKeyUsageModel] = "cheap/model"
+	var u turnUsage
+	u.settle(&llm.AgentResponse{AllMessages: []messages.ChatMessage{failed, denied, summary, other, turnUsageTestMessage(90, 10)}})
+	_, out, genOut, _, _ := u.totalTokens()
+	if out != 71 || genOut != 21 {
+		t.Fatalf("out = %d, generated = %d; want 71 and 21 (failed 7 + denied 4 + accepted 10)", out, genOut)
+	}
+}
+
+func TestReconcileMembersAddsOnlyWhatLiveEventsMissed(t *testing.T) {
+	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+	agg := &turnAggregate{now: func() time.Time { return now }}
+	agg.parentGeneratingStart()
+	now = now.Add(2 * time.Second)
+	agg.setParent(1000, 100, 100, false, false, turnCost{})
+	agg.memberIteration("seen", 300, 40, turnCost{})
+	// The turn's record counts a second agent whose events never arrived.
+	agg.reconcileMembers(800, 90)
+	agg.finish()
+	snap := agg.snapshot()
+	if snap.in != 1800 || snap.out != 190 {
+		t.Fatalf("totals = %d in, %d out; want 1800 and 190", snap.in, snap.out)
+	}
+	// Unseen output has no generation time, so it stays out of tok/s.
+	if !snap.throughput.known || snap.throughput.tokensPerSec != 70 {
+		t.Fatalf("throughput = %+v, want 70 tok/s from the 140 tokens seen generating", snap.throughput)
+	}
+	// A record that agrees with the live events, or trails them, adds nothing.
+	agg.reconcileMembers(800, 90)
+	agg.reconcileMembers(10, 1)
+	if again := agg.snapshot(); again.in != 1800 || again.out != 190 {
+		t.Fatalf("reconciling twice changed the totals: %d in, %d out", again.in, again.out)
 	}
 }

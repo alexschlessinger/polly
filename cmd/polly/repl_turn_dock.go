@@ -147,6 +147,9 @@ func (m *replModel) liveTurnAggregate() (turnAggregateSnapshot, bool) {
 func (m *replModel) startTurnDock() {
 	m.turnDock = turnDockState{visible: !m.quiet, elapsedKnown: true}
 	m.lastThroughput = turnThroughput{}
+	// The turn binds its own aggregate once its request is prepared. One
+	// that fails before then must not settle with the last turn's totals.
+	m.turnAgg = nil
 }
 
 func (m *replModel) settleTurnDock() {
