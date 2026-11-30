@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -10,8 +9,8 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/sandboxprofile"
 	"github.com/alexschlessinger/pollytool/internal/envstorage"
-	"github.com/alexschlessinger/pollytool/tools"
 	"github.com/alexschlessinger/pollytool/tools/sandbox"
 )
 
@@ -60,11 +59,11 @@ func completeSandboxCommand(ctx *replCommandContext, fields []string, prefix str
 		case "reset":
 			return matchingWords([]string{"environment"}, prefix)
 		case "allow":
-			return matchingWords([]string{profileRead, profileWrite, profileEnv, profilePassEnv}, prefix)
+			return matchingWords([]string{sandboxprofile.KindRead, sandboxprofile.KindWrite, sandboxprofile.KindEnv, sandboxprofile.KindPassEnv}, prefix)
 		case "forget":
 			words := []string{"all"}
 			if profile, _ := sandboxProfileFor(ctx); profile != nil {
-				for i := range profile.listed() {
+				for i := range profile.Listed() {
 					words = append(words, strconv.Itoa(i+1))
 				}
 			}
@@ -75,7 +74,7 @@ func completeSandboxCommand(ctx *replCommandContext, fields []string, prefix str
 }
 
 // sandboxProfileFor returns the session's profile, or why it has none.
-func sandboxProfileFor(ctx *replCommandContext) (*sandboxProfileState, string) {
+func sandboxProfileFor(ctx *replCommandContext) (*sandboxprofile.State, string) {
 	if ctx == nil || ctx.state == nil || ctx.state.session == nil {
 		return nil, "no active session"
 	}
@@ -94,23 +93,23 @@ func sandboxProfileShow(ctx *replCommandContext) []string {
 	if profile == nil {
 		return []string{why}
 	}
-	if profile.readErr != nil {
-		return []string{"sandbox profile unreadable: " + profile.readErr.Error()}
+	if profile.ReadErr != nil {
+		return []string{"sandbox profile unreadable: " + profile.ReadErr.Error()}
 	}
-	file := homeRelativePath(profile.ws.profile)
-	listed := profile.listed()
-	if len(listed) == 0 && len(profile.profile.Storage.Allocations) == 0 {
+	file := sandboxprofile.HomeRelativePath(profile.WS.Profile)
+	listed := profile.Listed()
+	if len(listed) == 0 && len(profile.Profile.Storage.Allocations) == 0 {
 		return []string{fmt.Sprintf("no sandbox profile for this workspace (%s); add to it with /sandbox try <command> or /sandbox allow read|write|env|passenv", file)}
 	}
 	header := "sandbox profile · " + file
 	switch {
-	case profile.off != "":
-		header += " · off this launch (" + profile.off + ")"
-	case profile.applyErr != nil:
-		header += " · not applied: the sandbox refused it: " + profile.applyErr.Error()
+	case profile.Off != "":
+		header += " · off this launch (" + profile.Off + ")"
+	case profile.ApplyErr != nil:
+		header += " · not applied: the sandbox refused it: " + profile.ApplyErr.Error()
 	}
 	lines := []string{header}
-	for _, a := range profile.profile.Storage.Allocations {
+	for _, a := range profile.Profile.Storage.Allocations {
 		status := "automatic write access"
 		if a.Disabled {
 			status = "forgotten; tracked for cleanup only"
@@ -122,23 +121,23 @@ func sandboxProfileShow(ctx *replCommandContext) []string {
 		if item.Automatic {
 			line += " · automatic"
 		}
-		if profile.sessionOnly(i) {
+		if profile.SessionOnly(i) {
 			line += " · this session only"
 		}
-		if i < len(profile.judged) {
-			state := profile.judged[i]
-			if state.credential {
+		if i < len(profile.Judged) {
+			state := profile.Judged[i]
+			if state.Credential {
 				line += " · credential"
 			}
-			if state.problem != "" {
-				line += " · not applied: " + state.problem
+			if state.Problem != "" {
+				line += " · not applied: " + state.Problem
 			}
 		}
 		lines = append(lines, line)
 	}
 	for _, item := range listed {
-		if item.Kind == profileEnv && usesProfileCache(item.Value) {
-			lines = append(lines, "  @cache is "+homeRelativePath(profile.ws.cache))
+		if item.Kind == sandboxprofile.KindEnv && sandboxprofile.UsesCache(item.Value) {
+			lines = append(lines, "  @cache is "+sandboxprofile.HomeRelativePath(profile.WS.Cache))
 			break
 		}
 	}
@@ -152,24 +151,24 @@ func sandboxProfileAllow(ctx *replCommandContext, args []string) string {
 	if profile == nil {
 		return why
 	}
-	item, err := parseSandboxProfileItem(profile.ws, args)
+	item, err := parseSandboxProfileItem(profile.WS, args)
 	if err != nil {
 		return "sandbox profile: " + err.Error()
 	}
-	judge := newProfileJudge(profile.ws)
-	credential, err := judge.check(item)
-	if err == nil && item.Kind == profileWrite {
-		err = judge.checkNewWrite(expandHomePath(item.Path))
+	judge := sandboxprofile.NewJudge(profile.WS)
+	credential, err := judge.Check(item)
+	if err == nil && item.Kind == sandboxprofile.KindWrite {
+		err = judge.CheckNewWrite(sandboxprofile.ExpandHome(item.Path))
 	}
 	if err != nil {
 		return fmt.Sprintf("sandbox profile: %s refused: %v", item, err)
 	}
 	if credential {
-		item.Credential, item.Origin = true, profile.ws.origin
+		item.Credential, item.Origin = true, profile.WS.Origin
 	}
-	state, err := profile.change(ctx.state.toolRegistry, func(items []sandboxProfileItem) []sandboxProfileItem {
+	state, err := profile.Change(ctx.state.toolRegistry, func(items []sandboxprofile.Item) []sandboxprofile.Item {
 		for i := range items {
-			if sameSandboxProfileItem(items[i], item) {
+			if sandboxprofile.SameItem(items[i], item) {
 				items[i] = item
 				return items
 			}
@@ -182,18 +181,18 @@ func sandboxProfileAllow(ctx *replCommandContext, args []string) string {
 	ctx.notifySandboxChanged()
 	reply := "sandbox profile: allowed " + item.String() + "; saved to the workspace profile"
 	switch {
-	case state.problem != "":
-		reply += "; not applied: " + state.problem
-	case profile.off != "":
-		reply += "; applies on later launches (this one runs with " + profile.off + ")"
-	case credential && item.Kind == profilePassEnv:
-		reply += fmt.Sprintf("; a credential: sandboxed commands%s see it while the workspace's origin stays %s", membersToo(item), originName(item.Origin))
+	case state.Problem != "":
+		reply += "; not applied: " + state.Problem
+	case profile.Off != "":
+		reply += "; applies on later launches (this one runs with " + profile.Off + ")"
+	case credential && item.Kind == sandboxprofile.KindPassEnv:
+		reply += fmt.Sprintf("; a credential: sandboxed commands%s see it while the workspace's origin stays %s", membersToo(item), sandboxprofile.OriginName(item.Origin))
 	case credential:
-		reply += fmt.Sprintf("; a credential: sandboxed commands read it while the workspace's origin stays %s", originName(item.Origin))
+		reply += fmt.Sprintf("; a credential: sandboxed commands read it while the workspace's origin stays %s", sandboxprofile.OriginName(item.Origin))
 	default:
 		reply += "; it applies now"
 	}
-	if item.Kind == profilePassEnv {
+	if item.Kind == sandboxprofile.KindPassEnv {
 		if _, set := os.LookupEnv(item.Name); !set {
 			reply += fmt.Sprintf(" (%s is not set in polly's environment now)", item.Name)
 		}
@@ -201,7 +200,7 @@ func sandboxProfileAllow(ctx *replCommandContext, args []string) string {
 	return reply
 }
 
-func membersToo(item sandboxProfileItem) string {
+func membersToo(item sandboxprofile.Item) string {
 	if item.Members {
 		return " and swarm members"
 	}
@@ -219,23 +218,23 @@ func sandboxProfileForget(ctx *replCommandContext, args []string) string {
 	if len(args) != 1 {
 		return "usage: /sandbox forget <n|path|NAME|all>"
 	}
-	items := profile.listed()
-	var forget []sandboxProfileItem
+	items := profile.Listed()
+	var forget []sandboxprofile.Item
 	selector := args[0]
-	storageSelector := selector == "all" || slices.ContainsFunc(profile.profile.Storage.Allocations, func(a envstorage.Allocation) bool { return a.Key() == selector })
-	if storageSelector && len(profile.profile.Storage.Allocations) > 0 {
-		err := profile.updateProfile(ctx.state.toolRegistry, func(file *sandboxProfile) error {
+	storageSelector := selector == "all" || slices.ContainsFunc(profile.Profile.Storage.Allocations, func(a envstorage.Allocation) bool { return a.Key() == selector })
+	if storageSelector && len(profile.Profile.Storage.Allocations) > 0 {
+		err := profile.UpdateProfile(ctx.state.toolRegistry, func(file *sandboxprofile.Profile) error {
 			for i, a := range file.Storage.Allocations {
 				if selector == "all" || a.Key() == selector {
 					file.Storage.Allocations[i].Disabled = true
 				}
 			}
-			file.Items = slices.DeleteFunc(file.Items, func(item sandboxProfileItem) bool {
+			file.Items = slices.DeleteFunc(file.Items, func(item sandboxprofile.Item) bool {
 				return selector == "all" || item.Value == selector || strings.HasPrefix(item.Value, selector+"/")
 			})
 			return nil
-		}, func(items []sandboxProfileItem) []sandboxProfileItem {
-			return slices.DeleteFunc(items, func(item sandboxProfileItem) bool {
+		}, func(items []sandboxprofile.Item) []sandboxprofile.Item {
+			return slices.DeleteFunc(items, func(item sandboxprofile.Item) bool {
 				return selector == "all" || item.Value == selector || strings.HasPrefix(item.Value, selector+"/")
 			})
 		}, true)
@@ -249,13 +248,13 @@ func sandboxProfileForget(ctx *replCommandContext, args []string) string {
 		if n < 1 || n > len(items) {
 			return fmt.Sprintf("sandbox profile: no item %d; /sandbox show lists them", n)
 		}
-		forget = []sandboxProfileItem{items[n-1]}
+		forget = []sandboxprofile.Item{items[n-1]}
 	} else if selector == "all" {
 		forget = slices.Clone(items)
 	} else {
-		path := filepath.Clean(expandHomePath(selector))
+		path := filepath.Clean(sandboxprofile.ExpandHome(selector))
 		for _, item := range items {
-			if item.Name == selector || item.Path != "" && filepath.Clean(expandHomePath(item.Path)) == path {
+			if item.Name == selector || item.Path != "" && filepath.Clean(sandboxprofile.ExpandHome(item.Path)) == path {
 				forget = append(forget, item)
 			}
 		}
@@ -263,26 +262,26 @@ func sandboxProfileForget(ctx *replCommandContext, args []string) string {
 	if len(forget) == 0 {
 		return fmt.Sprintf("sandbox profile: nothing matches %s; /sandbox show lists the items", selector)
 	}
-	gone := func(item sandboxProfileItem) bool {
-		return slices.ContainsFunc(forget, func(g sandboxProfileItem) bool { return sameSandboxProfileItem(g, item) })
+	gone := func(item sandboxprofile.Item) bool {
+		return slices.ContainsFunc(forget, func(g sandboxprofile.Item) bool { return sandboxprofile.SameItem(g, item) })
 	}
-	drop := func(items []sandboxProfileItem) []sandboxProfileItem { return slices.DeleteFunc(items, gone) }
-	var fromFile, fromSession func([]sandboxProfileItem) []sandboxProfileItem
+	drop := func(items []sandboxprofile.Item) []sandboxprofile.Item { return slices.DeleteFunc(items, gone) }
+	var fromFile, fromSession func([]sandboxprofile.Item) []sandboxprofile.Item
 	if n, err := strconv.Atoi(selector); err == nil {
-		if profile.sessionOnly(n - 1) {
+		if profile.SessionOnly(n - 1) {
 			fromSession = drop
 		} else {
 			fromFile = drop
 		}
 	} else {
-		if slices.ContainsFunc(profile.profile.Items, gone) {
+		if slices.ContainsFunc(profile.Profile.Items, gone) {
 			fromFile = drop
 		}
-		if slices.ContainsFunc(profile.session, gone) {
+		if slices.ContainsFunc(profile.Session, gone) {
 			fromSession = drop
 		}
 	}
-	if err := profile.update(ctx.state.toolRegistry, fromFile, fromSession); err != nil {
+	if err := profile.Update(ctx.state.toolRegistry, fromFile, fromSession); err != nil {
 		return fmt.Sprintf("sandbox profile: forget failed: %v", err)
 	}
 	ctx.notifySandboxChanged()
@@ -305,55 +304,55 @@ func sandboxProfileForget(ctx *replCommandContext, args []string) string {
 // directory is spelled ~ in the profile. An env value that names a path
 // inside the workspace or its cache directory is stored as @workspace or
 // @cache.
-func parseSandboxProfileItem(ws sandboxWorkspace, args []string) (sandboxProfileItem, error) {
+func parseSandboxProfileItem(ws sandboxprofile.Workspace, args []string) (sandboxprofile.Item, error) {
 	if len(args) < 2 {
-		return sandboxProfileItem{}, errors.New(sandboxCommandUsage)
+		return sandboxprofile.Item{}, errors.New(sandboxCommandUsage)
 	}
 	kind, rest := args[0], strings.Join(args[1:], " ")
 	switch kind {
-	case profileRead, profileWrite:
-		path := expandHomePath(rest)
+	case sandboxprofile.KindRead, sandboxprofile.KindWrite:
+		path := sandboxprofile.ExpandHome(rest)
 		if !filepath.IsAbs(path) {
-			path = filepath.Join(ws.dir, path)
+			path = filepath.Join(ws.Dir, path)
 		}
 		path = filepath.Clean(path)
 		if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
-			return sandboxProfileItem{}, fmt.Errorf("%s does not exist", homeRelativePath(path))
+			return sandboxprofile.Item{}, fmt.Errorf("%s does not exist", sandboxprofile.HomeRelativePath(path))
 		} else if err != nil {
-			return sandboxProfileItem{}, err
+			return sandboxprofile.Item{}, err
 		}
-		return sandboxProfileItem{Kind: kind, Path: homeRelativePath(path)}, nil
-	case profileEnv:
+		return sandboxprofile.Item{Kind: kind, Path: sandboxprofile.HomeRelativePath(path)}, nil
+	case sandboxprofile.KindEnv:
 		name, value, ok := strings.Cut(rest, "=")
 		if !ok || name == "" || value == "" {
-			return sandboxProfileItem{}, errors.New("usage: /sandbox allow env NAME=VALUE, with a VALUE under @workspace, @cache, @state or @config")
+			return sandboxprofile.Item{}, errors.New("usage: /sandbox allow env NAME=VALUE, with a VALUE under @workspace, @cache, @state or @config")
 		}
 		value = profileEnvValue(ws, value)
-		_, _, managedErr := ws.storage.Active().Lookup(value)
-		return sandboxProfileItem{Kind: kind, Name: name, Value: value, Managed: managedErr == nil}, nil
-	case profilePassEnv:
+		_, _, managedErr := ws.Storage.Active().Lookup(value)
+		return sandboxprofile.Item{Kind: kind, Name: name, Value: value, Managed: managedErr == nil}, nil
+	case sandboxprofile.KindPassEnv:
 		names := slices.DeleteFunc(slices.Clone(args[1:]), func(arg string) bool { return arg == "--members" })
 		if len(names) != 1 {
-			return sandboxProfileItem{}, errors.New("usage: /sandbox allow passenv NAME [--members]")
+			return sandboxprofile.Item{}, errors.New("usage: /sandbox allow passenv NAME [--members]")
 		}
-		return sandboxProfileItem{Kind: kind, Name: names[0], Members: len(names) < len(args)-1}, nil
+		return sandboxprofile.Item{Kind: kind, Name: names[0], Members: len(names) < len(args)-1}, nil
 	}
-	return sandboxProfileItem{}, errors.New(sandboxCommandUsage)
+	return sandboxprofile.Item{}, errors.New(sandboxCommandUsage)
 }
 
 // profileEnvValue spells an env value the way the profile stores it: a path
 // inside the workspace's cache directory or the workspace from @cache or
 // @workspace, anything else as given for the judge to refuse.
-func profileEnvValue(ws sandboxWorkspace, value string) string {
+func profileEnvValue(ws sandboxprofile.Workspace, value string) string {
 	if strings.HasPrefix(value, "@") {
 		return value
 	}
-	path := expandHomePath(value)
+	path := sandboxprofile.ExpandHome(value)
 	if !filepath.IsAbs(path) {
-		path = filepath.Join(ws.dir, path)
+		path = filepath.Join(ws.Dir, path)
 	}
-	for _, root := range []struct{ name, path string }{{profileCacheVar, ws.cache}, {profileWorkspaceVar, ws.dir}} {
-		for _, spelling := range pathSpellings(path) {
+	for _, root := range []struct{ name, path string }{{sandboxprofile.CacheVar, ws.Cache}, {sandboxprofile.WorkspaceVar, ws.Dir}} {
+		for _, spelling := range sandboxprofile.PathSpellings(path) {
 			if !sandbox.PathWithin(spelling, root.path) {
 				continue
 			}
@@ -365,135 +364,6 @@ func profileEnvValue(ws sandboxWorkspace, value string) string {
 		}
 	}
 	return value
-}
-
-// change applies edit to the profile file's items and returns the
-// judgement of changed, when edit kept it (see update).
-func (s *sandboxProfileState) change(registry *tools.ToolRegistry, edit func([]sandboxProfileItem) []sandboxProfileItem, changed sandboxProfileItem) (profileItemState, error) {
-	if err := s.update(registry, edit, func(items []sandboxProfileItem) []sandboxProfileItem {
-		return slices.DeleteFunc(items, func(item sandboxProfileItem) bool { return sameSandboxProfileItem(item, changed) })
-	}); err != nil {
-		return profileItemState{}, err
-	}
-	return s.stateOf(changed), nil
-}
-
-// update applies editFile to the profile file's items as the file is now,
-// which another session may have changed since this one read it, and
-// editSession to the items this session holds alone, then applies the
-// result to this session: stage the rebuilt layer, save the file, then publish
-// the layer. A refusal or persistence failure leaves the old tools intact.
-// A nil edit leaves its items alone, and the file is
-// written only when editFile is set. A session item identical to a saved
-// item goes; a different value overrides the saved item for this session.
-// With the profile off this launch nothing applies, and only the file changes.
-func (s *sandboxProfileState) update(registry *tools.ToolRegistry, editFile, editSession func([]sandboxProfileItem) []sandboxProfileItem) error {
-	return s.updateProfile(registry, func(file *sandboxProfile) error {
-		if editFile != nil {
-			file.Items = editFile(slices.Clone(file.Items))
-		}
-		return nil
-	}, editSession, editFile != nil)
-}
-
-func (s *sandboxProfileState) updateProfile(registry *tools.ToolRegistry, edit func(*sandboxProfile) error, editSession func([]sandboxProfileItem) []sandboxProfileItem, save bool) error {
-	return s.updateProfileContext(context.Background(), registry, edit, editSession, save)
-}
-
-func (s *sandboxProfileState) updateProfileContext(ctx context.Context, registry *tools.ToolRegistry, edit func(*sandboxProfile) error, editSession func([]sandboxProfileItem) []sandboxProfileItem, save bool) error {
-	if registry != nil {
-		release, err := registry.TryEnvironmentUse()
-		if err != nil {
-			return err
-		}
-		defer release()
-	}
-	if s.readErr != nil {
-		return fmt.Errorf("the profile could not be read: %w", s.readErr)
-	}
-	unlock, err := envstorage.LockContext(ctx, filepath.Join(filepath.Dir(s.ws.profile), "profile.lock"))
-	if err != nil {
-		return err
-	}
-	defer unlock()
-	file := s.profile
-	if save {
-		current, err := readSandboxProfile(s.ws.profile)
-		if err != nil {
-			return err
-		}
-		file = current
-		file.Workspace = s.ws.name()
-	}
-	file.Items = slices.Clone(file.Items)
-	file.Storage = file.Storage.Clone()
-	if edit != nil {
-		if err := edit(&file); err != nil {
-			return err
-		}
-	}
-	session := slices.Clone(s.session)
-	if editSession != nil {
-		session = editSession(session)
-	}
-	session = slices.DeleteFunc(session, func(item sandboxProfileItem) bool {
-		return slices.ContainsFunc(file.Items, func(saved sandboxProfileItem) bool {
-			return sameSandboxProfileItem(saved, item) && saved.Value == item.Value && saved.Members == item.Members && saved.Credential == item.Credential && saved.Origin == item.Origin && saved.Automatic == item.Automatic && saved.Managed == item.Managed
-		})
-	})
-	var base sandbox.Config
-	active := false
-	if registry != nil {
-		var err error
-		if base, active, err = registry.BaseSandboxPolicy(); err != nil {
-			return err
-		}
-	}
-	states, layer, err := s.profileLayer(file, base, session)
-	if err != nil {
-		return err
-	}
-	apply := s.off == "" && active
-	var applied *tools.SandboxLayer
-	if layerGrants(layer) {
-		applied = &layer
-	}
-	commit := func() error {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		if save {
-			return writeSandboxProfile(s.ws.profile, file)
-		}
-		return nil
-	}
-	if apply {
-		if _, err := registry.SetSandboxLayerAndCommit(sandboxProfileLayer, applied, commit); err != nil {
-			return err
-		}
-	} else if err := commit(); err != nil {
-		return err
-	}
-	if save {
-		file.Version = sandboxProfileVersion
-	}
-	s.grantsMu.Lock()
-	s.profile, s.session, s.judged, s.applyErr = file, session, states, nil
-	s.grantsMu.Unlock()
-	s.ws.storage = file.Storage.Clone()
-	if apply {
-		s.applied = applied
-	}
-	return nil
-}
-
-// name is what a profile's workspace field records: the repository's common
-// Git directory, or the working directory outside Git.
-func (ws sandboxWorkspace) name() string {
-	if ws.commonDir != "" {
-		return ws.commonDir
-	}
-	return ws.dir
 }
 
 // notifySandboxChanged lets the interactive REPL refresh what shows the

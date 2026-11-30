@@ -1,4 +1,4 @@
-package main
+package plandraft
 
 import (
 	"errors"
@@ -18,11 +18,16 @@ import (
 	"github.com/alexschlessinger/pollytool/tools/sandbox"
 )
 
-const missingPlanDraftRevision = "missing"
+const configDirName = ".pollytool"
 
+// MissingRevision is passed as expectedRevision to Write when creating a new
+// draft file rather than replacing an existing revision.
+const MissingRevision = "missing"
+
+// MaxBackups caps retained displaced draft inodes.
 // A backup still has the displaced inode, not just a snapshot of its bytes.
 // An editor can write to it arbitrarily late; only the user can retire it.
-const maxPlanDraftBackups = 8
+const MaxBackups = 8
 
 // The hex form keeps drafts created by older versions editable on resume.
 var planDraftName = regexp.MustCompile(`^(?:[a-z]+-[a-z]+(?:-[0-9]+)?|[a-f0-9]{32})\.md$`)
@@ -54,14 +59,14 @@ func openPlanDir(create bool) (*os.Root, error) {
 	if err != nil {
 		return nil, err
 	}
-	if sandbox.PathWithin(filepath.Join(home, userConfigDirName, "plans"), wd) {
+	if sandbox.PathWithin(filepath.Join(home, configDirName, "plans"), wd) {
 		return nil, fmt.Errorf("plan storage would be inside the workspace; choose a narrower project directory")
 	}
 	root, err := os.OpenRoot(home)
 	if err != nil {
 		return nil, err
 	}
-	for _, name := range []string{userConfigDirName, "plans"} {
+	for _, name := range []string{configDirName, "plans"} {
 		if create {
 			if err := root.Mkdir(name, 0700); err != nil && !errors.Is(err, os.ErrExist) {
 				root.Close()
@@ -102,7 +107,10 @@ func openPlanDir(create bool) (*os.Root, error) {
 	return root, nil
 }
 
-func newPlanDraftPath() (string, error) {
+// NewPath allocates and reserves a fresh managed draft file in ~/.pollytool/plans.
+// generateName picks candidate basenames (without the ".md" suffix) until one
+// does not already exist.
+func NewPath(generateName func(exists func(string) (bool, error)) (string, error)) (string, error) {
 	root, err := openPlanDir(true)
 	if err != nil {
 		return "", err
@@ -110,7 +118,7 @@ func newPlanDraftPath() (string, error) {
 	defer root.Close()
 	// Reserve each candidate atomically; concurrent sessions can't claim the
 	// same name or overwrite an existing draft.
-	name, err := generateContextName(func(candidate string) (bool, error) {
+	name, err := generateName(func(candidate string) (bool, error) {
 		f, err := root.OpenFile(candidate+".md", os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 		if errors.Is(err, os.ErrExist) {
 			return true, nil
@@ -173,13 +181,14 @@ func readDraftEntry(root *os.Root, name string) (string, string, error) {
 		return "", "", fmt.Errorf("plan draft changed while reading; finish the editor save and try again")
 	}
 	text := string(data)
-	if err := validDraftText(text); err != nil {
+	if err := ValidText(text); err != nil {
 		return "", "", err
 	}
 	return text, sessions.PlanRevision(text), nil
 }
 
-func validDraftText(text string) error {
+// ValidText validates that text is UTF-8 without NUL bytes and within the plan size limit.
+func ValidText(text string) error {
 	if len(text) > sessions.MaxPlanBytes || !utf8.ValidString(text) || strings.ContainsRune(text, 0) {
 		return fmt.Errorf("draft must be UTF-8 text of at most %d bytes", sessions.MaxPlanBytes)
 	}
@@ -213,7 +222,7 @@ func draftBackups(root *os.Root, name string) ([]draftBackup, error) {
 			if suffix, ok := strings.CutPrefix(entry, prefix); ok {
 				if parts := planDraftBackupSuffix.FindStringSubmatch(suffix); parts != nil {
 					backups = append(backups, draftBackup{entry, parts[1]})
-					if len(backups) > maxPlanDraftBackups { // only legacy/external files can exceed the cap
+					if len(backups) > MaxBackups { // only legacy/external files can exceed the cap
 						return backups, nil
 					}
 				}
@@ -258,7 +267,9 @@ func checkDraftBackups(root *os.Root, name string, backups []draftBackup) error 
 	return nil
 }
 
-func readPlanDraft(path string) (string, string, error) {
+// Read returns the current contents and revision digest of a managed draft,
+// recovering an unambiguous pending original left by an interrupted write.
+func Read(path string) (string, string, error) {
 	planFileMu.Lock()
 	defer planFileMu.Unlock()
 	root, name, err := openPlanDraftDir(path)
@@ -304,11 +315,14 @@ func readPlanDraft(path string) (string, string, error) {
 	return readDraftEntry(root, name)
 }
 
+// Write replaces a managed draft using compare-and-swap against expectedRevision,
+// retaining the displaced inode as a backup without unlinking it.
+//
 // The exclusive staging name serializes cooperating publishers for this draft
 // and bounds abandoned temporary files. A leftover stage is never consumed or
 // auto-deleted: it can belong to another live process.
-func writePlanDraft(path, expectedRevision, text string) (string, error) {
-	if err := validDraftText(text); err != nil {
+func Write(path, expectedRevision, text string) (string, error) {
+	if err := ValidText(text); err != nil {
 		return "", err
 	}
 	planFileMu.Lock()
@@ -351,7 +365,7 @@ func writePlanDraft(path, expectedRevision, text string) (string, error) {
 		return "", err
 	}
 	newRev := sessions.PlanRevision(text)
-	if expectedRevision != missingPlanDraftRevision {
+	if expectedRevision != MissingRevision {
 		if err := checkDraftBackups(root, name, backups); err != nil {
 			return "", err
 		}
@@ -365,8 +379,8 @@ func writePlanDraft(path, expectedRevision, text string) (string, error) {
 		if rev == newRev {
 			return rev, nil
 		}
-		if len(backups) >= maxPlanDraftBackups {
-			return "", draftRecoveryError(root, name, backupNames(backups), fmt.Errorf("backup limit (%d) reached; no backup was deleted", maxPlanDraftBackups))
+		if len(backups) >= MaxBackups {
+			return "", draftRecoveryError(root, name, backupNames(backups), fmt.Errorf("backup limit (%d) reached; no backup was deleted", MaxBackups))
 		}
 	} else if len(backups) != 0 {
 		return "", draftRecoveryError(root, name, backupNames(backups), errors.New("refusing to create a draft over recoverable history"))
@@ -381,7 +395,7 @@ func writePlanDraft(path, expectedRevision, text string) (string, error) {
 	if at, err := root.Lstat(stage); err != nil || !os.SameFile(stageInfo, at) {
 		return "", fmt.Errorf("staged draft %q changed before publication; read the draft again", filepath.Join(root.Name(), stage))
 	}
-	if expectedRevision != missingPlanDraftRevision {
+	if expectedRevision != MissingRevision {
 		if err := moveDraftEntry(root, name, pending); err != nil {
 			return "", err
 		}

@@ -5,6 +5,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/panes"
 	"github.com/alexschlessinger/pollytool/sessions"
 )
 
@@ -29,7 +30,7 @@ func (r *managedREPL) launchSession(target sessions.ViewTarget, here func()) boo
 		return false
 	}
 	dir, _ := os.Getwd()
-	x := paneExec{Argv: append([]string{exe}, relaunchArgs(os.Args[1:], target.Name)...), Dir: dir}
+	x := panes.Exec{Argv: append([]string{exe}, relaunchArgs(os.Args[1:], target.Name)...), Dir: dir}
 	for _, entry := range os.Environ() {
 		// The session is chosen on the command line; the variable would
 		// choose this process's own again.
@@ -39,20 +40,20 @@ func (r *managedREPL) launchSession(target sessions.ViewTarget, here func()) boo
 	}
 	// The tab carries the session's name until the polly in it has a title
 	// to name it with (see titlePane).
-	host := h.opener.words()
+	host := h.opener.Words()
 	open := func() bool {
-		return r.launch(x, paneTab, cmp.Or(target.Name, paneTabLabel), func(err error) {
+		return r.launch(x, panes.PlaceTab, cmp.Or(target.Name, panes.TabLabel), func(err error) {
 			if err == nil {
 				return
 			}
 			r.model.mu.Lock()
 			defer r.model.mu.Unlock()
-			if paneBehind(err) {
-				r.noteBehindLocked(cmp.Or(target.Name, "The new session")+" opened in a "+host.name+" "+host.tab+" behind this one", err)
+			if panes.IsBehind(err) {
+				r.noteBehindLocked(cmp.Or(target.Name, "The new session")+" opened in a "+host.Name+" "+host.Tab+" behind this one", err)
 				return
 			}
 			r.panes.tabless = true
-			r.model.appendNoticeLine(host.name + " " + host.tab + " unavailable, opening the session here · " + err.Error())
+			r.model.appendNoticeLine(host.Name + " " + host.Tab + " unavailable, opening the session here · " + err.Error())
 			here()
 		})
 	}
@@ -111,8 +112,8 @@ func (r *managedREPL) openEditor(path string) error {
 	}
 	dir, _ := os.Getwd()
 	// The shell splits the editor's own arguments from its name, as git's does.
-	x := paneExec{Argv: []string{"/bin/sh", "-c", editor + ` "$@"`, "sh", path}, Env: os.Environ(), Dir: dir}
-	if r.launch(x, paneIfTerminal, "editor", func(err error) {
+	x := panes.Exec{Argv: []string{"/bin/sh", "-c", editor + ` "$@"`, "sh", path}, Env: os.Environ(), Dir: dir}
+	if r.launch(x, panes.PlaceIfTerminal, "editor", func(err error) {
 		if err == nil {
 			return
 		}

@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/sandboxprofile"
 	"github.com/alexschlessinger/pollytool/schema"
 	"github.com/alexschlessinger/pollytool/tools"
 	"github.com/alexschlessinger/pollytool/tools/sandbox"
@@ -203,7 +204,7 @@ func (s *sandboxInit) runTrial(ctx context.Context, args tools.Args) (string, er
 		switch {
 		case err != nil:
 			return "", tools.NewToolError(fmt.Sprintf("%s: %v", text, err), sandboxInitBadItem)
-		case p.kind != profileEnv:
+		case p.kind != sandboxprofile.KindEnv:
 			return "", tools.NewToolError(fmt.Sprintf("%s: a trial takes only env items; propose the others with %s, where the user can try them", text, sandboxProposeTool), sandboxInitBadItem)
 		case p.refused != "":
 			return "", tools.NewToolError(fmt.Sprintf("%s is refused: %s", text, p.refused), sandboxInitBadItem)
@@ -311,14 +312,14 @@ func (t *sandboxTry) suggested(text, reason string) (*sandboxProposal, error) {
 	}
 	p := &sandboxProposal{kind: fields[0], reason: reason}
 	switch p.kind {
-	case profileRead, profileWrite:
-		path := expandHomePath(strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(text), p.kind)))
+	case sandboxprofile.KindRead, sandboxprofile.KindWrite:
+		path := sandboxprofile.ExpandHome(strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(text), p.kind)))
 		if !filepath.IsAbs(path) {
-			path = filepath.Join(t.profile.ws.dir, path)
+			path = filepath.Join(t.profile.WS.Dir, path)
 		}
 		p.path = filepath.Clean(path)
-	case profileEnv, profilePassEnv:
-		item, err := parseSandboxProfileItem(t.profile.ws, fields)
+	case sandboxprofile.KindEnv, sandboxprofile.KindPassEnv:
+		item, err := parseSandboxProfileItem(t.profile.WS, fields)
 		if err != nil {
 			return nil, err
 		}
@@ -328,13 +329,13 @@ func (t *sandboxTry) suggested(text, reason string) (*sandboxProposal, error) {
 	}
 	judge, base := t.judge()
 	switch p.kind {
-	case profileRead, profileWrite:
-		if _, _, why := t.programDir(canonicalProfilePath(p.path)); why != "" {
+	case sandboxprofile.KindRead, sandboxprofile.KindWrite:
+		if _, _, why := t.programDir(sandboxprofile.CanonicalPath(p.path)); why != "" {
 			p.refused = why
 			return p, nil
 		}
-	case profileEnv:
-		if path, err := judge.envValuePath(p.value); err == nil {
+	case sandboxprofile.KindEnv:
+		if path, err := judge.EnvValuePath(p.value); err == nil {
 			p.path = path
 		}
 	}
@@ -412,7 +413,7 @@ func sandboxTrialReportJSON(try *sandboxTry, with int, dropped []*sandboxProposa
 	for _, d := range denials[:min(len(denials), sandboxInitListed)] {
 		path := d.Path
 		if d.Access != sandbox.AccessNetwork {
-			path = homeRelativePath(path)
+			path = sandboxprofile.HomeRelativePath(path)
 		}
 		report.Denials = append(report.Denials, sandboxInitDenial{
 			Access: string(d.Access), Path: path, Process: d.Process, Count: d.Count,

@@ -1,4 +1,4 @@
-package main
+package sandboxprofile
 
 import (
 	"errors"
@@ -13,12 +13,12 @@ import (
 	"github.com/alexschlessinger/pollytool/tools/sandbox"
 )
 
-// profileJudge decides which profile items may apply in a workspace. It is
-// built from host facts that can change between sessions, such as the PATH,
-// so the same rules judge an item when /sandbox allow adds it and at every
-// start, and a hand-edited profile gets no more than a typed command.
-type profileJudge struct {
-	ws   sandboxWorkspace
+// Judge decides which profile items may apply in a workspace. It is built
+// from host facts that can change between sessions, such as the PATH, so the
+// same rules judge an item when /sandbox allow adds it and at every start,
+// and a hand-edited profile gets no more than a typed command.
+type Judge struct {
+	ws   Workspace
 	home string
 	// protected is polly's own state, which no item reaches: its
 	// configuration, sessions and profiles, its cache, and member scratch.
@@ -29,13 +29,14 @@ type profileJudge struct {
 	credentials []string
 }
 
-func newProfileJudge(ws sandboxWorkspace) profileJudge {
-	j := profileJudge{ws: ws, hostExec: sandbox.HostExecutionPaths()}
+// NewJudge builds a Judge for ws using the current host environment.
+func NewJudge(ws Workspace) Judge {
+	j := Judge{ws: ws, hostExec: sandbox.HostExecutionPaths()}
 	if home, err := os.UserHomeDir(); err == nil {
-		j.home = canonicalProfilePath(home)
-		j.protected = append(j.protected, filepath.Join(home, userConfigDirName))
+		j.home = CanonicalPath(home)
+		j.protected = append(j.protected, filepath.Join(home, ConfigDirName))
 	}
-	if cache, err := pollyCacheDir(); err == nil {
+	if cache, err := PollyCacheDir(); err == nil {
 		j.protected = append(j.protected, cache)
 	}
 	j.protected = append(j.protected, scratch.Root())
@@ -46,51 +47,52 @@ func newProfileJudge(ws sandboxWorkspace) profileJudge {
 	return j
 }
 
-// check judges an item on its own: nil when it may apply, with whether it
+// Check judges an item on its own: nil when it may apply, with whether it
 // exposes a credential. A credential item is a read at or inside a masked
 // credential path, or a passed-through variable.
-func (j profileJudge) check(item sandboxProfileItem) (credential bool, err error) {
-	if (item.Automatic || item.Managed) && item.Kind != profileEnv {
+func (j Judge) Check(item Item) (credential bool, err error) {
+	if (item.Automatic || item.Managed) && item.Kind != KindEnv {
 		return false, errors.New("automatic preparation can only set managed environment paths")
 	}
 	switch item.Kind {
-	case profileRead:
-		path := expandHomePath(item.Path)
-		if err := j.checkPath(profileRead, path); err != nil {
+	case KindRead:
+		path := ExpandHome(item.Path)
+		if err := j.CheckPath(KindRead, path); err != nil {
 			return false, err
 		}
 		return sandbox.ReadMasked(sandbox.Config{}, path) != nil, nil
-	case profileWrite:
-		return false, j.checkWrite(expandHomePath(item.Path))
-	case profileEnv:
-		if err := checkProfileEnvName(item.Name); err != nil {
+	case KindWrite:
+		return false, j.CheckWrite(ExpandHome(item.Path))
+	case KindEnv:
+		if err := CheckEnvName(item.Name); err != nil {
 			return false, err
 		}
-		_, err := j.itemEnvPath(item)
+		_, err := j.ItemEnvPath(item)
 		return false, err
-	case profilePassEnv:
-		return true, checkProfilePassEnv(item.Name)
+	case KindPassEnv:
+		return true, CheckPassEnv(item.Name)
 	}
 	return false, fmt.Errorf("unknown item kind %q", item.Kind)
 }
 
-func (j profileJudge) itemEnvPath(item sandboxProfileItem) (string, error) {
-	if item.managed() {
-		return j.ws.storageRoots().Resolve(j.ws.storage.Active(), item.Value)
+// ItemEnvPath resolves the host path referenced by an env item.
+func (j Judge) ItemEnvPath(item Item) (string, error) {
+	if item.IsManaged() {
+		return j.ws.StorageRoots().Resolve(j.ws.Storage.Active(), item.Value)
 	}
-	return j.envValuePath(item.Value)
+	return j.EnvValuePath(item.Value)
 }
 
-// checkPath judges the path of a read or write item. It must be absolute;
-// it may not be the filesystem root, the home directory or an ancestor of
-// it, or reach polly's own state outside the workspace's cache directory;
-// and it must lie outside the working directory, which the --sandbox preset
-// already governs.
-func (j profileJudge) checkPath(kind, path string) error {
+// CheckPath judges the path of a read or write item. It must be absolute; it
+// may not be the filesystem root, the home directory or an ancestor of it,
+// or reach polly's own state outside the workspace's cache directory; and it
+// must lie outside the working directory, which the --sandbox preset already
+// governs.
+func (j Judge) CheckPath(kind, path string) error {
 	if !filepath.IsAbs(path) {
 		return fmt.Errorf("%s is not an absolute path", path)
 	}
-	for _, spelling := range pathSpellings(path) {
+	for _, spelling := range PathSpellings(path) {
 		if filepath.Dir(spelling) == spelling {
 			return errors.New("it is the filesystem root")
 		}
@@ -98,48 +100,48 @@ func (j profileJudge) checkPath(kind, path string) error {
 			return errors.New("it is the home directory or holds it; grant a directory inside it")
 		}
 	}
-	if !pathWithinAny(path, j.ws.cache) {
-		if ref, ok := overlapping(path, j.protected); ok {
-			return fmt.Errorf("it reaches polly's own state in %s", homeRelativePath(ref))
+	if !PathWithinAny(path, j.ws.Cache) {
+		if ref, ok := Overlapping(path, j.protected); ok {
+			return fmt.Errorf("it reaches polly's own state in %s", HomeRelativePath(ref))
 		}
 	}
-	if pathWithinAny(path, j.ws.dir) {
-		if kind == profileRead {
-			return errors.New(profileAlreadyReadable)
+	if PathWithinAny(path, j.ws.Dir) {
+		if kind == KindRead {
+			return errors.New(ProblemAlreadyReadable)
 		}
 		return errors.New("it is inside the workspace, whose writes the --sandbox preset decides")
 	}
 	return nil
 }
 
-// checkWrite judges a write item: beyond checkPath, it may not reach a
+// CheckWrite judges a write item: beyond CheckPath, it may not reach a
 // credential path, whose files name commands the host runs, a place the
 // host runs code from, or Git metadata: the workspace's own, or any of
-// another repository, since a hook written there runs the next time
-// someone uses Git in it.
-func (j profileJudge) checkWrite(path string) error {
-	if err := j.checkPath(profileWrite, path); err != nil {
+// another repository, since a hook written there runs the next time someone
+// uses Git in it.
+func (j Judge) CheckWrite(path string) error {
+	if err := j.CheckPath(KindWrite, path); err != nil {
 		return err
 	}
-	if ref, ok := overlapping(path, j.credentials); ok {
-		return fmt.Errorf("it reaches the credential path %s, whose files name commands the host runs", homeRelativePath(ref))
+	if ref, ok := Overlapping(path, j.credentials); ok {
+		return fmt.Errorf("it reaches the credential path %s, whose files name commands the host runs", HomeRelativePath(ref))
 	}
-	if ref, ok := overlapping(path, j.hostExec); ok {
-		return fmt.Errorf("it reaches %s, where the host runs code from", homeRelativePath(ref))
+	if ref, ok := Overlapping(path, j.hostExec); ok {
+		return fmt.Errorf("it reaches %s, where the host runs code from", HomeRelativePath(ref))
 	}
-	if ref, ok := overlapping(path, []string{j.ws.gitEntry, j.ws.commonDir}); ok {
-		return fmt.Errorf("it reaches the workspace's Git metadata in %s", homeRelativePath(ref))
+	if ref, ok := Overlapping(path, []string{j.ws.GitEntry, j.ws.CommonDir}); ok {
+		return fmt.Errorf("it reaches the workspace's Git metadata in %s", HomeRelativePath(ref))
 	}
 	if checkout := gitCheckoutHolding(path); checkout != "" && !j.ownCheckout(checkout) {
-		return fmt.Errorf("it is inside the Git repository %s", homeRelativePath(checkout))
+		return fmt.Errorf("it is inside the Git repository %s", HomeRelativePath(checkout))
 	}
 	return nil
 }
 
 // ownCheckout reports whether checkout, a directory with a .git entry, is
 // the one the workspace is in.
-func (j profileJudge) ownCheckout(checkout string) bool {
-	return j.ws.gitEntry != "" && canonicalProfilePath(filepath.Join(checkout, ".git")) == canonicalProfilePath(j.ws.gitEntry)
+func (j Judge) ownCheckout(checkout string) bool {
+	return j.ws.GitEntry != "" && CanonicalPath(filepath.Join(checkout, ".git")) == CanonicalPath(j.ws.GitEntry)
 }
 
 // The bounds of the look for repositories inside a new write grant: three
@@ -149,12 +151,12 @@ const (
 	profileScanLimit = 5000
 )
 
-// checkNewWrite is checkWrite for /sandbox allow, which also looks inside the
-// directory for another repository. The look is bounded, so it runs only
+// CheckNewWrite is CheckWrite for /sandbox allow, which also looks inside
+// the directory for another repository. The look is bounded, so it runs only
 // when the item is added, not at every start: a repository cloned into the
 // directory later is not caught.
-func (j profileJudge) checkNewWrite(path string) error {
-	if err := j.checkWrite(path); err != nil {
+func (j Judge) CheckNewWrite(path string) error {
+	if err := j.CheckWrite(path); err != nil {
 		return err
 	}
 	info, err := os.Stat(path)
@@ -163,7 +165,7 @@ func (j profileJudge) checkNewWrite(path string) error {
 	}
 	checkout, complete := repositoryInside(path)
 	if checkout != "" {
-		return fmt.Errorf("it holds the Git repository %s", homeRelativePath(checkout))
+		return fmt.Errorf("it holds the Git repository %s", HomeRelativePath(checkout))
 	}
 	if !complete {
 		return errors.New("it holds too many directories to rule out a Git repository inside it; grant a narrower directory")
@@ -211,7 +213,7 @@ func repositoryInside(dir string) (checkout string, complete bool) {
 // gitCheckoutHolding returns the nearest directory at or above path, on
 // either spelling of it, that has a .git entry, or "" when there is none.
 func gitCheckoutHolding(path string) string {
-	for _, spelling := range pathSpellings(path) {
+	for _, spelling := range PathSpellings(path) {
 		for dir := spelling; ; dir = filepath.Dir(dir) {
 			if _, err := os.Lstat(filepath.Join(dir, ".git")); err == nil {
 				return dir
@@ -224,13 +226,13 @@ func gitCheckoutHolding(path string) string {
 	return ""
 }
 
-// envValuePath returns the path an env item's value names: @workspace or
+// EnvValuePath returns the path an env item's value names: @workspace or
 // @cache, optionally followed by a relative path that stays inside it.
-func (j profileJudge) envValuePath(value string) (string, error) {
+func (j Judge) EnvValuePath(value string) (string, error) {
 	if strings.ContainsAny(value, "\x00\r\n") || len(value) > 1024 {
 		return "", errors.New("the value must be one line of at most 1024 bytes")
 	}
-	for _, root := range []struct{ name, path string }{{profileWorkspaceVar, j.ws.dir}, {profileCacheVar, j.ws.cache}} {
+	for _, root := range []struct{ name, path string }{{WorkspaceVar, j.ws.Dir}, {CacheVar, j.ws.Cache}} {
 		if value == root.name {
 			return root.path, nil
 		}
@@ -244,18 +246,18 @@ func (j profileJudge) envValuePath(value string) (string, error) {
 		}
 		return filepath.Join(root.path, rel), nil
 	}
-	return "", fmt.Errorf("the value %s must start with %s or %s", value, profileWorkspaceVar, profileCacheVar)
+	return "", fmt.Errorf("the value %s must start with %s or %s", value, WorkspaceVar, CacheVar)
 }
 
 var profileEnvNamePattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
-// checkProfileEnvName refuses the variables an env item may not set: those
-// that set the shell's own environment or the sandbox's temp directory, run
-// startup code or load code into programs that did not ask for it, change
-// how Git, SSH or GPG run, point at a host service, or move every program's
+// CheckEnvName refuses the variables an env item may not set: those that set
+// the shell's own environment or the sandbox's temp directory, run startup
+// code or load code into programs that did not ask for it, change how Git,
+// SSH or GPG run, point at a host service, or move every program's
 // configuration, plus polly's own and credential-shaped names, since an env
 // value is configuration, never a secret.
-func checkProfileEnvName(name string) error {
+func CheckEnvName(name string) error {
 	if !profileEnvNamePattern.MatchString(name) {
 		return fmt.Errorf("%q is not a variable name", name)
 	}
@@ -300,10 +302,10 @@ var profileSocketEnv = map[string]bool{
 	"WAYLAND_DISPLAY": true, "PULSE_SERVER": true,
 }
 
-// checkProfilePassEnv refuses a passenv item that would pass polly's own
+// CheckPassEnv refuses a passenv item that would pass polly's own
 // configuration or a socket address, or a variable the sandbox does not
 // strip, which sandboxed commands see already.
-func checkProfilePassEnv(name string) error {
+func CheckPassEnv(name string) error {
 	if !profileEnvNamePattern.MatchString(name) {
 		return fmt.Errorf("%q is not a variable name", name)
 	}
@@ -319,21 +321,21 @@ func checkProfilePassEnv(name string) error {
 	return nil
 }
 
-// pathSpellings returns path cleaned and, when it differs, its canonical
+// PathSpellings returns path cleaned and, when it differs, its canonical
 // spelling, so a rule holds whichever route a grant takes.
-func pathSpellings(path string) []string {
+func PathSpellings(path string) []string {
 	path = filepath.Clean(path)
-	if canonical := canonicalProfilePath(path); canonical != path {
+	if canonical := CanonicalPath(path); canonical != path {
 		return []string{path, canonical}
 	}
 	return []string{path}
 }
 
-// pathWithinAny reports whether some spelling of path is at or inside some
+// PathWithinAny reports whether some spelling of path is at or inside some
 // spelling of ref.
-func pathWithinAny(path, ref string) bool {
-	for _, p := range pathSpellings(path) {
-		for _, r := range pathSpellings(ref) {
+func PathWithinAny(path, ref string) bool {
+	for _, p := range PathSpellings(path) {
+		for _, r := range PathSpellings(ref) {
 			if sandbox.PathWithin(p, r) {
 				return true
 			}
@@ -342,11 +344,11 @@ func pathWithinAny(path, ref string) bool {
 	return false
 }
 
-// overlapping returns the first of refs that path is at, inside or holds,
+// Overlapping returns the first of refs that path is at, inside or holds,
 // on any spelling of either.
-func overlapping(path string, refs []string) (string, bool) {
+func Overlapping(path string, refs []string) (string, bool) {
 	for _, ref := range refs {
-		if ref != "" && (pathWithinAny(path, ref) || pathWithinAny(ref, path)) {
+		if ref != "" && (PathWithinAny(path, ref) || PathWithinAny(ref, path)) {
 			return ref, true
 		}
 	}

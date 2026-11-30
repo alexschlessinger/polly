@@ -36,13 +36,15 @@ var (
 )
 
 func getCommand() *cli.Command {
-	flags, mutuallyExclusiveGroups := defineFlagsWithGroups()
+	tracker := newFlagTracker()
+	flags, mutuallyExclusiveGroups := defineFlagsWithGroups(tracker)
 	return &cli.Command{
 		Name:                   "polly",
 		Usage:                  "Chat with LLMs using various providers",
 		UsageText:              "polly [options]\n   polly ask <prompt> [options]\n   polly embed [options]",
 		Flags:                  flags,
 		MutuallyExclusiveFlags: mutuallyExclusiveGroups,
+		Metadata:               tracker.metadata(),
 		Action:                 runCommand,
 		Commands: []*cli.Command{
 			embedCommand(),
@@ -59,6 +61,7 @@ func getCommand() *cli.Command {
 // are read through the spec table; only runtime configuration is hand-listed.
 func parseConfig(cmd *cli.Command) *Config {
 	config := &Config{
+		flagTracker:     flagTrackerFrom(cmd),
 		Stream:          cmd.Bool("stream"),
 		SwarmConcurrent: cmd.Int("swarm-concurrent"), SwarmExecutions: cmd.Int("swarm-executions"), SwarmDirectory: cmd.String("swarm-directory"), SwarmApplyTimeout: cmd.Duration("swarm-apply-timeout"),
 		// Runtime configuration
@@ -134,8 +137,10 @@ func loadAPIKeys() map[string]string {
 	return llm.LoadAPIKeysFromEnv()
 }
 
-func defineFlagsWithGroups() ([]cli.Flag, []cli.MutuallyExclusiveFlags) {
-	resetDefaultSources()
+func defineFlagsWithGroups(tracker *flagTracker) ([]cli.Flag, []cli.MutuallyExclusiveFlags) {
+	if tracker == nil {
+		tracker = newFlagTracker()
+	}
 	resetFlag := newPromptAndFileFreeStringFlag("reset", "Reset the specified context (clear conversation history, keep settings)")
 	purgeFlag := newPurgeFlag()
 	createFlag := newCreateFlag()
@@ -152,20 +157,20 @@ func defineFlagsWithGroups() ([]cli.Flag, []cli.MutuallyExclusiveFlags) {
 	logoutFlag := newLogoutFlag()
 
 	flags := slices.Concat(
-		modelConfigFlags(),
-		apiConfigFlags(),
-		skillConfigFlags(listSkillsFlag),
-		toolConfigFlags(),
-		inputConfigFlags(),
-		contextManagementFlags(),
-		historyConfigFlags(),
+		modelConfigFlags(tracker),
+		apiConfigFlags(tracker),
+		skillConfigFlags(tracker, listSkillsFlag),
+		toolConfigFlags(tracker),
+		inputConfigFlags(tracker),
+		contextManagementFlags(tracker),
+		historyConfigFlags(tracker),
 		approvalConfigFlags(),
-		sandboxConfigFlags(),
-		outputConfigFlags(),
-		themeConfigFlags(),
-		headlessConfigFlags(),
+		sandboxConfigFlags(tracker),
+		outputConfigFlags(tracker),
+		themeConfigFlags(tracker),
+		headlessConfigFlags(tracker),
 		loginConfigFlags(),
-		backendConfigFlags(),
+		backendConfigFlags(tracker),
 	)
 
 	return flags, []cli.MutuallyExclusiveFlags{
@@ -186,53 +191,53 @@ func defineFlagsWithGroups() ([]cli.Flag, []cli.MutuallyExclusiveFlags) {
 	}
 }
 
-func modelConfigFlags() []cli.Flag {
+func modelConfigFlags(tracker *flagTracker) []cli.Flag {
 	return []cli.Flag{
 		&cli.BoolFlag{Name: "setup", Usage: "Choose and save the default provider, model, key, endpoint, reasoning effort, theme, and sandbox: a form in the TUI, questions in other terminals; with --model, --effort, --theme and --sandbox or --nosandbox all given, saves them and exits"},
-		&cli.StringFlag{Name: "modelhost", Usage: "Pin an OpenRouter upstream host (automatic clears)", Sources: envDefault(envVarModelHost)},
+		&cli.StringFlag{Name: "modelhost", Usage: "Pin an OpenRouter upstream host (automatic clears)", Sources: tracker.envDefault(envVarModelHost)},
 		&cli.StringFlag{
 			Name:      "model",
 			Aliases:   []string{"m"},
 			Usage:     "Model to use (provider/model format)",
 			Value:     "anthropic/claude-opus-5",
-			Sources:   envDefault(envVarModel),
+			Sources:   tracker.envDefault(envVarModel),
 			Validator: validateModel,
 		},
 		&cli.Float64Flag{
 			Name:      "temp",
 			Usage:     "Temperature for sampling",
 			Value:     1.0,
-			Sources:   envDefault("POLLYTOOL_TEMP"),
+			Sources:   tracker.envDefault("POLLYTOOL_TEMP"),
 			Validator: validateTemperature,
 		},
 		&cli.IntFlag{
 			Name:      "maxtokens",
 			Usage:     "Maximum tokens to generate, 0 = provider default; requests keep room for this much output, up to a quarter of the context window",
 			Value:     32000,
-			Sources:   envDefault("POLLYTOOL_MAXTOKENS"),
+			Sources:   tracker.envDefault("POLLYTOOL_MAXTOKENS"),
 			Validator: validateMaxTokens,
 		},
 		&cli.IntFlag{
 			Name:    "maxiterations",
 			Usage:   "Maximum agent iterations (LLM calls) before stopping",
 			Value:   1024,
-			Sources: envDefault("POLLYTOOL_MAXITERATIONS"),
+			Sources: tracker.envDefault("POLLYTOOL_MAXITERATIONS"),
 		},
 		&cli.DurationFlag{
 			Name:    "timeout",
 			Usage:   "Stream stall timeout: cancel a request after this long with no provider data (0 disables)",
 			Value:   30 * time.Minute,
-			Sources: envDefault("POLLYTOOL_TIMEOUT"),
+			Sources: tracker.envDefault("POLLYTOOL_TIMEOUT"),
 		},
 		&cli.DurationFlag{
 			Name:    "deadline",
 			Usage:   "Hard per-request ceiling: cancel a request after this total time even if data is still arriving (0 = no ceiling)",
 			Value:   2 * time.Hour,
-			Sources: envDefault("POLLYTOOL_DEADLINE"),
+			Sources: tracker.envDefault("POLLYTOOL_DEADLINE"),
 		},
 		&cli.IntFlag{
 			Name: "retries", Usage: "Maximum additional attempts per model call, shared by HTTP and stream recovery (0 disables)",
-			Value: llm.DefaultRetryPolicy().MaxRetries, Sources: envDefault("POLLYTOOL_RETRIES"),
+			Value: llm.DefaultRetryPolicy().MaxRetries, Sources: tracker.envDefault("POLLYTOOL_RETRIES"),
 			Validator: func(n int) error {
 				if n < 0 {
 					return fmt.Errorf("retries must be non-negative")
@@ -242,7 +247,7 @@ func modelConfigFlags() []cli.Flag {
 		},
 		&cli.DurationFlag{
 			Name: "retry-budget", Usage: "Recovery window from the first transient model failure; does not cancel a healthy generation",
-			Value: llm.DefaultRetryPolicy().MaxElapsed, Sources: envDefault("POLLYTOOL_RETRY_BUDGET"),
+			Value: llm.DefaultRetryPolicy().MaxElapsed, Sources: tracker.envDefault("POLLYTOOL_RETRY_BUDGET"),
 			Validator: func(d time.Duration) error {
 				if d <= 0 {
 					return fmt.Errorf("retry-budget must be positive")
@@ -250,29 +255,29 @@ func modelConfigFlags() []cli.Flag {
 				return nil
 			},
 		},
-		newThinkingFlag(),
-		newSpeedFlag(),
+		newThinkingFlag(tracker),
+		newSpeedFlag(tracker),
 		newFastFlag(),
 	}
 }
 
-func apiConfigFlags() []cli.Flag {
+func apiConfigFlags(tracker *flagTracker) []cli.Flag {
 	return []cli.Flag{
 		&cli.StringFlag{
 			Name:    "baseurl",
 			Usage:   "Base URL for API (for OpenAI-compatible endpoints or Ollama)",
 			Value:   "",
-			Sources: envDefault(envVarBaseURL),
+			Sources: tracker.envDefault(envVarBaseURL),
 		},
 	}
 }
 
-func skillConfigFlags(listSkillsFlag *cli.BoolFlag) []cli.Flag {
+func skillConfigFlags(tracker *flagTracker, listSkillsFlag *cli.BoolFlag) []cli.Flag {
 	return []cli.Flag{
 		&cli.StringSliceFlag{
 			Name:    "skilldir",
 			Usage:   "Skill directory or directory containing skill folders; replaces project and user discovery (repeatable)",
-			Sources: envDefault("POLLYTOOL_SKILLDIR"),
+			Sources: tracker.envDefault("POLLYTOOL_SKILLDIR"),
 		},
 		&cli.StringSliceFlag{
 			Name:    "skill",
@@ -287,7 +292,7 @@ func skillConfigFlags(listSkillsFlag *cli.BoolFlag) []cli.Flag {
 	}
 }
 
-func toolConfigFlags() []cli.Flag {
+func toolConfigFlags(tracker *flagTracker) []cli.Flag {
 	return []cli.Flag{
 		&cli.StringSliceFlag{
 			Name:    "tool",
@@ -298,13 +303,13 @@ func toolConfigFlags() []cli.Flag {
 			Name:      "tooltimeout",
 			Usage:     "Timeout for tool execution",
 			Value:     5 * time.Minute,
-			Sources:   envDefault("POLLYTOOL_TOOLTIMEOUT"),
+			Sources:   tracker.envDefault("POLLYTOOL_TOOLTIMEOUT"),
 			Validator: validateToolTimeout,
 		},
 	}
 }
 
-func inputConfigFlags() []cli.Flag {
+func inputConfigFlags(tracker *flagTracker) []cli.Flag {
 	return []cli.Flag{
 		&cli.StringFlag{
 			Name:    "prompt",
@@ -315,7 +320,7 @@ func inputConfigFlags() []cli.Flag {
 			Name:    "system",
 			Aliases: []string{"s"},
 			Usage:   "Custom persona (replaces coding defaults and AGENTS.md loading; display and recall guidance is added automatically)",
-			Sources: envDefault("POLLYTOOL_SYSTEM"),
+			Sources: tracker.envDefault("POLLYTOOL_SYSTEM"),
 		},
 		&cli.StringSliceFlag{
 			Name:    "file",
@@ -329,13 +334,13 @@ func inputConfigFlags() []cli.Flag {
 	}
 }
 
-func contextManagementFlags() []cli.Flag {
+func contextManagementFlags(tracker *flagTracker) []cli.Flag {
 	return []cli.Flag{
 		&cli.StringFlag{
 			Name:    "context",
 			Aliases: []string{"c"},
 			Usage:   "Context name for conversation continuity",
-			Sources: envDefault("POLLYTOOL_CONTEXT"),
+			Sources: tracker.envDefault("POLLYTOOL_CONTEXT"),
 		},
 		&cli.BoolFlag{
 			Name:    "last",
@@ -353,7 +358,7 @@ func contextManagementFlags() []cli.Flag {
 	}
 }
 
-func historyConfigFlags() []cli.Flag {
+func historyConfigFlags(tracker *flagTracker) []cli.Flag {
 	return []cli.Flag{
 		&cli.IntFlag{
 			Name:        "maxcontext",
@@ -365,7 +370,7 @@ func historyConfigFlags() []cli.Flag {
 		&cli.StringFlag{
 			Name:      "compactmodel",
 			Usage:     "Model that summarizes the conversation when it outgrows the context limit (provider/model; auto = the session model)",
-			Sources:   envDefault("POLLYTOOL_COMPACTMODEL"),
+			Sources:   tracker.envDefault("POLLYTOOL_COMPACTMODEL"),
 			Validator: validateCompactModel,
 		},
 	}
@@ -381,39 +386,39 @@ func approvalConfigFlags() []cli.Flag {
 	}
 }
 
-func sandboxConfigFlags() []cli.Flag {
+func sandboxConfigFlags(tracker *flagTracker) []cli.Flag {
 	return []cli.Flag{
 		&cli.StringFlag{
 			Name:      "agent-sandbox",
 			Usage:     "Sandbox children under this preset even when the parent is unsandboxed; per-agent policies can only tighten it (e.g. workspace+private-home)",
-			Sources:   envDefault(envVarAgentSandbox),
+			Sources:   tracker.envDefault(envVarAgentSandbox),
 			Validator: tools.ValidateAgentSandboxPreset,
 		},
 		&cli.StringFlag{
 			Name:      "sandbox",
 			Usage:     "Sandbox tool commands under this preset: base, readonly, workspace, git, net, ssh, sshkeys, rex, private-home — join with + (e.g. " + defaultSandboxPreset + "); git requires workspace. Unset runs them unsandboxed",
-			Sources:   envDefault(envVarSandbox),
+			Sources:   tracker.envDefault(envVarSandbox),
 			Validator: validateSandboxPresetSpec,
 		},
 		&cli.BoolFlag{
 			Name:    "nosandbox",
 			Usage:   "Run tool commands unsandboxed, as they are without a sandbox policy; refuses to coexist with one",
-			Sources: envDefault(envVarNoSandbox),
+			Sources: tracker.envDefault(envVarNoSandbox),
 		},
 		&cli.StringSliceFlag{
 			Name:    "denypath",
 			Usage:   "Additional path blocked from sandboxed reads (repeatable, supports ~)",
-			Sources: envDefault(envVarDenyPaths),
+			Sources: tracker.envDefault(envVarDenyPaths),
 		},
 		&cli.StringSliceFlag{
 			Name:    "writepath",
 			Usage:   "Additional path sandboxed tools may write to (repeatable, supports ~)",
-			Sources: envDefault(envVarWritePaths),
+			Sources: tracker.envDefault(envVarWritePaths),
 		},
 		&cli.StringSliceFlag{
 			Name:    "readpath",
 			Usage:   "Additional path sandboxed tools may read inside the private home directory (repeatable, supports ~)",
-			Sources: envDefault(envVarReadPaths),
+			Sources: tracker.envDefault(envVarReadPaths),
 		},
 		&cli.StringSliceFlag{
 			// No Sources on purpose: extra read dirs are a per-session
@@ -424,12 +429,12 @@ func sandboxConfigFlags() []cli.Flag {
 		&cli.BoolFlag{
 			Name:    "allownet",
 			Usage:   "Allow sandboxed tools outbound network access",
-			Sources: envDefault(envVarAllowNet),
+			Sources: tracker.envDefault(envVarAllowNet),
 		},
 		&cli.BoolFlag{
 			Name:    "nosandboxprofile",
 			Usage:   "Leave this workspace's sandbox profile (see /sandbox) out of this launch",
-			Sources: envDefault("POLLYTOOL_NOSANDBOXPROFILE"),
+			Sources: tracker.envDefault("POLLYTOOL_NOSANDBOXPROFILE"),
 		},
 	}
 }
@@ -532,38 +537,38 @@ func validateSandboxFlagCombination(cmd *cli.Command, config *Config) error {
 // headlessConfigFlags are the off-screen shot run's own flags: they describe
 // how a frame is captured, never what goes into a session, so they have no
 // settingSpecs row and no session record.
-func headlessConfigFlags() []cli.Flag {
+func headlessConfigFlags(tracker *flagTracker) []cli.Flag {
 	return []cli.Flag{
 		&cli.StringFlag{
 			Name:    "shot-script",
 			Usage:   "Run the TUI off-screen, playing this script of typed input, keys and captures (\"-\" reads stdin)",
-			Sources: envDefault("POLLYTOOL_SHOT_SCRIPT"),
+			Sources: tracker.envDefault("POLLYTOOL_SHOT_SCRIPT"),
 		},
 		&cli.StringFlag{
 			Name:    "shot-size",
 			Value:   "120x40",
 			Usage:   "Virtual terminal size a --shot-script run paints at, as WxH",
-			Sources: envDefault("POLLYTOOL_SHOT_SIZE"),
+			Sources: tracker.envDefault("POLLYTOOL_SHOT_SIZE"),
 		},
 		&cli.StringFlag{
 			Name:    "shot-fixture",
 			Usage:   "Seed sessions and play scripted model turns from this fixture file during a --shot-script run",
-			Sources: envDefault("POLLYTOOL_SHOT_FIXTURE"),
+			Sources: tracker.envDefault("POLLYTOOL_SHOT_FIXTURE"),
 		},
 	}
 }
 
-func outputConfigFlags() []cli.Flag {
+func outputConfigFlags(tracker *flagTracker) []cli.Flag {
 	return []cli.Flag{
-		&cli.BoolFlag{Name: "stream", Usage: "Stream one-shot assistant text immediately (default: emit the settled answer)", Sources: envDefault("POLLYTOOL_STREAM")},
-		&cli.IntFlag{Name: "swarm-concurrent", Value: 32, Usage: "Maximum concurrent child executions", Sources: envDefault("POLLYTOOL_SWARM_CONCURRENT")},
-		&cli.IntFlag{Name: "swarm-executions", Value: 256, Usage: "Total logical child executions per swarm run", Sources: envDefault("POLLYTOOL_SWARM_EXECUTIONS")},
-		&cli.DurationFlag{Name: "swarm-apply-timeout", Value: 2 * time.Minute, Usage: "Timeout for a started integration write; outcome recording is separately bounded", Sources: envDefault("POLLYTOOL_SWARM_APPLY_TIMEOUT")},
-		&cli.StringFlag{Name: "swarm-directory", Usage: "Runtime-owned worktree directory outside the source checkout", Sources: envDefault("POLLYTOOL_SWARM_DIRECTORY")},
+		&cli.BoolFlag{Name: "stream", Usage: "Stream one-shot assistant text immediately (default: emit the settled answer)", Sources: tracker.envDefault("POLLYTOOL_STREAM")},
+		&cli.IntFlag{Name: "swarm-concurrent", Value: 32, Usage: "Maximum concurrent child executions", Sources: tracker.envDefault("POLLYTOOL_SWARM_CONCURRENT")},
+		&cli.IntFlag{Name: "swarm-executions", Value: 256, Usage: "Total logical child executions per swarm run", Sources: tracker.envDefault("POLLYTOOL_SWARM_EXECUTIONS")},
+		&cli.DurationFlag{Name: "swarm-apply-timeout", Value: 2 * time.Minute, Usage: "Timeout for a started integration write; outcome recording is separately bounded", Sources: tracker.envDefault("POLLYTOOL_SWARM_APPLY_TIMEOUT")},
+		&cli.StringFlag{Name: "swarm-directory", Usage: "Runtime-owned worktree directory outside the source checkout", Sources: tracker.envDefault("POLLYTOOL_SWARM_DIRECTORY")},
 		&cli.BoolFlag{
 			Name:    "activity-details",
 			Usage:   "Print bounded thought, tool, agent, and image details at turn end (one-shot only; ignored by the REPL)",
-			Sources: envDefault("POLLYTOOL_ACTIVITY_DETAILS"),
+			Sources: tracker.envDefault("POLLYTOOL_ACTIVITY_DETAILS"),
 		},
 		&cli.BoolFlag{
 			Name:  "quiet",
@@ -581,7 +586,7 @@ func outputConfigFlags() []cli.Flag {
 	}
 }
 
-func newThinkingFlag() *cli.StringFlag {
+func newThinkingFlag(tracker *flagTracker) *cli.StringFlag {
 	return &cli.StringFlag{
 		Name: "effort",
 		// --thinking was this flag's name; it still parses, and the help
@@ -589,7 +594,7 @@ func newThinkingFlag() *cli.StringFlag {
 		Aliases: []string{effortFormerKey},
 		Usage:   "Reasoning effort: " + llm.ThinkingEffortForms(),
 		Value:   defaultThinkingEffort,
-		Sources: envDefault(envVarEffort, envVarThinking),
+		Sources: tracker.envDefault(envVarEffort, envVarThinking),
 		Validator: func(v string) error {
 			_, err := llm.ParseThinkingEffort(v)
 			return err
@@ -597,12 +602,12 @@ func newThinkingFlag() *cli.StringFlag {
 	}
 }
 
-func newSpeedFlag() *cli.StringFlag {
+func newSpeedFlag(tracker *flagTracker) *cli.StringFlag {
 	return &cli.StringFlag{
 		Name:    "speed",
 		Usage:   "Processing speed: `default|fast|ultrafast` (paid tiers depend on the model)",
 		Value:   "default",
-		Sources: envDefault("POLLYTOOL_SPEED", "POLLYTOOL_FAST"),
+		Sources: tracker.envDefault("POLLYTOOL_SPEED", "POLLYTOOL_FAST"),
 		Action: func(_ context.Context, cmd *cli.Command, value string) error {
 			// An explicit legacy flag overrides defaults too. Let its action
 			// validate the selected value and reject two explicit flags.

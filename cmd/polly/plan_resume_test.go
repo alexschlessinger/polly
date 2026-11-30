@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/plandraft"
 	"github.com/alexschlessinger/pollytool/messages"
 	"github.com/alexschlessinger/pollytool/sessions"
 	"github.com/alexschlessinger/pollytool/tools"
@@ -47,11 +48,11 @@ func TestResumePlanDefersExecutionRuntime(t *testing.T) {
 				t.Fatal(err)
 			}
 			const text = "## Steps\n- Check the result\n"
-			_, rev, err := readPlanDraft(path)
+			_, rev, err := plandraft.Read(path)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err := writePlanDraft(path, rev, text); err != nil {
+			if _, err := plandraft.Write(path, rev, text); err != nil {
 				t.Fatal(err)
 			}
 

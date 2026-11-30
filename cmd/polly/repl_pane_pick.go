@@ -4,6 +4,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/panes"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/style"
 	"github.com/alexschlessinger/pollytool/sessions"
 )
@@ -42,7 +43,7 @@ func (r *managedREPL) pickSessionInHost() bool {
 		r.model.appendNoticeLine("No other sessions")
 		return true
 	}
-	return r.askHost(paneQuestion{title: "Sessions", hint: "Filter sessions", choices: choices}, askSessions, func(answer paneAnswer, asked bool) {
+	return r.askHost(panes.Question{Title: "Sessions", Hint: "Filter sessions", Choices: choices}, askSessions, func(answer panes.Answer, asked bool) {
 		r.model.mu.Lock()
 		defer r.model.mu.Unlock()
 		switch {
@@ -50,8 +51,8 @@ func (r *managedREPL) pickSessionInHost() bool {
 			if r.model.modal == nil {
 				r.openSessionsPickerSelected("")
 			}
-		case answer.given:
-			r.openPickedSession(p, answer.id)
+		case answer.Given:
+			r.openPickedSession(p, answer.ID)
 		}
 	})
 }
@@ -60,8 +61,8 @@ func (r *managedREPL) pickSessionInHost() bool {
 // sessions other than the one on screen, each with its title, its name and
 // length, where it is open, and how long ago it was used. Caller holds the
 // visible model's lock.
-func (r *managedREPL) sessionChoices(p *sessionsPicker) []paneChoice {
-	var choices []paneChoice
+func (r *managedREPL) sessionChoices(p *sessionsPicker) []panes.Choice {
+	var choices []panes.Choice
 	for _, row := range p.rows {
 		summary := p.infos[row.id]
 		md := summary.Metadata
@@ -81,15 +82,15 @@ func (r *managedREPL) sessionChoices(p *sessionsPicker) []paneChoice {
 		case here:
 			facts = append(facts, "open here")
 		}
-		choice := paneChoice{
-			id:       summary.ID,
-			title:    style.Truncate(title, pickTitleWidth),
-			subtitle: strings.Join(facts, " · "),
-			detail:   formatCompactDuration(time.Since(md.LastUsed)),
-			icon:     paneIconPast,
+		choice := panes.Choice{
+			ID:       summary.ID,
+			Title:    style.Truncate(title, pickTitleWidth),
+			Subtitle: strings.Join(facts, " · "),
+			Detail:   formatCompactDuration(time.Since(md.LastUsed)),
+			Icon:     panes.IconPast,
 		}
 		if here || locked {
-			choice.icon = paneIconLive
+			choice.Icon = panes.IconLive
 		}
 		choices = append(choices, choice)
 	}

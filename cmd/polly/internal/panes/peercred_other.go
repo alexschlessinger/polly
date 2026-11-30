@@ -1,6 +1,6 @@
 //go:build unix && !darwin && !freebsd && !dragonfly && !linux
 
-package main
+package panes
 
 import "net"
 

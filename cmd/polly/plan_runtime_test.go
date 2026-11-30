@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/plandraft"
 	"github.com/alexschlessinger/pollytool/sessions"
 	"github.com/alexschlessinger/pollytool/tools"
 )
@@ -16,7 +17,7 @@ func testDraft(t *testing.T) string {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
-	path, err := newPlanDraftPath()
+	path, err := plandraft.NewPath(generateContextName)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -32,35 +33,35 @@ func TestPlanDraftShortNameAndLegacyResume(t *testing.T) {
 	if err := os.Rename(path, legacy); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := readPlanDraft(legacy); err != nil {
+	if _, _, err := plandraft.Read(legacy); err != nil {
 		t.Fatalf("cannot reopen legacy draft: %v", err)
 	}
 }
 
 func TestPlanDraftCAS(t *testing.T) {
 	path := testDraft(t)
-	_, rev, err := readPlanDraft(path)
+	_, rev, err := plandraft.Read(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(path, []byte("editor change"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := writePlanDraft(path, rev, "stale"); err == nil {
+	if _, err := plandraft.Write(path, rev, "stale"); err == nil {
 		t.Fatal("stale revision overwrote external edit")
 	}
-	text, rev, err := readPlanDraft(path)
+	text, rev, err := plandraft.Read(path)
 	if err != nil || text != "editor change" {
 		t.Fatalf("external edit lost: %q %v", text, err)
 	}
 	results := make(chan error, 2)
 	for _, s := range []string{"winner A", "winner B"} {
-		go func() { _, err := writePlanDraft(path, rev, s); results <- err }()
+		go func() { _, err := plandraft.Write(path, rev, s); results <- err }()
 	}
 	if (<-results == nil) == (<-results == nil) {
 		t.Fatal("competing writes from one revision should have one winner")
 	}
-	if _, err := writePlanDraft(path, missingPlanDraftRevision, "new"); err == nil {
+	if _, err := plandraft.Write(path, plandraft.MissingRevision, "new"); err == nil {
 		t.Fatal("create clobbered existing plan")
 	}
 }
@@ -73,7 +74,7 @@ func TestPlanDraftNoEscapes(t *testing.T) {
 		t.Fatal(err)
 	}
 	rev := sessions.PlanRevision(original)
-	if _, err := writePlanDraft(victim, rev, "changed"); err == nil {
+	if _, err := plandraft.Write(victim, rev, "changed"); err == nil {
 		t.Fatal("wrote outside managed root")
 	}
 	for _, tc := range []struct {
@@ -87,10 +88,10 @@ func TestPlanDraftNoEscapes(t *testing.T) {
 			if err := tc.link(victim, path); err != nil {
 				t.Skip(err)
 			}
-			if _, _, err := readPlanDraft(path); err == nil {
+			if _, _, err := plandraft.Read(path); err == nil {
 				t.Fatal("read linked target")
 			}
-			if _, err := writePlanDraft(path, rev, "changed"); err == nil {
+			if _, err := plandraft.Write(path, rev, "changed"); err == nil {
 				t.Fatal("updated linked target")
 			}
 		})
@@ -110,10 +111,10 @@ func TestPlanDraftRefusesLinkedStorage(t *testing.T) {
 	if err := os.Symlink(elsewhere, plans); err != nil {
 		t.Skip(err)
 	}
-	if _, err := newPlanDraftPath(); err == nil {
+	if _, err := plandraft.NewPath(generateContextName); err == nil {
 		t.Fatal("allocated through redirected root")
 	}
-	if _, err := writePlanDraft(path, missingPlanDraftRevision, "outside"); err == nil {
+	if _, err := plandraft.Write(path, plandraft.MissingRevision, "outside"); err == nil {
 		t.Fatal("created through redirected root")
 	}
 	if entries, err := os.ReadDir(elsewhere); err != nil || len(entries) != 0 {

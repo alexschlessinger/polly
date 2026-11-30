@@ -1,6 +1,6 @@
 //go:build unix
 
-package main
+package panes
 
 import (
 	"bytes"
@@ -66,25 +66,25 @@ func TestExecInPaneValidation(t *testing.T) {
 	}
 
 	// Empty argv.
-	emptyPayload, _ := json.Marshal(paneExec{})
+	emptyPayload, _ := json.Marshal(Exec{})
 	if err := runWith(emptyPayload); err == nil {
 		t.Fatal("expected error for empty argv")
 	}
 
 	// Relative argv[0].
-	relPayload, _ := json.Marshal(paneExec{Argv: []string{"sh", "-c", "true"}})
+	relPayload, _ := json.Marshal(Exec{Argv: []string{"sh", "-c", "true"}})
 	if err := runWith(relPayload); err == nil {
 		t.Fatal("expected error for relative argv[0]")
 	}
 
 	// Oversized payload rejected before JSON unmarshal.
-	oversized := bytes.Repeat([]byte("a"), paneExecLimit+16)
+	oversized := bytes.Repeat([]byte("a"), ExecLimit+16)
 	if err := runWith(oversized); err == nil {
 		t.Fatal("expected error for oversized payload")
 	}
 
 	// Missing absolute executable returns wrapped ENOENT.
-	missingPayload, _ := json.Marshal(paneExec{Argv: []string{"/nonexistent/polly-test-binary"}})
+	missingPayload, _ := json.Marshal(Exec{Argv: []string{"/nonexistent/polly-test-binary"}})
 	if err := runWith(missingPayload); !errors.Is(err, syscall.ENOENT) {
 		t.Fatalf("missing binary error = %v, want wrapped ENOENT", err)
 	}
@@ -109,12 +109,5 @@ func TestOwnTerminalHandlesNonTerminals(t *testing.T) {
 	defer w.Close()
 	if !ownTerminalForFD(int(r.Fd()), "/dev/nonexistent-tty") {
 		t.Fatal("ownTerminalForFD(pipe) = false, want true")
-	}
-}
-
-func TestSplitSignalErrorHandlesSIGHUP(t *testing.T) {
-	code, rem, ok := splitSignalError(&shutdownSignal{signal: syscall.SIGHUP})
-	if !ok || code != 129 || rem != nil {
-		t.Fatalf("splitSignalError(SIGHUP) = (%d, %v, %v), want (129, nil, true)", code, rem, ok)
 	}
 }

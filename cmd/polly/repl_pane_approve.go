@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/panes"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/style"
 )
 
@@ -119,9 +120,9 @@ func (r *managedREPL) syncHostAsks() {
 	for _, tab := range r.tabs {
 		m := tab.model
 		m.mu.Lock()
-		var q paneQuestion
+		var q panes.Question
 		var about any
-		var answered func(paneAnswer, bool)
+		var answered func(panes.Answer, bool)
 		var reset func()
 		if a := m.approval; a != nil && a.index < len(a.calls) && a.hosted <= a.index && due(a.waiting) {
 			a.hosted = a.index + 1
@@ -134,7 +135,7 @@ func (r *managedREPL) syncHostAsks() {
 				m.mu.Unlock()
 			}
 			q, about = approvalQuestion(tab.name, a), ask
-			answered = func(answer paneAnswer, asked bool) {
+			answered = func(answer panes.Answer, asked bool) {
 				if !asked {
 					reset()
 					if !h.listless && !time.Now().Before(h.askRetryAt) {
@@ -154,7 +155,7 @@ func (r *managedREPL) syncHostAsks() {
 				m.mu.Unlock()
 			}
 			q, about = askQuestion(tab.name, d.req), ask
-			answered = func(answer paneAnswer, asked bool) {
+			answered = func(answer panes.Answer, asked bool) {
 				if !asked {
 					reset()
 					if !h.listless && !time.Now().Before(h.askRetryAt) {
@@ -208,37 +209,37 @@ func modelQuestion(m *replModel) *askDialog {
 }
 
 // approvalQuestion asks about the call a is at. Caller holds its model's lock.
-func approvalQuestion(session string, a *approvalState) paneQuestion {
+func approvalQuestion(session string, a *approvalState) panes.Question {
 	call := a.calls[a.index]
 	label := toolLabel(call)
 	if a.requester != "" {
 		label = "agent " + a.requester + ": " + label
 	}
-	choices := []paneChoice{
-		{id: askLater, title: "Decide in polly", subtitle: "leave this for the terminal"},
-		{id: approveYes, title: "Allow", subtitle: rowText(expandToolCall(call))},
-		{id: approveNo, title: "Deny"},
+	choices := []panes.Choice{
+		{ID: askLater, Title: "Decide in polly", Subtitle: "leave this for the terminal"},
+		{ID: approveYes, Title: "Allow", Subtitle: rowText(expandToolCall(call))},
+		{ID: approveNo, Title: "Deny"},
 	}
 	if left := len(a.calls) - a.index; left > 1 {
-		choices = append(choices, paneChoice{id: approveRest, title: fmt.Sprintf("Allow all %d", left), subtitle: "this call and the ones waiting behind it"})
+		choices = append(choices, panes.Choice{ID: approveRest, Title: fmt.Sprintf("Allow all %d", left), Subtitle: "this call and the ones waiting behind it"})
 	}
-	return paneQuestion{title: style.Truncate("Allow "+label+"?", pickTitleWidth), hint: "polly · " + session, choices: choices}
+	return panes.Question{Title: style.Truncate("Allow "+label+"?", pickTitleWidth), Hint: "polly · " + session, Choices: choices}
 }
 
 // askQuestion is the model's question as the host can show it: its first
 // line, with the choices and their explanations as rows.
-func askQuestion(session string, req askRequest) paneQuestion {
+func askQuestion(session string, req askRequest) panes.Question {
 	title, _, _ := strings.Cut(strings.TrimSpace(req.Question), "\n")
 	if req.Requester != "" {
 		title = "agent " + req.Requester + " asks: " + title
 	}
-	q := paneQuestion{title: style.Truncate(title, pickTitleWidth), hint: "polly · " + session, typed: req.Other}
+	q := panes.Question{Title: style.Truncate(title, pickTitleWidth), Hint: "polly · " + session, Typed: req.Other}
 	if req.Other {
-		q.hint = "Type another answer · " + q.hint
+		q.Hint = "Type another answer · " + q.Hint
 	}
-	q.choices = append(q.choices, paneChoice{id: askLater, title: "Answer in polly", subtitle: "leave this for the terminal"})
+	q.Choices = append(q.Choices, panes.Choice{ID: askLater, Title: "Answer in polly", Subtitle: "leave this for the terminal"})
 	for i, option := range req.Options {
-		q.choices = append(q.choices, paneChoice{id: strconv.Itoa(i), title: option.Label, subtitle: rowText(option.Description)})
+		q.Choices = append(q.Choices, panes.Choice{ID: strconv.Itoa(i), Title: option.Label, Subtitle: rowText(option.Description)})
 	}
 	return q
 }
@@ -250,9 +251,9 @@ func rowText(text string) string {
 
 // answerApprovalAsk applies the host's answer to the call it asked about,
 // unless polly's own screen settled it first. No lock is held.
-func (r *managedREPL) answerApprovalAsk(ask approvalAsk, answer paneAnswer) {
-	key, ok := map[string]byte{approveYes: 'y', approveNo: 'n', approveRest: 'a'}[answer.id]
-	if !answer.given || !ok {
+func (r *managedREPL) answerApprovalAsk(ask approvalAsk, answer panes.Answer) {
+	key, ok := map[string]byte{approveYes: 'y', approveNo: 'n', approveRest: 'a'}[answer.ID]
+	if !answer.Given || !ok {
 		return
 	}
 	m, a := ask.model, ask.request
@@ -265,8 +266,8 @@ func (r *managedREPL) answerApprovalAsk(ask approvalAsk, answer paneAnswer) {
 
 // answerQuestionAsk gives the model the host's answer and takes its dialog
 // down, unless polly's own screen answered first. No lock is held.
-func (r *managedREPL) answerQuestionAsk(ask questionAsk, answer paneAnswer) {
-	if !answer.given || answer.id == askLater {
+func (r *managedREPL) answerQuestionAsk(ask questionAsk, answer panes.Answer) {
+	if !answer.Given || answer.ID == askLater {
 		return
 	}
 	m, d := ask.model, ask.dialog
@@ -275,8 +276,8 @@ func (r *managedREPL) answerQuestionAsk(ask questionAsk, answer paneAnswer) {
 	if d.answered {
 		return
 	}
-	reply := askAnswer{Outcome: askOutcomeAnswered, Index: len(d.req.Options), Choice: askOtherLabel, Text: strings.TrimSpace(answer.text)}
-	if i, err := strconv.Atoi(answer.id); err == nil && i >= 0 && i < len(d.req.Options) {
+	reply := askAnswer{Outcome: askOutcomeAnswered, Index: len(d.req.Options), Choice: askOtherLabel, Text: strings.TrimSpace(answer.Text)}
+	if i, err := strconv.Atoi(answer.ID); err == nil && i >= 0 && i < len(d.req.Options) {
 		reply = askAnswer{Outcome: askOutcomeAnswered, Index: i, Choice: d.req.Options[i].Label}
 	} else if reply.Text == "" || !d.req.Other {
 		return

@@ -9,6 +9,7 @@ import (
 	"maps"
 	"slices"
 
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/sandboxprofile"
 	"github.com/alexschlessinger/pollytool/internal/envstorage"
 	"github.com/alexschlessinger/pollytool/schema"
 	"github.com/alexschlessinger/pollytool/tools"
@@ -56,7 +57,7 @@ func (s *sandboxInit) runPrepare(ctx context.Context, args tools.Args) (string, 
 	s.trial.Lock()
 	defer s.trial.Unlock()
 	profile := s.state.sandboxProfile
-	if profile == nil || profile.off != "" {
+	if profile == nil || profile.Off != "" {
 		return "", tools.NewToolError("workspace profiles must be enabled for automatic preparation", sandboxInitBadItem)
 	}
 	base, on, err := s.state.toolRegistry.BaseSandboxPolicy()
@@ -70,9 +71,9 @@ func (s *sandboxInit) runPrepare(ctx context.Context, args tools.Args) (string, 
 		return "", tools.NewToolError("at most 64 environment bindings are allowed", sandboxInitBadItem)
 	}
 	var conflicts []string
-	err = profile.updateProfileContext(ctx, s.state.toolRegistry, func(file *sandboxProfile) error {
+	err = profile.UpdateProfileContext(ctx, s.state.toolRegistry, func(file *sandboxprofile.Profile) error {
 		if file.ConfigurationCheckout == "" {
-			file.ConfigurationCheckout = profile.ws.checkoutKey
+			file.ConfigurationCheckout = profile.WS.CheckoutKey
 		}
 		for _, a := range request.Allocations {
 			if a.Disabled {
@@ -103,7 +104,7 @@ func (s *sandboxInit) runPrepare(ctx context.Context, args tools.Args) (string, 
 		}
 		for _, name := range slices.Sorted(maps.Keys(request.Env)) {
 			value := request.Env[name]
-			if err := checkProfileEnvName(name); err != nil {
+			if err := sandboxprofile.CheckEnvName(name); err != nil {
 				return fmt.Errorf("%s: %w", name, err)
 			}
 			if _, _, err := file.Storage.Lookup(value); err != nil {
@@ -113,18 +114,18 @@ func (s *sandboxInit) runPrepare(ctx context.Context, args tools.Args) (string, 
 				conflicts = append(conflicts, name+" keeps its explicit base setting")
 				continue
 			}
-			at := slices.IndexFunc(file.Items, func(item sandboxProfileItem) bool { return item.Kind == profileEnv && item.Name == name })
+			at := slices.IndexFunc(file.Items, func(item sandboxprofile.Item) bool { return item.Kind == sandboxprofile.KindEnv && item.Name == name })
 			if at >= 0 && !file.Items[at].Automatic {
 				conflicts = append(conflicts, name+" keeps its explicit setting")
 				continue
 			}
-			item := sandboxProfileItem{Kind: profileEnv, Name: name, Value: value, Automatic: true}
+			item := sandboxprofile.Item{Kind: sandboxprofile.KindEnv, Name: name, Value: value, Automatic: true}
 			if at < 0 {
 				file.Items = append(file.Items, item)
 			} else {
 				file.Items[at] = item
 			}
-			if slices.ContainsFunc(profile.session, func(item sandboxProfileItem) bool { return item.Kind == profileEnv && item.Name == name }) {
+			if slices.ContainsFunc(profile.Session, func(item sandboxprofile.Item) bool { return item.Kind == sandboxprofile.KindEnv && item.Name == name }) {
 				conflicts = append(conflicts, name+" is overridden for this session")
 			}
 		}
@@ -134,8 +135,8 @@ func (s *sandboxInit) runPrepare(ctx context.Context, args tools.Args) (string, 
 		return "", tools.NewToolError(err.Error(), sandboxInitBadItem)
 	}
 	paths := map[string]string{}
-	for _, a := range profile.profile.Storage.Allocations {
-		paths[a.Key()] = profile.ws.storageRoots().Path(a)
+	for _, a := range profile.Profile.Storage.Allocations {
+		paths[a.Key()] = profile.WS.StorageRoots().Path(a)
 	}
 	cfg, active, err := s.state.toolRegistry.SandboxReadPolicy()
 	if err != nil {

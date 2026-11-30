@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/panes"
 	"github.com/alexschlessinger/pollytool/control"
 	"github.com/alexschlessinger/pollytool/sessions"
 )
@@ -167,17 +168,17 @@ func TestHiddenTabSandboxWarningsDrainedWithoutSwitch(t *testing.T) {
 }
 
 func TestPaneTtyWriteDoesNotBlockOnStalledPeer(t *testing.T) {
-	prevMax := paneWriteBufferMax
-	paneWriteBufferMax = 64
-	t.Cleanup(func() { paneWriteBufferMax = prevMax })
+	prevMax := panes.WriteBufferMax
+	panes.WriteBufferMax = 64
+	t.Cleanup(func() { panes.WriteBufferMax = prevMax })
 
 	proxy, owner := net.Pipe()
 	defer proxy.Close()
-	term := newPaneTty(owner, paneSize{cols: 80, rows: 24})
+	term := panes.NewTTY(owner, panes.Size{Cols: 80, Rows: 24})
 	defer term.Close()
 
 	// Nothing is reading from proxy; Write must return immediately rather than
-	// blocking on net.Pipe for paneWriteTimeout (2s).
+	// blocking on net.Pipe for panes.WriteTimeout (2s).
 	start := time.Now()
 	n, err := term.Write([]byte("hello pane"))
 	if err != nil || n != len("hello pane") {
@@ -189,7 +190,7 @@ func TestPaneTtyWriteDoesNotBlockOnStalledPeer(t *testing.T) {
 
 	// Overflowing the buffer must fail fast and close the stalled connection so
 	// Read reports the pane lost.
-	if _, err := term.Write(make([]byte, paneWriteBufferMax+1)); err == nil {
+	if _, err := term.Write(make([]byte, panes.WriteBufferMax+1)); err == nil {
 		t.Fatal("overflow Write succeeded, want buffer-full error")
 	}
 	readDone := make(chan error, 1)
@@ -291,7 +292,7 @@ func TestPaneTtyCloseFlushesInFlightWrite(t *testing.T) {
 	defer proxy.Close()
 
 	writeEntered := make(chan struct{})
-	term := newPaneTty(&writeNotifyConn{Conn: owner, entered: writeEntered}, paneSize{cols: 80, rows: 24})
+	term := panes.NewTTY(&writeNotifyConn{Conn: owner, entered: writeEntered}, panes.Size{Cols: 80, Rows: 24})
 
 	payload := "\x1b[?1049l\x1b[?25h"
 	if n, err := term.Write([]byte(payload)); err != nil || n != len(payload) {

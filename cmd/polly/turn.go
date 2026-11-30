@@ -135,7 +135,7 @@ func composeSessionContracts(ctx context.Context, state *conversationState, sett
 		}
 		var instructions string
 		var instructionWarnings []string
-		profileReads, profileWrites := state.sandboxProfile.grantedPaths()
+		profileReads, profileWrites := state.sandboxProfile.GrantedPaths()
 		instructions, instructionWarnings = loadRepositoryInstructions(state.toolRegistry, slices.Concat(extraDirs, profileReads), profileWrites)
 		warnings = append(warnings, instructionWarnings...)
 		contract = codingContract + "\n\n" + contract + "\n\n" + instructions

@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"slices"
 
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/sandboxprofile"
 	"github.com/alexschlessinger/pollytool/internal/envstorage"
 	"github.com/alexschlessinger/pollytool/swarm"
 )
@@ -51,23 +52,20 @@ func sandboxStorageCommand(c *replCommandContext, args []string) error {
 				}
 			}
 		}
-		unlock, err := envstorage.LockContext(ctx, filepath.Join(filepath.Dir(s.ws.profile), "profile.lock"))
+		unlock, err := envstorage.LockContext(ctx, filepath.Join(filepath.Dir(s.WS.Profile), "profile.lock"))
 		if err != nil {
 			return nil, err
 		}
 		defer unlock()
-		file, err := readSandboxProfile(s.ws.profile)
+		file, err := sandboxprofile.Read(s.WS.Profile)
 		if err != nil {
 			return nil, err
 		}
-		roots := s.ws.storageRoots()
+		roots := s.WS.StorageRoots()
 		if show {
 			return sandboxStorageLines(ctx, roots, file)
 		}
-		if err := s.ensureLease(); err != nil {
-			return nil, err
-		}
-		if err := s.lease.Exclusive(func() error { return roots.Clean(ctx, file.Storage, reset) }); err != nil {
+		if err := s.WithExclusiveLease(func() error { return roots.Clean(ctx, file.Storage, reset) }); err != nil {
 			return nil, fmt.Errorf("cleanup stopped (ownership records retained; retry is safe): %w", err)
 		}
 		if reset {
@@ -89,7 +87,7 @@ func sandboxStorageCommand(c *replCommandContext, args []string) error {
 	return c.replyLines(lines)
 }
 
-func sandboxStorageLines(ctx context.Context, roots envstorage.Roots, file sandboxProfile) ([]string, error) {
+func sandboxStorageLines(ctx context.Context, roots envstorage.Roots, file sandboxprofile.Profile) ([]string, error) {
 	lines := []string{"managed sandbox storage"}
 	for _, a := range file.Storage.Allocations {
 		sharing := "this checkout"
@@ -113,7 +111,7 @@ func sandboxStorageLines(ctx context.Context, roots envstorage.Roots, file sandb
 		lines = append(lines, "  no tracked allocations")
 	}
 	for _, item := range file.Items {
-		if item.Kind == profileEnv && !item.managed() && usesProfileCache(item.Value) || item.Kind == profileWrite {
+		if item.Kind == sandboxprofile.KindEnv && !item.IsManaged() && sandboxprofile.UsesCache(item.Value) || item.Kind == sandboxprofile.KindWrite {
 			lines = append(lines, "  legacy/unmanaged (excluded from cleanup): "+item.String())
 		}
 	}
