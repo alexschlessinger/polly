@@ -3,23 +3,18 @@
 package swarm
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"reflect"
 	"slices"
 	"sort"
-	"strconv"
 	"strings"
-	"sync"
 	"time"
 
-	"github.com/alexschlessinger/pollytool/artifacts"
 	"github.com/alexschlessinger/pollytool/internal/ids"
-	"github.com/alexschlessinger/pollytool/messages"
 	"github.com/alexschlessinger/pollytool/sessions"
+	swarmstate "github.com/alexschlessinger/pollytool/swarm/internal/state"
 	"github.com/alexschlessinger/pollytool/tools"
 	"github.com/alexschlessinger/pollytool/tools/sandbox"
 	"github.com/alexschlessinger/pollytool/workflow"
@@ -32,548 +27,45 @@ const DefaultMaxExecutions = 256
 var ErrYielded = errors.New("agent yielded to await a swarm event")
 var ErrBudget = errors.New("swarm execution budget exhausted; explicit resume is required")
 
-type Run struct {
-	ID     string `json:"id"`
-	Status string `json:"status"`
-	Starts int    `json:"starts"`
-	Limit  int    `json:"limit"`
-}
-type Usage struct {
-	Samples           int  `json:"samples,omitempty"`
-	InputTokens       *int `json:"inputTokens"`
-	OutputTokens      *int `json:"outputTokens"`
-	CachedInputTokens *int `json:"cachedInputTokens"`
-}
-type Member struct {
-	AgentName  string        `json:"agentName,omitempty"`
-	ID         string        `json:"id"`
-	Name       string        `json:"name"`
-	Label      string        `json:"label"`
-	Control    MemberControl `json:"control,omitempty"`
-	Controller string        `json:"controller,omitempty"`
-	Context    string        `json:"context,omitempty"`
-	Tools      []string      `json:"tools"`
-	ModelHost  string        `json:"modelHost,omitempty"`
-	Model      string        `json:"model"`
-	Task       string        `json:"task,omitempty"`
-	Execution  string        `json:"execution,omitempty"`
-	ReadOnly   bool          `json:"readOnly"`
-	// SandboxPresets retains restrictive floors and requests after workspace release.
-	SandboxPresets []string `json:"sandboxPresets,omitempty"`
-	// Publications is the admission high-water mark. Older promoted
-	// confirmations carry their own exact receipts (see pendingPublications).
-	Publications PublicationMark `json:"publications,omitzero"`
-}
+type (
+	Run                  = swarmstate.Run
+	Usage                = swarmstate.Usage
+	Member               = swarmstate.Member
+	PublicationMark      = swarmstate.PublicationMark
+	Task                 = swarmstate.Task
+	Mail                 = swarmstate.Mail
+	Publication          = swarmstate.Publication
+	Execution            = swarmstate.Execution
+	StructuredCompletion = swarmstate.StructuredCompletion
+	ExecutionContext     = swarmstate.ExecutionContext
+	ParentTurn           = swarmstate.ParentTurn
+	ParentRecord         = swarmstate.ParentRecord
+	State                = swarmstate.State
+	StateCache           = swarmstate.Cache
+)
 
-// PublicationMark is a position in posting order, the order inbox uses:
-// posting time, then ID. The zero mark precedes every publication.
-type PublicationMark struct {
-	Posted time.Time `json:"posted"`
-	ID     string    `json:"id,omitempty"`
-}
-
-func (m PublicationMark) IsZero() bool { return m.Posted.IsZero() && m.ID == "" }
-
-// before reports whether p was posted after the mark.
-func (m PublicationMark) before(p *Publication) bool {
-	if m.Posted.Equal(p.Posted) {
-		return m.ID < p.ID
-	}
-	return m.Posted.Before(p.Posted)
-}
-
-type Task struct {
-	FollowupCallID   string        `json:"followupCallID,omitempty"`
-	Requirement      string        `json:"requirement,omitempty"`
-	Delivery         *TaskDelivery `json:"delivery,omitempty"`
-	Follows          string        `json:"follows,omitempty"`
-	SourceRoot       string        `json:"sourceRoot,omitempty"`
-	Deferral         *TaskDeferral `json:"deferral,omitempty"`
-	StartingSnapshot string        `json:"startingSnapshot,omitempty"`
-	Execution        string        `json:"execution,omitempty"`
-	ID               string        `json:"id"`
-	Run              string        `json:"run"`
-	Description      string        `json:"description"`
-	Criteria         string        `json:"criteria"`
-	Dependencies     []string      `json:"dependencies"`
-	Owner            string        `json:"owner,omitempty"`
-	Status           string        `json:"status"`
-	Revision         int           `json:"revision"`
-	AcceptedRevision int           `json:"acceptedRevision,omitempty"`
-	Result           any           `json:"result,omitempty"`
-	// Outputs are the files the completing execution left in its output
-	// directory, captured before its workspace could be released.
-	Outputs  []artifacts.Ref `json:"outputs,omitempty"`
-	Feedback string          `json:"feedback,omitempty"`
-	Snapshot string          `json:"snapshot,omitempty"`
-}
-type Mail struct {
-	// Start authorizes execution independently of message delivery. Ordinary
-	// mail, including review feedback, never carries this authority.
-	Start           bool      `json:"start,omitempty"`
-	CallID          string    `json:"callID,omitempty"`
-	ResumeExecution string    `json:"resumeExecution,omitempty"`
-	StartError      string    `json:"startError,omitempty"`
-	Task            string    `json:"task,omitempty"`
-	Revision        int       `json:"revision,omitempty"`
-	Execution       string    `json:"execution,omitempty"`
-	Workflow        string    `json:"workflow,omitempty"`
-	ReplyID         string    `json:"replyID,omitempty"`
-	ID              string    `json:"id"`
-	From            string    `json:"from"`
-	To              string    `json:"to"`
-	Kind            string    `json:"kind"`
-	ReplyTo         string    `json:"replyTo,omitempty"`
-	Text            string    `json:"text"`
-	Delivered       bool      `json:"delivered"`
-	Posted          time.Time `json:"posted"`
-}
-type Publication struct {
-	ID     string `json:"id"`
-	Author string `json:"author"`
-	Run    string `json:"run"`
-	// Kind is "" for a finding, read by the members of its run, or host for a
-	// fact about this machine, read by the parent and later runs as well.
-	Kind        string          `json:"kind,omitempty"`
-	Key         string          `json:"key,omitempty"`
-	Value       string          `json:"value,omitempty"`
-	Scope       string          `json:"scope,omitempty"`
-	DuplicateOf string          `json:"duplicateOf,omitempty"`
-	Text        string          `json:"text"`
-	Supersedes  string          `json:"supersedes,omitempty"`
-	Snapshot    string          `json:"snapshot,omitempty"`
-	Artifacts   []artifacts.Ref `json:"artifacts,omitempty"`
-	Sources     []string        `json:"sources,omitempty"`
-	Posted      time.Time       `json:"posted"`
-	// AdmittedTo records actual delivery of a historical duplicate that later
-	// represents a surviving claim. Its original timestamp cannot prove reads.
-	AdmittedTo []string `json:"admittedTo,omitempty"`
-}
-
-// Execution is a member's run of one assignment. Intent is the tool batch its
-// slice last journaled: the generated messages the transcript did not yet
-// hold, to be appended at transcript sequence IntentAt. A transcript that has
-// moved past IntentAt saved the batch with its results, so the intent is
-// spent; a record written before intents were stamped has no IntentAt. A
-// batch whose tools all only read is not journaled.
-// Iterations and Usage count the model calls that have been answered. They
-// trail by at most the call whose tool batch is running, and a request in
-// flight is not yet counted.
-//
-// What the record says of the moment is volatile: that its member is queued
-// or running, and the count of a call whose tools only read. The runtime's
-// own readers see those at once, and the store writes them with the record's
-// next change. A stored record therefore says what the member was doing when
-// it last saved something else, and counts the calls up to then; the member's
-// transcript is saved with the counts at every boundary, and Uncounted marks
-// a record a restart found live, whose next slice takes them from there.
-type Execution struct {
-	Workspace  string `json:"workspace,omitempty"`
-	Base       string `json:"base,omitempty"`
-	SourceRoot string `json:"sourceRoot,omitempty"`
-	// Workflow is assigned by the host, not inferred from display call IDs.
-	Workflow   string                 `json:"workflow,omitempty"`
-	InputSaved bool                   `json:"inputSaved"`
-	Intent     []messages.ChatMessage `json:"intent,omitempty"`
-	IntentAt   int64                  `json:"intentAt,omitempty"`
-	Uncounted  bool                   `json:"uncounted,omitempty"`
-	Usage      Usage                  `json:"usage"`
-	ID         string                 `json:"id"`
-	Run        string                 `json:"run"`
-	Member     string                 `json:"member"`
-	Status     string                 `json:"status"`
-	Request    AgentRequest           `json:"request"`
-	Iterations int                    `json:"iterations"`
-	Generation int                    `json:"generation"`
-	ResumedAt  time.Time              `json:"resumedAt,omitzero"`
-	ResumedBy  string                 `json:"resumedBy,omitempty"`
-	Result     *AgentResult           `json:"result,omitempty"`
-	Error      string                 `json:"error,omitempty"`
-	StopReason messages.StopReason    `json:"stopReason,omitempty"`
-	RetryPause *RetryPause            `json:"retryPause,omitempty"`
-
-	// The final-answer retry belongs to the logical execution across restores.
-	EmptyFinalRetried       bool                  `json:"emptyFinalRetried,omitempty"`
-	ResultCorrections       int                   `json:"resultCorrections,omitempty"`
-	PendingResultCorrection string                `json:"pendingResultCorrection,omitempty"`
-	Completion              *StructuredCompletion `json:"completion,omitempty"`
-}
-
-func (e *Execution) noteResume(user bool) {
-	e.ResumedAt, e.ResumedBy = time.Now().UTC(), "parent"
-	if user {
-		e.ResumedBy = "user"
-	}
-}
-
-// StructuredCompletion is committed with the successful receipt. A pointer
-// distinguishes an accepted JSON null from an execution without a result.
-type StructuredCompletion struct {
-	Task   string `json:"task"`
-	CallID string `json:"callID,omitempty"`
-	Value  any    `json:"value"`
-}
-type ExecutionContext struct {
-	Release  string `json:"release,omitempty"`
-	Reason   string `json:"reason,omitempty"`
-	ID       string `json:"id"`
-	Owner    string `json:"owner"`
-	Root     string `json:"root"`
-	ReadOnly bool   `json:"readOnly"`
-	// SandboxPresets are intersected restrictions, not replacement policies.
-	SandboxPresets []string `json:"sandboxPresets,omitempty"`
-	// Disposable marks a workflow's own copy whose contents are never work:
-	// it is declared when the copy is created, only exec and tool calls run
-	// in it, it can be neither captured nor used to seed another copy, and
-	// its release therefore needs no proof about what it holds. The only
-	// other writer is the user's /swarm discard, recorded with the release
-	// of a copy whose contents they chose to lose.
-	Disposable bool               `json:"disposable,omitempty"`
-	Checkout   *worktree.Checkout `json:"checkout,omitempty"`
-	// Scratch is the member's private writable directory: the slot's scratch
-	// for checkouts, a runtime-directory entry for live trees. Empty on records
-	// written before scratch directories existed; those keep denying all writes.
-	Scratch string `json:"scratch,omitempty"`
-}
-type ParentTurn struct {
-	Intent     []messages.ChatMessage `json:"intent,omitempty"`
-	RetryPause *RetryPause            `json:"retryPause,omitempty"`
-}
-
-// ParentRecord is what persists about the parent between its turns: the
-// receipt of the last host fact it was shown. Members keep theirs on their
-// own records.
-type ParentRecord struct {
-	Publications PublicationMark `json:"publications,omitzero"`
-}
-
-type State struct {
-	Followups    map[string]*FollowupCall         `json:"followups,omitempty"`
-	Integrations map[string]*IntegrationCandidate `json:"integrations"`
-	Applies      map[string]*ApplyRecord          `json:"applies"`
-	ParentTurns  map[string]*ParentTurn           `json:"parentTurns"`
-	Parents      map[string]*ParentRecord         `json:"parents,omitempty"`
-	Runs         map[string]*Run                  `json:"runs"`
-	Members      map[string]*Member               `json:"members"`
-	Tasks        map[string]*Task                 `json:"tasks"`
-	Messages     map[string]*Mail                 `json:"messages"`
-	Publications map[string]*Publication          `json:"publications"`
-	Executions   map[string]*Execution            `json:"executions"`
-	Contexts     map[string]*ExecutionContext     `json:"contexts"`
-	Snapshots    map[string]*worktree.Snapshot    `json:"snapshots"`
-	Previews     map[string]*worktree.Preview     `json:"previews"`
-	Workflows    map[string]*workflow.Report      `json:"workflows"`
-	// Format is nil until the root's first coordination mutation records it.
-	Format *FormatRecord `json:"format,omitempty"`
-
-	// editing is set on the state an edit hands its callback.
-	editing *editBase
-	// mailTo names each member's mail, on the state a Runtime's edits keep
-	// current; any other state finds mail by looking at all of it.
-	mailTo mailIndex
-	// rootUse counts the contexts on each root, kept the same way.
-	rootUse map[string]int
-	// mailOn names the mail about each task, kept the same way.
-	mailOn mailIndex
-	// lazy is set on a state a reader keeps, which never changes: it builds
-	// mailOn for itself the first time it is asked.
-	lazy *lazyIndex
-}
-
-type lazyIndex struct {
-	once   sync.Once
-	mailOn mailIndex
-}
-
-// mailIndex names mail IDs by one of a mail's fields: its recipient or its task.
-type mailIndex map[string]map[string]struct{}
-
-func (x mailIndex) add(key, id string) {
-	if x[key] == nil {
-		x[key] = map[string]struct{}{}
-	}
-	x[key][id] = struct{}{}
-}
-
-func (x mailIndex) remove(key, id string) {
-	if delete(x[key], id); len(x[key]) == 0 {
-		delete(x, key)
-	}
-}
-
-func indexMail(s *State) mailIndex {
-	index := mailIndex{}
-	for id, mail := range s.Messages {
-		index.add(mail.To, id)
-	}
-	return index
-}
-
-func indexTaskMail(s *State) mailIndex {
-	index := mailIndex{}
-	for id, mail := range s.Messages {
-		if mail.Task != "" {
-			index.add(mail.Task, id)
-		}
-	}
-	return index
-}
-
-func indexRoots(s *State) map[string]int {
-	index := map[string]int{}
-	for _, c := range s.Contexts {
-		index[c.Root]++
-	}
-	return index
-}
-
-// index builds the indexes a Runtime's edits then keep current.
-func (s *State) index() {
-	s.mailTo, s.rootUse, s.mailOn = indexMail(s), indexRoots(s), indexTaskMail(s)
-}
-
-// mailFor returns the mail addressed to a member, in no order.
-func (s *State) mailFor(to string) []*Mail { return s.mailWhere(s.mailTo, to, false) }
-
-// mailAbout returns the mail that names a task, in no order.
-func (s *State) mailAbout(task string) []*Mail {
-	index := s.mailOn
-	if index == nil && s.lazy != nil {
-		s.lazy.once.Do(func() { s.lazy.mailOn = indexTaskMail(s) })
-		index = s.lazy.mailOn
-	}
-	return s.mailWhere(index, task, true)
-}
-
-// mailWhere returns the mail whose task, or else recipient, is want. With no
-// index it looks at all mail. An index is as the edit in progress found it,
-// so the mail that edit touched is looked at directly.
-func (s *State) mailWhere(index mailIndex, want string, byTask bool) []*Mail {
-	matches := func(mail *Mail) bool {
-		if byTask {
-			return mail.Task == want
-		}
-		return mail.To == want
-	}
-	var out []*Mail
-	if index == nil {
-		for _, mail := range s.Messages {
-			if matches(mail) {
-				out = append(out, mail)
-			}
-		}
-		return out
-	}
-	var touched map[string]any
-	if s.editing != nil {
-		touched = s.editing.prior["mail"]
-	}
-	for id := range index[want] {
-		if _, ok := touched[id]; ok {
-			continue
-		}
-		if mail := s.Messages[id]; mail != nil {
-			out = append(out, mail)
-		}
-	}
-	for id := range touched {
-		if mail := s.Messages[id]; mail != nil && matches(mail) {
-			out = append(out, mail)
-		}
-	}
-	return out
-}
-
-// reindex brings the indexes up to date with the records an edit touched.
-func (s *State) reindex() {
-	if s.mailTo == nil || s.editing == nil {
-		return
-	}
-	for id, was := range s.editing.prior["context"] {
-		if old, _ := was.(*ExecutionContext); old != nil {
-			if s.rootUse[old.Root]--; s.rootUse[old.Root] <= 0 {
-				delete(s.rootUse, old.Root)
-			}
-		}
-		if c := s.Contexts[id]; c != nil {
-			s.rootUse[c.Root]++
-		}
-	}
-	for id, was := range s.editing.prior["mail"] {
-		if old, _ := was.(*Mail); old != nil {
-			s.mailTo.remove(old.To, id)
-			s.mailOn.remove(old.Task, id)
-		}
-		if mail := s.Messages[id]; mail != nil {
-			s.mailTo.add(mail.To, id)
-			if mail.Task != "" {
-				s.mailOn.add(mail.Task, id)
-			}
-		}
-	}
+func mailFor(s *State, to string) []*Mail     { return swarmstate.MailFor(s, to) }
+func mailAbout(s *State, task string) []*Mail { return swarmstate.MailAbout(s, task) }
+func otherRoots(s *State, c *ExecutionContext) []string {
+	return swarmstate.OtherRoots(s, c)
 }
 
 func decodeState(raw *sessions.CoordinationState) (*State, error) {
-	return decodeStateFrom(raw, nil, &State{})
+	return swarmstate.Decode(raw)
 }
 
-// decodeStateFrom decodes raw, taking from previous, the decode of was, every
-// record whose bytes did not change. The result shares those records with
-// previous, so both are read-only. Workflow reports are always decoded: a
-// report is assembled from its own record and one per step.
 func decodeStateFrom(raw *sessions.CoordinationState, was map[string]map[string]json.RawMessage, previous *State) (*State, error) {
-	s := &State{}
-	format, err := decodeFormat(raw)
-	if err != nil {
-		return nil, err
-	}
-	if swarmRecordsPresent(raw) && (format == nil || format.Version != swarmFormatVersion) {
-		return nil, unsupportedFormat(raw.ParentID, format)
-	}
-	s.Format = format
-	// Keep each domain in separately keyed records. All affected records and
-	// transcript receipts commit in the same SQLite transaction.
-	steps := map[string]*workflow.Step{}
-	if err := errors.Join(
-		decodeRecords(raw, "followup", &s.Followups, was, previous.Followups),
-		decodeRecords(raw, "integration", &s.Integrations, was, previous.Integrations),
-		decodeRecords(raw, "apply", &s.Applies, was, previous.Applies),
-		decodeRecords(raw, "parent_turn", &s.ParentTurns, was, previous.ParentTurns),
-		decodeRecords(raw, "parent", &s.Parents, was, previous.Parents),
-		decodeRecords(raw, "run", &s.Runs, was, previous.Runs),
-		decodeRecords(raw, "member", &s.Members, was, previous.Members),
-		decodeRecords(raw, "task", &s.Tasks, was, previous.Tasks),
-		decodeRecords(raw, "mail", &s.Messages, was, previous.Messages),
-		decodeRecords(raw, "publication", &s.Publications, was, previous.Publications),
-		decodeRecords(raw, "execution", &s.Executions, was, previous.Executions),
-		decodeRecords(raw, "context", &s.Contexts, was, previous.Contexts),
-		decodeRecords(raw, "snapshot", &s.Snapshots, was, previous.Snapshots),
-		decodeRecords(raw, "preview", &s.Previews, was, previous.Previews),
-		decodeRecords(raw, "workflow", &s.Workflows, nil, nil),
-		decodeRecords(raw, "workflow_step", &steps, nil, nil),
-	); err != nil {
-		return nil, err
-	}
-	if err := attachWorkflowSteps(s.Workflows, steps); err != nil {
-		return nil, err
-	}
-	return s, nil
-}
-
-// decodeRecords unmarshals one kind's records straight into their typed map.
-// Each record is its own JSON document, so nothing is re-encoded to read it.
-// A record whose bytes match was is taken from previous instead. A kind
-// without records leaves an empty map so callers can index it.
-func decodeRecords[T any](raw *sessions.CoordinationState, kind string, target *map[string]T, was map[string]map[string]json.RawMessage, previous map[string]T) error {
-	records := raw.Records[kind]
-	out := make(map[string]T, len(records))
-	for id, data := range records {
-		if old, ok := was[kind][id]; ok && bytes.Equal(old, data) {
-			if value, ok := previous[id]; ok {
-				out[id] = value
-				continue
-			}
-		}
-		var value T
-		if err := json.Unmarshal(data, &value); err != nil {
-			return fmt.Errorf("read swarm %s: %w", kind, err)
-		}
-		out[id] = value
-	}
-	*target = out
-	return nil
-}
-func encodeRecords[T any](raw *sessions.CoordinationState, kind string, values map[string]T) error {
-	group := make(map[string]json.RawMessage, len(values))
-	for id, value := range values {
-		data, err := json.Marshal(value)
-		if err != nil {
-			return err
-		}
-		group[id] = data
-	}
-	raw.Records[kind] = group
-	return nil
+	return swarmstate.DecodeFrom(raw, was, previous)
 }
 
 func encodeState(raw *sessions.CoordinationState, s *State) error {
-	// A workflow's steps are records of their own, so each checkpoint of a
-	// long run rewrites one step instead of the whole report.
-	reports, steps := detachWorkflowSteps(s.Workflows)
-	if err := errors.Join(
-		encodeRecords(raw, "followup", s.Followups),
-		encodeRecords(raw, "integration", s.Integrations),
-		encodeRecords(raw, "apply", s.Applies),
-		encodeRecords(raw, "parent_turn", s.ParentTurns),
-		encodeRecords(raw, "parent", s.Parents),
-		encodeRecords(raw, "run", s.Runs),
-		encodeRecords(raw, "member", s.Members),
-		encodeRecords(raw, "task", s.Tasks),
-		encodeRecords(raw, "mail", s.Messages),
-		encodeRecords(raw, "publication", s.Publications),
-		encodeRecords(raw, "execution", s.Executions),
-		encodeRecords(raw, "context", s.Contexts),
-		encodeRecords(raw, "snapshot", s.Snapshots),
-		encodeRecords(raw, "preview", s.Previews),
-		encodeRecords(raw, "workflow", reports),
-		encodeRecords(raw, "workflow_step", steps),
-	); err != nil {
-		return err
-	}
-	format := map[string]json.RawMessage{}
-	if s.Format != nil {
-		data, err := json.Marshal(s.Format)
-		if err != nil {
-			return err
-		}
-		format[formatID] = data
-	}
-	raw.Records[formatKind] = format
-	return nil
+	return swarmstate.Encode(raw, s)
 }
 
-// Step records are keyed "<report>/<index>". A report that still carries
-// embedded steps predates the split and is unsupported.
-func detachWorkflowSteps(reports map[string]*workflow.Report) (map[string]*workflow.Report, map[string]workflow.Step) {
-	headers := make(map[string]*workflow.Report, len(reports))
-	steps := map[string]workflow.Step{}
-	for id, report := range reports {
-		header := *report
-		header.Steps = nil
-		headers[id] = &header
-		for index, step := range report.Steps {
-			steps[workflowStepKey(id, index)] = step
-		}
-	}
-	return headers, steps
+func sameRecords(a, b map[string]map[string]json.RawMessage) bool {
+	return swarmstate.SameRecords(a, b)
 }
-func attachWorkflowSteps(reports map[string]*workflow.Report, steps map[string]*workflow.Step) error {
-	indexed := map[string]map[int]workflow.Step{}
-	for key, step := range steps {
-		id, number, ok := strings.Cut(key, "/")
-		index, err := strconv.Atoi(number)
-		if !ok || err != nil || index < 0 || reports[id] == nil {
-			return fmt.Errorf("read swarm workflow_step: unexpected record %q", key)
-		}
-		if indexed[id] == nil {
-			indexed[id] = map[int]workflow.Step{}
-		}
-		indexed[id][index] = *step
-	}
-	for id, report := range reports {
-		if len(report.Steps) > 0 {
-			return fmt.Errorf("read swarm workflow %s: embedded steps: %w", id, ErrUnsupportedFormat)
-		}
-		report.Steps = make([]workflow.Step, len(indexed[id]))
-		for index, step := range indexed[id] {
-			if index >= len(report.Steps) {
-				return fmt.Errorf("read swarm workflow_step: %s is missing a step before %d", id, index)
-			}
-			report.Steps[index] = step
-		}
-	}
-	return nil
-}
+
 func fail(code, message string) error { return &workflow.Error{Code: code, Message: message} }
 
 // read returns the family's state for a caller that only looks at it. The
@@ -629,7 +121,7 @@ func (r *Runtime) currentRun(s *State) *Run {
 func (r *Runtime) pauseBudget(ctx context.Context, id string) error {
 	return r.edit(ctx, func(s *State) error {
 		if run := s.Runs[id]; run != nil && run.Status == "running" {
-			s.ownRun(id).Status = "paused"
+			ownRun(s, id).Status = "paused"
 		}
 		return nil
 	})
@@ -700,7 +192,7 @@ func (r *Runtime) State(ctx context.Context) (*State, error) {
 	if err != nil {
 		return nil, err
 	}
-	return r.view.lend(s), nil
+	return swarmstate.CacheLend(&r.view, s), nil
 }
 
 // look runs fn on the family's state while no edit can change it. It costs
@@ -727,7 +219,7 @@ func (r *Runtime) current(ctx context.Context) (*State, error) {
 		if err != nil {
 			return nil, err
 		}
-		if s := r.view.at(revision); s != nil {
+		if s := swarmstate.CacheAt(&r.view, revision); s != nil {
 			return s, nil
 		}
 	}
@@ -735,7 +227,7 @@ func (r *Runtime) current(ctx context.Context) (*State, error) {
 	if err != nil {
 		return nil, err
 	}
-	return r.view.decode(raw)
+	return swarmstate.CacheDecode(&r.view, raw)
 }
 
 // lookThrough is look for a caller holding any session of the family: the
@@ -763,128 +255,6 @@ func (r *Runtime) lookThrough(ctx context.Context, session sessions.Coordination
 	return nil
 }
 
-// StateCache hands back the previous decode whenever a fresh read finds every
-// record unchanged, and decodes only the records that did change. A display
-// polling a swarm between checkpoints pays for the comparison, not for
-// decoding megabytes of unchanged records.
-type StateCache struct {
-	mu       sync.Mutex
-	raw      map[string]map[string]json.RawMessage
-	revision uint64
-	// state is the family's own: a Runtime's edits change its maps in place.
-	// lent is the state readers were handed, which shares those maps, and
-	// cloned names the kinds whose map has been copied since, so that no
-	// reader holds it.
-	state  *State
-	lent   *State
-	cloned map[string]bool
-}
-
-// at returns the cached state when it was decoded from the records the store
-// calls revision.
-func (c *StateCache) at(revision uint64) *State {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.state == nil || revision == 0 || revision != c.revision {
-		return nil
-	}
-	c.check("")
-	return c.state
-}
-
-func (c *StateCache) decode(raw *sessions.CoordinationState) (*State, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.state != nil && (raw.Revision != 0 && raw.Revision == c.revision || sameRecords(c.raw, raw.Records)) {
-		c.check("")
-		c.revision = raw.Revision
-		return c.state, nil
-	}
-	previous := c.state
-	if previous == nil {
-		previous = &State{}
-	} else {
-		c.check("")
-	}
-	s, err := decodeStateFrom(raw, c.raw, previous)
-	if err != nil {
-		return nil, err
-	}
-	s.index()
-	c.raw, c.revision, c.state, c.lent, c.cloned = raw.Records, raw.Revision, s, nil, nil
-	return s, nil
-}
-
-// failOnSharedChange makes a test confirm the shared state on every read of
-// it and after every edit. Enabled from package tests so production builds do
-// not import testing.
-var failOnSharedChange bool
-
-// check confirms, in a test, that the shared state is what its records
-// decode to: nothing changed a record but an edit through own, put or drop.
-// site names the edit that just ran, empty for a read. The caller holds c.mu.
-func (c *StateCache) check(site string) {
-	if !failOnSharedChange {
-		return
-	}
-	fresh, err := decodeState(&sessions.CoordinationState{Records: c.raw})
-	if err == nil {
-		fresh.index()
-	}
-	if err != nil || reflect.DeepEqual(fresh, c.state) {
-		return
-	}
-	if site != "" {
-		panic("swarm: the edit at " + site + " changed records without own, put or drop: " + differingRecords(fresh, c.state))
-	}
-	panic("swarm: a State returned by a read was modified; change records inside an edit: " + differingRecords(fresh, c.state))
-}
-
-// differingRecords names the records two states disagree on, for check.
-func differingRecords(a, b *State) string {
-	var out []string
-	left, right := reflect.ValueOf(a).Elem(), reflect.ValueOf(b).Elem()
-	for i := range left.NumField() {
-		if left.Field(i).Kind() != reflect.Map || !left.Type().Field(i).IsExported() {
-			continue
-		}
-		name := left.Type().Field(i).Name
-		for _, key := range left.Field(i).MapKeys() {
-			other := right.Field(i).MapIndex(key)
-			if !other.IsValid() || !reflect.DeepEqual(left.Field(i).MapIndex(key).Interface(), other.Interface()) {
-				out = append(out, name+"/"+key.String())
-			}
-		}
-		for _, key := range right.Field(i).MapKeys() {
-			if !left.Field(i).MapIndex(key).IsValid() {
-				out = append(out, name+"/"+key.String())
-			}
-		}
-	}
-	sort.Strings(out)
-	if len(out) == 0 {
-		return "none; the index of mail by recipient is out of date"
-	}
-	return strings.Join(out, ", ")
-}
-
-func sameRecords(a, b map[string]map[string]json.RawMessage) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for kind, group := range a {
-		other, ok := b[kind]
-		if !ok || len(other) != len(group) {
-			return false
-		}
-		for id, value := range group {
-			if previous, ok := other[id]; !ok || !bytes.Equal(previous, value) {
-				return false
-			}
-		}
-	}
-	return true
-}
 func (r *Runtime) CreateTask(ctx context.Context, description, criteria string, deps []string, owner string, options ...CreateTaskOptions) (*Task, error) {
 	r.parentTools.Lock()
 	defer r.parentTools.Unlock()
@@ -938,11 +308,11 @@ func (r *Runtime) Claim(ctx context.Context, actor, taskID string, revision int)
 		if err := member(s, r.ID, actor); err != nil {
 			return err
 		}
-		t := s.ownTask(taskID)
+		t := ownTask(s, taskID)
 		if t == nil || t.Run != r.currentRun(s).ID || t.Revision != revision || t.Owner != "" || t.Status != "pending" || !depsDone(s, t) {
 			return fail("not_claimable", "task is no longer claimable")
 		}
-		m := s.ownMember(actor)
+		m := ownMember(s, actor)
 		if m == nil {
 			return errors.New("only members can claim tasks")
 		}
@@ -956,7 +326,7 @@ func (r *Runtime) Submit(ctx context.Context, actor, taskID string, revision int
 	r.parentTools.Lock()
 	defer r.parentTools.Unlock()
 	return r.edit(ctx, func(s *State) error {
-		t := s.ownTask(taskID)
+		t := ownTask(s, taskID)
 		if t != nil && requirementOf(s, t) == RequirementDelivered {
 			return fail("invalid_args", "task completes on delivery; end your turn with the result")
 		}
@@ -988,7 +358,7 @@ func (r *Runtime) Review(ctx context.Context, taskID string, revision int, accep
 	r.parentTools.Lock()
 	defer r.parentTools.Unlock()
 	return r.edit(ctx, func(s *State) error {
-		t := s.ownTask(taskID)
+		t := ownTask(s, taskID)
 		if t != nil && requirementOf(s, t) == RequirementDelivered {
 			return fail("invalid_args", "task "+taskID+" completes on delivery; ask a follow-up with followup_task")
 		}
@@ -1024,7 +394,7 @@ func (r *Runtime) CancelTask(ctx context.Context, taskID string) error {
 	r.parentTools.Lock()
 	defer r.parentTools.Unlock()
 	return r.edit(ctx, func(s *State) error {
-		t := s.ownTask(taskID)
+		t := ownTask(s, taskID)
 		if t == nil {
 			return errors.New("unknown task")
 		}
@@ -1037,7 +407,7 @@ func (r *Runtime) CancelTask(ctx context.Context, taskID string) error {
 		for key, other := range s.Tasks {
 			for _, dep := range other.Dependencies {
 				if dep == taskID && other.Status != "done" && other.Status != "canceled" {
-					other = s.ownTask(key)
+					other = ownTask(s, key)
 					other.Status = "blocked"
 					other.Feedback = "dependency canceled: " + taskID
 					other.Revision++
@@ -1070,7 +440,7 @@ func (r *Runtime) Send(ctx context.Context, actor, to, kind, replyTo, text strin
 		}
 		mail = &Mail{ID: ids.New(), From: actor, To: to, Kind: kind, ReplyTo: replyTo, Text: text, Posted: time.Now().UTC()}
 		if kind == "reply" {
-			s.ownMail(replyTo).ReplyID = mail.ID
+			ownMail(s, replyTo).ReplyID = mail.ID
 		}
 		put(s, "mail", &s.Messages, mail.ID, mail)
 		return nil
@@ -1085,7 +455,7 @@ func (r *Runtime) UpdateTask(ctx context.Context, taskID string, revision int, o
 	r.parentTools.Lock()
 	defer r.parentTools.Unlock()
 	return r.edit(ctx, func(s *State) error {
-		t := s.ownTask(taskID)
+		t := ownTask(s, taskID)
 		if deliveringTask(s, t) {
 			return fail("blocked", "its result awaits delivery; cancel it or wait")
 		}
@@ -1153,7 +523,7 @@ func (r *Runtime) BlockTask(ctx context.Context, actor, taskID string, revision 
 	var controller, execution string
 	var blocker *workflow.Error
 	err := r.edit(ctx, func(s *State) error {
-		t := s.ownTask(taskID)
+		t := ownTask(s, taskID)
 		if deliveringTask(s, t) {
 			return fail("blocked", "result awaits delivery; use a follow-up for new work")
 		}
@@ -1217,7 +587,7 @@ func (r *Runtime) BlockTask(ctx context.Context, actor, taskID string, revision 
 }
 func inbox(s *State, to string, pending bool) []*Mail {
 	out := []*Mail{}
-	for _, m := range s.mailFor(to) {
+	for _, m := range mailFor(s, to) {
 		if !pending || !m.Delivered {
 			if f := s.Followups[m.ID]; pending && f != nil && f.Refresh && f.Phase != "launched" {
 				continue // preparation is not an assignment or an input intent
@@ -1316,28 +686,6 @@ func (r *Runtime) Publish(ctx context.Context, actor string, p Publication) (*Pu
 // source-code secrecy.
 func (r *Runtime) contextScope(ctx context.Context, s *State, c *ExecutionContext) (tools.ToolScope, error) {
 	return r.scopeOf(ctx, c, otherRoots(s, c))
-}
-
-// otherRoots lists the root of every context that does not share c's.
-func otherRoots(s *State, c *ExecutionContext) []string {
-	if c == nil {
-		return nil
-	}
-	var roots []string
-	if s.rootUse != nil && s.editing == nil {
-		for root := range s.rootUse {
-			if root != c.Root {
-				roots = append(roots, root)
-			}
-		}
-		return roots
-	}
-	for _, other := range s.Contexts {
-		if other.Root != c.Root {
-			roots = append(roots, other.Root)
-		}
-	}
-	return roots
 }
 
 // scopeOf is contextScope for a caller that already holds the other

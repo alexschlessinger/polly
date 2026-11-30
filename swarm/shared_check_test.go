@@ -1,5 +1,7 @@
 package swarm
 
+import swarmstate "github.com/alexschlessinger/pollytool/swarm/internal/state"
+
 func init() {
-	failOnSharedChange = true
+	swarmstate.FailOnSharedChange = true
 }

@@ -55,7 +55,7 @@ func acceptTask(s *State, t *Task) error {
 	if err := reactivateTask(s, t); err != nil {
 		return err
 	}
-	t = s.ownTask(t.ID)
+	t = ownTask(s, t.ID)
 	t.AcceptedRevision = t.Revision
 	if t.Requirement == RequirementReviewed || t.Snapshot == "" || unchangedTask(s, t) {
 		t.Status = "done"
@@ -95,7 +95,7 @@ func (r *Runtime) settlementState(ctx context.Context) (*State, error) {
 			if err = r.edit(ctx, func(current *State) error {
 				for id, task := range current.Tasks {
 					if acceptedUnchangedTask(current, task) {
-						current.ownTask(id).Status = "done"
+						ownTask(current, id).Status = "done"
 					}
 				}
 				return nil
@@ -148,7 +148,7 @@ func unsettledTasksError(s *State, tasks []*Task) error {
 func taskSettlementError(s *State, task *Task) error {
 	prefix := fmt.Sprintf("task %s revision %d: ", task.ID, task.Revision)
 	if e := s.Executions[task.Execution]; e != nil && e.Status == "paused" && e.StopReason == messages.StopReasonMaxIterations {
-		return fmt.Errorf("%s%w", prefix, e.iterationLimitError())
+		return fmt.Errorf("%s%w", prefix, iterationLimitError(e))
 	}
 	why, action := taskDisposition(s, task)
 	operation := action

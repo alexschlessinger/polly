@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/alexschlessinger/pollytool/sessions"
+	swarmstate "github.com/alexschlessinger/pollytool/swarm/internal/state"
 )
 
 // A display polling between checkpoints gets the previous decode back; a
@@ -127,19 +128,19 @@ func BenchmarkDecodeState(b *testing.B) {
 // measureSharedReads turns off the confirmation that tests add to every read
 // and edit, so a benchmark times what a running process does.
 func measureSharedReads(b *testing.B) {
-	failOnSharedChange = false
-	b.Cleanup(func() { failOnSharedChange = true })
+	swarmstate.FailOnSharedChange = false
+	b.Cleanup(func() { swarmstate.FailOnSharedChange = true })
 }
 
 func BenchmarkStateCacheUnchanged(b *testing.B) {
 	measureSharedReads(b)
 	raw := benchmarkRecords()
 	var cache StateCache
-	if _, err := cache.decode(raw); err != nil {
+	if _, err := swarmstate.CacheDecode(&cache, raw); err != nil {
 		b.Fatal(err)
 	}
 	for b.Loop() {
-		if _, err := cache.decode(raw); err != nil {
+		if _, err := swarmstate.CacheDecode(&cache, raw); err != nil {
 			b.Fatal(err)
 		}
 	}
@@ -150,7 +151,7 @@ func BenchmarkStateCacheOneChanged(b *testing.B) {
 	measureSharedReads(b)
 	raw := benchmarkRecords()
 	var cache StateCache
-	if _, err := cache.decode(raw); err != nil {
+	if _, err := swarmstate.CacheDecode(&cache, raw); err != nil {
 		b.Fatal(err)
 	}
 	var id string
@@ -170,7 +171,7 @@ func BenchmarkStateCacheOneChanged(b *testing.B) {
 		}
 		tasks[id] = json.RawMessage(fmt.Sprintf(`{"id":%q,"revision":%d}`, id, n))
 		next.Records["task"] = tasks
-		if _, err := cache.decode(next); err != nil {
+		if _, err := swarmstate.CacheDecode(&cache, next); err != nil {
 			b.Fatal(err)
 		}
 	}

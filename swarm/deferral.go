@@ -4,20 +4,13 @@ import (
 	"context"
 	"errors"
 	"strings"
+
+	swarmstate "github.com/alexschlessinger/pollytool/swarm/internal/state"
 )
 
 // TaskDeferral records an explicit decision to retain unresolved work without
 // blocking the parent. It neither changes the outcome nor accepts a candidate.
-type TaskDeferral struct {
-	Workflow         string `json:"workflow"`
-	Execution        string `json:"execution"`
-	Owner            string `json:"owner"`
-	Revision         int    `json:"revision"`
-	Generation       int    `json:"generation"`
-	AcceptedRevision int    `json:"acceptedRevision"`
-	Status           string `json:"status"`
-	Note             string `json:"note"`
-}
+type TaskDeferral = swarmstate.TaskDeferral
 
 func TaskDeferred(s *State, t *Task) bool {
 	if t == nil || t.Deferral == nil || t.Status == "done" || t.Status == "canceled" {
@@ -64,13 +57,13 @@ func (r *Runtime) DeferWorkflow(ctx context.Context, id, note string) error {
 				return fail("session_busy", "workflow agents are still settling; wait before deferring")
 			}
 		}
-		s.ownWorkflow(id).Acknowledged = true
+		ownWorkflow(s, id).Acknowledged = true
 		for key, t := range s.Tasks {
 			e := s.Executions[t.Execution]
 			if e == nil || e.Workflow != id || e.Run != w.Run || t.Run != e.Run || t.Owner != e.Member || t.Status == "done" || t.Status == "canceled" {
 				continue
 			}
-			s.ownTask(key).Deferral = &TaskDeferral{Workflow: id, Execution: e.ID, Owner: t.Owner, Revision: t.Revision, Generation: e.Generation, AcceptedRevision: t.AcceptedRevision, Status: t.Status, Note: strings.TrimSpace(note)}
+			ownTask(s, key).Deferral = &TaskDeferral{Workflow: id, Execution: e.ID, Owner: t.Owner, Revision: t.Revision, Generation: e.Generation, AcceptedRevision: t.AcceptedRevision, Status: t.Status, Note: strings.TrimSpace(note)}
 		}
 		return nil
 	})
@@ -93,9 +86,9 @@ func reactivateTask(s *State, t *Task) error {
 		return errors.New("deferred task's original run is unavailable")
 	}
 	if run.Status == "completed" {
-		s.ownRun(t.Run).Status = "running"
+		ownRun(s, t.Run).Status = "running"
 	}
-	s.ownTask(t.ID).Deferral = nil
+	ownTask(s, t.ID).Deferral = nil
 	return nil
 }
 

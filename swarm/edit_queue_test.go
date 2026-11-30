@@ -37,9 +37,7 @@ func heldEdit(t *testing.T, r *Runtime) (release func()) {
 func awaitQueuedEdits(t *testing.T, r *Runtime, want int) {
 	t.Helper()
 	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(200 * time.Microsecond) {
-		r.edits.mu.Lock()
-		waiting := len(r.edits.waiting)
-		r.edits.mu.Unlock()
+		_, waiting := r.edits.Status()
 		if waiting == want {
 			return
 		}
@@ -74,7 +72,7 @@ func TestQueuedEditsRunInOrderForTheirOwnCallers(t *testing.T) {
 					t.Errorf("edit %d ran while a reader could look at the state", n)
 				}
 				order = append(order, n)
-				s.ownTask(task.ID).Description += fmt.Sprintf(" %d", n)
+				ownTask(s, task.ID).Description += fmt.Sprintf(" %d", n)
 				if n%3 == 0 {
 					return fmt.Errorf("refused %d", n)
 				}
@@ -115,13 +113,11 @@ func TestQueuedEditsRunInOrderForTheirOwnCallers(t *testing.T) {
 		t.Fatalf("the edits left %q, want %q", got, want)
 	}
 	// Nobody leads once the queue is empty, and the next edit leads itself.
-	r.edits.mu.Lock()
-	led, waiting := r.edits.led, len(r.edits.waiting)
-	r.edits.mu.Unlock()
+	led, waiting := r.edits.Status()
 	if led || waiting != 0 {
 		t.Fatalf("after the edits: led = %v with %d waiting", led, waiting)
 	}
-	if err := r.edit(ctx, func(s *State) error { s.ownTask(task.ID).Description = "after"; return nil }); err != nil {
+	if err := r.edit(ctx, func(s *State) error { ownTask(s, task.ID).Description = "after"; return nil }); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -144,7 +140,7 @@ func TestQueuedEditPanicsInItsOwnCaller(t *testing.T) {
 	}()
 	awaitQueuedEdits(t, r, 1)
 	go func() {
-		after <- r.edit(ctx, func(s *State) error { s.ownTask(task.ID).Description = "after"; return nil })
+		after <- r.edit(ctx, func(s *State) error { ownTask(s, task.ID).Description = "after"; return nil })
 	}()
 	awaitQueuedEdits(t, r, 2)
 	release()

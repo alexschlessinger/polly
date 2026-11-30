@@ -159,7 +159,7 @@ func (s *SQLiteStore) ReadView(ctx context.Context, target ViewTarget, knownRevi
 				view.Metadata.LastUsed = time.Unix(0, updatedNS).UTC()
 			}
 		}
-		view.InUse, err = visibleSession(ctx, conn, id, updatedNS, snap.ttlNS, time.Now().UnixNano())
+		view.InUse, err = s.visibleSession(ctx, conn, id, updatedNS, snap.ttlNS, time.Now().UnixNano())
 		if err != nil {
 			return false, err
 		}

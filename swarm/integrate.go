@@ -189,7 +189,7 @@ func (r *Runtime) saveAcceptedCandidate(ctx context.Context, c *IntegrationCandi
 		if err := validCandidate(s, c); err != nil {
 			return err
 		}
-		for _, ref := range c.references() {
+		for _, ref := range candidateReferences(c) {
 			if err := acceptTask(s, s.Tasks[ref.Task]); err != nil {
 				return err
 			}
@@ -215,7 +215,7 @@ func (r *Runtime) integrateCandidateLocked(ctx context.Context, s *State, id str
 	if err := validCandidate(s, c); err != nil {
 		return nil, err
 	}
-	out := &IntegrationOutcome{Status: "done", Candidate: id, Tasks: c.references(), Unchanged: candidateUnchanged(c), Next: integrationDone}
+	out := &IntegrationOutcome{Status: "done", Candidate: id, Tasks: candidateReferences(c), Unchanged: candidateUnchanged(c), Next: integrationDone}
 	if completedUnchangedCandidate(s, c) {
 		return out, nil
 	}
@@ -227,11 +227,11 @@ func (r *Runtime) integrateCandidateLocked(ctx context.Context, s *State, id str
 	}
 	completed := false
 	err := r.edit(ctx, func(current *State) error {
-		c = current.ownIntegration(id)
+		c = ownIntegration(current, id)
 		if err := validCandidate(current, c); err != nil {
 			return err
 		}
-		for _, ref := range c.references() {
+		for _, ref := range candidateReferences(c) {
 			if err := acceptTask(current, current.Tasks[ref.Task]); err != nil {
 				return err
 			}
@@ -282,7 +282,7 @@ func completedUnchangedCandidate(s *State, c *IntegrationCandidate) bool {
 	if validCandidate(s, c) != nil || c.Status != "ready" || len(c.Pending) != 0 || len(c.Conflicts) != 0 || c.Parent.Tree == "" || c.Parent.Tree != c.Merged.Tree {
 		return false
 	}
-	refs := c.references()
+	refs := candidateReferences(c)
 	if len(refs) == 0 {
 		return false
 	}

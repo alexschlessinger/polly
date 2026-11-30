@@ -219,16 +219,16 @@ func (r *Runtime) prepareRefreshWorkspace(ctx context.Context, mailID string) er
 		if err := r.refreshEligible(s, s.Members[f.Member], f, mailID, ""); err != nil {
 			return err
 		}
-		stored := s.ownContext(c.ID)
+		stored := ownContext(s, c.ID)
 		if stored == nil || stored.Owner != f.Member || s.Members[f.Member].Context != c.ID || stored.Release == WorkspaceRetained {
 			return fail("workspace_changed", "worker's workspace changed during refresh; retry")
 		}
 		stored.Release = WorkspaceReleasing
 		if held != "" {
-			s.ownFollowup(mailID).HeldScratch = held
+			ownFollowup(s, mailID).HeldScratch = held
 		}
 		if carry != "" {
-			s.ownFollowup(mailID).ScratchCarry = carry
+			ownFollowup(s, mailID).ScratchCarry = carry
 		}
 		return nil
 	})

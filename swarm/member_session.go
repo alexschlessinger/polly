@@ -113,7 +113,7 @@ func (r *Runtime) acquireMemberSession(ctx context.Context, member *Member) (coo
 			return nil, err
 		}
 		if err = r.edit(ctx, func(s *State) error {
-			current := s.ownMember(member.ID)
+			current := ownMember(s, member.ID)
 			if current == nil {
 				return sessions.ErrSessionNotFound
 			}
