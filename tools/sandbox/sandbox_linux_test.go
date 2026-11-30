@@ -3170,6 +3170,9 @@ func TestLinuxDenyEqualToPrivateRootNeedsNoMask(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// Keep the built-in credential list out of the picture: its entries
+	// resolve under this home, which is a private root.
+	t.Setenv("HOME", home)
 	// TMPDIR is the home directory and the home is also denied explicitly.
 	cfg := Config{PrivateHome: true, DenyPaths: []string{home, home}}
 	roots := linuxPrivateRootSet{temp: []string{home}, run: []string{run}, home: []string{home}}
