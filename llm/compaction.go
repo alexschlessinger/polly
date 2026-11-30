@@ -578,7 +578,7 @@ func (r *agentRun) compact(ctx context.Context, req *CompletionRequest, plan com
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
-	p := r.projectionTools(r.loopTools())
+	p := r.projectionTools(req.Tools)
 	summarize := func(model string, target int) (string, error) {
 		summary, response, err := r.agent.summarize(ctx, req, model, plan.input, p, target, func(usage messages.ChatMessage) {
 			r.recordSummary(req, model, &usage)

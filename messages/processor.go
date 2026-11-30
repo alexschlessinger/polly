@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"maps"
 	"strings"
 
 	"github.com/alexschlessinger/pollytool/tools"
@@ -126,10 +127,13 @@ func (p *StreamProcessor) ProcessMessagesToEvents(ctx context.Context, msgChan <
 
 			parts = append(parts, msg.Parts...)
 
-			// Save metadata if present
+			// Merge metadata across chunks so earlier keys survive later updates.
 			if len(msg.Metadata) > 0 {
-				lastMessageMetadata = msg.Metadata
-				if usage, ok := messageUsage(&msg); ok && usage != lastUsage {
+				if lastMessageMetadata == nil {
+					lastMessageMetadata = make(map[string]any, len(msg.Metadata))
+				}
+				maps.Copy(lastMessageMetadata, msg.Metadata)
+				if usage, ok := messageUsage(&ChatMessage{Metadata: lastMessageMetadata}); ok && usage != lastUsage {
 					lastUsage = usage
 					if !send(&StreamEvent{
 						Type:             EventTypeUsage,

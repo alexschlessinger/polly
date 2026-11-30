@@ -226,8 +226,8 @@ func (sc *StreamingCore) Complete() {
 	}
 	sc.complete(messages.ChatMessage{
 		Role:       messages.MessageRoleAssistant,
-		ToolCalls:  sc.state.ToolCalls,
-		StopReason: sc.state.StopReason,
+		ToolCalls:  sc.state.GetToolCalls(),
+		StopReason: sc.state.GetStopReason(),
 	})
 }
 
@@ -237,7 +237,7 @@ func (sc *StreamingCore) CompleteWithContent(content string) {
 	sc.complete(messages.ChatMessage{
 		Role:       messages.MessageRoleAssistant,
 		Content:    content,
-		StopReason: sc.state.StopReason,
+		StopReason: sc.state.GetStopReason(),
 	})
 }
 

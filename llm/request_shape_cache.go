@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"cmp"
 	"crypto/sha256"
-	"encoding"
 	"encoding/hex"
 	"encoding/json"
 	"reflect"
@@ -13,6 +12,7 @@ import (
 
 	"github.com/alexschlessinger/pollytool/llm/openrouter"
 	"github.com/alexschlessinger/pollytool/messages"
+	"github.com/alexschlessinger/pollytool/schema"
 	"github.com/alexschlessinger/pollytool/tools"
 )
 
@@ -106,8 +106,8 @@ func updateRequestSchema(old *cachedRequestSchema, present, strict bool, name st
 	entry := &cachedRequestSchema{present: present, strict: strict, name: name}
 	entry.raw, entry.err = json.Marshal(raw)
 	if entry.err == nil {
-		if snapshot, ok := snapshotSchemaValue(reflect.ValueOf(raw)); ok {
-			entry.snapshot = snapshot.Interface().(map[string]any)
+		if snapshot, ok := schema.SnapshotMap(raw); ok {
+			entry.snapshot = snapshot
 			entry.cacheable = true
 		}
 	}
@@ -196,74 +196,4 @@ func openRouterReplayFingerprint(req *CompletionRequest) string {
 		}{i, plain, details})
 	}
 	return hex.EncodeToString(h.Sum(nil))
-}
-
-// Preserve concrete JSON-tree types so equality works for both []string and
-// decoded []any schemas. Custom marshalers and non-JSON nodes are deliberately
-// uncached: their output need not be determined by a structural snapshot.
-func snapshotSchemaValue(v reflect.Value) (reflect.Value, bool) {
-	if !v.IsValid() {
-		return v, true
-	}
-	if v.CanInterface() {
-		if _, custom := v.Interface().(json.Marshaler); custom {
-			return reflect.Value{}, false
-		}
-		if _, custom := v.Interface().(encoding.TextMarshaler); custom {
-			return reflect.Value{}, false
-		}
-	}
-	switch v.Kind() {
-	case reflect.Interface:
-		if v.IsNil() {
-			return reflect.Zero(v.Type()), true
-		}
-		inner, ok := snapshotSchemaValue(v.Elem())
-		if !ok {
-			return reflect.Value{}, false
-		}
-		out := reflect.New(v.Type()).Elem()
-		out.Set(inner)
-		return out, true
-	case reflect.Map:
-		if v.IsNil() {
-			return reflect.Zero(v.Type()), true
-		}
-		if v.Type().Key().Kind() != reflect.String {
-			return reflect.Value{}, false
-		}
-		out := reflect.MakeMapWithSize(v.Type(), v.Len())
-		iter := v.MapRange()
-		for iter.Next() {
-			value, ok := snapshotSchemaValue(iter.Value())
-			if !ok {
-				return reflect.Value{}, false
-			}
-			out.SetMapIndex(iter.Key(), value)
-		}
-		return out, true
-	case reflect.Slice, reflect.Array:
-		if v.Kind() == reflect.Slice && v.IsNil() {
-			return reflect.Zero(v.Type()), true
-		}
-		var out reflect.Value
-		if v.Kind() == reflect.Slice {
-			out = reflect.MakeSlice(v.Type(), v.Len(), v.Len())
-		} else {
-			out = reflect.New(v.Type()).Elem()
-		}
-		for i := 0; i < v.Len(); i++ {
-			value, ok := snapshotSchemaValue(v.Index(i))
-			if !ok {
-				return reflect.Value{}, false
-			}
-			out.Index(i).Set(value)
-		}
-		return out, true
-	case reflect.Bool, reflect.String, reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
-		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Float32, reflect.Float64:
-		return v, true
-	default:
-		return reflect.Value{}, false
-	}
 }

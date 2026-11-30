@@ -236,12 +236,7 @@ func copyCatalog(c ModelCatalog, model string) ModelCatalog {
 	return cloneCatalog(c)
 }
 func cloneCatalog(c ModelCatalog) ModelCatalog {
-	raw, _ := json.Marshal(c)
-	var out ModelCatalog
-	_ = json.Unmarshal(raw, &out)
-	out.Stale = c.Stale
-	out.Error = c.Error
-	return out
+	return c.Clone()
 }
 
 // modelMetadata returns a copy of the target's catalog, narrowed to only's

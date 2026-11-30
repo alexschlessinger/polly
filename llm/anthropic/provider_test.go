@@ -517,3 +517,35 @@ func TestMaxTokensZeroUsesDefault(t *testing.T) {
 		t.Fatalf("explicit max_tokens = %d, want 4096", explicit.MaxTokens)
 	}
 }
+
+func TestMessagesToParams_MultiSystemAndParts(t *testing.T) {
+	msgs := []messages.ChatMessage{
+		{
+			Role: messages.MessageRoleSystem,
+			Parts: []messages.ContentPart{
+				{Type: "text", Text: "first system"},
+				{Type: "text", Text: " part"},
+			},
+		},
+		{Role: messages.MessageRoleSystem, Content: "   "},
+		{Role: messages.MessageRoleSystem, Content: "second system"},
+		{Role: messages.MessageRoleUser, Content: "hello"},
+		{
+			Role:       messages.MessageRoleTool,
+			ToolCallID: "toolu_parts",
+			Parts:      []messages.ContentPart{{Type: "text", Text: "part tool result"}},
+		},
+	}
+
+	params, systemPrompt := messagesToParams(msgs, nil)
+	if want := "first system part\n\nsecond system"; systemPrompt != want {
+		t.Fatalf("systemPrompt = %q, want %q", systemPrompt, want)
+	}
+	if len(params) != 2 {
+		t.Fatalf("params len = %d, want 2", len(params))
+	}
+	toolBlocks := params[1].Content
+	if len(toolBlocks) != 1 || toolBlocks[0].Type != "tool_result" || len(toolBlocks[0].Content) != 1 || toolBlocks[0].Content[0].Text != "part tool result" {
+		t.Fatalf("tool_result content = %+v, want text block with 'part tool result'", toolBlocks)
+	}
+}

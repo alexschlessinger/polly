@@ -247,3 +247,39 @@ func TestProcessMessagesToEvents_UsageBeforeComplete(t *testing.T) {
 		t.Fatalf("complete message = %+v", got[3].Message)
 	}
 }
+
+func TestProcessMessagesToEvents_MergesMetadataAcrossChunks(t *testing.T) {
+	p := NewStreamProcessor()
+	msgChan := make(chan ChatMessage, 3)
+	events := p.ProcessMessagesToEvents(context.Background(), msgChan)
+
+	first := ChatMessage{Role: MessageRoleAssistant, Metadata: map[string]any{"early_key": "keep"}}
+	first.SetTokenUsage(50, 10)
+	msgChan <- first
+	msgChan <- ChatMessage{Role: MessageRoleAssistant, Content: "hello"}
+	msgChan <- ChatMessage{
+		Role:       MessageRoleAssistant,
+		StopReason: StopReasonEndTurn,
+		Metadata:   map[string]any{"final_key": "present", MetadataKeyOutputTokens: 25},
+	}
+	close(msgChan)
+
+	var complete *ChatMessage
+	for ev := range events {
+		if ev.Type == EventTypeComplete {
+			complete = ev.Message
+		}
+	}
+	if complete == nil {
+		t.Fatal("expected EventTypeComplete")
+	}
+	if complete.Metadata["early_key"] != "keep" {
+		t.Fatalf("early_key lost: %+v", complete.Metadata)
+	}
+	if complete.Metadata["final_key"] != "present" {
+		t.Fatalf("final_key missing: %+v", complete.Metadata)
+	}
+	if complete.GetInputTokens() != 50 || complete.GetOutputTokens() != 25 {
+		t.Fatalf("usage = (%d, %d), want (50, 25)", complete.GetInputTokens(), complete.GetOutputTokens())
+	}
+}

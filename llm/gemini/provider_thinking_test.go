@@ -87,6 +87,26 @@ func TestThinkingConfig25(t *testing.T) {
 	}
 }
 
+// TestThinkingConfigFutureModelsDefaultToLevel verifies that future Gemini
+// generations (4.x+) default forward to ThinkingLevel instead of falling back
+// to the legacy 2.5 integer budget.
+func TestThinkingConfigFutureModelsDefaultToLevel(t *testing.T) {
+	for _, model := range []string{"gemini-4.0-pro", "models/gemini-4-flash", "gemini-next-preview"} {
+		cfg := thinkingConfig(contract.EffortLevel(contract.LevelHigh), model)
+		if cfg.ThinkingLevel != ThinkingLevelHigh {
+			t.Errorf("%s: ThinkingLevel = %q, want %q", model, cfg.ThinkingLevel, ThinkingLevelHigh)
+		}
+		if cfg.ThinkingBudget != nil {
+			t.Errorf("%s: ThinkingBudget = %d, want nil", model, *cfg.ThinkingBudget)
+		}
+	}
+	// Resource-prefixed legacy models still use budgets.
+	legacy := thinkingConfig(contract.EffortLevel(contract.LevelLow), "models/gemini-2.5-pro")
+	if legacy.ThinkingBudget == nil || *legacy.ThinkingBudget != 4096 {
+		t.Fatalf("models/gemini-2.5-pro: ThinkingBudget = %v, want 4096", legacy.ThinkingBudget)
+	}
+}
+
 // TestEmitPartsRoutesThoughtsToReasoning verifies thought-summary parts
 // stream as reasoning while ordinary parts stream as content, so thinking
 // never leaks into the visible response.

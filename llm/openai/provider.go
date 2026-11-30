@@ -2,11 +2,9 @@ package openai
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"log/slog"
 	"maps"
-	"reflect"
 	"slices"
 	"strings"
 
@@ -767,89 +765,5 @@ func responseToolCallID(callID, itemID string) string {
 }
 
 func deepCopyMap(input map[string]any) map[string]any {
-	if input == nil {
-		return nil
-	}
-	if copied, ok := copySchemaValue(input, make(map[schemaVisit]bool)); ok {
-		return copied.(map[string]any)
-	}
-	// Preserve the previous JSON-copy fallback for unsupported values and
-	// cyclic caller-provided annotations, without recursing indefinitely.
-	out := make(map[string]any, len(input))
-	for key, value := range input {
-		out[key] = value
-	}
-	return out
-}
-
-type schemaVisit struct {
-	mapValue  reflect.Value
-	sliceData uintptr
-	sliceLen  int
-}
-
-func copySchemaValue(value any, active map[schemaVisit]bool) (any, bool) {
-	switch v := value.(type) {
-	case map[string]any:
-		if v == nil {
-			return nil, true
-		}
-		visit := schemaVisit{mapValue: reflect.ValueOf(v)}
-		if active[visit] {
-			return nil, false
-		}
-		active[visit] = true
-		defer delete(active, visit)
-		out := make(map[string]any, len(v))
-		for key, item := range v {
-			copied, ok := copySchemaValue(item, active)
-			if !ok {
-				return nil, false
-			}
-			out[key] = copied
-		}
-		return out, true
-	case []any:
-		if v == nil {
-			return nil, true
-		}
-		visit := schemaVisit{sliceData: reflect.ValueOf(v).Pointer(), sliceLen: len(v)}
-		if active[visit] {
-			return nil, false
-		}
-		active[visit] = true
-		defer delete(active, visit)
-		out := make([]any, len(v))
-		for i, item := range v {
-			copied, ok := copySchemaValue(item, active)
-			if !ok {
-				return nil, false
-			}
-			out[i] = copied
-		}
-		return out, true
-	case []string:
-		// Keep the JSON round trip's canonical container shape, including
-		// schema unions and required-property lists supplied by Go callers.
-		if v == nil {
-			return nil, true
-		}
-		out := make([]any, len(v))
-		for i, item := range v {
-			out[i] = item
-		}
-		return out, true
-	case nil, bool, string, float64:
-		return v, true
-	default:
-		// Typed containers and custom JSON marshalers are uncommon schema
-		// leaves. Normalize those alone, rather than serializing every schema.
-		if raw, err := json.Marshal(value); err == nil {
-			var out any
-			if json.Unmarshal(raw, &out) == nil {
-				return out, true
-			}
-		}
-		return nil, false
-	}
+	return schema.DeepCopyMap(input)
 }
