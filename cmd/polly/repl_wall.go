@@ -385,6 +385,12 @@ func (r *managedREPL) comeForward() {
 	r.background(func() {
 		ctx, cancel := context.WithTimeout(r.work.ctx, panes.OpenTimeout)
 		defer cancel()
+		// The user is at the wall, in another tab: a host whose Focus
+		// leaves the tab on screen alone must be asked to change it.
+		if front, ok := opener.(panes.Fronter); ok {
+			_ = front.Front(ctx)
+			return
+		}
 		_ = opener.Focus(ctx, block)
 	})
 }

@@ -199,8 +199,29 @@ func (h *Rex) Focus(ctx context.Context, id string) error {
 // on in its settings; its refusal comes back as a *BehindError.
 func (h *Rex) show(ctx context.Context, c *rex.Client, block string) error {
 	if block == h.Anchor {
-		return nil // Polly's own block: FocusBlock already moved focus here.
+		// Polly's own block, focused from its own tab, as when a dialog
+		// over it closes: FocusBlock already moved focus here. Coming back
+		// from another tab is Front's.
+		return nil
 	}
+	return h.selectTab(ctx, c, block, false)
+}
+
+// Front brings polly's own terminal forward from another tab, such as the
+// wall's: it moves the keys there as Focus does, and has the app select
+// polly's tab, which Focus leaves alone for polly's own block.
+func (h *Rex) Front(ctx context.Context) error {
+	c := h.cli()
+	if _, err := c.FocusBlock(ctx, h.Anchor, h.Anchor); err != nil {
+		return err
+	}
+	return h.selectTab(ctx, c, h.Anchor, true)
+}
+
+// selectTab asks the app showing polly to select the tab that holds block.
+// Unless elsewhere says the user is known to be on another tab, a block in
+// polly's own tab needs no selecting.
+func (h *Rex) selectTab(ctx context.Context, c *rex.Client, block string, elsewhere bool) error {
 	app := h.app(ctx, c)
 	if app == "" {
 		return nil // Nobody is looking: there is no front to bring it to.
@@ -213,7 +234,7 @@ func (h *Rex) show(ctx context.Context, c *rex.Client, block string) error {
 		if !windowHolds(window, block) {
 			continue
 		}
-		if windowHolds(window, h.Anchor) {
+		if !elsewhere && windowHolds(window, h.Anchor) {
 			return nil // Same tab as polly: FocusBlock already moved focus here.
 		}
 		if err := c.SelectWindow(ctx, app, view.SessionID, window.WindowID); err != nil {

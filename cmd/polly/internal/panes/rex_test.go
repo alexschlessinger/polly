@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/alexschlessinger/pollytool/rex"
@@ -263,5 +264,66 @@ func TestRexFocusSkipsSelectWindowInSameWindow(t *testing.T) {
 	err := host.Focus(ctx, "block:other")
 	if !IsBehind(err) || selectCalls != 1 {
 		t.Fatalf("cross-window Focus = %v (selectCalls=%d), want BehindError after 1 call", err, selectCalls)
+	}
+}
+
+// Focus leaves the app's tab alone for polly's own block. Coming back from
+// another tab, as from the wall to answer an approval, must select polly's
+// tab again: Front does, and says so when the app refuses.
+func TestRexFrontSelectsPollysTabFromAnotherTab(t *testing.T) {
+	var focused, selected []string
+	refuse := false
+	runner := &recordingRexRunner{
+		run: func(_ context.Context, spec rex.CommandSpec) (rex.CommandResult, error) {
+			method, body := spec.Args[len(spec.Args)-2], string(spec.Stdin)
+			switch method {
+			case "session.focus_block":
+				focused = append(focused, body)
+				return rex.CommandResult{Stdout: []byte(`{"revision":1}`)}, nil
+			case "com.superlogical.terminal.size":
+				return rex.CommandResult{Stdout: []byte(`{"rows":40,"cols":120,"owner":"client:app"}`)}, nil
+			case "client.list":
+				return rex.CommandResult{Stdout: []byte(`{"clients":[{"client_id":"client:app","kind":"app"}]}`)}, nil
+			case "session.view":
+				return rex.CommandResult{Stdout: []byte(`{
+					"revision": 1,
+					"session_id": "session:1",
+					"windows": [
+						{"window_id": "window:1", "layers": [{"layer_id": "layer:1", "kind": "tiled", "blocks": [{"block_id": "block:anchor"}]}]},
+						{"window_id": "window:wall", "layers": [{"layer_id": "layer:2", "kind": "tiled", "blocks": [{"block_id": "block:agent"}]}]}
+					]
+				}`)}, nil
+			case "client.perform":
+				selected = append(selected, body)
+				if refuse {
+					return rex.CommandResult{}, &rex.APIError{Method: "client.perform", Message: "Rex.app is not accepting actions. Turn on Remote Control."}
+				}
+				return rex.CommandResult{Stdout: []byte(`{}`)}, nil
+			default:
+				return rex.CommandResult{Stdout: []byte(`{}`)}, nil
+			}
+		},
+	}
+	host := &Rex{
+		Anchor: "block:anchor",
+		Client: rex.NewClient(rex.WithCommandRunner(runner)),
+		placed: map[string]RexPlaced{},
+	}
+	var _ Fronter = host
+	ctx := context.Background()
+
+	if err := host.Front(ctx); err != nil {
+		t.Fatalf("Front = %v, want nil", err)
+	}
+	if len(focused) != 1 || !strings.Contains(focused[0], "block:anchor") {
+		t.Fatalf("Front focused %v, want polly's own block", focused)
+	}
+	if len(selected) != 1 || !strings.Contains(selected[0], "window:1") || strings.Contains(selected[0], "window:wall") {
+		t.Fatalf("Front selected %v, want polly's tab window:1", selected)
+	}
+
+	refuse = true
+	if err := host.Front(ctx); !IsBehind(err) {
+		t.Fatalf("Front with Remote Control off = %v, want BehindError", err)
 	}
 }

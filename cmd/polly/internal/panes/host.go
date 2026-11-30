@@ -134,6 +134,15 @@ type WindowHost interface {
 	Docked(ctx context.Context, ids []string) ([]DockState, error)
 }
 
+// Fronter is a Host whose Focus on polly's own terminal moves the keys there
+// and leaves the tab on screen alone, which is right when polly's tab is the
+// one showing. Front is for a caller that knows the user is looking at
+// another of polly's tabs, such as the wall: it brings polly's tab forward
+// too.
+type Fronter interface {
+	Front(ctx context.Context) error
+}
+
 // PopupHost is implemented by hosts that can show a transient focused
 // overlay running argv when floating panes are unavailable (such as
 // tmux 3.2–3.7 display-popup). Popup blocks until the overlay exits or

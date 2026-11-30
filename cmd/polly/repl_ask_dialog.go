@@ -489,6 +489,12 @@ func (t *gotuiTurnUI) AskUser(ctx context.Context, req askRequest) askAnswer {
 		case m.modal != nil || m.pendingModal != nil:
 			reply <- askAnswer{Outcome: askOutcomeBusy, Why: "a dialog is already open on this tab"}
 			return
+		case m == t.repl.model && t.repl.hasActiveHostedDialog():
+			// A dialog in a host window or popup leaves m.modal empty and
+			// keeps the keys: the question would open under it, unanswerable.
+			// The docked Sessions sidebar does not count.
+			reply <- askAnswer{Outcome: askOutcomeBusy, Why: "a dialog is already open in a window over this tab"}
+			return
 		}
 		m.modal, d.shown = d.modal, time.Now()
 		detail := "question"
