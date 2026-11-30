@@ -1,8 +1,6 @@
 package llm
 
 import (
-	"github.com/alexschlessinger/pollytool/llm/internal/contract"
-
 	"context"
 	"fmt"
 	"slices"
@@ -35,7 +33,7 @@ func prepareWithCapabilities(req *CompletionRequest, caps *ModelCapabilities, re
 	} else if note, omitted := omitServiceTier(providerTable(), &out, ModelCapabilities{}); omitted {
 		notes = append(notes, note)
 	}
-	if out.Skills != nil && !out.Skills.IsEmpty() {
+	if out.HasSkills() {
 		out.Messages = out.ResolvedMessages()
 		out.Skills = nil
 	}
@@ -107,9 +105,9 @@ func PrepareCapabilities(req *CompletionRequest, c ModelCapabilities, requireToo
 	if note, omitted := omitServiceTier(providerTable(), &out, c); omitted {
 		notes = append(notes, note)
 	}
-	if req.IsOpenRouter() {
-		if resolved := contract.ResolveOpenRouterRequestThinking(req.ThinkingEffort, c); resolved.Notice != "" {
-			add("reasoning", 1, resolved.Notice)
+	if adapt := providerFor(targetForRequest(req).Provider).adaptRequestThinking; adapt != nil {
+		if notice := adapt(&out, c); notice != "" {
+			add("reasoning", 1, notice)
 		}
 	} else if out.ThinkingEffort.IsEnabled() {
 		switch {
@@ -195,9 +193,9 @@ func resolveRequestCapabilities(ctx context.Context, client LLM, req *Completion
 	if caps := lookupRequestCapabilities(ctx, client, req); caps != nil {
 		return caps
 	}
-	// Unknown OpenRouter policy still needs an explicit resolution and a
-	// turn-scoped adaptation notice, including when metadata is offline.
-	if req.IsOpenRouter() {
+	// Providers with policy-dependent request adaptation still need an
+	// explicit resolution and turn-scoped notice when metadata is offline.
+	if providerFor(targetForRequest(req).Provider).alwaysPrepareCapabilities {
 		return &ModelCapabilities{}
 	}
 	return nil

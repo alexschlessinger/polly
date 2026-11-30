@@ -121,8 +121,8 @@ func (p *Provider) streamResponses(ctx context.Context, req *contract.Completion
 // reasoning is the unified control for the request. Preparation recorded
 // the model's capabilities on the request and reported any adaptation; the
 // wire form follows from the same facts.
-func reasoning(req *contract.CompletionRequest) *contract.OpenRouterReasoning {
-	return contract.ResolveOpenRouterRequestThinking(req.ThinkingEffort, req.KnownCapabilities()).Request
+func reasoning(req *contract.CompletionRequest) *Reasoning {
+	return ResolveRequestThinking(req.ThinkingEffort, req.KnownCapabilities()).Request
 }
 
 // chatRequest builds the Chat Completions body: the OpenAI shape with the
@@ -165,7 +165,7 @@ func (p *Provider) responsesRequest(req *contract.CompletionRequest) *ResponsesR
 		Plugins:          noCompression(),
 	}
 	if control := reasoning(req); control != nil {
-		params.Reasoning = &ResponsesReasoning{OpenRouterReasoning: *control}
+		params.Reasoning = &ResponsesReasoning{Reasoning: *control}
 		if control.Effort != "" || control.MaxTokens > 0 {
 			params.Reasoning.Summary = "auto"
 		}

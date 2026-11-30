@@ -26,8 +26,8 @@ import (
 const defaultSandboxPreset = sandbox.DefaultPresetSpec
 
 var (
-	validModelProviders = []string{"openai", "anthropic", "gemini", "ollama", "huggingface", "deepseek", "qwencloud", "openrouter", "codex"}
-	validEmbedProviders = []string{"openai", "gemini"}
+	validModelProviders = llm.ModelProviders()
+	validEmbedProviders = llm.EmbedProviders()
 	// purgeCompanionFlags are the only flags --purge accepts alongside
 	// itself, each under every name cmd.LocalFlagNames reports it by: the
 	// primary name first, then aliases. The guard checks all of them and the
@@ -131,16 +131,7 @@ func parseConfig(cmd *cli.Command) *Config {
 
 // loadAPIKeys loads API keys from environment variables
 func loadAPIKeys() map[string]string {
-	return map[string]string{
-		"ollama":      os.Getenv("POLLYTOOL_OLLAMAKEY"),
-		"openai":      os.Getenv("POLLYTOOL_OPENAIKEY"),
-		"anthropic":   os.Getenv("POLLYTOOL_ANTHROPICKEY"),
-		"gemini":      os.Getenv("POLLYTOOL_GEMINIKEY"),
-		"huggingface": os.Getenv("POLLYTOOL_HUGGINGFACEKEY"),
-		"qwencloud":   os.Getenv("POLLYTOOL_QWENCLOUDKEY"),
-		"deepseek":    os.Getenv("POLLYTOOL_DEEPSEEKKEY"),
-		"openrouter":  os.Getenv("POLLYTOOL_OPENROUTERKEY"),
-	}
+	return llm.LoadAPIKeysFromEnv()
 }
 
 func defineFlagsWithGroups() ([]cli.Flag, []cli.MutuallyExclusiveFlags) {

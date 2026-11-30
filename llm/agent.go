@@ -765,7 +765,7 @@ func (a *Agent) newRun(req *CompletionRequest, cb *AgentCallbacks) *agentRun {
 	// Resolve skills once before the loop to avoid double-augmentation
 	// on subsequent iterations (where msgs[0] already has the augmented prompt).
 	loopReq := *req
-	if loopReq.Skills != nil && !loopReq.Skills.IsEmpty() {
+	if loopReq.HasSkills() {
 		loopReq.Messages = msgs
 		msgs = loopReq.ResolvedMessages()
 		loopReq.Skills = nil

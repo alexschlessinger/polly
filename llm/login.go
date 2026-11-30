@@ -1,21 +1,29 @@
 package llm
 
 import (
+	"fmt"
 	"strings"
 
 	"github.com/alexschlessinger/pollytool/llm/internal/contract"
 )
 
 // Login is a sign-in a provider draws its credential from at request time,
-// as a provider served on a ChatGPT plan does; Credential and Account
-// describe it. ErrNotSignedIn is the refusal when the sign-in is missing.
+// as a provider served on a subscription plan does; Credential and Account
+// describe it. ErrNotSignedIn is the refusal when the sign-in is missing,
+// and ErrLoginClosed reports an interactive sign-in closed before completion.
 type (
-	Login      = contract.Login
-	Credential = contract.Credential
-	Account    = contract.Account
+	Login        = contract.Login
+	Credential   = contract.Credential
+	Account      = contract.Account
+	BrowserLogin = contract.BrowserLogin
+	DeviceLogin  = contract.DeviceLogin
+	LoginStore   = contract.LoginStore
 )
 
-var ErrNotSignedIn = contract.ErrNotSignedIn
+var (
+	ErrNotSignedIn = contract.ErrNotSignedIn
+	ErrLoginClosed = contract.ErrLoginClosed
+)
 
 // WithLogin gives the provider named by prefix its sign-in. A provider
 // that needs one refuses requests until it is given.
@@ -26,6 +34,38 @@ func WithLogin(provider string, login Login) ClientOption {
 		}
 		c.logins[strings.ToLower(strings.TrimSpace(provider))] = login
 	}
+}
+
+// LoginProviders lists the public providers authenticated by interactive
+// sign-in rather than an API key, in canonical order.
+func LoginProviders() []string {
+	var out []string
+	for _, entry := range providerOrder() {
+		if !entry.spec.internal && entry.spec.signIn {
+			out = append(out, entry.name)
+		}
+	}
+	return out
+}
+
+// LoginProviderLabel returns the human-readable account label for a sign-in
+// provider, falling back to provider when none is configured.
+func LoginProviderLabel(provider string) string {
+	name := strings.ToLower(strings.TrimSpace(provider))
+	if label := providerFor(name).loginLabel; label != "" {
+		return label
+	}
+	return name
+}
+
+// OpenLoginStore opens the persistent sign-in store for provider at path.
+func OpenLoginStore(provider, path string) (LoginStore, error) {
+	name := strings.ToLower(strings.TrimSpace(provider))
+	spec := providerFor(name)
+	if !spec.signIn || spec.openLoginStore == nil {
+		return nil, fmt.Errorf("provider %q does not support interactive sign-in", provider)
+	}
+	return spec.openLoginStore(path), nil
 }
 
 // ProviderRequiresLogin reports whether model's provider is served on a

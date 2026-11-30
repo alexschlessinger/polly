@@ -79,11 +79,16 @@ func ThinkingEffortWords() []string {
 	return words
 }
 
-// effortVocabulary narrows a provider's effort vocabulary to one model: a
+// ThinkingLevelNames returns the canonical level names in ascending order.
+func ThinkingLevelNames() []string {
+	return slices.Clone(levelNames[:])
+}
+
+// EffortVocabulary narrows a provider's effort vocabulary to one model: a
 // complete catalog list is the model's own answer and replaces it, anything
 // less narrows nothing. A nil vocabulary means every advertised word, for
 // providers that clamp a level they cannot spell instead of rejecting it.
-func effortVocabulary(vocabulary []string, c ModelCapabilities) []string {
+func EffortVocabulary(vocabulary []string, c ModelCapabilities) []string {
 	if c.ReasoningEffortsComplete && c.ReasoningEfforts != nil {
 		return c.ReasoningEfforts
 	}
@@ -94,7 +99,7 @@ func effortVocabulary(vocabulary []string, c ModelCapabilities) []string {
 // completions that offer them. Off and dynamic always remain: they are
 // preferences, not efforts on the wire.
 func ThinkingEffortWordsIn(vocabulary []string, c ModelCapabilities) []string {
-	vocabulary = effortVocabulary(vocabulary, c)
+	vocabulary = EffortVocabulary(vocabulary, c)
 	noReasoning := c.Reasoning != nil && !*c.Reasoning
 	var words []string
 	for _, w := range effortWords {

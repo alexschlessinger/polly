@@ -13,10 +13,6 @@ import (
 	"strings"
 
 	"github.com/alexschlessinger/pollytool/artifacts"
-	"github.com/alexschlessinger/pollytool/llm/anthropic"
-	"github.com/alexschlessinger/pollytool/llm/gemini"
-	"github.com/alexschlessinger/pollytool/llm/openai"
-	"github.com/alexschlessinger/pollytool/llm/openrouter"
 	"github.com/alexschlessinger/pollytool/messages"
 	"github.com/alexschlessinger/pollytool/tools"
 )
@@ -126,17 +122,6 @@ func recallStubsFor(list []tools.Tool) recallStubs {
 	return stubs
 }
 
-// reasoningReplayKeys are the metadata keys under which providers keep
-// reasoning they replay: signed, encrypted or signature-bound state that is
-// sent back whole with the messages it belongs to.
-var reasoningReplayKeys = []string{
-	anthropic.ThinkingBlocksKey,
-	openai.ResponsesReasoningItemsKey,
-	openai.ResponsesReasoningModelKey,
-	gemini.ThoughtSignaturesKey,
-	openrouter.MetadataKey,
-}
-
 // projectCompletionRequest resolves req's history into what one provider
 // call carries: skills resolved, internal messages dropped, the images the
 // latest exchange selects hydrated from the store, and artifact references
@@ -149,7 +134,7 @@ func projectCompletionRequest(ctx context.Context, req *CompletionRequest, store
 		images, shape = state.images, state.shape
 	}
 	history := req.Messages
-	if req.Skills != nil && !req.Skills.IsEmpty() {
+	if req.HasSkills() {
 		history = req.ResolvedMessages()
 	}
 	// Own the message slice; transformations copy nested slices only when
@@ -732,57 +717,28 @@ func cloneMessages(history []messages.ChatMessage) []messages.ChatMessage {
 // messageEstimator estimates what a message costs a request like req,
 // charging reasoning as req's provider replays it.
 func messageEstimator(req *CompletionRequest) func(messages.ChatMessage) int {
-	if !req.IsOpenRouter() {
-		target := targetForRequest(req)
-		spec := providerFor(target.Provider)
-		return func(msg messages.ChatMessage) int {
-			base := messages.EstimateMessageTokens(msg) - estimatedStringTokens(msg.Reasoning)
-			if msg.Role != messages.MessageRoleAssistant {
-				return base
-			}
-			if target.Provider == "" {
-				// Direct clients use bare models: neither their provider nor
-				// their API dialect is known here. Conservatively keep opaque
-				// replay costs without assuming plain reasoning is replayed.
-				return estimateMessageTokensWith(msg, false)
-			}
-			plain, replayed := 0, 0
-			if spec.replaysReasoning {
-				plain = estimatedStringTokens(msg.Reasoning)
-			}
-			if spec.reasoningTokens != nil {
-				replayed = spec.reasoningTokens(msg, target)
-			}
-			return base + max(plain, replayed)
-		}
-	}
-	endpoint, model := openrouter.Endpoint(req.BaseURL), targetForRequest(req).Model
+	target := targetForRequest(req)
+	spec := providerFor(target.Provider)
 	return func(msg messages.ChatMessage) int {
-		// OpenRouter replays exactly what openrouter.Replay returns, in place
-		// of the reasoning the message holds.
-		plain, details := openrouter.Replay(msg, endpoint, model)
-		n := messages.EstimateMessageTokens(msg) - estimatedStringTokens(msg.Reasoning)
-		if details != nil {
-			return n + estimatedStringTokens(string(details))
+		base := messages.EstimateMessageTokens(msg) - estimatedStringTokens(msg.Reasoning)
+		if msg.Role != messages.MessageRoleAssistant {
+			return base
 		}
-		return n + estimatedStringTokens(plain)
-	}
-}
-
-// responsesReasoningTokens sizes the items the provider's replay helper
-// selected, without encoding their potentially large encrypted payloads. The
-// small fixed charges approximate JSON framing, as jsonLength does for metadata.
-func responsesReasoningTokens(items []openai.ResponseInputItem) int {
-	n := 0
-	for _, item := range items {
-		n += len(item.ID) + len(item.EncryptedContent) + 64
-		if item.Summary != nil {
-			for _, part := range *item.Summary {
-				n += len(part.Type) + len(part.Text) + 24
-			}
+		if target.Provider == "" {
+			// Direct clients use bare models: neither their provider nor
+			// their API dialect is known here. Conservatively keep opaque
+			// replay costs without assuming plain reasoning is replayed.
+			return estimateMessageTokensWith(msg, false)
 		}
+		plain, replayed := 0, 0
+		if spec.replaysReasoning {
+			plain = estimatedStringTokens(msg.Reasoning)
+		}
+		if spec.reasoningTokens != nil {
+			replayed = spec.reasoningTokens(msg, target)
+		}
+		return base + max(plain, replayed)
 	}
-	return (n + 2) / 3
 }
 
 // estimateMessageTokensWith is the route-agnostic estimate for callers without
@@ -804,9 +760,9 @@ func estimateMessageTokensWith(msg messages.ChatMessage, plainReasoning bool) in
 // so a message is charged the larger of what its provider replays.
 func reasoningReplayTokens(msg messages.ChatMessage) int {
 	total := 0
-	for _, key := range reasoningReplayKeys {
+	for _, key := range allReasoningReplayKeys() {
 		value, ok := msg.Metadata[key]
-		if !ok || key == openai.ResponsesReasoningModelKey {
+		if !ok {
 			continue
 		}
 		if n := jsonLength(value); n > 0 {

@@ -9,7 +9,6 @@ import (
 	"strings"
 
 	"github.com/alexschlessinger/pollytool/llm"
-	"github.com/alexschlessinger/pollytool/llm/codex"
 )
 
 // A sign-in is the one credential polly keeps on disk. API keys never
@@ -20,9 +19,6 @@ import (
 // inside the sandbox's private root so sandboxed tools cannot read it.
 const authFileName = "auth.json"
 
-// codexProvider is the provider served on a sign-in today.
-const codexProvider = "codex"
-
 // authStorePath is ~/.pollytool/auth.json.
 func authStorePath() (string, error) {
 	home, err := os.UserHomeDir()
@@ -32,34 +28,40 @@ func authStorePath() (string, error) {
 	return filepath.Join(home, userConfigDirName, authFileName), nil
 }
 
-// openAuthStore opens the sign-in store. Every store on the path reads the
-// same file, so the router's and a /login's agree.
-func openAuthStore() (*codex.Store, error) {
+// openAuthStore opens provider's sign-in store. Every store on the path reads
+// the same file, so the router's and a /login's agree.
+func openAuthStore(provider string) (llm.LoginStore, error) {
 	path, err := authStorePath()
 	if err != nil {
 		return nil, err
 	}
-	return codex.NewStore(path), nil
+	return llm.OpenLoginStore(provider, path)
 }
 
 // newLLMRouter builds the provider router on the environment's keys and
 // the sign-ins on disk.
 func newLLMRouter() *llm.MultiPass {
 	var opts []llm.ClientOption
-	if store, err := openAuthStore(); err == nil {
-		opts = append(opts, llm.WithLogin(codexProvider, store))
-	} else {
-		slog.Debug("auth_store_unavailable", "error", err)
+	for _, provider := range llm.LoginProviders() {
+		if store, err := openAuthStore(provider); err == nil {
+			opts = append(opts, llm.WithLogin(provider, store))
+		} else {
+			slog.Debug("auth_store_unavailable", "provider", provider, "error", err)
+		}
 	}
 	return llm.NewMultiPass(loadAPIKeys(), opts...)
 }
 
-// loginProvider names the provider a sign-in command is for: codex when
-// none is given, and only a provider served on a sign-in.
+// loginProvider names the provider a sign-in command is for: the default
+// sign-in provider when none is given, and only a provider served on a sign-in.
 func loginProvider(name string) (string, error) {
 	name = strings.ToLower(strings.TrimSpace(name))
 	if name == "" {
-		return codexProvider, nil
+		providers := llm.LoginProviders()
+		if len(providers) == 0 {
+			return "", fmt.Errorf("no sign-in providers are configured")
+		}
+		return providers[0], nil
 	}
 	if !slices.Contains(validModelProviders, name) {
 		return "", fmt.Errorf("unknown provider '%s'. Valid providers: %s", name, strings.Join(validModelProviders, ", "))

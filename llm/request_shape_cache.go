@@ -10,7 +10,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/alexschlessinger/pollytool/llm/openrouter"
 	"github.com/alexschlessinger/pollytool/messages"
 	"github.com/alexschlessinger/pollytool/schema"
 	"github.com/alexschlessinger/pollytool/tools"
@@ -122,11 +121,10 @@ func updateRequestSchema(old *cachedRequestSchema, present, strict bool, name st
 }
 
 func (c *requestShapeCache) promptCacheKey(req *CompletionRequest) (string, error) {
-	var reasoning *OpenRouterReasoning
-	replay := ""
-	if req.IsOpenRouter() {
-		reasoning = ResolveOpenRouterRequestThinking(req.ThinkingEffort, req.KnownCapabilities()).Request
-		replay = openRouterReplayFingerprint(req)
+	var providerFingerprint string
+	target := targetForRequest(req)
+	if fingerprint := providerFor(target.Provider).promptCacheFingerprint; fingerprint != nil {
+		providerFingerprint = fingerprint(req, target)
 	}
 	prior := c.response
 	if req.ResponseSchema == nil {
@@ -139,13 +137,13 @@ func (c *requestShapeCache) promptCacheKey(req *CompletionRequest) (string, erro
 	}
 	if c.keyValid && c.shape.Model == req.Model && c.shape.MaxTokens == req.MaxTokens &&
 		c.shape.ThinkingEffort == req.ThinkingEffort.String() && reflect.DeepEqual(c.shape.Temperature, req.Temperature) &&
-		reflect.DeepEqual(c.shape.OpenRouterThinking, reasoning) && c.shape.OpenRouterReplay == replay {
+		c.shape.ProviderFingerprint == providerFingerprint {
 		return c.key, nil
 	}
 	shape := promptCacheShape{
 		Version: promptCacheKeyVersion, Model: req.Model, System: c.systems,
 		MaxTokens: req.MaxTokens, ThinkingEffort: req.ThinkingEffort.String(),
-		OpenRouterThinking: reasoning, OpenRouterReplay: replay,
+		ProviderFingerprint: providerFingerprint,
 	}
 	if req.Temperature != nil {
 		v := *req.Temperature
@@ -174,26 +172,4 @@ func (c *requestShapeCache) promptCacheKey(req *CompletionRequest) (string, erro
 	digest := sha256.Sum256(encoded)
 	c.shape, c.key, c.keyValid = shape, hex.EncodeToString(digest[:]), true
 	return c.key, nil
-}
-
-// OpenRouter's selected reasoning is part of its request identity, including
-// explicit empty details. Display duplicates and upstream attribution are not.
-func openRouterReplayFingerprint(req *CompletionRequest) string {
-	h := sha256.New()
-	enc := json.NewEncoder(h)
-	target := targetForRequest(req)
-	endpoint := openrouter.Endpoint(req.BaseURL)
-	_ = enc.Encode(endpoint)
-	for i, msg := range req.Messages {
-		plain, details := openrouter.Replay(msg, endpoint, target.Model)
-		if plain == "" && details == nil {
-			continue
-		}
-		_ = enc.Encode(struct {
-			Index   int
-			Plain   string
-			Details json.RawMessage
-		}{i, plain, details})
-	}
-	return hex.EncodeToString(h.Sum(nil))
 }
