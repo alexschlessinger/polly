@@ -122,7 +122,7 @@ func (r *managedREPL) ask(q panes.Question, about any, answered func(panes.Answe
 // choose from, or a line to type. False means a dialog is already open.
 // Caller holds the visible model's lock.
 func (r *managedREPL) askOwn(q panes.Question, answered func(panes.Answer)) bool {
-	if r.dialogOpen() {
+	if r.dialogBusy() {
 		return false
 	}
 	m := r.model
@@ -145,7 +145,9 @@ func (r *managedREPL) askOwn(q panes.Question, answered func(panes.Answer)) bool
 		}
 		d.onSubmit = func(id string) { reply(panes.Answer{Given: true, ID: id}) }
 	}
-	r.openModal(d)
+	if !r.openDialogPanel(floatAsk, d, dialogLabelFor(floatAsk, d), dynamicAskWant(q)) {
+		r.openModal(d)
+	}
 	return true
 }
 

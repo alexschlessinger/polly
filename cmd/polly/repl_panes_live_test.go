@@ -177,7 +177,7 @@ func TestLiveRexTilesNamesAndFocuses(t *testing.T) {
 	// A window floats over the tab polly is in, not the wall in front of it,
 	// where it was asked to, and takes no keys from the terminal that had
 	// them.
-	floated, err := host.Float(ctx, idle, "float", [4]float64{0.57, 0.03, 0.4, 0.3})
+	floated, err := host.Float(ctx, idle, "float", [4]float64{0.57, 0.03, 0.4, 0.3}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -234,7 +234,7 @@ func TestLiveRexTilesNamesAndFocuses(t *testing.T) {
 
 	// With polly's pane now the left half of the tab, a window floats over
 	// that half, not over the pane beside it.
-	half, err := host.Float(ctx, idle, "float", [4]float64{0.5, 0, 0.5, 1})
+	half, err := host.Float(ctx, idle, "float", [4]float64{0.5, 0, 0.5, 1}, false)
 	if err != nil {
 		t.Fatalf("a window over polly's right half failed: %v", err)
 	}
@@ -279,5 +279,120 @@ func TestLiveRexTilesNamesAndFocuses(t *testing.T) {
 		if got := window(anchor).Label; got != step.want {
 			t.Fatalf("title(%q, %q) left the tab named %q, want %q", step.was, step.now, got, step.want)
 		}
+	}
+}
+
+// A floating or docked panel whose proxy exits immediately (as happens when a
+// panel is toggled on and off within Rex's default 250ms quick-exit threshold)
+// must close instead of lingering with an "Exited" badge.
+func TestLiveRexQuickExitingFloatClosesImmediately(t *testing.T) {
+	if os.Getenv("POLLYTOOL_REX_LIVE_TESTS") != "1" {
+		t.Skip("set POLLYTOOL_REX_LIVE_TESTS=1 to run live Rex tests")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	c := rex.NewClient(rex.WithCLIFallback(false))
+	defer c.Close()
+
+	idle := []string{"/bin/sleep", "120"}
+	created, err := c.CreateSession(ctx, rex.CreateSessionRequest{
+		Label: "polly-live-quick-exit",
+		InitialWindows: []rex.InitialWindowSpec{{
+			Layout: rex.ShellLayout("home", &rex.TerminalOptions{Shell: "none", Command: idle}),
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = c.DestroySession(context.Background(), created.SessionID) }()
+
+	anchor := created.InitialWindows[0].BlockIDs[0]
+	host := panes.NewRex(anchor)
+	defer host.CloseHost()
+
+	for _, cmd := range [][]string{{"/usr/bin/true"}, {"/usr/bin/false"}} {
+		id, err := host.Float(ctx, cmd, "polly context", [4]float64{0.57, 0.03, 0.4, 0.3}, false)
+		if err != nil {
+			t.Fatalf("Float(%v): %v", cmd, err)
+		}
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			blocks, err := c.ListBlocks(ctx, created.SessionID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			found := false
+			for _, b := range blocks {
+				if b.BlockID == id {
+					found = true
+					break
+				}
+			}
+			if !found {
+				break
+			}
+			time.Sleep(25 * time.Millisecond)
+		}
+		blocks, err := c.ListBlocks(ctx, created.SessionID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, b := range blocks {
+			if b.BlockID == id {
+				t.Fatalf("quick-exiting float %v (%s) stayed open instead of closing", cmd, id)
+			}
+		}
+	}
+}
+
+func TestLiveRexFocusedFloatTakesFocusAndReturnsCleanly(t *testing.T) {
+	if os.Getenv("POLLYTOOL_REX_LIVE_TESTS") != "1" {
+		t.Skip("set POLLYTOOL_REX_LIVE_TESTS=1 to run live Rex tests")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	c := rex.NewClient(rex.WithCLIFallback(false))
+	defer c.Close()
+
+	idle := []string{"/bin/sleep", "120"}
+	created, err := c.CreateSession(ctx, rex.CreateSessionRequest{
+		Label: "polly-live-focused-float",
+		InitialWindows: []rex.InitialWindowSpec{{
+			Layout: rex.ShellLayout("home", &rex.TerminalOptions{Shell: "none", Command: idle}),
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = c.DestroySession(context.Background(), created.SessionID) }()
+
+	anchor := created.InitialWindows[0].BlockIDs[0]
+	host := panes.NewRex(anchor)
+	defer host.CloseHost()
+
+	dialogID, err := host.Float(ctx, idle, "polly setup", [4]float64{0.1, 0.2, 0.8, 0.5}, true)
+	if err != nil {
+		t.Fatalf("Float(focus=true): %v", err)
+	}
+	defer func() { _ = host.Close(context.Background(), dialogID) }()
+
+	view, err := c.InspectSession(ctx, anchor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(view.Windows) == 0 || view.Windows[0].FocusedBlockID != dialogID {
+		t.Fatalf("focused block = %q, want %q", view.Windows[0].FocusedBlockID, dialogID)
+	}
+	if err := host.Focus(ctx, anchor); err != nil {
+		t.Fatalf("Focus(anchor) = %v, want nil (same window skips SelectWindow)", err)
+	}
+	view, err = c.InspectSession(ctx, anchor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if view.Windows[0].FocusedBlockID != anchor {
+		t.Fatalf("after Focus(anchor), focused block = %q, want %q", view.Windows[0].FocusedBlockID, anchor)
 	}
 }

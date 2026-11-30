@@ -128,28 +128,36 @@ func TestPollysOwnPickerTakesOverFromAHostThatCannotList(t *testing.T) {
 	open := func() {
 		t.Helper()
 		r.model.mu.Lock()
+		r.closeFloat(floatSessions)
 		r.closeModal()
 		r.openSessionsPicker()
 		r.model.mu.Unlock()
 	}
 
-	// A host that is only busy is asked again the next time.
+	// A host that is only busy opens Sessions in a floating dialog and is asked
+	// again the next time.
 	open()
-	pumpUI(t, r, func() bool { return r.model.modal != nil })
-	if r.model.modal.title != "Sessions" || r.panes.listless || strings.Contains(notices(r), "unavailable") {
-		t.Fatalf("a busy host left modal %q, listless %v:\n%s", r.model.modal.title, r.panes.listless, notices(r))
+	pumpUI(t, r, func() bool { return r.panes.floatOf(floatSessions) != nil })
+	if p := r.panes.floatOf(floatSessions); p.panel.modal.title != "Sessions" || r.panes.listless || strings.Contains(notices(r), "unavailable") {
+		t.Fatalf("a busy host left modal %q, listless %v:\n%s", p.panel.modal.title, r.panes.listless, notices(r))
 	}
 	fake.setChoose(func([]panes.Choice) (string, error) { return "", errors.New("no app can show lists") })
 	open()
-	pumpUI(t, r, func() bool { return r.model.modal != nil })
+	pumpUI(t, r, func() bool { return r.panes.floatOf(floatSessions) != nil })
 	if fake.listed() != 2 || !r.panes.listless || !strings.Contains(notices(r), "Rex could not ask, asking here from now on · no app can show lists") {
 		t.Fatalf("a host that cannot list was asked %d times:\n%s", fake.listed(), notices(r))
 	}
 
-	// After that the modal opens at once, and the host is left alone.
+	// After that the floating dialog opens at once, and the host's prompt is
+	// left alone; on a floatless host it falls back to polly's own screen.
 	open()
-	if r.model.modal == nil || fake.listed() != 2 {
+	if r.panes.floatOf(floatSessions) == nil || fake.listed() != 2 {
 		t.Fatalf("a host that cannot list was asked again (%d lists)", fake.listed())
+	}
+	r.panes.floatless = true
+	open()
+	if r.model.modal == nil || r.model.modal.title != "Sessions" || fake.listed() != 2 {
+		t.Fatalf("floatless fallback left modal=%v after %d lists", r.model.modal, fake.listed())
 	}
 }
 
