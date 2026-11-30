@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -33,6 +34,7 @@ func buildConversationSwarm(state *conversationState, config *Config, client llm
 	if parent != "" {
 		return nil, nil
 	}
+	runs := newSwarmMemberRuns()
 	c := swarm.Config{Store: state.sessionStore, Parent: state.session, Registry: registry, Client: client,
 		OpenTools:     tools.NativeOpenTools(registry, tools.WithNativeInstructions(repositoryInstructionsFor)),
 		OpenWorktrees: nativeWorktrees(registry),
@@ -44,7 +46,50 @@ func buildConversationSwarm(state *conversationState, config *Config, client llm
 		Promote:         state.storage.promote,
 		DurableMessages: durableTurnMessages,
 		Instructions:    swarmInstructions(state.settings.SystemPrompt),
-		Callbacks:       memberCallbacks(config, state),
+		Callbacks:       memberCallbacksWithRuns(config, state, runs),
+		OnEvent: func(e swarm.Event) {
+			if e.Member == "" || (e.Kind != "finished" && e.Kind != "paused") {
+				return
+			}
+			run, hasRun := runs.pop(e.Member)
+			agg := state.hostTurnAggregate()
+			ui := state.hostTurnUI()
+			if hasRun {
+				if run.agg != nil {
+					agg = run.agg
+				}
+				if run.ui != nil {
+					ui = run.ui
+				}
+			}
+			agg.memberPauseGen(e.Member)
+			if host, ok := ui.(lineMemberActivityHost); ok {
+				status := "done"
+				switch e.Kind {
+				case "paused":
+					status = "paused"
+					if strings.Contains(e.Text, "iteration limit") {
+						status = "paused · iteration limit"
+					} else if strings.Contains(e.Text, "retry") {
+						status = retryPausedLabel
+					}
+				case "finished":
+					switch e.Text {
+					case "completed":
+						status = "done"
+					case "canceled":
+						status = "canceled"
+					case "failed":
+						status = "failed"
+					default:
+						if hasRun && run.err != nil {
+							status = toolActivityOutcome(false, run.err)
+						}
+					}
+				}
+				host.finishMember(e.Member, status)
+			}
+		},
 	}
 	runtime, err := swarm.New(c)
 	if err != nil {
@@ -52,6 +97,68 @@ func buildConversationSwarm(state *conversationState, config *Config, client llm
 	}
 	runtime.RegisterParentTools(registry)
 	return runtime, nil
+}
+
+type swarmMemberRun struct {
+	ui  TurnUI
+	agg *turnAggregate
+	err error
+}
+
+type swarmMemberRuns struct {
+	mu   sync.Mutex
+	runs map[string]*swarmMemberRun
+}
+
+func newSwarmMemberRuns() *swarmMemberRuns {
+	return &swarmMemberRuns{runs: make(map[string]*swarmMemberRun)}
+}
+
+func (r *swarmMemberRuns) start(memberID string, ui TurnUI, agg *turnAggregate) {
+	if r == nil || memberID == "" {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.runs[memberID] = &swarmMemberRun{ui: ui, agg: agg}
+}
+
+func (r *swarmMemberRuns) setError(memberID string, err error) {
+	if r == nil || memberID == "" || err == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if run := r.runs[memberID]; run != nil {
+		run.err = err
+	}
+}
+
+func (r *swarmMemberRuns) pop(memberID string) (swarmMemberRun, bool) {
+	if r == nil || memberID == "" {
+		return swarmMemberRun{}, false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	run, ok := r.runs[memberID]
+	if !ok {
+		return swarmMemberRun{}, false
+	}
+	delete(r.runs, memberID)
+	return *run, true
+}
+
+func memberDisplayLabel(m swarm.Member) string {
+	for _, s := range []string{m.Label, m.Name, m.AgentName, m.ID} {
+		if trimmed := strings.TrimSpace(s); trimmed != "" {
+			return trimmed
+		}
+	}
+	return ""
+}
+
+func isSwarmMemberInvocation(m swarm.Member) bool {
+	return m.Execution != "" || m.Name != "" || m.Label != "" || m.AgentName != "" || m.Model != ""
 }
 
 // The host selects Git's administrative registry separately from model tools.
@@ -90,8 +197,23 @@ func repositoryInstructionsFor(registry *tools.ToolRegistry) string {
 // woken by peer mail has no turn, so the session's host screen takes over.
 // Under --confirm a member nobody can ask is refused rather than run unattended.
 func memberCallbacks(config *Config, state *conversationState) func(context.Context, swarm.Member) *llm.AgentCallbacks {
+	return memberCallbacksWithRuns(config, state, nil)
+}
+
+func memberCallbacksWithRuns(config *Config, state *conversationState, runs *swarmMemberRuns) func(context.Context, swarm.Member) *llm.AgentCallbacks {
 	return func(ctx context.Context, m swarm.Member) *llm.AgentCallbacks {
-		cb := memberUICallbacks(ctx, config, state, m)
+		agg := turnAggregateFrom(ctx)
+		if agg == nil {
+			agg = state.hostTurnAggregate()
+		}
+		cb, child := memberUICallbacksWithAggregate(ctx, config, state, m, agg)
+		ui := parentTurnUIFrom(ctx)
+		if ui == nil {
+			ui = state.hostTurnUI()
+		}
+		if isSwarmMemberInvocation(m) {
+			runs.start(m.ID, ui, agg)
+		}
 		// Every member's model calls count toward the parent session's
 		// spend, whether or not a screen shows the member.
 		spend := &memberSpend{spend: &state.spend, rates: func() turnRates {
@@ -111,25 +233,96 @@ func memberCallbacks(config *Config, state *conversationState) func(context.Cont
 			}
 			return modelRatesFor(info, host)
 		}
+		memberID := m.ID
+		var localIn, localOut int
 		request := cb.OnModelRequest
 		cb.OnModelRequest = func(iteration, attempt int) {
 			spend.beginAttempt()
+			agg.memberBeginAttempt(memberID)
 			if request != nil {
 				request(iteration, attempt)
 			}
 		}
-		abort := cb.OnAttemptAborted
-		if abort != nil || (cb.OnReasoning == nil && cb.OnContent == nil && cb.OnCommentary == nil) {
-			cb.OnAttemptAborted = func(iteration, attempt int, err error) {
-				spend.abortAttempt()
-				if abort != nil {
-					abort(iteration, attempt, err)
-				}
+		reasoning := cb.OnReasoning
+		cb.OnReasoning = func(chunk string) {
+			agg.memberStreamed(memberID, chunk)
+			if reasoning != nil {
+				reasoning(chunk)
 			}
 		}
-		cb.OnUsageProgress = spend.progress
-		cb.OnIterationUsage = spend.iteration
-		cb.OnCompactionUsage = spend.compaction
+		commentary := cb.OnCommentary
+		cb.OnCommentary = func(text messages.AssistantText, final bool) {
+			agg.memberStreamed(memberID, text.Text)
+			if commentary != nil {
+				commentary(text, final)
+			}
+		}
+		content := cb.OnContent
+		cb.OnContent = func(chunk string) {
+			agg.memberStreamed(memberID, chunk)
+			if content != nil {
+				content(chunk)
+			}
+		}
+		toolStart := cb.OnToolStart
+		cb.OnToolStart = func(calls []messages.ChatMessageToolCall) {
+			agg.memberPauseGen(memberID)
+			if toolStart != nil {
+				toolStart(calls)
+			}
+		}
+		retry := cb.OnRetry
+		cb.OnRetry = func(event llm.RetryEvent) {
+			if event.Waiting {
+				agg.memberPauseGen(memberID)
+			}
+			if retry != nil {
+				retry(event)
+			}
+		}
+		onErr := cb.OnError
+		cb.OnError = func(err error) {
+			agg.memberPauseGen(memberID)
+			runs.setError(memberID, err)
+			if onErr != nil {
+				onErr(err)
+			}
+		}
+		abort := cb.OnAttemptAborted
+		cb.OnAttemptAborted = func(iteration, attempt int, err error) {
+			in, out, cost, missing := spend.recordAbortAttempt()
+			agg.memberAbortAttempt(memberID, in, out, cost, missing)
+			localIn += in
+			localOut += out
+			if child != nil && child.activity != nil {
+				child.activity.usage(localIn, localOut)
+			}
+			if abort != nil {
+				abort(iteration, attempt, err)
+			}
+		}
+		cb.OnUsageProgress = func(u llm.UsageUpdate) {
+			cost := spend.recordProgress(u)
+			agg.memberProgress(memberID, u, cost)
+		}
+		cb.OnIterationUsage = func(iter, in, out int) {
+			cost := spend.recordIteration(iter, in, out)
+			agg.memberIteration(memberID, in, out, cost)
+			localIn += in
+			localOut += out
+			if child != nil && child.activity != nil {
+				child.activity.usage(localIn, localOut)
+			}
+		}
+		cb.OnCompactionUsage = func(model string, u llm.UsageUpdate) {
+			cost := spend.recordCompaction(model, u)
+			agg.memberCompaction(memberID, u.InputTokens, u.OutputTokens, cost)
+			localIn += u.InputTokens
+			localOut += u.OutputTokens
+			if child != nil && child.activity != nil {
+				child.activity.usage(localIn, localOut)
+			}
+		}
 		return cb
 	}
 }
@@ -137,29 +330,42 @@ func memberCallbacks(config *Config, state *conversationState) func(context.Cont
 // memberUICallbacks routes a member's output and approvals to the screen
 // that can show them.
 func memberUICallbacks(ctx context.Context, config *Config, state *conversationState, m swarm.Member) *llm.AgentCallbacks {
+	agg := turnAggregateFrom(ctx)
+	if agg == nil {
+		agg = state.hostTurnAggregate()
+	}
+	cb, _ := memberUICallbacksWithAggregate(ctx, config, state, m, agg)
+	return cb
+}
+
+func memberUICallbacksWithAggregate(ctx context.Context, config *Config, state *conversationState, m swarm.Member, agg *turnAggregate) (*llm.AgentCallbacks, *childTurnUI) {
 	ui := parentTurnUIFrom(ctx)
 	if ui == nil {
 		ui = state.hostTurnUI()
 	}
 	if ui == nil {
 		if !config.Confirm {
-			return &llm.AgentCallbacks{}
+			return &llm.AgentCallbacks{}, nil
 		}
 		return &llm.AgentCallbacks{ApproveToolCalls: func(ctx context.Context, calls []messages.ChatMessageToolCall) ([]bool, error) {
 			return denyToolCalls(calls), ctx.Err()
-		}}
+		}}, nil
 	}
 	child := &childTurnUI{parent: ui}
-	if host, ok := ui.(lineChildActivityHost); ok {
-		child.activity = host.childActivity(toolCallFrom(ctx))
+	if isSwarmMemberInvocation(m) {
+		if host, ok := ui.(lineMemberActivityHost); ok {
+			child.activity = host.memberActivity(toolCallFrom(ctx), m.ID, memberDisplayLabel(m))
+		} else if host, ok := ui.(lineChildActivityHost); ok {
+			child.activity = host.childActivity(toolCallFrom(ctx))
+		}
 	}
-	return &llm.AgentCallbacks{OnAttemptAborted: child.ModelAttemptAborted, OnReasoning: child.ShowThinking, OnContent: child.AppendAssistantText, OnToolStart: child.AppendToolStart, OnToolEnd: child.AppendToolEnd, ApproveToolCalls: func(ctx context.Context, calls []messages.ChatMessageToolCall) ([]bool, error) {
+	return &llm.AgentCallbacks{OnAttemptAborted: child.ModelAttemptAborted, OnRetry: child.ModelRetry, OnReasoning: child.ShowThinking, OnContent: child.AppendAssistantText, OnToolStart: child.AppendToolStart, OnToolEnd: child.AppendToolEnd, ApproveToolCalls: func(ctx context.Context, calls []messages.ChatMessageToolCall) ([]bool, error) {
 		return approveToolCalls(ctx, ui, m.ID, calls), ctx.Err()
 	}, BeforeToolExecute: func(ctx context.Context, call messages.ChatMessageToolCall, _ map[string]any) context.Context {
 		// The member's own name rides the call so ask_user labels its question
 		// with who is asking; approvals carry the same attribution separately.
-		return withToolCall(withAskingMember(withParentTurnUI(ctx, ui), m.ID), call)
-	}}
+		return withToolCall(withTurnAggregate(withAskingMember(withParentTurnUI(ctx, ui), m.ID), agg), call)
+	}}, child
 }
 
 func registerSwarmCommands(r *replCommandRegistry) {

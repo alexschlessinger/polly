@@ -36,6 +36,7 @@ type turnDockState struct {
 	outputTokens int
 	estimated    bool
 	cost         turnCost
+	throughput   turnThroughput
 	cache        turnCacheUsage
 	reasoningIDs []int64 // every reasoning record opened during the turn
 	toolIDs      []int64 // every tool disclosure opened during the turn
@@ -136,8 +137,19 @@ func turnImageLabel(total int) string {
 	return fmt.Sprintf("%d images viewed", total)
 }
 
+func (m *replModel) liveTurnAggregate() (turnAggregateSnapshot, bool) {
+	if m.turnAgg == nil {
+		return turnAggregateSnapshot{}, false
+	}
+	return m.turnAgg.snapshot(), true
+}
+
 func (m *replModel) startTurnDock() {
 	m.turnDock = turnDockState{visible: !m.quiet, elapsedKnown: true}
+	m.lastThroughput = turnThroughput{}
+	// The turn binds its own aggregate once its request is prepared. One
+	// that fails before then must not settle with the last turn's totals.
+	m.turnAgg = nil
 }
 
 func (m *replModel) settleTurnDock() {
@@ -152,6 +164,19 @@ func (m *replModel) settleTurnDock() {
 	m.turnDock.outputTokens = m.lastOut
 	m.turnDock.estimated = m.lastEstimated
 	m.turnDock.cost = m.lastCost
+	m.turnDock.throughput = m.lastThroughput
+	if snap, ok := m.liveTurnAggregate(); ok && (snap.in > 0 || snap.out > 0 || snap.cost.known || snap.throughput.known) {
+		m.turnDock.inputTokens = snap.in
+		m.turnDock.outputTokens = snap.out
+		m.turnDock.estimated = snap.estimated
+		m.turnDock.cost = snap.cost
+		m.turnDock.throughput = snap.throughput
+		m.lastIn = snap.in
+		m.lastOut = snap.out
+		m.lastEstimated = snap.estimated
+		m.lastCost = snap.cost
+		m.lastThroughput = snap.throughput
+	}
 	if m.completion != nil {
 		m.turnDock.cache = m.completion.Cache
 	}
@@ -234,6 +259,15 @@ func turnCostField(cost turnCost) (turnDockField, bool) {
 		return turnDockField{}, false
 	}
 	raw := estimateMark(cost.estimated) + formatCostUSD(cost.usd)
+	return turnDockField{raw: raw, rendered: style.Styled(raw, "muted", ""), optional: true}, true
+}
+
+// turnTokPerSecField is the optional aggregate generation throughput field.
+func turnTokPerSecField(tp turnThroughput) (turnDockField, bool) {
+	raw := formatTokPerSec(tp)
+	if raw == "" {
+		return turnDockField{}, false
+	}
 	return turnDockField{raw: raw, rendered: style.Styled(raw, "muted", ""), optional: true}, true
 }
 
@@ -577,13 +611,26 @@ func turnCacheField(cache turnCacheUsage) (turnDockField, bool) {
 }
 
 // lastTurnSummary is the latest turn as /context reports it: the elapsed
-// time, the tokens in and out, the cache rate and the cost, as far as they
-// are known. A running turn that has reported tokens is the latest; else
-// the last settled one. Empty until a turn has reported tokens.
+// time, the total tokens in and out across parent and agents, aggregate tok/s,
+// the cache rate and the total turn cost, as far as they are known. A running
+// turn that has reported tokens is the latest; else the last settled one.
+// Empty until a turn has reported tokens.
 func (m *replModel) lastTurnSummary() string {
 	dock := m.settledDock
-	if m.turnDock.visible && (m.turnDock.settled || m.turnDock.inputTokens > 0 || m.turnDock.outputTokens > 0) {
-		dock = m.turnDock
+	if m.turnDock.visible {
+		live := m.turnDock
+		if !live.settled {
+			if snap, ok := m.liveTurnAggregate(); ok && (snap.in > 0 || snap.out > 0 || snap.cost.known || snap.throughput.known) {
+				live.inputTokens = snap.in
+				live.outputTokens = snap.out
+				live.estimated = snap.estimated
+				live.cost = snap.cost
+				live.throughput = snap.throughput
+			}
+		}
+		if live.settled || live.inputTokens > 0 || live.outputTokens > 0 {
+			dock = live
+		}
 	}
 	if dock.inputTokens <= 0 && dock.outputTokens <= 0 {
 		return ""
@@ -593,6 +640,9 @@ func (m *replModel) lastTurnSummary() string {
 		parts = append(parts, formatElapsed(dock.elapsed))
 	}
 	if field, ok := turnTokenField(dock.inputTokens, dock.outputTokens, dock.estimated); ok {
+		parts = append(parts, field.raw)
+	}
+	if field, ok := turnTokPerSecField(dock.throughput); ok {
 		parts = append(parts, field.raw)
 	}
 	if field, ok := turnCacheField(dock.cache); ok {

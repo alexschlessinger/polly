@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -81,7 +82,7 @@ func TestTurnToolStatsConcurrentRecord(t *testing.T) {
 	}
 }
 
-func TestBuildMeta(t *testing.T) {
+func TestBuildMetadata(t *testing.T) {
 	r := &llm.AgentResponse{
 		Message:        &messages.ChatMessage{StopReason: messages.StopReasonEndTurn},
 		IterationCount: 3,
@@ -93,23 +94,24 @@ func TestBuildMeta(t *testing.T) {
 	stats.record("read", nil)
 	stats.record("fetch", errors.New("timeout"))
 	stats.record("bash", nil)
-	m := buildMeta(messages.StopReasonEndTurn, r, nil, "deepseek/deepseek-v4-flash", stats, 1200, 600, turnCost{}, 8123)
+	tp := turnThroughput{tokensPerSec: 84.3, known: true}
+	m := buildMetadata(messages.StopReasonEndTurn, r, nil, "deepseek/deepseek-v4-flash", stats, 1200, 600, turnCost{}, tp, 8123)
 	if m.StopReason != messages.StopReasonEndTurn || m.Iterations != 3 ||
 		m.ToolCalls != 5 || m.ToolErrors != 1 || m.InputTokens != 1200 ||
 		m.OutputTokens != 600 || m.CacheReadTokens != 900 || m.CacheWriteTokens != 300 ||
-		m.DurationMS != 8123 || m.Model != "deepseek/deepseek-v4-flash" {
-		t.Fatalf("buildMeta produced %+v", m)
+		m.DurationMS != 8123 || m.Model != "deepseek/deepseek-v4-flash" || m.Throughput != tp {
+		t.Fatalf("buildMetadata produced %+v", m)
 	}
 	if m.LastTool != "bash" || len(m.ToolFailures) != 1 || m.ToolFailures[0] != "fetch: timeout" {
-		t.Fatalf("buildMeta did not carry tool detail: %+v", m)
+		t.Fatalf("buildMetadata did not carry tool detail: %+v", m)
 	}
 	if m.Err != "" {
 		t.Fatalf("Err should be empty on success, got %q", m.Err)
 	}
 }
 
-func TestBuildMetaHardError(t *testing.T) {
-	m := buildMeta(messages.StopReasonError, nil, errors.New("api failed"), "m", &turnToolStats{}, 0, 0, turnCost{}, 5)
+func TestBuildMetadataHardError(t *testing.T) {
+	m := buildMetadata(messages.StopReasonError, nil, errors.New("api failed"), "m", &turnToolStats{}, 0, 0, turnCost{}, turnThroughput{}, 5)
 	if m.StopReason != messages.StopReasonError {
 		t.Fatalf("StopReason = %q, want error", m.StopReason)
 	}
@@ -118,91 +120,94 @@ func TestBuildMetaHardError(t *testing.T) {
 	}
 }
 
-func trailer(m metaFields) string {
+func renderMetadataJSON(t *testing.T, m metadataFields) (string, map[string]any) {
+	t.Helper()
 	var b bytes.Buffer
-	writeMetaTrailer(&b, m)
-	return b.String()
+	writeMetadata(&b, m)
+	raw := b.String()
+	if !strings.HasSuffix(raw, "\n") || strings.Count(raw, "\n") != 1 {
+		t.Fatalf("metadata must be a single JSON line: %q", raw)
+	}
+	var decoded map[string]any
+	if err := json.Unmarshal([]byte(raw), &decoded); err != nil {
+		t.Fatalf("invalid metadata JSON %q: %v", raw, err)
+	}
+	return raw, decoded
 }
 
-func TestWriteMetaTrailerPrefixesEveryLine(t *testing.T) {
-	got := trailer(metaFields{
+func TestWriteMetadataBasicFields(t *testing.T) {
+	_, got := renderMetadataJSON(t, metadataFields{
 		StopReason: messages.StopReasonMaxTokens, Model: "m", Iterations: 2,
 		ToolCalls: 4, ToolErrors: 0, InputTokens: 100, OutputTokens: 50,
-		CacheReadTokens: 80, CacheWriteTokens: 20, DurationMS: 99,
+		CacheReadTokens: 80, CacheWriteTokens: 20,
+		Throughput: turnThroughput{tokensPerSec: 84.26, known: true},
+		DurationMS: 99,
 	})
-	for _, line := range strings.Split(strings.TrimRight(got, "\n"), "\n") {
-		if !strings.HasPrefix(line, "polly-meta ") {
-			t.Fatalf("every trailer line must start with the sentinel, got %q", line)
-		}
+	if got["stop_reason"] != "max_tokens" || got["model"] != "m" ||
+		got["iterations"] != float64(2) || got["tool_calls"] != float64(4) ||
+		got["tool_errors"] != float64(0) || got["input_tokens"] != float64(100) ||
+		got["output_tokens"] != float64(50) || got["cache_read_tokens"] != float64(80) ||
+		got["cache_write_tokens"] != float64(20) || got["tokens_per_second"] != 84.3 ||
+		got["duration_ms"] != float64(99) {
+		t.Fatalf("unexpected metadata JSON: %#v", got)
 	}
-	for _, want := range []string{
-		"polly-meta stop_reason=max_tokens\n", "polly-meta model=m\n",
-		"polly-meta iterations=2\n", "polly-meta tool_calls=4\n",
-		"polly-meta input_tokens=100\n", "polly-meta cache_read_tokens=80\n",
-		"polly-meta cache_write_tokens=20\n", "polly-meta duration_ms=99\n",
-	} {
-		if !strings.Contains(got, want) {
-			t.Fatalf("trailer missing %q in:\n%s", want, got)
+	for _, absent := range []string{"error", "last_tool", "tool_failures", "cost_usd", "cost_estimated"} {
+		if _, ok := got[absent]; ok {
+			t.Fatalf("absent field %q must be omitted: %#v", absent, got)
 		}
-	}
-	if strings.Contains(got, "error=") || strings.Contains(got, "last_tool=") || strings.Contains(got, "tool_error.") {
-		t.Fatalf("absent fields must be omitted:\n%s", got)
 	}
 }
 
-func TestWriteMetaTrailerToolFailures(t *testing.T) {
-	got := trailer(metaFields{
+func TestWriteMetadataToolFailures(t *testing.T) {
+	_, got := renderMetadataJSON(t, metadataFields{
 		StopReason: messages.StopReasonEndTurn, LastTool: "bash",
 		ToolFailures: []string{"bash: exit status 1", "fetch: timeout"},
 	})
-	for _, want := range []string{
-		"polly-meta last_tool=bash\n",
-		"polly-meta tool_error.1=bash: exit status 1\n",
-		"polly-meta tool_error.2=fetch: timeout\n",
-	} {
-		if !strings.Contains(got, want) {
-			t.Fatalf("trailer missing %q in:\n%s", want, got)
-		}
+	if got["last_tool"] != "bash" {
+		t.Fatalf("last_tool = %#v", got["last_tool"])
+	}
+	fails, ok := got["tool_failures"].([]any)
+	if !ok || len(fails) != 2 || fails[0] != "bash: exit status 1" || fails[1] != "fetch: timeout" {
+		t.Fatalf("tool_failures = %#v", got["tool_failures"])
 	}
 }
 
-func TestWriteMetaTrailerErrorLine(t *testing.T) {
-	got := trailer(metaFields{StopReason: messages.StopReasonError, Err: "boom"})
-	if !strings.Contains(got, "polly-meta error=boom\n") {
-		t.Fatalf("expected error line, got:\n%s", got)
+func TestWriteMetadataError(t *testing.T) {
+	raw, got := renderMetadataJSON(t, metadataFields{StopReason: messages.StopReasonError, Err: "api\nfailed <bad>"})
+	if got["error"] != "api\nfailed <bad>" {
+		t.Fatalf("error = %#v", got["error"])
 	}
-	// The writer owns line-format sanitization: a multi-line error message
-	// must collapse to one trailer line.
-	got = trailer(metaFields{StopReason: messages.StopReasonError, Err: "api\nfailed"})
-	if !strings.Contains(got, "polly-meta error=api failed\n") {
-		t.Fatalf("expected collapsed error line, got:\n%s", got)
+	if strings.Contains(raw, `\u003c`) {
+		t.Fatalf("HTML escaping should be disabled in metadata JSON: %s", raw)
 	}
 }
 
-func TestWriteMetaTrailerCapsFailures(t *testing.T) {
+func TestWriteMetadataCapsFailures(t *testing.T) {
 	fails := make([]string, 15)
 	for i := range fails {
 		fails[i] = fmt.Sprintf("bash: err %d", i)
 	}
-	got := trailer(metaFields{StopReason: messages.StopReasonEndTurn, ToolFailures: fails})
-	if strings.Contains(got, "tool_error.11=") {
-		t.Fatalf("must cap at 10 failures:\n%s", got)
-	}
-	if !strings.Contains(got, "tool_error.10=") {
-		t.Fatalf("expected first 10 failures:\n%s", got)
+	_, got := renderMetadataJSON(t, metadataFields{StopReason: messages.StopReasonEndTurn, ToolFailures: fails})
+	list, ok := got["tool_failures"].([]any)
+	if !ok || len(list) != maxEnumeratedToolErrors {
+		t.Fatalf("tool_failures len = %d, want %d: %#v", len(list), maxEnumeratedToolErrors, got)
 	}
 }
 
-func TestWriteMetaTrailerCost(t *testing.T) {
-	if got := trailer(metaFields{StopReason: messages.StopReasonEndTurn}); strings.Contains(got, "cost_") {
-		t.Fatalf("unknown cost must be omitted:\n%s", got)
+func TestWriteMetadataCost(t *testing.T) {
+	_, got := renderMetadataJSON(t, metadataFields{StopReason: messages.StopReasonEndTurn})
+	if _, ok := got["cost_usd"]; ok {
+		t.Fatalf("unknown cost must be omitted: %#v", got)
 	}
-	got := trailer(metaFields{StopReason: messages.StopReasonEndTurn, Cost: turnCost{usd: 0.0043210, known: true, estimated: true}})
-	if !strings.Contains(got, "polly-meta cost_usd=0.004321\n") || !strings.Contains(got, "polly-meta cost_estimated=true\n") {
-		t.Fatalf("estimated cost lines missing:\n%s", got)
+	_, got = renderMetadataJSON(t, metadataFields{StopReason: messages.StopReasonEndTurn, Cost: turnCost{usd: 0.0043210, known: true, estimated: true}})
+	if got["cost_usd"] != 0.004321 || got["cost_estimated"] != true {
+		t.Fatalf("estimated cost = %#v", got)
 	}
-	got = trailer(metaFields{StopReason: messages.StopReasonEndTurn, Cost: turnCost{usd: 1.23456, known: true}})
-	if !strings.Contains(got, "polly-meta cost_usd=1.235\n") || strings.Contains(got, "cost_estimated") {
-		t.Fatalf("billed cost must print without the estimate flag:\n%s", got)
+	_, got = renderMetadataJSON(t, metadataFields{StopReason: messages.StopReasonEndTurn, Cost: turnCost{usd: 1.23456, known: true}})
+	if got["cost_usd"] != 1.23456 {
+		t.Fatalf("billed cost_usd = %#v", got["cost_usd"])
+	}
+	if _, ok := got["cost_estimated"]; ok {
+		t.Fatalf("billed cost must omit cost_estimated: %#v", got)
 	}
 }

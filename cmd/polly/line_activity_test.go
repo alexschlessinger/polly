@@ -220,11 +220,18 @@ func TestLineActivityUsesTheTUIBusyLabels(t *testing.T) {
 
 	t.Run("live", func(t *testing.T) {
 		ui, _, status := activityTestUI(t, true, &Config{})
+		ui.toolMu.Lock()
+		ui.activity.waitingHold = 0
+		ui.toolMu.Unlock()
 		drive(ui, func(want string) {
 			t.Helper()
-			repaints := strings.Split(status.String(), "\r\x1b[2K")
-			if got := strings.TrimLeft(repaints[len(repaints)-1], "\r"); !strings.HasPrefix(got, "  "+want+" · ") {
-				t.Fatalf("live label = %q, want %q", got, want)
+			frames := strings.Split(strings.TrimSuffix(status.String(), "\x1b[K"), "\x1b[K")
+			last := frames[len(frames)-1]
+			if i := strings.LastIndex(last, "\r"); i >= 0 {
+				last = last[i+1:]
+			}
+			if !regexp.MustCompile(`^  [⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] ` + regexp.QuoteMeta(want) + `  `).MatchString(last) {
+				t.Fatalf("live label = %q, want spinner + %q", last, want)
 			}
 		})
 	})
@@ -350,8 +357,9 @@ func TestLineActivitySuccessfulFanoutLeavesOnlySummary(t *testing.T) {
 	}
 }
 
-// Status is plain text. The alert red marks failed calls and warnings and
-// nothing else, and NO_COLOR removes even that.
+// Status ignores the theme: live rows use normal foreground for state and ANSI
+// dim for metadata, settled failures/warnings use alert red, and NO_COLOR
+// strips all SGR escapes.
 func TestLineActivityColorsOnlyFailuresAndWarnings(t *testing.T) {
 	for _, tt := range []struct {
 		name      string
@@ -383,51 +391,66 @@ func TestLineActivityColorsOnlyFailuresAndWarnings(t *testing.T) {
 				}
 				return
 			}
-			for _, want := range []string{"  \x1b[31m✗ read_file\x1b[0m · failed\n", "\x1b[31mWarning: careful\x1b[0m\n"} {
+			for _, want := range []string{"  \x1b[31m✗ read_file\x1b[0m · failed\n", "\x1b[31mWarning: careful\x1b[0m\n", " thinking  ", "\x1b[2m"} {
 				if !strings.Contains(got, want) {
-					t.Fatalf("missing alert %q: %q", want, got)
+					t.Fatalf("missing styled status %q: %q", want, got)
 				}
 			}
 			for _, seq := range ansiSGRPattern.FindAllString(got, -1) {
-				if seq != "\x1b[31m" && seq != "\x1b[0m" {
-					t.Fatalf("status styled beyond the alert color: %q", got)
+				if seq != "\x1b[2m" && seq != "\x1b[31m" && seq != "\x1b[0m" {
+					t.Fatalf("status styled beyond dim/alert red: %q", got)
 				}
 			}
-			if !strings.Contains(got, "\r  thinking · ") || !strings.Contains(settledActivityLines(got), "\n  thought") {
-				t.Fatalf("live label or trailer colored: %q", got)
+			if !strings.Contains(settledActivityLines(got), "\n  thought") {
+				t.Fatalf("trailer missing: %q", got)
 			}
 		})
 	}
 }
 
-// The live row is one plain line: the busy label, the counts, an elapsed time
-// in whole seconds, and usage. The thought timer waits for the trailer, and a
-// narrow terminal drops fields rather than adding a row.
+// The live row is one calm line: the busy label, optional model, counts,
+// whole-second elapsed time, aggregate tok/s, and total cost. Raw token counts
+// and the thought timer wait for the settled trailer, and a narrow terminal
+// drops fields rather than wrapping.
 func TestLineActivityLiveRowIsOneStillLine(t *testing.T) {
 	ui, _, status := activityTestUI(t, true, &Config{})
+	ui.toolMu.Lock()
+	ui.activity.waitingHold = 0
+	ui.toolMu.Unlock()
 	ui.ShowThinking("private")
 	call := messages.ChatMessageToolCall{ID: "1", Name: "read_file"}
 	ui.AppendToolStart([]messages.ChatMessageToolCall{call})
 	ui.RecordTurnTokens(1200, 300, false)
+	ui.RecordTurnCost(0.004321, false)
 	ui.AppendToolEnd(call, "", time.Second, nil)
-	repaints := strings.Split(status.String(), "\r\x1b[2K")
-	last := strings.TrimLeft(repaints[len(repaints)-1], "\r")
-	if !regexp.MustCompile(`^  waiting · 1 tool · \d+s · \S+ in / \S+ out$`).MatchString(last) {
+	raw := status.String()
+	// Live transitions overwrite in place with \r...\x1b[K rather than flashing
+	// a separate \r\x1b[2K blank frame before redrawing.
+	if strings.Contains(raw, "\r\x1b[2K") {
+		t.Fatalf("live transitions emitted blank clear frame: %q", raw)
+	}
+	frames := strings.Split(strings.TrimSuffix(raw, "\x1b[K"), "\x1b[K")
+	last := frames[len(frames)-1]
+	if i := strings.LastIndex(last, "\r"); i >= 0 {
+		last = last[i+1:]
+	}
+	if !regexp.MustCompile(`^  [⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] waiting\s+1 tool ·\s+\d+s ·  \$0\.00$`).MatchString(last) {
 		t.Fatalf("live row = %q", last)
 	}
-	if strings.Contains(status.String(), "thought") {
-		t.Fatalf("live row shows the thought timer: %q", status.String())
+	if strings.Contains(raw, "thought") {
+		t.Fatalf("live row shows the thought timer: %q", raw)
 	}
 	ui.Stop()
 
 	narrow, _, _ := activityTestUI(t, false, &Config{})
 	narrow.activity.caps = lineStatusCapabilities{live: true, columns: 24}
+	narrow.activity.model = "openai/gpt-5.4"
 	narrow.ShowThinking("private")
-	narrow.RecordTurnTokens(100000, 20000, false)
+	narrow.RecordTurnCost(0.04, false)
 	narrow.toolMu.Lock()
 	rows := narrow.activityRowsLocked(false)
 	narrow.toolMu.Unlock()
-	if len(rows) != 1 || style.TextWidth(rows[0]) > 23 || !strings.HasPrefix(rows[0], "  thinking · ") {
+	if len(rows) != 1 || style.TextWidth(rows[0]) > 23 || !regexp.MustCompile(`^  [⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] thinking`).MatchString(rows[0]) || !strings.HasSuffix(rows[0], "s") {
 		t.Fatalf("narrow live rows = %q", rows)
 	}
 }
@@ -600,7 +623,7 @@ func TestLineActivityApprovalPromptDoesNotBlockSiblings(t *testing.T) {
 	if first < 0 || failed < first || second < failed {
 		t.Fatalf("queued notice out of order: %q", got)
 	}
-	if !strings.Contains(got[failed:second], "\r\x1b[2K") {
+	if !strings.Contains(got[failed:second], "\x1b[K") {
 		t.Fatalf("status did not resume after the prompt: %q", got)
 	}
 }
@@ -611,15 +634,25 @@ func (ui *lineTurnUI) SetTurnOutcome(reason messages.StopReason, err error) {
 	ui.CompleteTurn(turnCompletion{Reason: reason, Err: err})
 }
 
-func TestOneShotActivityLeavesNoScrollback(t *testing.T) {
-	for _, live := range []bool{false, true} {
-		t.Run(fmt.Sprint(live), func(t *testing.T) {
+func TestOneShotActivityKeepsSettledTrailerOnTTYOnly(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		live     bool
+		metadata bool
+		wantEnd  bool
+	}{
+		{"redirected stderr stays silent", false, false, false},
+		{"live tty keeps full settled trailer", true, false, true},
+		{"metadata suppresses human settled trailer", true, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("TERM", "xterm-256color")
 			t.Setenv("NO_COLOR", "1")
-			ui := newLineTurnUIWithCapabilities(&Config{}, nil, outputCapabilities{columns: 120})
+			ui := newLineTurnUIWithCapabilities(&Config{Metadata: tc.metadata}, nil, outputCapabilities{columns: 120})
 			var answer, status bytes.Buffer
 			ui.writer, ui.errWriter = &answer, &status
-			ui.stderrTTY = live
+			ui.stderrTTY = tc.live
+			ui.SetTurnModel("openai/gpt-5.4", "")
 			ui.Start()
 			t.Cleanup(ui.Stop)
 			ui.ShowThinking("private thought")
@@ -628,20 +661,29 @@ func TestOneShotActivityLeavesNoScrollback(t *testing.T) {
 			ui.AppendToolEnd(call, "", time.Second, errors.New("failed"))
 			ui.AppendToolMedia(call, []style.Image{{Alt: "inspection.png", Width: 8, Height: 4, Inspection: true}})
 			ui.AppendWarning("test warning")
+			ui.RecordTurnTokens(1200, 300, false)
+			ui.RecordTurnCost(0.04, false)
 			ui.AppendAssistantText("the answer")
 			ui.FinishTextTurn()
-			ui.SetTurnOutcome(messages.StopReasonEndTurn, nil)
+			ui.CompleteTurn(turnCompletion{Reason: messages.StopReasonEndTurn, Elapsed: 2 * time.Second})
 			ui.Stop()
 			if got := answer.String(); strings.TrimSpace(got) != "the answer" {
 				t.Fatalf("answer = %q", got)
 			}
-			if got := settledActivityLines(status.String()); got != "" {
-				t.Fatalf("activity scrollback = %q", got)
+			settled := settledActivityLines(status.String())
+			if tc.wantEnd {
+				for _, want := range []string{"gpt-5.4", "thought", "1 tool", "2.0s", "1.2k in / 300 out", "$0.04"} {
+					if !strings.Contains(settled, want) {
+						t.Fatalf("settled trailer missing %q: %q", want, settled)
+					}
+				}
+			} else if settled != "" {
+				t.Fatalf("unexpected activity scrollback = %q", settled)
 			}
-			if !live && status.Len() != 0 {
+			if !tc.live && status.Len() != 0 {
 				t.Fatalf("redirected activity = %q", status.String())
 			}
-			if live && !strings.Contains(status.String(), "test warning") {
+			if tc.live && !strings.Contains(status.String(), "test warning") {
 				t.Fatalf("warning missing from live status: %q", status.String())
 			}
 		})

@@ -101,16 +101,15 @@ func parseConfig(cmd *cli.Command) *Config {
 		ShotFixture: cmd.String("shot-fixture"),
 
 		// Input/Output configuration
-		Prompt:          cmd.String("prompt"),
-		PromptSet:       cmd.IsSet("prompt"),
-		Files:           cmd.StringSlice("file"),
-		SchemaPath:      cmd.String("schema"),
-		Meta:            cmd.Bool("meta"),
-		ActivityDetails: cmd.Bool("activity-details"),
-		Quiet:           cmd.Bool("quiet"),
-		Debug:           cmd.Bool("debug"),
-		Tools:           cmd.StringSlice("tool"),
-		Skills:          cmd.StringSlice("skill"),
+		Prompt:     cmd.String("prompt"),
+		PromptSet:  cmd.IsSet("prompt"),
+		Files:      cmd.StringSlice("file"),
+		SchemaPath: cmd.String("schema"),
+		Metadata:   cmd.Bool("metadata"),
+		Quiet:      cmd.Bool("quiet"),
+		Debug:      cmd.Bool("debug"),
+		Tools:      cmd.StringSlice("tool"),
+		Skills:     cmd.StringSlice("skill"),
 	}
 	// Sandboxing is opt-in: a policy is what asks for one, and a launch
 	// nothing asked runs unsandboxed. A policy that names no preset gets the
@@ -566,11 +565,6 @@ func outputConfigFlags(tracker *flagTracker) []cli.Flag {
 		&cli.DurationFlag{Name: "swarm-apply-timeout", Value: 2 * time.Minute, Usage: "Timeout for a started integration write; outcome recording is separately bounded", Sources: tracker.envDefault("POLLYTOOL_SWARM_APPLY_TIMEOUT")},
 		&cli.StringFlag{Name: "swarm-directory", Usage: "Runtime-owned worktree directory outside the source checkout", Sources: tracker.envDefault("POLLYTOOL_SWARM_DIRECTORY")},
 		&cli.BoolFlag{
-			Name:    "activity-details",
-			Usage:   "Print bounded thought, tool, agent, and image details at turn end (one-shot only; ignored by the REPL)",
-			Sources: tracker.envDefault("POLLYTOOL_ACTIVITY_DETAILS"),
-		},
-		&cli.BoolFlag{
 			Name:  "quiet",
 			Usage: "Suppress status, tool display, and sandbox notice output",
 		},
@@ -580,8 +574,8 @@ func outputConfigFlags(tracker *flagTracker) []cli.Flag {
 			Usage:   "Enable debug logging",
 		},
 		&cli.BoolFlag{
-			Name:  "meta",
-			Usage: "Emit a machine-readable run-outcome trailer (polly-meta key=value lines) to stderr",
+			Name:  "metadata",
+			Usage: "Emit a JSON run-outcome metadata object to stderr",
 		},
 	}
 }

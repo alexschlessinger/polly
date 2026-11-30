@@ -698,6 +698,7 @@ func (r *Runtime) finish(i *invocation) (again bool) {
 	var exhausted *IterationLimitError
 	var retryPaused *RetryPause
 	var outputScratch string
+	var finalStatus string
 	err := r.edit(c, func(s *State) error {
 		e := ownExecution(s, i.id)
 		m := s.Members[i.member]
@@ -773,6 +774,7 @@ func (r *Runtime) finish(i *invocation) (again bool) {
 				task.Revision++
 			}
 		}
+		finalStatus = e.Status
 		task := s.Tasks[m.Task]
 		if task != nil && task.Execution == e.ID && task.Owner == m.ID {
 			i.result.Task = task.ID
@@ -796,6 +798,7 @@ func (r *Runtime) finish(i *invocation) (again bool) {
 	if err != nil {
 		again = false
 		i.err = errors.Join(i.err, err)
+		finalStatus = "failed"
 	} else if exhausted != nil {
 		i.err = exhausted
 		r.event("paused", i.member, exhausted.Error())
@@ -815,6 +818,9 @@ func (r *Runtime) finish(i *invocation) (again bool) {
 			r.event("output_cleanup_failed", i.member, cleanupErr.Error())
 		}
 	}
-	r.event("finished", i.member, "agent invocation settled")
+	if finalStatus == "paused" {
+		finalStatus = "canceled"
+	}
+	r.event("finished", i.member, finalStatus)
 	return
 }

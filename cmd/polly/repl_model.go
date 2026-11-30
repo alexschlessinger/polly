@@ -26,6 +26,7 @@ const (
 	turnStateWaiting
 	turnStateThinking
 	turnStateStreaming
+	turnStateWriting
 	turnStateTool
 	turnStateError
 )
@@ -216,11 +217,13 @@ type replTurnState struct {
 	lastOut       int
 	// lastEstimated marks token counts that include an estimate for a
 	// response still streaming; lastCost is the turn's cost when known.
-	lastEstimated bool
-	lastCost      turnCost
-	lastElapsed   time.Duration
-	lastOutcome   turnOutcome
-	completion    *turnCompletion
+	lastEstimated  bool
+	lastCost       turnCost
+	lastThroughput turnThroughput
+	lastElapsed    time.Duration
+	lastOutcome    turnOutcome
+	completion     *turnCompletion
+	turnAgg        *turnAggregate
 
 	turnDock     turnDockState
 	turnTrailers transcriptRegistry[*turnTrailerRecord]

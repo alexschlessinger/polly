@@ -464,6 +464,8 @@ func turnBusyLabel(state turnState, toolName string, canceling bool) string {
 		return "thinking"
 	case turnStateStreaming:
 		return "streaming"
+	case turnStateWriting:
+		return "writing"
 	case turnStateTool:
 		if toolName != "" {
 			return "running " + toolName

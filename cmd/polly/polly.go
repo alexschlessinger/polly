@@ -445,9 +445,6 @@ func selectConversationMode(config *Config, stdinAvailable bool) (conversationMo
 		return conversationModeOneShot, err
 	}
 
-	// The details trailer is one-shot chrome; an exported
-	// POLLYTOOL_ACTIVITY_DETAILS must not change how the REPL runs.
-	config.ActivityDetails = false
 	return conversationModeREPL, nil
 }
 
@@ -503,10 +500,10 @@ func validateREPLConfig(config *Config) error {
 	if config.SchemaPath != "" {
 		rejected = append(rejected, "--schema")
 	}
-	// The trailer writes raw lines to stderr, which would garble the managed
+	// Metadata writes raw JSON to stderr, which would garble the managed
 	// REPL's tcell screen and interleave with the fallback REPL's prompt.
-	if config.Meta {
-		rejected = append(rejected, "--meta")
+	if config.Metadata {
+		rejected = append(rejected, "--metadata")
 	}
 	if len(rejected) == 0 {
 		return nil

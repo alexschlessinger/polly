@@ -184,6 +184,7 @@ func (m *replModel) statusRow(width int) string {
 	const sep = " · "
 
 	leftRaw, leftStyled := "", ""
+	leftExtraRaw, leftExtraStyled := "", ""
 	now := time.Now()
 	switch depth := m.depthNotice(now); {
 	case depth != "":
@@ -193,6 +194,12 @@ func (m *replModel) statusRow(width int) string {
 	case m.busy && !m.turnStarted.IsZero():
 		leftRaw = formatElapsed(now.Sub(m.turnStarted))
 		leftStyled = style.Styled(leftRaw, "accent", "")
+		if snap, ok := m.liveTurnAggregate(); ok {
+			if tps := formatTokPerSec(snap.throughput); tps != "" {
+				leftExtraRaw = sep + tps
+				leftExtraStyled = style.Styled(leftExtraRaw, "muted", "")
+			}
+		}
 	case m.hoverHint != "":
 		// A wordless target under the pointer names its action here while
 		// no turn owns the slot.
@@ -346,8 +353,14 @@ func (m *replModel) statusRow(width int) string {
 		}
 	}
 	// Right-align: pad the left edge so the field block ends at the
-	// terminal's right margin.
+	// terminal's right margin. Append optional live tok/s beside elapsed only
+	// when spare room remains, so right-side fields stay anchored.
 	pad := width - rw.StringWidth(leftRaw) - rightWidth
+	if leftExtraRaw != "" && pad >= rw.StringWidth(leftExtraRaw)+1 {
+		leftRaw += leftExtraRaw
+		leftStyled += leftExtraStyled
+		pad -= rw.StringWidth(leftExtraRaw)
+	}
 	if pad < 0 {
 		pad = 0
 	}

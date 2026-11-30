@@ -127,9 +127,9 @@ func TestStderrWriteFailureKeepsDeliveredAnswerExitZero(t *testing.T) {
 	}
 }
 
-func TestActivityRawAnswerBytesAcrossDetailAndQuietModes(t *testing.T) {
+func TestActivityRawAnswerBytesAcrossQuietModes(t *testing.T) {
 	for _, interrupted := range []bool{false, true} {
-		for _, config := range []*Config{{}, {ActivityDetails: true}, {Quiet: true}, {Quiet: true, ActivityDetails: true}} {
+		for _, config := range []*Config{{}, {Quiet: true}} {
 			line, out, _ := activityTestUI(t, true, config)
 			line.ShowThinking("preview")
 			line.AppendAssistantText("before")
@@ -151,7 +151,7 @@ func TestActivityRawAnswerBytesAcrossDetailAndQuietModes(t *testing.T) {
 			line.CompleteTurn(completion)
 			line.Stop()
 			if out.String() != want {
-				t.Fatalf("quiet=%v details=%v interrupted=%v stdout=%q want=%q", config.Quiet, config.ActivityDetails, interrupted, out.String(), want)
+				t.Fatalf("quiet=%v interrupted=%v stdout=%q want=%q", config.Quiet, interrupted, out.String(), want)
 			}
 		}
 	}
@@ -221,35 +221,6 @@ func TestTurnUsageLastWriterWins(t *testing.T) {
 	u.project(llm.ProjectionStats{CountedTokens: 400, Budget: 2000})
 	if u.used != 400 || u.budget.input != 2000 {
 		t.Fatalf("later projection did not take over: %+v", u)
-	}
-}
-
-func TestActivityDetailsAreBoundedAndEmittedOnce(t *testing.T) {
-	line, out, status := activityTestUI(t, false, &Config{ActivityDetails: true})
-	line.ShowThinking(strings.Repeat("old\n", 20000) + "one\ntwo\nthree\nfour\nfive")
-	if len(line.activity.details.thought.tail) > reasoningTailLimitRunes {
-		t.Fatal("unbounded thought storage")
-	}
-	for i := range 20 {
-		call := messages.ChatMessageToolCall{ID: string(rune('a' + i)), Name: "read_file", Arguments: `{"path":"safe.go","password":"secret"}`}
-		line.AppendToolStart([]messages.ChatMessageToolCall{call})
-		line.AppendToolEnd(call, "private result\nsecond", time.Second, nil)
-	}
-	line.AppendAssistantText("partial")
-	line.CompleteTurn(turnCompletion{Err: context.Canceled, Elapsed: time.Second})
-	line.Stop()
-	got := status.String()
-	if out.String() != "\npartial" {
-		t.Fatalf("details changed interrupted stdout: %q", out.String())
-	}
-	if strings.Count(got, "  Thought\n") != 1 || strings.Count(got, "  Tools\n") != 1 || strings.Count(got, "safe.go") != 5 || !strings.Contains(got, "… 15 earlier") {
-		t.Fatalf("unbounded/repeated details: %s", got)
-	}
-	if strings.Contains(got, "private result") || strings.Contains(got, "secret") {
-		t.Fatal("details exposed raw result or secret arguments")
-	}
-	if strings.Index(got, "  Tools\n") > strings.Index(got, " · canceled · ") {
-		t.Fatal("details followed trailer")
 	}
 }
 

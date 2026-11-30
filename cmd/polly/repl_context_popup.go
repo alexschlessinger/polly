@@ -37,6 +37,7 @@ type contextPopover struct {
 
 	budget       *contextBudgetDetails
 	compactModel string
+	lastTurn     string
 	used         int
 	estimated    bool
 	from         float64
@@ -81,6 +82,7 @@ func (r *managedREPL) newContextModal() *replModal {
 			d.snapshot, err = collectContextSnapshot(ctx, r.config, r.state, history)
 		}
 		d.err = err
+		d.lastTurn = r.model.lastTurnSummary()
 		d.updateStatus(&r.model.status, r.state, now)
 		d.updateDetails(m)
 	}
@@ -96,6 +98,7 @@ func (d *contextPopover) wantsTick(now time.Time) bool {
 func (r *managedREPL) refreshContext(m *replModal, now time.Time, native bool) {
 	d := m.context
 	d.now, d.native = now, native
+	d.lastTurn = r.model.lastTurnSummary()
 	d.updateStatus(&r.model.status, r.state, now)
 	if d.pending != nil {
 		select {
@@ -190,6 +193,9 @@ func (d *contextPopover) updateDetails(m *replModal) {
 			size = "~" + humanizeTokens(d.used) + " (estimate)"
 		}
 		m.details = append(m.details, "request: "+size, "")
+	}
+	if d.lastTurn != "" {
+		m.details = append(m.details, "last turn: "+d.lastTurn, "")
 	}
 	if d.err != nil {
 		m.details = append(m.details, "message stats unavailable: "+d.err.Error())
@@ -333,6 +339,10 @@ func (d *contextPopover) overviewItems(modalWidth int) []replModalItem {
 		default:
 			add(muted(row))
 		}
+	}
+	if d.lastTurn != "" {
+		add("")
+		add(muted("Last turn ") + style.Styled(d.lastTurn, "", ""))
 	}
 	add("")
 	value := func(text string) string { return style.Styled(text, "", "bold") }

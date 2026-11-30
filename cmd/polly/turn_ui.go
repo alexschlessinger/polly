@@ -105,6 +105,45 @@ func (turnUIBase) UserMessagePersistenceStarted()                               
 func (turnUIBase) UserMessagePersistenceFinished(bool)                                 {}
 func (turnUIBase) TurnPersistenceAllowed() bool                                        { return true }
 
+type aggregateTurnUI interface {
+	SetTurnAggregate(*turnAggregate)
+}
+
+type modelLabelTurnUI interface {
+	SetTurnModel(model, speed string)
+}
+
+type writingTurnUI interface {
+	ShowWriting()
+}
+
+func setTurnAggregate(ui TurnUI, agg *turnAggregate) {
+	if target, ok := ui.(aggregateTurnUI); ok {
+		target.SetTurnAggregate(agg)
+	}
+}
+
+func setTurnModel(ui TurnUI, model, speed string) {
+	if target, ok := ui.(modelLabelTurnUI); ok {
+		target.SetTurnModel(model, speed)
+	}
+}
+
+func notifyAssistantWriting(ui TurnUI) {
+	if target, ok := ui.(writingTurnUI); ok {
+		target.ShowWriting()
+	}
+}
+
+func turnModelSpeed(config *Config, state *conversationState, settings *Settings) string {
+	ctx := replCommandContext{config: config, state: state}
+	name, usable, _ := paidSpeed(&ctx, settings)
+	if usable {
+		return name
+	}
+	return ""
+}
+
 // lineTurnUI streams raw output or owns a terminal Markdown tail and footer,
 // according to each stream's capabilities. It also serves fallback REPL turns.
 type lineTurnUI struct {
@@ -139,9 +178,11 @@ type lineTurnUI struct {
 	completed                bool
 	attemptOutput            bool
 	answerOpen               bool // answer text has gone out since the last tool call, discarded attempt or turn end
-	attemptThought           reasoningRecord
-	thinkingBreak            bool // pending separator between tool/model rounds, not clock intervals
 	size                     func(stdout bool) (columns, rows int)
+	model                    string
+	modelSpeed               string
+	agg                      *turnAggregate
+	fx                       *lineTerminalFX
 	// promptMu serializes approval prompts on the shared stdin reader; it is
 	// always taken before toolMu, never while holding it. prompting and
 	// pending are guarded by toolMu.
@@ -177,6 +218,24 @@ func newLineTurnUIWithCapabilities(config *Config, inputReader *bufio.Reader, ca
 	return ui
 }
 
+func (ui *lineTurnUI) SetTurnModel(model, speed string) {
+	ui.toolMu.Lock()
+	defer ui.toolMu.Unlock()
+	ui.model, ui.modelSpeed = model, speed
+	if ui.activity != nil {
+		ui.activity.model, ui.activity.modelSpeed = model, speed
+	}
+}
+
+func (ui *lineTurnUI) SetTurnAggregate(agg *turnAggregate) {
+	ui.toolMu.Lock()
+	defer ui.toolMu.Unlock()
+	ui.agg = agg
+	if ui.activity != nil {
+		ui.activity.agg = agg
+	}
+}
+
 func (ui *lineTurnUI) Start() {
 	ui.toolMu.Lock()
 	defer ui.toolMu.Unlock()
@@ -188,9 +247,8 @@ func (ui *lineTurnUI) Start() {
 	ui.endsWithNewline = false
 	ui.finished = false
 	ui.completed = false
-	ui.thinkingBreak = false
 	ui.answerOpen = false
-	ui.activity, ui.stream = nil, nil
+	ui.activity, ui.stream, ui.fx = nil, nil, nil
 	ui.statusFrame = lineTerminalFrame{}
 	if ui.capabilities.rendersLineANSI() && ui.stdoutTTY && ui.config.SchemaPath == "" {
 		ui.stream = &lineStream{displayedImages: make(map[int]bool)}
@@ -210,6 +268,8 @@ func (ui *lineTurnUI) Stop() {
 		ui.endsWithNewline = true
 	}
 	ui.finishActivityLocked()
+	ui.fx.shutdown()
+	ui.fx = nil
 	ui.completed = true
 	ui.stopRendererLocked()
 	done := ui.renderDone
@@ -227,10 +287,6 @@ func (ui *lineTurnUI) ShowThinking(chunk string) {
 	}
 	if chunk != "" {
 		ui.attemptOutput = true
-		if a := ui.activity; a != nil && a.details != nil && !a.stopped {
-			a.details.appendThought(chunk, ui.thinkingBreak)
-		}
-		ui.thinkingBreak = false
 		ui.activityStateLocked(turnStateThinking, "")
 	}
 	ui.renderActivityLocked()
@@ -246,6 +302,17 @@ func (ui *lineTurnUI) ThinkingEnded() {
 		ui.activityStateLocked(turnStateWaiting, "")
 		ui.renderActivityLocked()
 	}
+}
+
+func (ui *lineTurnUI) ShowWriting() {
+	ui.toolMu.Lock()
+	defer ui.toolMu.Unlock()
+	if ui.completed {
+		return
+	}
+	ui.attemptOutput = true
+	ui.activityStateLocked(turnStateWriting, "")
+	ui.renderActivityLocked()
 }
 
 func (ui *lineTurnUI) AppendAssistantText(content string) {
@@ -333,9 +400,11 @@ func (ui *lineTurnUI) AppendToolStart(calls []messages.ChatMessageToolCall) {
 	if ui.completed {
 		return
 	}
-	ui.clearActivityLocked()
 	defer ui.renderActivityLocked()
-	ui.flushBufferedMarkdown()
+	if ui.markdownBuffer.Len() > 0 || (ui.contentPrinted && (ui.stdoutTTY || ui.capabilities.rendersLineANSI())) {
+		ui.clearActivityLocked()
+		ui.flushBufferedMarkdown()
+	}
 	ui.needsSeparator = !ui.settledOutput
 	ui.answerOpen = false
 	if !ui.activityEnabled() {
@@ -349,7 +418,6 @@ func (ui *lineTurnUI) AppendToolStart(calls []messages.ChatMessageToolCall) {
 		ui.contentPrinted = false
 	}
 	if len(calls) > 0 {
-		ui.thinkingBreak = true
 		ui.activityStateLocked(turnStateTool, calls[0].Name)
 	}
 	ui.activityToolsLocked("", calls)
@@ -359,8 +427,12 @@ func (ui *lineTurnUI) ApproveToolCalls(_ context.Context, _ string, calls []mess
 	if ui.approver == nil {
 		return approveAllToolCalls(calls)
 	}
+	promptMsg := "Approval needed"
+	if len(calls) > 0 {
+		promptMsg = "Approve " + toolLabel(calls[0])
+	}
 	var approved []bool
-	ui.whilePrompting(func() { approved = ui.approver.approveToolCalls(calls) })
+	ui.whilePrompting(promptMsg, func() { approved = ui.approver.approveToolCalls(calls) })
 	return approved
 }
 
@@ -385,7 +457,7 @@ func (ui *lineTurnUI) ReviewSandboxProposal(ctx context.Context, try *sandboxTry
 		},
 	}
 	var outcome string
-	ui.whilePrompting(func() { outcome = reviewSandboxProposalLines(answers, try) })
+	ui.whilePrompting("Review sandbox proposal", func() { outcome = reviewSandboxProposalLines(answers, try) })
 	return sandboxReview{outcome: outcome}
 }
 
@@ -396,12 +468,13 @@ func (ui *lineTurnUI) ReviewSandboxProposal(ctx context.Context, try *sandboxTry
 // (and touching the stall watchdog) while the user decides. The prompting
 // flag parks repaints and notices instead, so nothing lands on the prompt
 // line; promptMu keeps concurrent prompts off the same reader.
-func (ui *lineTurnUI) whilePrompting(ask func()) {
+func (ui *lineTurnUI) whilePrompting(promptMsg string, ask func()) {
 	ui.promptMu.Lock()
 	defer ui.promptMu.Unlock()
 	ui.toolMu.Lock()
 	ui.clearActivityLocked()
 	ui.flushBufferedMarkdown()
+	ui.fx.sync(ui.activity, true, promptMsg)
 	ui.prompting = true
 	ui.toolMu.Unlock()
 	ask()
@@ -426,20 +499,6 @@ func (ui *lineTurnUI) AppendToolEnd(call messages.ChatMessageToolCall, result st
 	ui.renderActivityLocked()
 }
 
-// AppendToolResult adds the change counts a file or command call reported
-// to its detail row.
-func (ui *lineTurnUI) AppendToolResult(call messages.ChatMessageToolCall, result messages.ChatMessage) {
-	ui.toolMu.Lock()
-	defer ui.toolMu.Unlock()
-	if ui.completed || !ui.activityEnabled() {
-		return
-	}
-	pres := newToolPresentation(toolPresentationInput{call: call, result: result, complete: true})
-	if a := ui.activity; a != nil && a.details != nil {
-		a.details.setPresentation(call.ID, pres)
-	}
-}
-
 func (ui *lineTurnUI) AppendToolMedia(_ messages.ChatMessageToolCall, images []style.Image) {
 	if len(images) == 0 || ui.config.Quiet {
 		return
@@ -449,14 +508,13 @@ func (ui *lineTurnUI) AppendToolMedia(_ messages.ChatMessageToolCall, images []s
 	if ui.completed {
 		return
 	}
-	ui.clearActivityLocked()
-	ui.flushBufferedMarkdown()
+	if ui.interactive {
+		ui.clearActivityLocked()
+		ui.flushBufferedMarkdown()
+	}
 	defer ui.renderActivityLocked()
 	if ui.activity != nil {
 		ui.activity.images += len(images)
-		if ui.activity.details != nil {
-			ui.activity.details.addImages(images)
-		}
 	}
 	caps := ui.capabilities
 	if ui.activity != nil {
@@ -481,8 +539,8 @@ func (ui *lineTurnUI) AppendNotice(text string) {
 	ui.appendActivityLine(text)
 }
 
-// appendActivityLine prints a line about the turn on stderr, between the
-// answer's lines.
+// appendActivityLine prints a line about the turn on stderr in interactive
+// mode, or folds it into the transient one-shot live status line.
 func (ui *lineTurnUI) appendActivityLine(text string) {
 	ui.toolMu.Lock()
 	defer ui.toolMu.Unlock()
