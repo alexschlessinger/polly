@@ -21,8 +21,8 @@ type ChatRequest struct {
 	openai.ChatCompletionRequest
 	Messages []ChatMessage `json:"messages"`
 	// Reasoning is the unified control; it replaces reasoning_effort.
-	Reasoning *contract.OpenRouterReasoning `json:"reasoning,omitempty"`
-	Provider  *Routing                      `json:"provider,omitempty"`
+	Reasoning *Reasoning `json:"reasoning,omitempty"`
+	Provider  *Routing   `json:"provider,omitempty"`
 	// SessionID groups a conversation's requests for gateway-side caching.
 	SessionID string `json:"session_id,omitempty"`
 	// CacheControl asks for automatic prompt caching on models that cache
@@ -107,6 +107,6 @@ func (r *ResponsesRequest) Streaming(on bool) openai.ResponsesBody {
 // ResponsesReasoning is the unified control as the Responses endpoint takes
 // it, with the summary request OpenAI's dialect adds.
 type ResponsesReasoning struct {
-	contract.OpenRouterReasoning
+	Reasoning
 	Summary string `json:"summary,omitempty"` // "auto"
 }

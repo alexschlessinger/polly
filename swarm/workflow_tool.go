@@ -23,6 +23,8 @@ type workflowTool struct {
 	registry *tools.ToolRegistry
 }
 
+func (t *workflowTool) Unwrap() tools.Tool { return t.Func }
+
 type workflowDelivery struct {
 	Kind     string `json:"kind"`
 	Workflow string `json:"workflow"`
@@ -38,7 +40,7 @@ func terminalWorkflow(status string) bool {
 
 func (r *Runtime) registerWorkflowTool(registry *tools.ToolRegistry) {
 	t := &workflowTool{runtime: r, registry: registry, Func: &tools.Func{
-		Name: "workflow_run", LongRunning: true, Coordinator: true,
+		Name: "workflow_run", LongRunning: true, Coordinator: true, ParentOnly: true,
 		Desc: "Run a JavaScript workflow with JSON-encoded input, using the swarm scheduler and existing authority. Name a script that ships with a skill by skill and path, and the host reads the file; never retype one as source, because a copy differs from the file. Otherwise pass your own source text (never a file path). Default foreground waits for the report and delivers its output once in this tool result. background:true returns an ID immediately; continue your own work if you have any, since results reach you at each step, and park with wait_agent when you have nothing else to do. Act on needs_decision when it finishes. Inspect saved reports through swarm_read view=workflows. Use workflow_help for task dependencies, captured commits and integration repair. Interrupted JavaScript is never automatically replayed.",
 		Params: schema.Params{
 			"skill":      schema.S("Name of a discovered skill whose script to run. Give path too and omit source."),

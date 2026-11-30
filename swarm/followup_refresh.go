@@ -199,11 +199,11 @@ func (r *Runtime) prepareRefreshWorkspace(ctx context.Context, mailID string) er
 	if c.Release == WorkspaceRetained {
 		return &workflow.Error{Code: "workspace_retained", Message: fmt.Sprintf("refresh preserves the retained workspace at %s: %s; preserve its edits, then use client /swarm cleanup %s once safe before a new refresh", c.Root, c.Reason, c.ID), Result: map[string]any{"context": c.ID, "root": c.Root, "reason": c.Reason}}
 	}
-	lock := r.contextMutex(c.ID)
-	if !lock.TryLock() {
+	unlock, ok := r.tryLockContext(c.ID)
+	if !ok {
 		return fail("context_busy", "worker's workspace is in use; retry after the operation finishes")
 	}
-	defer lock.Unlock()
+	defer unlock()
 	defer r.notifyRelease(c.ID)
 	tree, err := r.contextCleanupTree(ctx, s, c)
 	if err != nil {

@@ -4,8 +4,13 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -13,8 +18,6 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
-	"net/http"
-	"net/http/httptest"
 )
 
 type stubMCPTransport struct {
@@ -264,5 +267,152 @@ func TestMCPHTTPClientDoesNotTimeOutResponseBodies(t *testing.T) {
 	}
 	if transport.ResponseHeaderTimeout != 7*time.Second {
 		t.Fatalf("ResponseHeaderTimeout = %v, want 7s", transport.ResponseHeaderTimeout)
+	}
+}
+
+func TestMCPToolGetSchemaConcurrentAndReturnsCopy(t *testing.T) {
+	tool := &MCPTool{
+		tool: &mcp.Tool{
+			Name:        "search",
+			Description: "Search items",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"query": map[string]any{
+						"type": "string",
+						"enum": []any{"fast", "full"},
+					},
+					"filters": map[string]any{
+						"type": "object",
+						"properties": map[string]any{
+							"tag": map[string]any{"type": "string"},
+						},
+					},
+				},
+				"required": []any{"query"},
+			},
+		},
+	}
+
+	const workers = 16
+	var wg sync.WaitGroup
+	wg.Add(workers)
+	for i := range workers {
+		go func(id int) {
+			defer wg.Done()
+			s := tool.GetSchema()
+			if s == nil {
+				t.Errorf("worker %d: GetSchema() = nil", id)
+				return
+			}
+			if s.Title() != "search" {
+				t.Errorf("worker %d: Title() = %q, want search", id, s.Title())
+			}
+			if s.Description() != "Search items" {
+				t.Errorf("worker %d: Description() = %q, want Search items", id, s.Description())
+			}
+			props := s.Properties()
+			query, ok := props["query"].(map[string]any)
+			if !ok || query["type"] != "string" {
+				t.Errorf("worker %d: query property = %#v, want type string", id, props["query"])
+				return
+			}
+			enumVals, ok := query["enum"].([]any)
+			if !ok || len(enumVals) != 2 || enumVals[0] != "fast" || enumVals[1] != "full" {
+				t.Errorf("worker %d: query.enum = %#v, want [fast full]", id, query["enum"])
+				return
+			}
+			filters, ok := props["filters"].(map[string]any)
+			if !ok {
+				t.Errorf("worker %d: filters property = %#v", id, props["filters"])
+				return
+			}
+			nestedProps, ok := filters["properties"].(map[string]any)
+			if !ok {
+				t.Errorf("worker %d: filters.properties = %#v", id, filters["properties"])
+				return
+			}
+			tag, ok := nestedProps["tag"].(map[string]any)
+			if !ok || tag["type"] != "string" {
+				t.Errorf("worker %d: filters.properties.tag = %#v, want type string", id, nestedProps["tag"])
+				return
+			}
+			req, ok := s.Raw["required"].([]any)
+			if !ok || len(req) != 1 || req[0] != "query" {
+				t.Errorf("worker %d: required = %#v, want [query]", id, s.Raw["required"])
+				return
+			}
+
+			// Mutate both top-level and nested maps/slices on the returned copy
+			// to verify callers cannot race or corrupt the cached schema.
+			s.SetTitle("mutated")
+			s.Raw["description"] = "mutated"
+			props["injected"] = map[string]any{"type": "boolean"}
+			query["type"] = "number"
+			enumVals[0] = "mutated"
+			tag["type"] = "integer"
+			req[0] = "mutated"
+		}(i)
+	}
+	wg.Wait()
+
+	final := tool.GetSchema()
+	if final.Title() != "search" || final.Description() != "Search items" {
+		t.Fatalf("cached schema was mutated: title=%q description=%q", final.Title(), final.Description())
+	}
+	props := final.Properties()
+	if _, leaked := props["injected"]; leaked {
+		t.Fatalf("cached schema properties leaked injected key: %#v", props)
+	}
+	query := props["query"].(map[string]any)
+	if query["type"] != "string" {
+		t.Fatalf("cached query.type = %#v, want string", query["type"])
+	}
+	enumVals := query["enum"].([]any)
+	if len(enumVals) != 2 || enumVals[0] != "fast" || enumVals[1] != "full" {
+		t.Fatalf("cached query.enum = %#v, want [fast full]", enumVals)
+	}
+	tag := props["filters"].(map[string]any)["properties"].(map[string]any)["tag"].(map[string]any)
+	if tag["type"] != "string" {
+		t.Fatalf("cached filters.properties.tag.type = %#v, want string", tag["type"])
+	}
+	req := final.Required()
+	if len(req) != 1 || req[0] != "query" {
+		t.Fatalf("cached required = %#v, want [query]", req)
+	}
+}
+
+func TestLoadMCPConfigRegularRejectsSymlink(t *testing.T) {
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatalf("EvalSymlinks(TempDir) error = %v", err)
+	}
+	target := filepath.Join(dir, "server.json")
+	raw := `{"mcpServers":{"svc":{"transport":"streamable","url":"https://mcp.example.com"}}}`
+	if err := os.WriteFile(target, []byte(raw), 0o644); err != nil {
+		t.Fatalf("WriteFile(server.json) error = %v", err)
+	}
+
+	configs, err := loadMCPConfigRegular(target)
+	if err != nil {
+		t.Fatalf("loadMCPConfigRegular(regular) error = %v", err)
+	}
+	if got := configs["svc"].URL; got != "https://mcp.example.com" {
+		t.Fatalf("configs[svc].URL = %q, want https://mcp.example.com", got)
+	}
+
+	if _, err := parseMCPConfigBytes([]byte(`{"mcpServers":{}}`)); err == nil || !strings.Contains(err.Error(), "no servers defined") {
+		t.Fatalf("parseMCPConfigBytes(empty) error = %v, want no servers defined", err)
+	}
+
+	if runtime.GOOS == "windows" {
+		t.Skip("no-follow symlink refusal is a unix behavior")
+	}
+	link := filepath.Join(dir, "link.json")
+	if err := os.Symlink(target, link); err != nil {
+		t.Skipf("Symlink() unavailable: %v", err)
+	}
+	if _, err := loadMCPConfigRegular(link); err == nil || !strings.Contains(err.Error(), "symbolic link") {
+		t.Fatalf("loadMCPConfigRegular(symlink) error = %v, want symlink refusal", err)
 	}
 }

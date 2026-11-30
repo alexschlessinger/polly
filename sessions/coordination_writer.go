@@ -219,8 +219,12 @@ type coordinationWriter struct {
 	// lost are the lease tokens under which a checkpoint found updates it
 	// could not write: the lease had been taken. A token names one tenure,
 	// so the set grows only by leases lost.
-	lost   map[string]struct{}
-	closed bool
+	lost map[string]struct{}
+	// resetGens tracks a monotonic per-session generation bumped on Clear/Reset
+	// so lease-free ReadView never overlays pre-reset pending updates onto a
+	// post-reset database snapshot.
+	resetGens map[string]uint64
+	closed    bool
 	// stopped is logErr != nil || applyErr != nil || closed, for healthy.
 	stopped atomic.Bool
 	// loggedMoved and appliedMoved are closed and replaced when the place
@@ -256,6 +260,14 @@ func (w *coordinationWriter) openLog(path string) {
 		return
 	}
 	w.log = log
+}
+
+// attachLog binds an already-opened update log to the writer, for memory-to-disk
+// promotion where open errors must fail before handles swap.
+func (w *coordinationWriter) attachLog(log *updateLog) {
+	w.mu.Lock()
+	w.log = log
+	w.mu.Unlock()
 }
 
 // owner names this handle's part of the update log, or nothing.
@@ -531,6 +543,93 @@ func (w *coordinationWriter) pendingTail(id []byte) (start int64, tail [][]byte)
 		}
 	}
 	return start, tail
+}
+
+// pendingSessionView is a consistent snapshot of one session's pending
+// messages and metadata, for lease-free ReadView without forcing a checkpoint.
+type pendingSessionView struct {
+	token      []byte
+	start      int64
+	tail       [][]byte
+	transcript *TranscriptIdentity
+	usedNS     int64
+	outcome    ReportStatus
+	outcomeNS  int64
+	resetGen   uint64
+}
+
+// noteReset bumps the monotonic reset generation for session id so a
+// concurrent ReadView never stitches pre-reset pending updates onto a
+// post-reset snapshot. Callers invoke this inside the Clear/Reset write
+// transaction before COMMIT, after settling prior pending updates.
+func (w *coordinationWriter) noteReset(id []byte) {
+	if w == nil {
+		return
+	}
+	w.mu.Lock()
+	if w.resetGens == nil {
+		w.resetGens = map[string]uint64{}
+	}
+	w.resetGens[string(id)]++
+	w.mu.Unlock()
+}
+
+// resetGen returns the current monotonic reset generation for session id.
+func (w *coordinationWriter) resetGen(id []byte) uint64 {
+	if w == nil {
+		return 0
+	}
+	w.mu.Lock()
+	gen := w.resetGens[string(id)]
+	w.mu.Unlock()
+	return gen
+}
+
+// pendingView returns what is pending for session id across both windows,
+// skipping updates belonging to a lost lease tenure.
+func (w *coordinationWriter) pendingView(id []byte) (pendingSessionView, bool) {
+	if w == nil {
+		return pendingSessionView{}, false
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	var view pendingSessionView
+	found := false
+	for _, window := range []*pendingWindow{w.applying, w.window} {
+		if window == nil {
+			continue
+		}
+		session := window.sessions[string(id)]
+		if session == nil {
+			continue
+		}
+		if _, lost := w.lost[string(session.token)]; lost {
+			continue
+		}
+		if !found || !bytes.Equal(view.token, session.token) {
+			view = pendingSessionView{token: session.token, start: session.start}
+			found = true
+		}
+		if len(session.tail) > 0 {
+			if len(view.tail) == 0 {
+				view.start = session.start
+			}
+			view.tail = append(view.tail, session.tail...)
+		}
+		if session.transcript != nil {
+			copied := *session.transcript
+			view.transcript = &copied
+		}
+		view.usedNS = max(view.usedNS, session.nowNS)
+		if view.outcome == "" && session.outcome != "" {
+			view.outcome, view.outcomeNS = session.outcome, session.outcomeNS
+		}
+	}
+	if !found || (len(view.tail) == 0 && view.transcript == nil && view.outcome == "" && view.usedNS == 0) {
+		return pendingSessionView{}, false
+	}
+	view.resetGen = w.resetGens[string(id)]
+	return view, true
 }
 
 // pendingIdentity returns the transcript identity, last-used time and spawn
@@ -841,7 +940,7 @@ func (w *coordinationWriter) writePendingRecords(ctx context.Context, conn *sql.
 	}
 	if !held {
 		// Memory may hold records the database never will.
-		w.store.coordination.distrusted.Store(true)
+		w.store.coordination.forget(family.root)
 		w.lose(family.root, family.token)
 		slog.Warn("coordination_updates_dropped", "family", hex.EncodeToString(family.root), "records", len(records))
 		return nil

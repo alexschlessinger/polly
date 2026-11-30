@@ -61,24 +61,18 @@ func (n *NamespacedTool) ExecuteOutput(ctx context.Context, args map[string]any)
 	return ToolOutput{Text: text}, err
 }
 
-func (n *NamespacedTool) ExclusiveBatch() bool {
-	t, ok := n.Tool.(ExclusiveTool)
-	return ok && t.ExclusiveBatch()
-}
-func (n *NamespacedTool) Untimed() bool { t, ok := n.Tool.(UntimedTool); return ok && t.Untimed() }
+func (n *NamespacedTool) Unwrap() Tool { return n.Tool }
+
+func (n *NamespacedTool) ExclusiveBatch() bool { return ExclusiveBatch(n.Tool) }
+func (n *NamespacedTool) Untimed() bool        { return Untimed(n.Tool) }
 func (n *NamespacedTool) RecallStub() string {
 	stub, _ := RecallStub(n.Tool)
 	return stub
 }
 
-func (n *NamespacedTool) Coordinates() bool {
-	t, ok := n.Tool.(CoordinationTool)
-	return ok && t.Coordinates()
-}
-
-func (n *NamespacedTool) ReadsOnly() bool {
-	return ReadsOnly(n.Tool)
-}
+func (n *NamespacedTool) Coordinates() bool  { return Coordinates(n.Tool) }
+func (n *NamespacedTool) ReadsOnly() bool    { return ReadsOnly(n.Tool) }
+func (n *NamespacedTool) IsParentOnly() bool { return ParentOnly(n.Tool) }
 
 // GetSchema returns a schema with the namespaced title
 func (n *NamespacedTool) GetSchema() *schema.ToolSchema {
@@ -180,8 +174,9 @@ type ToolRegistry struct {
 	// viewAllowed. Both are fixed at Derive and cleared by Close. A parent
 	// never holds its tool lock while locking a derived registry: lookups
 	// may call the parent while holding the derived registry's lock.
-	parent      *ToolRegistry
-	viewAllowed func(name string) bool
+	parent         *ToolRegistry
+	viewAllowed    func(name string) bool
+	denyParentOnly bool
 }
 
 type registryOptions struct {
@@ -724,37 +719,34 @@ func (r *ToolRegistry) rebuildProcessTools(policy sandbox.Config) ([]processTool
 	return rebuilds, nil
 }
 
+// rebuildableProcessTool is implemented by process-backed tools whose sandbox
+// can be rebuilt in place when the registry's sandbox policy changes.
+type rebuildableProcessTool interface {
+	Tool
+	rebuildSandbox(r *ToolRegistry, policy sandbox.Config) (Tool, error)
+}
+
+func (n *NamespacedTool) rebuildSandbox(r *ToolRegistry, policy sandbox.Config) (Tool, error) {
+	rt, ok := n.Tool.(rebuildableProcessTool)
+	if !ok {
+		return nil, nil
+	}
+	inner, err := rt.rebuildSandbox(r, policy)
+	if inner == nil || err != nil {
+		return nil, err
+	}
+	return &NamespacedTool{Tool: inner, namespacedName: n.namespacedName}, nil
+}
+
 // rebuildProcessTool returns tool with a sandbox built under policy the way
 // its first was built, or nil when tool runs no sandboxed process of its
 // own.
 func (r *ToolRegistry) rebuildProcessTool(policy sandbox.Config, tool Tool) (Tool, error) {
-	switch t := tool.(type) {
-	case *NamespacedTool:
-		inner, err := r.rebuildProcessTool(policy, t.Tool)
-		if inner == nil || err != nil {
-			return nil, err
-		}
-		return &NamespacedTool{Tool: inner, namespacedName: t.namespacedName}, nil
-	case *BashTool:
-		if t.sandbox == nil {
-			return nil, nil
-		}
-		sb, cfg, err := r.buildSandbox(policy, "bash", nil)
-		if err != nil {
-			return nil, err
-		}
-		return t.withSandboxConfig(sb, cfg), nil
-	case *ShellTool:
-		if t.sandbox == nil {
-			return nil, nil
-		}
-		sb, cfg, err := r.buildSandbox(policy, t.Command, t.SandboxConfig(), t.Command)
-		if err != nil {
-			return nil, err
-		}
-		return t.withSandboxConfig(sb, cfg), nil
+	rt, ok := tool.(rebuildableProcessTool)
+	if !ok {
+		return nil, nil
 	}
-	return nil, nil
+	return rt.rebuildSandbox(r, policy)
 }
 
 // sandboxedServersLocked names, by tool namespace and in order, the
@@ -967,8 +959,9 @@ func newRegistry(o registryOptions) *ToolRegistry {
 type DeriveOption func(*deriveOptions)
 
 type deriveOptions struct {
-	allow []string
-	deny  []string
+	allow          []string
+	deny           []string
+	denyParentOnly bool
 }
 
 // AllowTools limits the tools a derived registry sees to those matching one
@@ -986,6 +979,17 @@ func AllowTools(patterns ...string) DeriveOption {
 func DenyTools(patterns ...string) DeriveOption {
 	return func(o *deriveOptions) {
 		o.deny = appendUniqueStrings(o.deny, patterns)
+	}
+}
+
+// DenyParentOnly hides every inherited parent tool that declares itself
+// parent-only (via ParentOnlyTool, including through ToolWrapper layers) from
+// the derived registry, even if AllowTools matches it or the parent marked it
+// always-allowed or built-in. Tools the derived registry registers directly on
+// itself remain visible.
+func DenyParentOnly() DeriveOption {
+	return func(o *deriveOptions) {
+		o.denyParentOnly = true
 	}
 }
 
@@ -1041,10 +1045,16 @@ func (r *ToolRegistry) Derive(opts ...DeriveOption) *ToolRegistry {
 	derived.executionSandboxPresets = slices.Clone(r.executionSandboxPresets)
 	derived.executionSkills = r.executionSkills
 	derived.viewAllowed = o.filter()
+	derived.denyParentOnly = o.denyParentOnly
 	// Built-ins stay visible and allowed through the view whatever it lets
 	// through of the parent's tools, and whatever policy it activates.
 	r.mu.RLock()
 	for name := range r.builtinTools {
+		if o.denyParentOnly {
+			if tool, ok := r.lookupLocked(name); ok && ParentOnly(tool) {
+				continue
+			}
+		}
 		derived.builtinTools[name] = true
 		derived.alwaysAllowedTools[name] = true
 	}
@@ -1254,6 +1264,9 @@ func (r *ToolRegistry) resolveTool(name string) (tool Tool, owner *ToolRegistry,
 		// A parent's tool must pass the parent's policy first.
 		if tool, owner, version, exists, allowed = r.parent.resolveTool(name); !allowed {
 			return nil, nil, 0, exists, false
+		}
+		if r.denyParentOnly && ParentOnly(tool) {
+			return nil, nil, 0, true, false
 		}
 	}
 	if !r.viewVisibleLocked(name) || !r.isToolAllowedLocked(name) {
@@ -1498,6 +1511,11 @@ func (r *ToolRegistry) allowedToolNamesLocked() []string {
 			if _, shadowed := r.tools[name]; shadowed {
 				continue
 			}
+			if r.denyParentOnly {
+				if tool, ok := r.parent.registeredTool(name); ok && ParentOnly(tool) {
+					continue
+				}
+			}
 			if r.viewVisibleLocked(name) && r.isToolAllowedLocked(name) {
 				names = append(names, name)
 			}
@@ -1720,6 +1738,57 @@ func (r *ToolRegistry) stagePreparedTools(records []stagedToolRecord) {
 	}
 }
 
+// stagePreparedToolsChecked stages skill MCP tools and allowance only after
+// revalidating ctx, closeGeneration, sandboxPolicyRevision, and tool versions
+// under the same lock ordering as commitMCPLoad. Discarded candidates and
+// retired clients close outside both registry locks.
+func (r *ToolRegistry) stagePreparedToolsChecked(ctx context.Context, state *mcpLoadState, records []stagedToolRecord, patterns, autoAllowed []string) error {
+	var retired []*MCPClient
+	owner := r.sandboxPolicyOwner()
+	owner.sandboxConfigMu.Lock()
+	r.mu.Lock()
+	err := ctx.Err()
+	if err == nil && (state.generation != r.closeGeneration || state.policy != owner.sandboxPolicyRevision) {
+		err = errors.New("registry closed or sandbox policy changed during MCP construction")
+	}
+	if err == nil {
+		for _, record := range records {
+			if r.toolVersions[record.name] > state.version {
+				err = fmt.Errorf("tool %s changed during MCP construction", record.name)
+				break
+			}
+		}
+	}
+	if err == nil {
+		for _, record := range records {
+			r.pendingTools[record.name] = record.tool
+			retired = append(retired, r.replaceClientLocked(r.pendingToolClients, record.name, record.client))
+			if record.serverSpec != "" {
+				r.pendingServerTools[record.serverSpec] = appendUniqueStrings(r.pendingServerTools[record.serverSpec], []string{record.name})
+			}
+			slog.Debug("tool_staged", "tool_name", record.name)
+		}
+		if len(patterns) > 0 {
+			r.pendingPolicyActive = true
+			r.pendingAllowedPatterns = appendUniqueStrings(r.pendingAllowedPatterns, patterns)
+		}
+		for _, name := range autoAllowed {
+			if name != "" {
+				r.pendingAutoAllowed[name] = true
+			}
+		}
+	}
+	cleanup := r.retireClientsLocked(retired)
+	r.mu.Unlock()
+	owner.sandboxConfigMu.Unlock()
+	cleanup()
+	if err != nil {
+		closeStagedToolRecords(records)
+		return err
+	}
+	return nil
+}
+
 // restrictiveSandboxConfig keeps a process tool's restrictions when rebinding
 // it. Tool-local grants cannot enlarge the new execution context.
 func restrictiveSandboxConfig(config sandbox.Config) sandbox.Config {
@@ -1912,6 +1981,14 @@ func (r *ToolRegistry) prepareMCPServerWithNamespacePrefix(ctx context.Context, 
 
 	configs, err := LoadMCPConfigFile(jsonFile)
 	if err != nil {
+		return nil, LoadResult{}, err
+	}
+
+	return r.prepareMCPServerConfigWithNamespacePrefix(ctx, jsonFile, serverName, configs, namespacePrefix)
+}
+
+func (r *ToolRegistry) prepareMCPServerConfigWithNamespacePrefix(ctx context.Context, jsonFile, serverName string, configs map[string]MCPConfig, namespacePrefix string) ([]stagedToolRecord, LoadResult, error) {
+	if err := ctx.Err(); err != nil {
 		return nil, LoadResult{}, err
 	}
 
@@ -2119,6 +2196,11 @@ func (r *ToolRegistry) GetActiveToolLoaders() []ToolLoaderInfo {
 			if _, shadowed := r.tools[info.Name]; shadowed || !r.viewVisibleLocked(info.Name) {
 				continue
 			}
+			if r.denyParentOnly {
+				if tool, ok := r.parent.registeredTool(info.Name); ok && ParentOnly(tool) {
+					continue
+				}
+			}
 			loaders = append(loaders, info)
 		}
 	}
@@ -2318,6 +2400,7 @@ func (r *ToolRegistry) Close() error {
 	// A closed derived registry serves nothing more; the parent is untouched.
 	r.parent = nil
 	r.viewAllowed = nil
+	r.denyParentOnly = false
 	delete(owner.sandboxDependents, r)
 	r.mu.Unlock()
 	owner.sandboxConfigMu.Unlock()

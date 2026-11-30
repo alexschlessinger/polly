@@ -179,6 +179,9 @@ func TestListeningSweepsSocketsOfDeadPollys(t *testing.T) {
 	if err := r.listenPanes(); err != nil {
 		t.Fatal(err)
 	}
+	// Stale-socket sweeping runs off the event loop so startup never blocks on
+	// dead peers; wait for the background sweep to finish before asserting.
+	r.work.wg.Wait()
 	if _, err := os.Stat(dead); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("a dead polly's socket was left behind: %v", err)
 	}

@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"context"
 	"fmt"
 	"io"
 	"os"
@@ -708,14 +707,18 @@ func (r *managedREPL) captureClipboardToComposer() {
 	if m.clipboardCapture {
 		return
 	}
+	capture := r.captureClipboard
+	if capture == nil {
+		capture = captureClipboardImage
+	}
 	m.clipboardCapture = true
-	go func() {
+	if !r.background(func() {
 		dir, err := attachmentCacheDir()
 		var path string
 		if err == nil {
-			path, err = captureClipboardImage(context.Background(), dir)
+			path, err = capture(r.work.ctx, dir)
 		}
-		r.postUITask(func() {
+		posted := r.postUI(r.work.ctx, func() {
 			m.mu.Lock()
 			defer m.mu.Unlock()
 			m.clipboardCapture = false
@@ -730,7 +733,14 @@ func (r *managedREPL) captureClipboardToComposer() {
 			}
 			m.insertEditorText(m.registerAttachment(img.Path, "clipboard image") + " ")
 		})
-	}()
+		if !posted {
+			m.mu.Lock()
+			m.clipboardCapture = false
+			m.mu.Unlock()
+		}
+	}) {
+		m.clipboardCapture = false
+	}
 }
 
 // runComposerCommandLocked submits a slash command typed into the composer and

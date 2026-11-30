@@ -7,15 +7,22 @@ package contract
 
 import (
 	"context"
+	"reflect"
 	"strings"
 	"time"
 
 	"github.com/alexschlessinger/pollytool/llm/internal/retry"
 	"github.com/alexschlessinger/pollytool/messages"
 	"github.com/alexschlessinger/pollytool/schema"
-	"github.com/alexschlessinger/pollytool/skills"
 	"github.com/alexschlessinger/pollytool/tools"
 )
+
+// SkillCatalog supplies optional runtime skill guidance injected into a
+// completion request's system prompt. *skills.Catalog satisfies it.
+type SkillCatalog interface {
+	IsEmpty() bool
+	RuntimeSystemPrompt(baseSystemPrompt string) string
+}
 
 // LLM interface defines the contract for language model implementations
 type LLM interface {
@@ -45,7 +52,8 @@ const (
 
 // CompletionRequest contains all parameters for a completion request
 type CompletionRequest struct {
-	// ModelHost pins an OpenRouter upstream. Empty allows automatic routing.
+	// ModelHost pins a provider upstream route when the provider supports host
+	// routing. Empty allows automatic routing.
 	ModelHost string
 	// Capabilities optionally supplies authoritative metadata for custom
 	// clients. Preparation records the resolved capabilities here so
@@ -96,8 +104,8 @@ type CompletionRequest struct {
 	ServiceTier string
 	// Fast requests priority processing when ServiceTier is empty.
 	Fast       bool
-	StreamMode StreamMode      // Streaming (zero value) or Buffered
-	Skills     *skills.Catalog // Optional skill catalog for automatic system prompt augmentation
+	StreamMode StreamMode   // Streaming (zero value) or Buffered
+	Skills     SkillCatalog // Optional skill catalog for automatic system prompt augmentation
 
 	// Replay memoizes provider-side message conversions for one run. Agent.Run
 	// shares one across its requests; nil converts without memoizing.
@@ -118,12 +126,33 @@ func (r *CompletionRequest) RequestedServiceTier() string {
 	return r.ServiceTier
 }
 
+// HasSkills reports whether the request carries a non-nil, non-empty skill
+// catalog, safely handling typed-nil interface values.
+func (r *CompletionRequest) HasSkills() bool {
+	if r == nil || isNilSkillCatalog(r.Skills) {
+		return false
+	}
+	return !r.Skills.IsEmpty()
+}
+
+func isNilSkillCatalog(s SkillCatalog) bool {
+	if s == nil {
+		return true
+	}
+	v := reflect.ValueOf(s)
+	switch v.Kind() {
+	case reflect.Pointer, reflect.Interface, reflect.Map, reflect.Slice, reflect.Chan, reflect.Func:
+		return v.IsNil()
+	}
+	return false
+}
+
 // ResolvedMessages returns a copy of Messages with skill prompt injected.
 // No-op when Skills is nil or empty.
 func (r *CompletionRequest) ResolvedMessages() []messages.ChatMessage {
 	out := make([]messages.ChatMessage, len(r.Messages))
 	copy(out, r.Messages)
-	if r.Skills == nil || r.Skills.IsEmpty() {
+	if !r.HasSkills() {
 		return out
 	}
 	if len(out) > 0 && out[0].Role == messages.MessageRoleSystem {
@@ -147,11 +176,6 @@ func (r *CompletionRequest) Provider() string {
 		return p
 	}
 	return ""
-}
-
-// IsOpenRouter reports whether the request's provider prefix names OpenRouter.
-func (r *CompletionRequest) IsOpenRouter() bool {
-	return strings.EqualFold(r.Provider(), "openrouter")
 }
 
 // KnownCapabilities returns the caller-supplied capabilities, or the

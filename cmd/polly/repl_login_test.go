@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -218,5 +219,18 @@ func TestLoginDialogReportsAFailedSignIn(t *testing.T) {
 	drainUITasksUntil(t, r, func() bool { return !d.running })
 	if r.model.modal == nil || !strings.Contains(loginPaint(r), "sign-in failed") || !strings.Contains(loginPaint(r), "refused") {
 		t.Fatalf("dialog = %v", r.model.modal)
+	}
+}
+
+func TestLoginDialogIgnoresErrLoginClosed(t *testing.T) {
+	browser := newFakeBrowserLogin("localhost:1455")
+	r, _ := loginREPL(t, browser, nil)
+	r.model.mu.Lock()
+	r.openLogin("codex", false)
+	d := r.model.modal.login
+	r.finishLogin(r.model, d, llm.Account{}, fmt.Errorf("provider: %w", llm.ErrLoginClosed))
+	r.model.mu.Unlock()
+	if d.status != "" {
+		t.Fatalf("ErrLoginClosed set error status: %q", d.status)
 	}
 }

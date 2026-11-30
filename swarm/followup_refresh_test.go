@@ -573,9 +573,8 @@ func TestRefreshFollowupRefusalsPreserveAssignments(t *testing.T) {
 				writeRefreshFile(t, c.Root, "extra", "preserve this")
 			}
 			if hold == "context_busy" {
-				lock := r.contextMutex(c.ID)
-				lock.Lock()
-				defer lock.Unlock()
+				unlock := r.lockContext(c.ID)
+				defer unlock()
 			}
 			if _, err := r.followupTask(ctx, a.Session, "refresh", "refused", true); err == nil {
 				t.Fatal("refresh accepted", hold)

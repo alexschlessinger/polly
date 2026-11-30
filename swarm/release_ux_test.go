@@ -218,9 +218,8 @@ func TestTargetedReleaseReportsOutcomeAndLeavesOtherWorkspaces(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	lock := r.contextMutex(id)
-	lock.Lock()
-	func() { defer lock.Unlock(); check("busy") }()
+	unlock := r.lockContext(id)
+	func() { defer unlock(); check("busy") }()
 	check("released")
 	check("released")
 }

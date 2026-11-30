@@ -80,7 +80,7 @@ func TestOpenRouterUnavailableMetadataUsesAvailablePolicy(t *testing.T) {
 				t.Fatal("unknown policy did not resolve")
 			}
 			prepared, notes, err := PrepareCapabilities(req, *caps, false)
-			if err != nil || len(notes) != 1 || ResolveOpenRouterRequestThinking(prepared.ThinkingEffort, *caps).Request != nil {
+			if err != nil || len(notes) != 1 || openrouter.ResolveRequestThinking(prepared.ThinkingEffort, *caps).Request != nil {
 				t.Fatalf("fallback: %v %v", notes, err)
 			}
 			want := "effective thinking unknown"
@@ -124,7 +124,7 @@ func TestOpenRouterThinkingResolution(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			result, err := ResolveOpenRouterThinking(effort, tc.caps)
+			result, err := openrouter.ResolveThinking(effort, tc.caps)
 			if tc.err != "" {
 				if err == nil || !strings.Contains(err.Error(), tc.err) {
 					t.Fatalf("error: %v", err)
@@ -142,7 +142,7 @@ func TestOpenRouterThinkingResolution(t *testing.T) {
 			// the wire form must agree with the explicit resolution.
 			req := &CompletionRequest{Model: "openrouter/m", ThinkingEffort: effort, Capabilities: &tc.caps}
 			prepared, _, err := Prepare(context.Background(), nil, req, false)
-			if err != nil || req.ThinkingEffort != effort || prepared.ThinkingEffort != effort || !reflect.DeepEqual(ResolveOpenRouterRequestThinking(prepared.ThinkingEffort, prepared.KnownCapabilities()), result) {
+			if err != nil || req.ThinkingEffort != effort || prepared.ThinkingEffort != effort || !reflect.DeepEqual(openrouter.ResolveRequestThinking(prepared.ThinkingEffort, prepared.KnownCapabilities()), result) {
 				t.Fatalf("execution disagrees: %+v %v", prepared, err)
 			}
 		})
@@ -311,7 +311,7 @@ func TestModelWithoutReasoningDropsTheEffortSilently(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if resolved := ResolveOpenRouterRequestThinking(effort, caps); resolved.Request != nil || resolved.Notice != "" {
+			if resolved := openrouter.ResolveRequestThinking(effort, caps); resolved.Request != nil || resolved.Notice != "" {
 				t.Fatalf("the request carried thinking or said so: %+v", resolved)
 			}
 			for _, model := range []string{"openrouter/org/m", "openai/m"} {
@@ -329,7 +329,7 @@ func TestModelWithoutReasoningDropsTheEffortSilently(t *testing.T) {
 			}
 		})
 	}
-	if _, err := ResolveOpenRouterThinking(EffortLevel(LevelHigh), caps); err == nil {
+	if _, err := openrouter.ResolveThinking(EffortLevel(LevelHigh), caps); err == nil {
 		t.Fatal("a named effort was accepted for a model that cannot reason")
 	}
 }

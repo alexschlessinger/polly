@@ -125,8 +125,7 @@ func followRemoteTurn(ctx context.Context, config *Config, state *conversationSt
 	if err != nil {
 		return err
 	}
-	view.committed = a.from + 1
-	view.catchUp(lines)
+	view.catchUp(a.from+1, lines)
 	var reply control.Reply
 	if view.ended {
 		reply, err = view.endAnswer()

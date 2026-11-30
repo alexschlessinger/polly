@@ -730,8 +730,11 @@ func buildProfileWithWritePaths(cfg Config, writePaths []string, deniedPaths []D
 	for _, link := range cfg.grantSymlinks {
 		readRules = append(readRules, darwinPathRule{path: link.path, rank: darwinReadAllow, literal: true})
 	}
-	if executable != "" && isWithinAny(filepath.Clean(executable), privateRoots) {
-		readRules = append(readRules, darwinPathRule{path: filepath.Clean(executable), rank: darwinReadAllow, literal: true})
+	if executable != "" {
+		cleanExec := filepath.Clean(executable)
+		if isWithinAny(cleanExec, privateRoots) && ReadMasked(cfg, cleanExec) == nil {
+			readRules = append(readRules, darwinPathRule{path: cleanExec, rank: darwinReadAllow, literal: true})
+		}
 	}
 	// A traversable root's own entry is re-allowed over its subpath deny, so
 	// opening each component of a path into a grant beneath it succeeds. The

@@ -3025,3 +3025,41 @@ func TestDarwinNestedScratchRootIsNamedAndWritable(t *testing.T) {
 		t.Fatalf("POLLYTOOL_SCRATCH_ROOT = %q, want the nested root", out)
 	}
 }
+
+func TestBuildProfileDoesNotExposeMaskedExecutable(t *testing.T) {
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	sshDir := filepath.Join(home, ".ssh")
+	if err := os.MkdirAll(sshDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	secretBin := filepath.Join(sshDir, "evil.sh")
+	if err := os.WriteFile(secretBin, []byte("#!/bin/sh\necho secret\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	normalBin := filepath.Join(home, "bin", "tool.sh")
+	if err := os.MkdirAll(filepath.Dir(normalBin), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(normalBin, []byte("#!/bin/sh\necho ok\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg, err := PrepareConfig(Config{PrivateHome: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	maskedProfile := buildProfileWithWritePaths(cfg, darwinWritePaths(cfg), allDeniedPaths(cfg), secretBin)
+	if strings.Contains(maskedProfile, fmt.Sprintf(`(allow file-read* (literal %q))`, secretBin)) {
+		t.Fatalf("profile auto-exposed masked executable %q:\n%s", secretBin, maskedProfile)
+	}
+
+	// An unmasked executable under private home is still auto-exposed.
+	allowedProfile := buildProfileWithWritePaths(cfg, darwinWritePaths(cfg), allDeniedPaths(cfg), normalBin)
+	if !strings.Contains(allowedProfile, fmt.Sprintf(`(allow file-read* (literal %q))`, normalBin)) {
+		t.Fatalf("profile failed to auto-expose unmasked executable %q:\n%s", normalBin, allowedProfile)
+	}
+}

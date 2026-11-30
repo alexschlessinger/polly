@@ -4,15 +4,14 @@ import (
 	"bytes"
 	"cmp"
 	"crypto/sha256"
-	"encoding"
 	"encoding/hex"
 	"encoding/json"
 	"reflect"
 	"slices"
 	"strings"
 
-	"github.com/alexschlessinger/pollytool/llm/openrouter"
 	"github.com/alexschlessinger/pollytool/messages"
+	"github.com/alexschlessinger/pollytool/schema"
 	"github.com/alexschlessinger/pollytool/tools"
 )
 
@@ -106,8 +105,8 @@ func updateRequestSchema(old *cachedRequestSchema, present, strict bool, name st
 	entry := &cachedRequestSchema{present: present, strict: strict, name: name}
 	entry.raw, entry.err = json.Marshal(raw)
 	if entry.err == nil {
-		if snapshot, ok := snapshotSchemaValue(reflect.ValueOf(raw)); ok {
-			entry.snapshot = snapshot.Interface().(map[string]any)
+		if snapshot, ok := schema.SnapshotMap(raw); ok {
+			entry.snapshot = snapshot
 			entry.cacheable = true
 		}
 	}
@@ -122,11 +121,10 @@ func updateRequestSchema(old *cachedRequestSchema, present, strict bool, name st
 }
 
 func (c *requestShapeCache) promptCacheKey(req *CompletionRequest) (string, error) {
-	var reasoning *OpenRouterReasoning
-	replay := ""
-	if req.IsOpenRouter() {
-		reasoning = ResolveOpenRouterRequestThinking(req.ThinkingEffort, req.KnownCapabilities()).Request
-		replay = openRouterReplayFingerprint(req)
+	var providerFingerprint string
+	target := targetForRequest(req)
+	if fingerprint := providerFor(target.Provider).promptCacheFingerprint; fingerprint != nil {
+		providerFingerprint = fingerprint(req, target)
 	}
 	prior := c.response
 	if req.ResponseSchema == nil {
@@ -139,13 +137,13 @@ func (c *requestShapeCache) promptCacheKey(req *CompletionRequest) (string, erro
 	}
 	if c.keyValid && c.shape.Model == req.Model && c.shape.MaxTokens == req.MaxTokens &&
 		c.shape.ThinkingEffort == req.ThinkingEffort.String() && reflect.DeepEqual(c.shape.Temperature, req.Temperature) &&
-		reflect.DeepEqual(c.shape.OpenRouterThinking, reasoning) && c.shape.OpenRouterReplay == replay {
+		c.shape.ProviderFingerprint == providerFingerprint {
 		return c.key, nil
 	}
 	shape := promptCacheShape{
 		Version: promptCacheKeyVersion, Model: req.Model, System: c.systems,
 		MaxTokens: req.MaxTokens, ThinkingEffort: req.ThinkingEffort.String(),
-		OpenRouterThinking: reasoning, OpenRouterReplay: replay,
+		ProviderFingerprint: providerFingerprint,
 	}
 	if req.Temperature != nil {
 		v := *req.Temperature
@@ -174,96 +172,4 @@ func (c *requestShapeCache) promptCacheKey(req *CompletionRequest) (string, erro
 	digest := sha256.Sum256(encoded)
 	c.shape, c.key, c.keyValid = shape, hex.EncodeToString(digest[:]), true
 	return c.key, nil
-}
-
-// OpenRouter's selected reasoning is part of its request identity, including
-// explicit empty details. Display duplicates and upstream attribution are not.
-func openRouterReplayFingerprint(req *CompletionRequest) string {
-	h := sha256.New()
-	enc := json.NewEncoder(h)
-	target := targetForRequest(req)
-	endpoint := openrouter.Endpoint(req.BaseURL)
-	_ = enc.Encode(endpoint)
-	for i, msg := range req.Messages {
-		plain, details := openrouter.Replay(msg, endpoint, target.Model)
-		if plain == "" && details == nil {
-			continue
-		}
-		_ = enc.Encode(struct {
-			Index   int
-			Plain   string
-			Details json.RawMessage
-		}{i, plain, details})
-	}
-	return hex.EncodeToString(h.Sum(nil))
-}
-
-// Preserve concrete JSON-tree types so equality works for both []string and
-// decoded []any schemas. Custom marshalers and non-JSON nodes are deliberately
-// uncached: their output need not be determined by a structural snapshot.
-func snapshotSchemaValue(v reflect.Value) (reflect.Value, bool) {
-	if !v.IsValid() {
-		return v, true
-	}
-	if v.CanInterface() {
-		if _, custom := v.Interface().(json.Marshaler); custom {
-			return reflect.Value{}, false
-		}
-		if _, custom := v.Interface().(encoding.TextMarshaler); custom {
-			return reflect.Value{}, false
-		}
-	}
-	switch v.Kind() {
-	case reflect.Interface:
-		if v.IsNil() {
-			return reflect.Zero(v.Type()), true
-		}
-		inner, ok := snapshotSchemaValue(v.Elem())
-		if !ok {
-			return reflect.Value{}, false
-		}
-		out := reflect.New(v.Type()).Elem()
-		out.Set(inner)
-		return out, true
-	case reflect.Map:
-		if v.IsNil() {
-			return reflect.Zero(v.Type()), true
-		}
-		if v.Type().Key().Kind() != reflect.String {
-			return reflect.Value{}, false
-		}
-		out := reflect.MakeMapWithSize(v.Type(), v.Len())
-		iter := v.MapRange()
-		for iter.Next() {
-			value, ok := snapshotSchemaValue(iter.Value())
-			if !ok {
-				return reflect.Value{}, false
-			}
-			out.SetMapIndex(iter.Key(), value)
-		}
-		return out, true
-	case reflect.Slice, reflect.Array:
-		if v.Kind() == reflect.Slice && v.IsNil() {
-			return reflect.Zero(v.Type()), true
-		}
-		var out reflect.Value
-		if v.Kind() == reflect.Slice {
-			out = reflect.MakeSlice(v.Type(), v.Len(), v.Len())
-		} else {
-			out = reflect.New(v.Type()).Elem()
-		}
-		for i := 0; i < v.Len(); i++ {
-			value, ok := snapshotSchemaValue(v.Index(i))
-			if !ok {
-				return reflect.Value{}, false
-			}
-			out.Index(i).Set(value)
-		}
-		return out, true
-	case reflect.Bool, reflect.String, reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
-		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Float32, reflect.Float64:
-		return v, true
-	default:
-		return reflect.Value{}, false
-	}
 }

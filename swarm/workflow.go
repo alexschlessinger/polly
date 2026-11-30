@@ -90,6 +90,10 @@ func (h *workflowHost) close() {
 func (h *workflowHost) SaveWorkflow(ctx context.Context, report workflow.Report) error {
 	return h.runtime.SaveWorkflow(ctx, report)
 }
+
+func (h *workflowHost) SaveWorkflowDelta(ctx context.Context, report workflow.Report, changedSteps []int) error {
+	return h.runtime.SaveWorkflowDelta(ctx, report, changedSteps)
+}
 func workflowAgentOutcome(result AgentResult, err error) (any, error) {
 	if err == nil {
 		return result, nil

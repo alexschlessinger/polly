@@ -142,6 +142,7 @@ func (r *managedREPL) Run(ctx context.Context, runTurn turnRunner) error {
 			r.render()
 		case <-r.quitDeadline:
 			// The grace for running turns is up; they are cut off.
+			r.quitTimedOut = true
 			return nil
 		case res := <-r.openDone:
 			r.finishOpen(res)
@@ -159,10 +160,7 @@ func (r *managedREPL) Run(ctx context.Context, runTurn turnRunner) error {
 			}
 			r.render()
 		case <-r.state.sandboxWarningNotify():
-			r.model.mu.Lock()
-			appended := r.appendPendingSandboxWarningsLocked()
-			r.model.mu.Unlock()
-			if appended {
+			if r.drainAllTabSandboxWarnings() {
 				r.render()
 			}
 		case <-r.images.ReadyEvents():
@@ -170,6 +168,7 @@ func (r *managedREPL) Run(ctx context.Context, runTurn turnRunner) error {
 			// remains the sole owner of terminal writes and cell locks.
 			r.render()
 		case <-ticker.C:
+			visibleWarned := r.drainAllTabSandboxWarnings()
 			for _, tab := range r.tabs {
 				if tab.state.finishWorkspaceChanges(ctx) {
 					tab.model.mu.Lock()
@@ -184,7 +183,7 @@ func (r *managedREPL) Run(ctx context.Context, runTurn turnRunner) error {
 			// or the new colors would wait for the next keystroke.
 			now := time.Now()
 			themed := r.pollTheme(now)
-			if themed || r.needsTick() {
+			if visibleWarned || themed || r.needsTick() {
 				r.render()
 			} else {
 				r.tickAffordances(now)
@@ -244,16 +243,6 @@ func (r *managedREPL) acceptsInput() bool {
 	return !r.model.busy
 }
 
-// postUITask hands a completed background result to the event loop. Dropping
-// on a full buffer is deliberate: a task that cannot land immediately after
-// shutdown has nobody to land for.
-func (r *managedREPL) postUITask(task func()) {
-	select {
-	case r.uiTasks <- task:
-	default:
-	}
-}
-
 // appendPendingSandboxWarningsLocked moves every queued sandbox warning into
 // the transcript. The managed event loop owns this drain so warnings found by
 // background tool activation cannot mutate the model or terminal directly.
@@ -267,6 +256,49 @@ func (r *managedREPL) appendPendingSandboxWarningsLocked() bool {
 		r.model.appendNoticeLine("Warning: " + body)
 	}
 	return len(warnings) > 0
+}
+
+// drainAllTabSandboxWarnings drains queued sandbox warnings across every open
+// tab (including hidden tabs) into each tab's own transcript, returning whether
+// the visible tab received any warnings. Runs on the event loop with no model
+// lock held.
+func (r *managedREPL) drainAllTabSandboxWarnings() bool {
+	if r == nil {
+		return false
+	}
+	visibleAppended := false
+	seenVisible := false
+	for _, tab := range r.tabs {
+		if tab == nil || tab.state == nil || tab.model == nil {
+			continue
+		}
+		if tab.model == r.model {
+			seenVisible = true
+		}
+		warnings := tab.state.drainSandboxWarnings()
+		if len(warnings) == 0 {
+			continue
+		}
+		tab.model.mu.Lock()
+		for _, body := range warnings {
+			tab.model.appendNoticeLine("Warning: " + body)
+		}
+		tab.model.mu.Unlock()
+		if tab.model == r.model {
+			visibleAppended = true
+		}
+	}
+	if !seenVisible && r.state != nil && r.model != nil {
+		if warnings := r.state.drainSandboxWarnings(); len(warnings) > 0 {
+			r.model.mu.Lock()
+			for _, body := range warnings {
+				r.model.appendNoticeLine("Warning: " + body)
+			}
+			r.model.mu.Unlock()
+			visibleAppended = true
+		}
+	}
+	return visibleAppended
 }
 
 // needsTick reports whether the periodic render tick should repaint. Only a

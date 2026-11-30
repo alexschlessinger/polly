@@ -136,12 +136,51 @@ func readSwarmRecords(ctx context.Context, conn *sql.Conn, parent []byte) (map[s
 	return records, err
 }
 
-func (s *sqliteSession) ReadCoordination(ctx context.Context) (*CoordinationState, error) {
-	cache := s.store.coordination
-	if err := cache.hold(ctx); err != nil {
+// familyRoot returns this session's immutable family root ID, reading it once
+// from the database on first coordination use.
+func (s *sqliteSession) familyRoot(ctx context.Context) ([]byte, error) {
+	s.coordMu.Lock()
+	parent := s.coord.parent
+	s.coordMu.Unlock()
+	if parent != nil {
+		return parent, nil
+	}
+	err := s.leasedRead(ctx, func(ctx context.Context, conn *sql.Conn) error {
+		return conn.QueryRowContext(ctx, `SELECT coalesce(parent_id,id) FROM sessions WHERE id=?`, s.id).Scan(&parent)
+	})
+	if err != nil {
 		return nil, err
 	}
-	defer cache.release()
+	s.coordMu.Lock()
+	if s.coord.parent == nil {
+		s.coord.parent = parent
+		family := string(parent)
+		s.family.Store(&family)
+	} else {
+		parent = s.coord.parent
+	}
+	s.coordMu.Unlock()
+	return parent, nil
+}
+
+func (s *sqliteSession) holdFamily(ctx context.Context) ([]byte, func(), error) {
+	root, err := s.familyRoot(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	release, err := s.store.coordination.holdFamily(ctx, string(root))
+	if err != nil {
+		return nil, nil, err
+	}
+	return root, release, nil
+}
+
+func (s *sqliteSession) ReadCoordination(ctx context.Context) (*CoordinationState, error) {
+	_, release, err := s.holdFamily(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 	if family, _, ok := s.remembered(ctx, true); ok {
 		if err := s.alive(ctx); err != nil {
 			return nil, err
@@ -159,7 +198,7 @@ func (s *sqliteSession) ReadCoordination(ctx context.Context) (*CoordinationStat
 }
 
 // reload reads the family through the database and remembers this session's
-// row. The caller holds the cache, which owns the records returned.
+// row. The caller holds the family lock; the cache owns the records returned.
 func (s *sqliteSession) reload(ctx context.Context) (*CoordinationState, error) {
 	var state *CoordinationState
 	err := s.leasedUntracked(ctx, false, func(ctx context.Context, conn *sql.Conn) (err error) {
@@ -179,16 +218,19 @@ func (s *sqliteSession) reload(ctx context.Context) (*CoordinationState, error) 
 // rememberedFamily returns the family's records when this session can answer
 // from memory: its lease cannot have been taken, the writer is working, and
 // this store drives the family. It also returns the handle on the family's
-// root. The caller holds the cache.
+// root. The caller holds the family lock.
 func (s *sqliteSession) rememberedFamily() (cachedFamily, *sqliteSession, bool) {
-	if s.coord.parent == nil || !s.leaseFresh() || !s.store.writer.healthy() {
+	s.coordMu.Lock()
+	parent := s.coord.parent
+	s.coordMu.Unlock()
+	if parent == nil || !s.leaseFresh() || !s.store.writer.healthy() {
 		return cachedFamily{}, nil, false
 	}
-	root := s.store.driver(s, string(s.coord.parent))
+	root := s.store.driver(s, string(parent))
 	if root == nil {
 		return cachedFamily{}, nil, false
 	}
-	family, ok := s.store.coordination.family(s.coord.parent)
+	family, ok := s.store.coordination.family(parent)
 	return family, root, ok
 }
 
@@ -197,13 +239,16 @@ func (s *sqliteSession) rememberedFamily() (cachedFamily, *sqliteSession, bool) 
 // handle first reads its root and, when sequence is set, its transcript's
 // next sequence, so that a family this store drives is answered from memory
 // from the handle's first call on. With sequence set, ok also says the next
-// sequence is known. The caller holds the cache.
+// sequence is known. The caller holds the family lock.
 func (s *sqliteSession) remembered(ctx context.Context, sequence bool) (cachedFamily, *sqliteSession, bool) {
 	if !s.leaseFresh() || !s.store.writer.healthy() {
 		return cachedFamily{}, nil, false
 	}
-	if s.coord.parent == nil || sequence && !s.coord.known && s.coord.writers == 0 {
-		if s.coord.parent != nil && s.store.driver(s, string(s.coord.parent)) == nil {
+	s.coordMu.Lock()
+	parent, known, writers := s.coord.parent, s.coord.known, s.coord.writers
+	s.coordMu.Unlock()
+	if parent == nil || sequence && !known && writers == 0 {
+		if parent != nil && s.store.driver(s, string(parent)) == nil {
 			return cachedFamily{}, nil, false
 		}
 		if err := s.learn(ctx); err != nil {
@@ -211,12 +256,23 @@ func (s *sqliteSession) remembered(ctx context.Context, sequence bool) (cachedFa
 		}
 	}
 	family, root, ok := s.rememberedFamily()
-	return family, root, ok && (!sequence || s.coord.known)
+	if !ok {
+		return cachedFamily{}, nil, false
+	}
+	if sequence {
+		s.coordMu.Lock()
+		known = s.coord.known
+		s.coordMu.Unlock()
+		if !known {
+			return cachedFamily{}, nil, false
+		}
+	}
+	return family, root, true
 }
 
 // learn reads this session's root and next sequence and remembers them. It
 // does not settle: the row is as of the last checkpoint, and the messages
-// pending for the session come after it. The caller holds the cache.
+// pending for the session come after it. The caller holds the family lock.
 func (s *sqliteSession) learn(ctx context.Context) error {
 	start, tail := s.store.writer.pendingTail(s.id)
 	var parent []byte
@@ -236,12 +292,16 @@ func (s *sqliteSession) learn(ctx context.Context) error {
 
 // rememberedState is the state loadCoordination would read, without Records.
 func (s *sqliteSession) rememberedState(family cachedFamily) *CoordinationState {
-	return &CoordinationState{ActorID: s.ViewID(), ParentID: hex.EncodeToString(s.coord.parent), Sequence: s.coord.sequence, Revision: family.revision}
+	s.coordMu.Lock()
+	parent, seq := s.coord.parent, s.coord.sequence
+	s.coordMu.Unlock()
+	return &CoordinationState{ActorID: s.ViewID(), ParentID: hex.EncodeToString(parent), Sequence: seq, Revision: family.revision}
 }
 
 // remember keeps what a transaction just read or wrote of this session's
-// row. The caller holds the cache.
+// row.
 func (s *sqliteSession) remember(parent []byte, sequence int64) {
+	s.coordMu.Lock()
 	s.coord.parent, s.coord.sequence = parent, sequence
 	if known := s.family.Load(); known == nil || *known != string(parent) {
 		family := string(parent)
@@ -249,6 +309,7 @@ func (s *sqliteSession) remember(parent []byte, sequence int64) {
 	}
 	// A write in flight on the row may land after this transaction.
 	s.coord.known = s.coord.writers == 0
+	s.coordMu.Unlock()
 }
 
 // CoordinationRevisionSession is optional. It answers whether the family's
@@ -260,8 +321,8 @@ type CoordinationRevisionSession interface {
 
 func (s *sqliteSession) CoordinationRevision(ctx context.Context) (uint64, error) {
 	cache := s.store.coordination
-	// The usual answer needs no turn at the cache: this session's lease is
-	// fresh and this store drives the family.
+	// The usual answer needs no turn at the family lock: this session's lease
+	// is fresh and this store drives the family.
 	if parent := s.family.Load(); parent != nil && s.leaseFresh() && s.store.writer.healthy() && s.store.driver(s, *parent) != nil {
 		if revision, ok := cache.peek(*parent); ok {
 			if err := s.alive(ctx); err != nil {
@@ -270,10 +331,11 @@ func (s *sqliteSession) CoordinationRevision(ctx context.Context) (uint64, error
 			return revision, nil
 		}
 	}
-	if err := cache.hold(ctx); err != nil {
+	_, release, err := s.holdFamily(ctx)
+	if err != nil {
 		return 0, err
 	}
-	defer cache.release()
+	defer release()
 	if family, _, ok := s.remembered(ctx, false); ok {
 		if err := s.alive(ctx); err != nil {
 			return 0, err
@@ -333,10 +395,11 @@ func (s *sqliteSession) updateCoordination(ctx context.Context, known *uint64, f
 		return errors.New("coordination update is required")
 	}
 	cache := s.store.coordination
-	if err := cache.hold(ctx); err != nil {
+	rootID, release, err := s.holdFamily(ctx)
+	if err != nil {
 		return err
 	}
-	defer cache.release()
+	defer release()
 	if known != nil {
 		if family, root, ok := s.remembered(ctx, true); ok {
 			return s.updateRemembered(ctx, *known, family, root, fn)
@@ -344,7 +407,7 @@ func (s *sqliteSession) updateCoordination(ctx context.Context, known *uint64, f
 	}
 	// A family this store does not drive is what the database holds, and a
 	// store that is gone may have left its last updates in the log.
-	if s.coord.parent == nil || s.store.driver(s, string(s.coord.parent)) == nil {
+	if s.store.driver(s, string(rootID)) == nil {
 		if err := s.store.recoverLogs(ctx, true); err != nil {
 			return s.mapError(ctx, err)
 		}
@@ -356,7 +419,7 @@ func (s *sqliteSession) updateCoordination(ctx context.Context, known *uint64, f
 	var before map[string]map[string]json.RawMessage
 	var changed bool
 	var next int64
-	err := s.leasedUntracked(ctx, true, func(opCtx context.Context, conn *sql.Conn) error {
+	err = s.leasedUntracked(ctx, true, func(opCtx context.Context, conn *sql.Conn) error {
 		state, family, err := s.loadCoordination(opCtx, conn)
 		if err != nil {
 			return err
@@ -396,7 +459,9 @@ func (s *sqliteSession) updateCoordination(ctx context.Context, known *uint64, f
 		return err
 	})
 	if err != nil {
+		s.coordMu.Lock()
 		s.coord.known = false
+		s.coordMu.Unlock()
 		if committed != nil {
 			// The commit may or may not have landed; the table decides.
 			cache.forget(parent)
@@ -481,7 +546,10 @@ func (s *sqliteSession) updateRemembered(ctx context.Context, known uint64, fami
 	if family.revision != known {
 		return ErrCoordinationStale
 	}
-	cache, parent := s.store.coordination, s.coord.parent
+	cache := s.store.coordination
+	s.coordMu.Lock()
+	parent := s.coord.parent
+	s.coordMu.Unlock()
 	state := s.rememberedState(family)
 	if err := fn(state); err != nil {
 		return err
@@ -527,7 +595,9 @@ func (s *sqliteSession) updateRemembered(ctx context.Context, known uint64, fami
 		if err != nil {
 			// The commit may or may not have landed; the table decides.
 			cache.forget(parent)
+			s.coordMu.Lock()
 			s.coord.known = false
+			s.coordMu.Unlock()
 			return err
 		}
 	} else if len(kept) > 0 || len(state.Append) > 0 || state.Transcript != nil {
@@ -554,7 +624,9 @@ func (s *sqliteSession) updateRemembered(ctx context.Context, known uint64, fami
 			}
 		}
 	}
+	s.coordMu.Lock()
 	s.coord.sequence = next
+	s.coordMu.Unlock()
 	if changed {
 		// The family's maps belong to the cache; only the changed records move.
 		applyRecordChanges(family.records, state.Changes)

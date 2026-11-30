@@ -539,3 +539,41 @@ func compactForbiddenCallbacks(t *testing.T) *AgentCallbacks {
 		OnError:          func(error) { unexpected() },
 	}
 }
+
+func TestManualCompactUsesCapabilityFilteredTools(t *testing.T) {
+	noTools := false
+	var captured []messages.ChatMessage
+	client := &compactionLLM{
+		reply: func(req *CompletionRequest, _ int) (messages.ChatMessage, error) {
+			captured = append([]messages.ChatMessage(nil), req.Messages...)
+			return messages.ChatMessage{Role: messages.MessageRoleAssistant, Content: "concise summary", StopReason: messages.StopReasonEndTurn}, nil
+		},
+	}
+	registry := tools.NewToolRegistry(nil)
+	defer registry.Close()
+	agent := NewAgent(client, registry, AgentConfig{})
+	defer agent.Close()
+
+	history := []messages.ChatMessage{
+		{Role: messages.MessageRoleUser, Content: strings.Repeat("earlier context ", 80)},
+		{Role: messages.MessageRoleAssistant, Content: "working"},
+		messages.Compaction{Summary: "prior summary"}.Message(),
+		{Role: messages.MessageRoleUser, Content: strings.Repeat("new context ", 80)},
+		{Role: messages.MessageRoleAssistant, Content: strings.Repeat("reply ", 80)},
+	}
+	_, err := agent.Compact(context.Background(), &CompletionRequest{
+		Model:        "custom/no-tools",
+		Messages:     history,
+		Capabilities: &ModelCapabilities{Tools: &noTools},
+	}, nil)
+	if err != nil {
+		t.Fatalf("Compact: %v", err)
+	}
+	var transcript string
+	for _, m := range captured {
+		transcript += m.GetContent()
+	}
+	if strings.Contains(transcript, "read_transcript") {
+		t.Fatalf("summary transcript recommended read_transcript for a tool-incapable model: %s", transcript)
+	}
+}

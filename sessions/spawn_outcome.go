@@ -36,11 +36,11 @@ func (s *sqliteSession) RecordSpawnOutcome(ctx context.Context, outcome ReportSt
 // the update log by the time a later update of the family is, and in the
 // database at the next checkpoint.
 func (s *sqliteSession) queueSpawnOutcome(ctx context.Context, outcome ReportStatus, nowNS int64) (bool, error) {
-	cache := s.store.coordination
-	if err := cache.hold(ctx); err != nil {
+	parent, release, err := s.holdFamily(ctx)
+	if err != nil {
 		return false, err
 	}
-	defer cache.release()
+	defer release()
 	_, root, ok := s.remembered(ctx, true)
 	if !ok {
 		return false, nil
@@ -50,9 +50,12 @@ func (s *sqliteSession) queueSpawnOutcome(ctx context.Context, outcome ReportSta
 		return false, err
 	}
 	defer cleanup()
+	s.coordMu.Lock()
+	sequence := s.coord.sequence
+	s.coordMu.Unlock()
 	_, _, err = s.store.writer.accept(opCtx, &queuedUpdate{
-		parent: s.coord.parent, parentToken: root.ownerToken,
-		session: s.id, sessionToken: s.ownerToken, sequence: s.coord.sequence,
+		parent: parent, parentToken: root.ownerToken,
+		session: s.id, sessionToken: s.ownerToken, sequence: sequence,
 		outcome: outcome, nowNS: nowNS,
 	})
 	return true, s.mapError(ctx, err)

@@ -85,11 +85,11 @@ func (r *Runtime) cleanupLocked(ctx context.Context, contextID string, discard b
 		}
 	}()
 	for _, c := range contexts {
-		lock := r.contextMutex(c.ID)
-		if !lock.TryLock() {
+		unlock, ok := r.tryLockContext(c.ID)
+		if !ok {
 			return errors.New("release in progress; retry")
 		}
-		held = append(held, lock.Unlock)
+		held = append(held, unlock)
 		if m := s.Members[c.Owner]; m != nil {
 			if e := s.Executions[m.Execution]; e != nil && e.Status == "paused" {
 				for _, t := range s.Tasks {

@@ -621,6 +621,11 @@ pairs remain available for child IPC; datagram pairs are blocked.
 `TMPDIR`, `TMP`, and `TEMP` normally become `/tmp`; policy `env` can set the final
 values. `denyHostTemp` withholds implicit **host** writes; it does not remove the
 private per-command tmpfs. `denyWrite` makes private writable mounts read-only too.
+Separately mounted private storage roots (such as `~/.pollytool` when home is
+readable and managed storage roots outside `/tmp`, `/run`, and `private-home`)
+are always remounted read-only regardless of `denyWrite`. Under `private-home`,
+home itself is a disposable tmpfs (including paths under `~/.pollytool`) and
+becomes read-only when `denyWrite` is set.
 
 ### macOS: Seatbelt (`sandbox-exec`)
 

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -9,7 +10,6 @@ import (
 
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/style"
 	"github.com/alexschlessinger/pollytool/llm"
-	"github.com/alexschlessinger/pollytool/llm/codex"
 	rw "github.com/mattn/go-runewidth"
 	ui "github.com/metaspartan/gotui/v5"
 )
@@ -162,7 +162,7 @@ func (r *managedREPL) startLogin(d *loginDialog) {
 func (r *managedREPL) finishLogin(m *replModel, d *loginDialog, acct llm.Account, err error) {
 	d.running, d.cancel = false, nil
 	if err != nil {
-		if errors.Is(err, context.Canceled) || errors.Is(err, codex.ErrLoginClosed) {
+		if errors.Is(err, context.Canceled) || errors.Is(err, llm.ErrLoginClosed) {
 			return
 		}
 		d.setStatus("sign-in failed: "+err.Error(), "err")
@@ -349,9 +349,10 @@ func (d *loginDialog) text(maxRows, modalWidth int) string {
 			lines = append(lines, style.Styled(row, role, mod))
 		}
 	}
+	label := cmp.Or(d.flow.label, llm.LoginProviderLabel(d.provider), d.provider)
 	switch {
 	case d.device && d.userCode == "":
-		add("Asking ChatGPT for a device code…", "muted", "")
+		add("Asking "+label+" for a device code…", "muted", "")
 	case d.device:
 		add("On any device, open", "", "")
 		add("  "+d.verifyURL, "accent", "")
@@ -360,7 +361,7 @@ func (d *loginDialog) text(maxRows, modalWidth int) string {
 		lines = append(lines, "")
 		add("Waiting for the code to be approved…", "muted", "")
 	default:
-		add("Sign in to ChatGPT in your browser:", "", "")
+		add("Sign in to "+label+" in your browser:", "", "")
 		add("  "+d.url, "accent", "")
 		lines = append(lines, "")
 		if d.callback != "" {

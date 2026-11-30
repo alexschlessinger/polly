@@ -30,6 +30,13 @@ type Recorder interface {
 	SaveWorkflow(context.Context, Report) error
 }
 
+// StepRecorder is an optional extension of Recorder that receives the indices
+// of steps added or modified since the last checkpoint so hosts can persist
+// incremental step deltas in O(1) instead of re-serializing every prior step.
+type StepRecorder interface {
+	SaveWorkflowDelta(ctx context.Context, report Report, changedSteps []int) error
+}
+
 type Config struct {
 	RunID        string
 	JSBudget     time.Duration
@@ -96,11 +103,16 @@ func errorValue(err error) *Error {
 }
 
 func cloneReport(r Report) (Report, error) {
-	data, err := json.Marshal(r)
+	return cloneJSON(r)
+}
+
+func cloneJSON[T any](v T) (T, error) {
+	data, err := json.Marshal(v)
 	if err != nil {
-		return Report{}, err
+		var zero T
+		return zero, err
 	}
-	var out Report
+	var out T
 	err = json.Unmarshal(data, &out)
 	return out, err
 }

@@ -25,7 +25,7 @@ type ToolExecution struct {
 // when a tool returns successfully after its context ends. Panics propagate
 // after releasing the gate and timeout resources.
 func (r *ToolRegistry) ExecuteTool(ctx context.Context, tool Tool, args map[string]any, timeout time.Duration) (result ToolExecution, err error) {
-	if untimed, ok := tool.(UntimedTool); timeout > 0 && !(ok && untimed.Untimed()) {
+	if timeout > 0 && !Untimed(tool) {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, timeout)
 		defer cancel()

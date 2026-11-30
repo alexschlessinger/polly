@@ -90,6 +90,60 @@ func TestExclusiveBatchStartsNothing(t *testing.T) {
 	}
 }
 
+type wrappedTestTool struct {
+	tools.Tool
+}
+
+func (w *wrappedTestTool) Unwrap() tools.Tool { return w.Tool }
+
+func TestExclusiveBatchThroughToolWrapper(t *testing.T) {
+	calls := 0
+	inner := &tools.Func{
+		Name:      "apply",
+		Exclusive: true,
+		Run: func(context.Context, tools.Args) (string, error) {
+			calls++
+			return "applied", nil
+		},
+	}
+	wrapped := tools.Tool(&wrappedTestTool{Tool: &wrappedTestTool{Tool: inner}})
+	if _, ok := wrapped.(tools.ExclusiveTool); ok {
+		t.Fatal("wrapper unexpectedly implements tools.ExclusiveTool directly")
+	}
+	registry := tools.NewToolRegistry([]tools.Tool{
+		wrapped,
+		&tools.Func{Name: "write", Run: func(context.Context, tools.Args) (string, error) { calls++; return "", nil }},
+	})
+	model := &sequentialLLM{responses: []messages.ChatMessage{{
+		Role:       messages.MessageRoleAssistant,
+		StopReason: messages.StopReasonToolUse,
+		ToolCalls: []messages.ChatMessageToolCall{
+			{ID: "b", Name: "write", Arguments: `{}`},
+			{ID: "a", Name: "apply", Arguments: `{}`},
+		},
+	}}}
+	a := NewAgent(model, registry, AgentConfig{MaxIterations: 1})
+	defer a.Close()
+	response, err := a.Run(context.Background(), &CompletionRequest{}, nil)
+	if err == nil || !strings.Contains(err.Error(), "only tool") || calls != 0 || len(response.AllMessages) != 3 {
+		t.Fatalf("wrapped exclusive multi-tool batch: err=%v calls=%d %+v", err, calls, response)
+	}
+
+	soloModel := &sequentialLLM{responses: []messages.ChatMessage{
+		{
+			Role:       messages.MessageRoleAssistant,
+			StopReason: messages.StopReasonToolUse,
+			ToolCalls:  []messages.ChatMessageToolCall{{ID: "a", Name: "apply", Arguments: `{}`}},
+		},
+		{Role: messages.MessageRoleAssistant, Content: "done", StopReason: messages.StopReasonEndTurn},
+	}}
+	soloAgent := NewAgent(soloModel, registry, AgentConfig{MaxIterations: 2})
+	defer soloAgent.Close()
+	if _, err := soloAgent.Run(context.Background(), &CompletionRequest{}, nil); err != nil || calls != 1 {
+		t.Fatalf("wrapped exclusive solo batch: err=%v calls=%d", err, calls)
+	}
+}
+
 func TestDeniedBatchContinuesOnOutstandingCoordination(t *testing.T) {
 	model := &sequentialLLM{responses: []messages.ChatMessage{{Role: messages.MessageRoleAssistant, StopReason: messages.StopReasonToolUse, ToolCalls: []messages.ChatMessageToolCall{{ID: "denied", Name: "work", Arguments: `{}`}}}}}
 	registry := tools.NewToolRegistry([]tools.Tool{&tools.Func{Name: "work", Run: func(context.Context, tools.Args) (string, error) { t.Error("denied tool ran"); return "", nil }}})

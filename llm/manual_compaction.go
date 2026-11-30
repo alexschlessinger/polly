@@ -77,7 +77,7 @@ func (a *Agent) Compact(ctx context.Context, req *CompletionRequest, cb *AgentCa
 	}
 	plan := compactionPlan{
 		summarize: true,
-		input:     contextView(r.msgs, r.projectionTools(r.loopTools())),
+		input:     contextView(r.msgs, r.projectionTools(prepared.Tools)),
 		target:    summaryTarget(&prepared, a.compactionModel(&prepared)),
 	}
 	// A transcript has no tools and accepts even an unfinished historical

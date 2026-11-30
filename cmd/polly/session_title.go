@@ -25,11 +25,12 @@ func registerSessionTitleTool(state *conversationState) {
 		return
 	}
 	state.toolRegistry.Register(&tools.Func{
-		Name:     sessionTitleToolName,
-		Desc:     "Set this conversation's descriptive title without changing its resume handle or expiry. User-assigned titles are protected. Use a short natural-language title, at most 80 characters.",
-		Params:   schema.Params{"title": schema.S("The descriptive title for this conversation.")},
-		Required: []string{"title"},
-		Strict:   true,
+		Name:       sessionTitleToolName,
+		ParentOnly: true,
+		Desc:       "Set this conversation's descriptive title without changing its resume handle or expiry. User-assigned titles are protected. Use a short natural-language title, at most 80 characters.",
+		Params:     schema.Params{"title": schema.S("The descriptive title for this conversation.")},
+		Required:   []string{"title"},
+		Strict:     true,
 		Run: func(ctx context.Context, args tools.Args) (string, error) {
 			title, _ := args["title"].(string)
 			saved, err := setter.SetTitle(ctx, title, sessions.TitleSourceAgent)

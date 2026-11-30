@@ -38,6 +38,7 @@ type planningReader struct {
 	owner *ToolRegistry
 }
 
+func (t *planningReader) Unwrap() Tool    { return t.Tool }
 func (t *planningReader) ReadsOnly() bool { return true }
 func (t *planningReader) Execute(ctx context.Context, args map[string]any) (string, error) {
 	out, err := t.ExecuteOutput(ctx, args)

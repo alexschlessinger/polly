@@ -55,7 +55,7 @@ func registerCoordinationTool(registry *tools.ToolRegistry, name, desc string, p
 	coordinator := name == "workflow_run" || name == "wait_agent" || name == "followup_task" || name == "interrupt_agent" || name == "spawn_agent" || name == "swarm_control"
 	// These read the family, or wait on it, and write nothing.
 	readOnly := name == "list_agents" || name == "swarm_read" || name == "wait_agent"
-	registry.Register(&inspectionTool{&tools.Func{Name: name, LongRunning: coordinator, Coordinator: coordinator, ReadOnly: readOnly, Desc: desc, Params: params, Required: required, Run: func(ctx context.Context, a tools.Args) (string, error) {
+	registry.Register(&inspectionTool{&tools.Func{Name: name, LongRunning: coordinator, Coordinator: coordinator, ReadOnly: readOnly, ParentOnly: true, Desc: desc, Params: params, Required: required, Run: func(ctx context.Context, a tools.Args) (string, error) {
 		v, err := fn(ctx, a)
 		return coordinationToolResult(v, err)
 	}}})

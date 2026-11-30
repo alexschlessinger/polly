@@ -86,7 +86,7 @@ func (r *ToolRegistry) TryEnvironmentUse() (func(), error) {
 }
 
 func (r *ToolRegistry) guardRuntimeExecution(ctx context.Context, tool Tool) (func(), error) {
-	if coordinator, ok := tool.(CoordinationTool); ok && coordinator.Coordinates() {
+	if Coordinates(tool) {
 		return func() {}, ctx.Err()
 	}
 	r.mu.RLock()

@@ -260,6 +260,8 @@ type AgentCallbacks struct {
 	// Returns a (possibly modified) context to pass to the tool.
 	// Use this to inject context values that tools need (e.g., IRC context).
 	// If nil, context passes through unchanged.
+	// May run concurrently across parallel tool worker goroutines; must be safe
+	// for concurrent use whenever MaxParallelTools != 1.
 	BeforeToolExecute func(ctx context.Context, call messages.ChatMessageToolCall, args map[string]any) context.Context
 
 	// OnToolStart is called once before parallel tool execution begins with all tool calls
@@ -271,12 +273,16 @@ type AgentCallbacks struct {
 	// If nil, all tools are approved.
 	ApproveToolCalls func(context.Context, []messages.ChatMessageToolCall) ([]bool, error)
 
-	// OnToolEnd is called after each tool executes
+	// OnToolEnd is called after each tool executes (or settles on denial/abort).
+	// May run concurrently across parallel tool worker goroutines; must be safe
+	// for concurrent use whenever MaxParallelTools != 1.
 	OnToolEnd func(call messages.ChatMessageToolCall, result string, duration time.Duration, err error)
 
 	// OnToolResult follows OnToolEnd with the durable typed result that will be
 	// replayed to the model. Unlike the textual observer above, it preserves
 	// image/artifact parts for human-facing inspection receipts.
+	// May run concurrently across parallel tool worker goroutines; must be safe
+	// for concurrent use whenever MaxParallelTools != 1.
 	OnToolResult func(call messages.ChatMessageToolCall, result messages.ChatMessage)
 
 	// BeforeFirstRequest is called once per Run, after the initial projection
@@ -759,7 +765,7 @@ func (a *Agent) newRun(req *CompletionRequest, cb *AgentCallbacks) *agentRun {
 	// Resolve skills once before the loop to avoid double-augmentation
 	// on subsequent iterations (where msgs[0] already has the augmented prompt).
 	loopReq := *req
-	if loopReq.Skills != nil && !loopReq.Skills.IsEmpty() {
+	if loopReq.HasSkills() {
 		loopReq.Messages = msgs
 		msgs = loopReq.ResolvedMessages()
 		loopReq.Skills = nil
@@ -1206,18 +1212,17 @@ func (r *agentRun) build(ctx context.Context, admitted []messages.ChatMessage) (
 	if err != nil {
 		return CompletionRequest{}, 0, err
 	}
-	prepare := func(list []tools.Tool) (*CompletionRequest, []RequestAdaptation, error) {
-		req := r.loopReq
-		req.Tools = list
-		req.Messages = withSandboxContext(WithModelContext(append(contextView(r.msgs, r.projectionTools(list)), admitted...), req.Model), sandbox)
-		return Prepare(ctx, a.client, &req, !r.summaryOnly && (a.config.RequireResponseToolSuccess || a.config.ResponseTool != ""))
-	}
-	prepared, notes, err := prepare(r.loopTools())
-	if err == nil && len(prepared.Tools) == 0 && len(r.loopTools()) > 0 {
+	list := r.loopTools()
+	caps := resolveRequestCapabilities(ctx, a.client, &r.loopReq)
+	viewTools := list
+	if caps != nil && caps.Tools != nil && !*caps.Tools {
 		// The model takes no tools: the view's notes must not recommend one.
-		// The first preparation's notes say so.
-		prepared, _, err = prepare(nil)
+		viewTools = nil
 	}
+	baseReq := r.loopReq
+	baseReq.Tools = list
+	baseReq.Messages = withSandboxContext(WithModelContext(append(contextView(r.msgs, r.projectionTools(viewTools)), admitted...), baseReq.Model), sandbox)
+	prepared, notes, err := prepareWithCapabilities(&baseReq, caps, !r.summaryOnly && (a.config.RequireResponseToolSuccess || a.config.ResponseTool != ""))
 	if err != nil {
 		return CompletionRequest{}, 0, err
 	}
@@ -1627,10 +1632,8 @@ func (a *Agent) executeToolBatch(ctx context.Context, calls []messages.ChatMessa
 	}
 	if len(calls) > 1 && a.tools != nil {
 		for _, call := range calls {
-			if tool, ok := a.tools.Get(call.Name); ok {
-				if exclusive, ok := tool.(tools.ExclusiveTool); ok && exclusive.ExclusiveBatch() {
-					return abort(fmt.Errorf("%s must be the only tool in its batch; no tools were started", call.Name))
-				}
+			if tool, ok := a.tools.Get(call.Name); ok && tools.ExclusiveBatch(tool) {
+				return abort(fmt.Errorf("%s must be the only tool in its batch; no tools were started", call.Name))
 			}
 		}
 	}
@@ -1881,7 +1884,12 @@ func (a *Agent) executeTool(ctx context.Context, tc messages.ChatMessageToolCall
 		result += fmt.Sprintf("\n[%s media: %s, %d bytes]", media.MIMEType, media.Name, len(media.Data))
 	}
 
-	msg, artifactErr := a.toolOutputMessage(execCtx, tc, output, inline)
+	// Once the tool has finished executing, persist its real output with a
+	// bounded non-canceled context so a late cancellation does not discard
+	// completed work as ToolInterruptedContent.
+	storeCtx, cancelStore := context.WithTimeout(context.WithoutCancel(execCtx), 5*time.Second)
+	defer cancelStore()
+	msg, artifactErr := a.toolOutputMessage(storeCtx, tc, output, inline)
 	if cb != nil && cb.OnToolEnd != nil {
 		cb.OnToolEnd(tc, result, duration, errors.Join(err, artifactErr))
 	}
@@ -2106,11 +2114,25 @@ func (a *Agent) lookupArtifact(id string) (artifacts.Ref, bool) {
 
 // executeToolsParallel executes multiple tool calls concurrently and returns results in order.
 // If context is cancelled, all running tools are notified via their context.
-func (a *Agent) executeToolsParallel(ctx context.Context, toolCalls []messages.ChatMessageToolCall, handles []resolvedTool, cb *AgentCallbacks, inline int) ([]messages.ChatMessage, error) {
+func (a *Agent) executeToolsParallel(ctx context.Context, toolCalls []messages.ChatMessageToolCall, handles []resolvedTool, cb *AgentCallbacks, inline int) (results []messages.ChatMessage, retErr error) {
 	if len(toolCalls) == 0 {
 		return nil, nil
 	}
-	results := make([]messages.ChatMessage, len(toolCalls))
+	results = make([]messages.ChatMessage, len(toolCalls))
+	// OnToolStart has already announced every call in toolCalls; ensure every
+	// call that did not execute or settle on denial still fires OnToolEnd when
+	// the batch aborts (e.g. ApproveToolCalls error or cancellation).
+	settled := make([]atomic.Bool, len(toolCalls))
+	defer func() {
+		if retErr == nil || cb == nil || cb.OnToolEnd == nil {
+			return
+		}
+		for i, tc := range toolCalls {
+			if !settled[i].Load() {
+				cb.OnToolEnd(tc, "", 0, retErr)
+			}
+		}
+	}()
 	// execute indexes handles by call, so a batch resolved for other calls
 	// is refused here instead of panicking in a worker.
 	if len(handles) != len(toolCalls) {
@@ -2148,6 +2170,7 @@ func (a *Agent) executeToolsParallel(ctx context.Context, toolCalls []messages.C
 				ToolName:   tc.Name,
 			}
 			setDisplayID(&results[i], tc.DisplayID)
+			settled[i].Store(true)
 			if cb != nil && cb.OnToolEnd != nil {
 				cb.OnToolEnd(tc, results[i].Content, 0, nil)
 			}
@@ -2160,6 +2183,8 @@ func (a *Agent) executeToolsParallel(ctx context.Context, toolCalls []messages.C
 		if err := ctx.Err(); err != nil {
 			return err
 		}
+		// executeTool always invokes OnToolEnd once it runs, even on artifact error.
+		settled[idx].Store(true)
 		result, err := a.executeTool(ctx, toolCalls[idx], handles[idx], cb, inline)
 		if err == nil {
 			results[idx] = result

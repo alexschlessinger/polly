@@ -33,9 +33,10 @@ type Session struct {
 	Outputs  map[string][]byte
 	Final    *control.Final
 	// Running is set while a turn holds the session.
-	Running bool
-	from    uint64
-	cancel  context.CancelFunc
+	Running   bool
+	from      uint64
+	cancel    context.CancelFunc
+	lastReply *control.Reply
 }
 
 // Script runs one turn. It tells what the turn does through t and returns
@@ -455,6 +456,8 @@ func (c *conn) watchReq(req request) {
 		w.kinds[k] = true
 	}
 	_ = json.Unmarshal(raw["children"], &w.children)
+	var wantReply bool
+	_ = json.Unmarshal(raw["reply"], &wantReply)
 	c.watch[agent] = w
 	sess := s.sessions[agent]
 	var out map[string]any
@@ -469,6 +472,9 @@ func (c *conn) watchReq(req request) {
 			row.From = &from
 		}
 		out = map[string]any{"row": row, "lines": len(sess.Lines)}
+		if wantReply && !sess.Running && sess.lastReply != nil {
+			out["reply"] = sess.lastReply
+		}
 	} else {
 		out = map[string]any{}
 	}
@@ -585,7 +591,7 @@ func (c *conn) prompt(req request) {
 		return
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	sess.Running, sess.cancel = true, cancel
+	sess.Running, sess.cancel, sess.lastReply = true, cancel, nil
 	sess.from = uint64(len(sess.Lines))
 	sess.Lines = append(sess.Lines, p.Content)
 	sess.LastUsed = time.Now()
@@ -600,8 +606,9 @@ func (c *conn) prompt(req request) {
 		reply.Stop = control.StopCancelled
 	}
 	reply.Session, reply.Name = sess.ID, sess.Name
+	savedReply := reply
 	s.mu.Lock()
-	sess.Running, sess.cancel = false, nil
+	sess.Running, sess.cancel, sess.lastReply = false, nil, &savedReply
 	from, at := sess.from, uint64(len(sess.Lines))
 	s.mu.Unlock()
 	cancel()

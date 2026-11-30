@@ -454,8 +454,14 @@ func PrepareConfig(cfg Config) (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	if err := rejectExplicitPollyConfigWriteGrant(cfg); err != nil {
+		return Config{}, err
+	}
 	cfg, err = freezeAuthorityPathsForPlatform(cfg)
 	if err != nil {
+		return Config{}, err
+	}
+	if err := rejectPollyConfigWriteGrant(cfg); err != nil {
 		return Config{}, err
 	}
 	return applyFinalGitPolicy(cfg)
@@ -655,6 +661,63 @@ func rejectHomeGrant(cfg Config, homeRoots []string) error {
 		if pathEqualsAny(grant, homeRoots) {
 			return fmt.Errorf("sandbox grant %q is the home directory; grant a subdirectory instead", grant)
 		}
+	}
+	return nil
+}
+
+// pollyConfigPaths returns the canonical paths for ~/.pollytool and
+// ~/.pollytool/config, or empty strings when the home directory is unavailable.
+func pollyConfigPaths() (configDir, configPath string) {
+	home, err := os.UserHomeDir()
+	if err != nil || !filepath.IsAbs(home) {
+		return "", ""
+	}
+	configDir = canonicalPolicyPath(filepath.Join(home, ".pollytool"))
+	configPath = canonicalPolicyPath(filepath.Join(home, ".pollytool", "config"))
+	return configDir, configPath
+}
+
+func pollyConfigWriteRefusalError() error {
+	return fmt.Errorf("sandbox writable paths cover polly's configuration ~/.pollytool/config, which a sandboxed command could use to turn the sandbox off for later sessions; remove the originating --writepath/POLLYTOOL_WRITEPATHS or tool writablePaths entry, or run with --nosandbox to disable the sandbox openly")
+}
+
+// rejectExplicitPollyConfigWriteGrant refuses explicit writable grants naming
+// ~/.pollytool or ~/.pollytool/config even before freezeAuthorityPaths drops
+// nonexistent entries.
+func rejectExplicitPollyConfigWriteGrant(cfg Config) error {
+	if cfg.DenyWrite {
+		return nil
+	}
+	configDir, configPath := pollyConfigPaths()
+	if configPath == "" {
+		return nil
+	}
+	for _, grant := range cfg.WritablePaths {
+		canonical := canonicalPolicyPath(expandTilde(grant))
+		if canonical == configDir || canonical == configPath {
+			return pollyConfigWriteRefusalError()
+		}
+	}
+	return nil
+}
+
+// rejectPollyConfigWriteGrant refuses any policy whose explicit writable paths
+// allow writing ~/.pollytool/config.
+func rejectPollyConfigWriteGrant(cfg Config) error {
+	if err := rejectExplicitPollyConfigWriteGrant(cfg); err != nil {
+		return err
+	}
+	if cfg.DenyWrite {
+		return nil
+	}
+	_, configPath := pollyConfigPaths()
+	if configPath == "" {
+		return nil
+	}
+	checkCfg := cfg
+	checkCfg.DenyHostTemp = true
+	if WriteAllowed(checkCfg, configPath) == nil {
+		return pollyConfigWriteRefusalError()
 	}
 	return nil
 }

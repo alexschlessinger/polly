@@ -162,6 +162,7 @@ type Runtime struct {
 	worktreeMu      sync.Mutex
 	slots           chan struct{}
 	mu              sync.Mutex
+	closed          bool
 	active          map[string]*invocation
 	workflowCancels map[string]context.CancelCauseFunc
 	// watchers names, by task, the parked members that task can wake.
@@ -177,7 +178,7 @@ type Runtime struct {
 	// outlive the slice, and killed when the workspace is released or the
 	// swarm shuts down. Guarded by mu.
 	contextProcesses map[string][]int
-	contextLocks     map[string]*sync.Mutex
+	contextLocks     map[string]*contextLock
 	notify           chan struct{}
 	view             StateCache
 	// scratchNext is where the search for a free live scratch slot starts.
@@ -284,7 +285,7 @@ func newRuntime(c Config) (*Runtime, *State, error) {
 		c.Directory = filepath.Join(home, ".pollytool", "worktrees", parent.ViewID())
 	}
 	ctx, cancel := context.WithCancel(c.Parent.Context())
-	r := &Runtime{ID: parent.ViewID(), config: c, parent: parent, ctx: ctx, cancel: cancel, slots: make(chan struct{}, c.MaxConcurrent), active: map[string]*invocation{}, workflowCancels: map[string]context.CancelCauseFunc{}, workflowHosts: map[string]*workflowHost{}, contextLocks: map[string]*sync.Mutex{}, notify: make(chan struct{}), yield: make(chan struct{})}
+	r := &Runtime{ID: parent.ViewID(), config: c, parent: parent, ctx: ctx, cancel: cancel, slots: make(chan struct{}, c.MaxConcurrent), active: map[string]*invocation{}, workflowCancels: map[string]context.CancelCauseFunc{}, workflowHosts: map[string]*workflowHost{}, contextLocks: map[string]*contextLock{}, notify: make(chan struct{}), yield: make(chan struct{})}
 	r.gate = tools.NewExecutionGate()
 	c.Registry.SetExecutionGate(r.gate)
 	r.UpdateDefaults(c.Request, c.Agent, c.Instructions)
@@ -576,6 +577,7 @@ func (r *Runtime) Close() error {
 	// AfterFunc callbacks can otherwise deliver a worker's cancellation while
 	// its workflow still appears live, recording shutdown as a task failure.
 	r.mu.Lock()
+	r.closed = true
 	for _, cancel := range r.workflowCancels {
 		cancel(nil)
 	}
@@ -1407,7 +1409,7 @@ func (r *Runtime) execute(ctx context.Context, i *invocation) {
 		r.changed()
 		r.scheduleRelease()
 		if r.ctx.Err() == nil {
-			go r.wake(i.member)
+			r.wake(i.member)
 		}
 	}()
 	// held says the invocation took its slot when it woke.
@@ -1959,9 +1961,22 @@ func terminalFailure(ctx context.Context, i *invocation, err error) bool {
 }
 
 func (r *Runtime) lockContext(id string) func() {
-	lock := r.contextMutex(id)
-	lock.Lock()
-	return lock.Unlock
+	r.mu.Lock()
+	if r.contextLocks == nil {
+		r.contextLocks = map[string]*contextLock{}
+	}
+	entry := r.contextLocks[id]
+	if entry == nil {
+		entry = &contextLock{}
+		r.contextLocks[id] = entry
+	}
+	entry.users++
+	r.mu.Unlock()
+	entry.mu.Lock()
+	return func() {
+		entry.mu.Unlock()
+		r.releaseContextLock(id, entry)
+	}
 }
 
 type waitKey struct{}
@@ -2202,14 +2217,20 @@ func (r *Runtime) wake(memberID string) {
 	// starts only for a pending explicit follow-up, never ordinary mail.
 	r.changed()
 	r.mu.Lock()
-	active := r.active[memberID] != nil
+	skip := r.closed || r.active[memberID] != nil || memberID == r.ID
+	if !skip {
+		r.wg.Add(1)
+	}
 	r.mu.Unlock()
-	if active || memberID == r.ID {
+	if skip {
 		return
 	}
 	// A follow-up that lost the finalization race is serviced after the
 	// completed invocation releases its slot. Recheck intent under launchMu.
-	go r.wakeIdleMember(memberID)
+	go func() {
+		defer r.wg.Done()
+		r.wakeIdleMember(memberID)
+	}()
 }
 
 func (r *Runtime) wakeIdleMember(memberID string) {
@@ -2579,6 +2600,13 @@ func (r *Runtime) Settle(ctx context.Context) error {
 }
 
 func (r *Runtime) SaveWorkflow(ctx context.Context, report workflow.Report) error {
+	return r.SaveWorkflowDelta(ctx, report, nil)
+}
+
+// SaveWorkflowDelta persists report, encoding only changedSteps when non-nil
+// (empty slice means header-only change) to avoid O(N^2) re-serialization on
+// long workflows.
+func (r *Runtime) SaveWorkflowDelta(ctx context.Context, report workflow.Report, changedSteps []int) error {
 	defer r.scheduleRelease()
 	return r.edit(ctx, func(s *State) error {
 		prior := s.Workflows[report.ID]
@@ -2590,6 +2618,9 @@ func (r *Runtime) SaveWorkflow(ctx context.Context, report workflow.Report) erro
 			report.Run = r.currentRun(s).ID
 		}
 		put(s, "workflow", &s.Workflows, report.ID, &report)
+		if changedSteps != nil {
+			s.noteWorkflowSteps(report.ID, changedSteps)
+		}
 		recordWorkflowDeliveries(s, &report)
 		// The checkpoint that turns a report terminal is the workflow's one
 		// notice to the parent. It shares the transaction with the status

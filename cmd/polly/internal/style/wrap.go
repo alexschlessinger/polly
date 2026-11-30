@@ -156,7 +156,7 @@ func transcriptHangingPrefix(line []ui.Cell) (prefix, content []ui.Cell, hard, o
 	// renderer-owned cells repeat as a hard-wrapping gutter; any further
 	// indentation belongs to the source, even when it is also muted.
 	const railCols = len(RailIndent)
-	if muted, known := ui.StyleParserColorMap["muted"]; known && gutter >= railCols {
+	if muted, known := Color("muted"); known && gutter >= railCols {
 		rail := 0
 		for rail < railCols && line[rail].Style.Fg == muted {
 			rail++
@@ -179,7 +179,7 @@ func transcriptHangingPrefix(line []ui.Cell) (prefix, content []ui.Cell, hard, o
 	case UserGutterGlyph:
 		// Only the REPL-owned, accent/bold bar is a user prompt. The same
 		// rune in assistant prose is unstyled and wraps as ordinary text.
-		accent, known := ui.StyleParserColorMap["accent"]
+		accent, known := Color("accent")
 		if gutter != 0 || !known || line[0].Style.Fg != accent || line[0].Style.Modifier&ui.ModifierBold == 0 {
 			return nil, nil, false, false
 		}
@@ -187,7 +187,7 @@ func transcriptHangingPrefix(line []ui.Cell) (prefix, content []ui.Cell, hard, o
 	case '│':
 		// Code, tables and activity details own a muted gutter. Do not
 		// reinterpret a literal vertical bar in ordinary assistant prose.
-		muted, known := ui.StyleParserColorMap["muted"]
+		muted, known := Color("muted")
 		if !known || line[gutter].Style.Fg != muted {
 			return nil, nil, false, false
 		}

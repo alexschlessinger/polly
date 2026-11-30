@@ -428,3 +428,298 @@ func TestBackendTurnTellsLinesItMissedWhileAway(t *testing.T) {
 		t.Fatalf("text = %q, notices %v", ui.text.String(), ui.notices)
 	}
 }
+
+type hookTurnUI struct {
+	recordingTurnUI
+	onText func(string)
+}
+
+func (u *hookTurnUI) AppendAssistantText(content string) {
+	u.recordingTurnUI.AppendAssistantText(content)
+	if u.onText != nil {
+		u.onText(content)
+	}
+}
+
+func TestRemoteFollowRecoveryPreservesExactCommittedCount(t *testing.T) {
+	rig := newBackendRig(t, nil)
+	appendLine := func(sess *controltest.Session, line control.Line) {
+		raw, err := json.Marshal(line)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sess.Lines = append(sess.Lines, raw)
+	}
+	sess := rig.srv.Add(&controltest.Session{
+		Name:  "recover-committed",
+		Model: "openai/test-model",
+		Lines: []json.RawMessage{json.RawMessage(`{"role":"user","content":"go"}`)},
+	})
+	appendLine(sess, controltest.Assistant("first "))
+	appendLine(sess, controltest.Assistant("second "))
+
+	state := rig.open(t, "recover-committed")
+	worker, err := rig.backend.workerFor(context.Background(), rig.config.Launch.Model)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client, err := worker.conn(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ui := &recordingTurnUI{}
+	view := newRemoteTurnView(state, ui, false, false)
+	view.committed = 1 // user prompt already committed
+	follow := &remoteFollow{
+		worker: worker,
+		client: client,
+		id:     sess.ID,
+		view:   view,
+		reach:  func(ctx context.Context) (*control.Client, error) { return worker.conn(ctx) },
+	}
+	defer follow.close()
+
+	if err := follow.recoverBehind(context.Background()); err != nil {
+		t.Fatalf("first recoverBehind: %v", err)
+	}
+	if view.committed != 3 {
+		t.Fatalf("committed after first recoverBehind = %d, want 3", view.committed)
+	}
+	if got := ui.text.String(); got != "first second " {
+		t.Fatalf("text after first recoverBehind = %q, want %q", got, "first second ")
+	}
+
+	// Subsequent recovery must fetch from line 3, not skip past double-counted lines.
+	appendLine(sess, controltest.Assistant("third "))
+	if err := follow.recoverBehind(context.Background()); err != nil {
+		t.Fatalf("second recoverBehind: %v", err)
+	}
+	if view.committed != 4 {
+		t.Fatalf("committed after second recoverBehind = %d, want 4", view.committed)
+	}
+	if got := ui.text.String(); got != "first second third " {
+		t.Fatalf("text after second recoverBehind = %q, want %q", got, "first second third ")
+	}
+
+	// rejoin must also preserve exact committed line count across consecutive rejoins.
+	appendLine(sess, controltest.Assistant("fourth "))
+	if err := follow.rejoin(context.Background()); err != nil {
+		t.Fatalf("first rejoin: %v", err)
+	}
+	if view.committed != 5 {
+		t.Fatalf("committed after first rejoin = %d, want 5", view.committed)
+	}
+	appendLine(sess, controltest.Assistant("fifth"))
+	if err := follow.rejoin(context.Background()); err != nil {
+		t.Fatalf("second rejoin: %v", err)
+	}
+	if view.committed != 6 {
+		t.Fatalf("committed after second rejoin = %d, want 6", view.committed)
+	}
+	if got := ui.text.String(); got != "first second third fourth fifth" {
+		t.Fatalf("text after second rejoin = %q, want %q", got, "first second third fourth fifth")
+	}
+}
+
+func TestRemoteFollowRecoversSubscriptionOverflowWhenReplyWins(t *testing.T) {
+	call := control.LineToolCall{ID: "call_1", Name: "bash", Arguments: `{"command":"echo ok"}`}
+	rig := newBackendRig(t, func(ctx context.Context, tt *controltest.Turn) control.Reply {
+		for range 9000 {
+			tt.Text(control.TextAnswer, ".")
+		}
+		tt.EndText()
+		iter := uint32(0)
+		tt.Message(controltest.Assistant("before tool ", call), &iter, nil)
+		tt.Message(controltest.ToolResult(call, "tool-out", true), nil, nil)
+		iter = 1
+		tt.Message(controltest.Assistant("final answer"), &iter, nil)
+		tt.Commit()
+		return control.Reply{Stop: control.StopEndTurn}
+	})
+
+	state := rig.open(t, "overflow-reply-wins")
+	worker, err := rig.backend.workerFor(context.Background(), rig.config.Launch.Model)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client, err := worker.conn(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ui := &recordingTurnUI{}
+	view := newRemoteTurnView(state, ui, false, false)
+	id := state.remote.session.ID()
+	follow := &remoteFollow{worker: worker, client: client, id: id, view: view}
+	if err := follow.watch(context.Background(), false); err != nil {
+		t.Fatal(err)
+	}
+	defer follow.close()
+
+	replies := make(chan promptAnswer, 1)
+	go func() {
+		reply, err := client.Prompt(context.Background(), control.Prompt{
+			Cwd:     worker.boot.Start.Setup.Dir,
+			Model:   rig.config.Launch.Model,
+			Session: control.Session{New: true, NewID: id, NewName: "overflow-reply-wins"},
+			Content: json.RawMessage(`{"role":"user","content":"go"}`),
+		})
+		replies <- promptAnswer{reply, err}
+	}()
+
+	// Wait until both the subscription has overflowed AND the prompt reply is buffered.
+	controltest.Wait(t, "subscription overflow and prompt reply", func() bool {
+		return errors.Is(follow.sub.Err(), control.ErrSubscriptionBehind) && len(replies) == 1
+	})
+	// Consume the single buffered Ready signal so case a := <-replies deterministically wins.
+	select {
+	case <-follow.sub.Ready():
+	default:
+	}
+
+	start := time.Now()
+	reply, err := follow.run(context.Background(), replies)
+	elapsed := time.Since(start)
+	if err != nil {
+		t.Fatalf("follow.run() error = %v", err)
+	}
+	if reply.Stop != control.StopEndTurn {
+		t.Fatalf("reply.Stop = %q, want %q", reply.Stop, control.StopEndTurn)
+	}
+	if elapsed >= time.Second {
+		t.Fatalf("follow.run() stalled for %v on overflowed subscription after reply arrived", elapsed)
+	}
+	if got := ui.text.String(); !strings.Contains(got, "final answer") {
+		t.Fatalf("recovered text = %q, want it to contain %q", got, "final answer")
+	}
+	if view.lastAnswer != "final answer" {
+		t.Fatalf("view.lastAnswer = %q, want %q", view.lastAnswer, "final answer")
+	}
+	if len(ui.ends) != 1 || ui.ends[0] != "bash:ok:tool-out" {
+		t.Fatalf("recovered tool ends = %v, want [bash:ok:tool-out]", ui.ends)
+	}
+	if want := uint64(rig.srv.Lines(id)); view.committed != want {
+		t.Fatalf("view.committed = %d, want exact server line count %d", view.committed, want)
+	}
+	if len(ui.notices) == 0 || !strings.Contains(ui.notices[0], "fell behind") {
+		t.Fatalf("notices = %v, want fell-behind notice", ui.notices)
+	}
+}
+
+func TestRemoteFollowRecoversSubscriptionOverflowDuringInnerDrain(t *testing.T) {
+	call := control.LineToolCall{ID: "call_inner", Name: "bash", Arguments: `{"command":"echo inner"}`}
+	firstDeltaReceived := make(chan struct{})
+	releaseInnerDrain := make(chan struct{})
+	turnStarted := make(chan struct{})
+	triggerFlood := make(chan struct{})
+
+	rig := newBackendRig(t, func(ctx context.Context, tt *controltest.Turn) control.Reply {
+		close(turnStarted)
+		<-triggerFlood
+		// Send one delta so follow.run's inner drain loop wakes and blocks in onText,
+		// then flood past maxSubscriptionQueue while drain is paused.
+		tt.Text(control.TextAnswer, "kick")
+		<-firstDeltaReceived
+		for range 9000 {
+			tt.Text(control.TextAnswer, ".")
+		}
+		tt.EndText()
+		iter := uint32(0)
+		tt.Message(controltest.Assistant("inner tool ", call), &iter, nil)
+		tt.Message(controltest.ToolResult(call, "inner-out", true), nil, nil)
+		iter = 1
+		tt.Message(controltest.Assistant("inner recovered answer"), &iter, nil)
+		tt.Commit()
+		return control.Reply{Stop: control.StopEndTurn}
+	})
+
+	state := rig.open(t, "overflow-inner-drain")
+	worker, err := rig.backend.workerFor(context.Background(), rig.config.Launch.Model)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client, err := worker.conn(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var once sync.Once
+	ui := &hookTurnUI{
+		onText: func(chunk string) {
+			if chunk == "kick" {
+				once.Do(func() {
+					close(firstDeltaReceived)
+					<-releaseInnerDrain
+				})
+			}
+		},
+	}
+	view := newRemoteTurnView(state, ui, false, false)
+	id := state.remote.session.ID()
+	follow := &remoteFollow{worker: worker, client: client, id: id, view: view}
+	if err := follow.watch(context.Background(), false); err != nil {
+		t.Fatal(err)
+	}
+	defer follow.close()
+
+	promptDone := make(chan promptAnswer, 1)
+	go func() {
+		reply, err := client.Prompt(context.Background(), control.Prompt{
+			Cwd:     worker.boot.Start.Setup.Dir,
+			Model:   rig.config.Launch.Model,
+			Session: control.Session{New: true, NewID: id, NewName: "overflow-inner-drain"},
+			Content: json.RawMessage(`{"role":"user","content":"go"}`),
+		})
+		promptDone <- promptAnswer{reply, err}
+	}()
+	<-turnStarted
+
+	// Pre-deliver the reply so follow.run enters the inner for !f.view.ended drain loop
+	// before the subscription overflows.
+	replies := make(chan promptAnswer, 1)
+	replies <- promptAnswer{reply: control.Reply{Stop: control.StopEndTurn}}
+
+	type runResult struct {
+		reply control.Reply
+		err   error
+	}
+	runDone := make(chan runResult, 1)
+	go func() {
+		reply, err := follow.run(context.Background(), replies)
+		runDone <- runResult{reply, err}
+	}()
+
+	// Wait briefly until follow.run has consumed replies and entered the inner drain loop.
+	controltest.Wait(t, "follow.run consumes replies", func() bool { return len(replies) == 0 })
+	close(triggerFlood)
+
+	// Wait until the turn finished committing and overflowed the subscription while
+	// follow.run is paused inside the inner drain loop.
+	<-promptDone
+	controltest.Wait(t, "inner drain subscription overflow", func() bool {
+		return errors.Is(follow.sub.Err(), control.ErrSubscriptionBehind)
+	})
+
+	start := time.Now()
+	close(releaseInnerDrain)
+
+	var res runResult
+	select {
+	case res = <-runDone:
+	case <-time.After(3 * time.Second):
+		t.Fatal("follow.run did not complete after inner drain overflow")
+	}
+	elapsed := time.Since(start)
+	if res.err != nil {
+		t.Fatalf("follow.run() error = %v", res.err)
+	}
+	if elapsed >= time.Second {
+		t.Fatalf("follow.run() stalled for %v during inner drain overflow recovery", elapsed)
+	}
+	if got := ui.text.String(); !strings.Contains(got, "inner recovered answer") {
+		t.Fatalf("recovered text = %q, want %q", got, "inner recovered answer")
+	}
+	if len(ui.ends) != 1 || ui.ends[0] != "bash:ok:inner-out" {
+		t.Fatalf("recovered tool ends = %v, want [bash:ok:inner-out]", ui.ends)
+	}
+}

@@ -19,7 +19,7 @@ That is the full pass; scale it to the change, since a docs-only edit needs none
 
 ## Layout
 
-Flat top-level domain packages, one concept per file. `cmd/polly` holds the CLI and the whole tcell/gotui TUI (`repl_*.go`, plus the `line_*.go` dumb-terminal frontend). `llm` is the agent loop and provider router; `llm/<provider>/` packages share `llm/internal/contract` and `catalog`. `tools` holds `Tool`/`ToolRegistry` and the builtins; `tools/sandbox` is the policy engine, platform-split by backend. `sessions` is the SQLite store; `swarm`, `workflow` (goja JS), `worktree`, `subagent` are the multi-agent stack.
+Flat top-level domain packages, one concept per file. `cmd/polly` holds the CLI and the whole tcell/gotui TUI (`repl_*.go`, plus the `line_*.go` dumb-terminal frontend) with `cmd/polly/internal/*` (`headlessscreen`, `markdown`, `screenimg`, `style`, `termimg`). `llm` is the agent loop and provider router; `llm/<provider>/` packages share `llm/internal/contract` and `catalog`. `messages` holds chat transcripts and stream events, `schema` holds JSON tool schemas and validation, `artifacts` and `images` handle binary/large payloads, and `skills` manages skill discovery and embedded skills. `tools` holds `Tool`/`ToolRegistry` and the builtins; `tools/sandbox` is the policy engine, platform-split by backend; `rex` is the Rex terminal-multiplexer client. `sessions` is the SQLite store; `control` is the remote/daemon control plane; `swarm`, `workflow` (goja JS), `worktree`, `subagent` are the multi-agent stack.
 
 Request flow: `main` → `llm.NewMultiPass` (routes on the `provider/` prefix) → `llm.NewAgent` → agent loop, where `llm.Prepare` adapts each request and tool calls run in parallel until `ErrMaxIterations`. Details in `docs/API.md`.
 
@@ -48,7 +48,7 @@ Sandboxing is opt-in: a policy (`--sandbox`, a path grant, `--allownet`, from a 
 
 - Tool wrappers must preserve media output: wrap with `NamespacedTool.ExecuteOutput`; do not drop `OutputTool` semantics.
 - Provider quirks are intentional: reasoning models reject `temperature`; OpenAI reasoning items are model-locked and dropped on model switch; Anthropic has a legacy vs adaptive thinking split (`legacyThinkingPrefixes`).
-- Never commit the `polly` binary at the repo root, the `textfx`/`windowfx` binaries `go build ./experiments/...` drops there, or runtime data. Runtime state lives in `~/.pollytool/` (`polly.db`, `polly.db-log/`, `skills/`, `themes/`, `worktrees/`); member scratch defaults to `/private/tmp/polly-<uid>/` on macOS and `$TMPDIR/polly-<uid>/` elsewhere, outside the private home. `set_theme` is the sanctioned writer of `themes/`, which is not a home read grant.
+- Never commit the `polly` binary at the repo root, the `textfx`/`windowfx` binaries `go build ./experiments/...` drops there, or runtime data. Runtime state lives in `~/.pollytool/` (`auth.json`, `config`, `plans/`, `polly.db`, `polly.db-log/`, `sandbox/`, `skills/`, `themes/`, `worktrees/`); member scratch defaults to `/private/tmp/polly-<uid>/` on macOS and `$TMPDIR/polly-<uid>/` elsewhere, outside the private home. `set_theme` is the sanctioned writer of `themes/`, which is not a home read grant.
 
 ## Repo etiquette
 

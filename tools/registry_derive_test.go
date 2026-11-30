@@ -233,3 +233,62 @@ func TestDerivedRegistryInheritsSandboxPolicy(t *testing.T) {
 		t.Fatalf("view sandbox built with %+v, want the parent's denies", received)
 	}
 }
+
+func TestDerivedRegistryDenyParentOnly(t *testing.T) {
+	parent := NewToolRegistry([]Tool{
+		funcTool("alpha"),
+		&Func{Name: "parent_direct", ParentOnly: true},
+		&NamespacedTool{Tool: &Func{Name: "inner", ParentOnly: true}, namespacedName: "ns__parent"},
+		&customWrapperTool{Tool: &Func{Name: "parent_wrapped", ParentOnly: true}},
+		&Func{Name: "parent_builtin", ParentOnly: true},
+	})
+	defer parent.Close()
+	parent.MarkAlwaysAllowed("parent_direct")
+	parent.MarkBuiltin("parent_builtin")
+
+	for _, opts := range [][]DeriveOption{
+		{DenyParentOnly()},
+		{DenyParentOnly(), AllowTools("*")},
+		{DenyParentOnly(), AllowTools("alpha", "parent_*", "ns__parent")},
+	} {
+		child := parent.Derive(opts...)
+		defer child.Close()
+
+		// Register another parent-only tool after derivation to confirm live filtering.
+		parent.Register(&Func{Name: "parent_late", ParentOnly: true})
+		parent.MarkAlwaysAllowed("parent_late")
+
+		for _, denied := range []string{"parent_direct", "ns__parent", "parent_wrapped", "parent_builtin", "parent_late"} {
+			if _, ok := child.Get(denied); ok {
+				t.Fatalf("child inherited parent-only tool %s", denied)
+			}
+			if _, exists, allowed := child.GetIfAllowed(denied); exists && allowed {
+				t.Fatalf("child GetIfAllowed(%s) = allowed, want denied", denied)
+			}
+		}
+		if got := toolNames(child.All()); !slices.Equal(got, []string{"alpha"}) {
+			t.Fatalf("child.All() = %v, want [alpha]", got)
+		}
+		var loaderNames []string
+		for _, info := range child.GetActiveToolLoaders() {
+			loaderNames = append(loaderNames, info.Name)
+		}
+		if !slices.Equal(loaderNames, []string{"alpha"}) {
+			t.Fatalf("child.GetActiveToolLoaders() = %v, want [alpha]", loaderNames)
+		}
+
+		// The child's own tool shadowing a parent-only name stays visible on the child,
+		// and a grandchild derived with DenyParentOnly does not inherit it either.
+		own := &Func{Name: "parent_direct", ParentOnly: true}
+		child.Register(own)
+		child.MarkAlwaysAllowed("parent_direct")
+		if got, ok := child.Get("parent_direct"); !ok || got != own {
+			t.Fatalf("child's own parent_direct = (%v, %v), want own tool", got, ok)
+		}
+		grandchild := child.Derive(DenyParentOnly())
+		defer grandchild.Close()
+		if _, ok := grandchild.Get("parent_direct"); ok {
+			t.Fatal("grandchild inherited child's ParentOnly tool")
+		}
+	}
+}

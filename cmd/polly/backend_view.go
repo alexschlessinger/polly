@@ -286,8 +286,8 @@ func (v *remoteTurnView) notice(n control.Notice) {
 }
 
 // catchUp tells the committed lines a connection that ended missed: those
-// past the ones it was told.
-func (v *remoteTurnView) catchUp(lines []json.RawMessage) {
+// past the ones it was told, starting from line index from.
+func (v *remoteTurnView) catchUp(from uint64, lines []json.RawMessage) {
 	skip := min(v.toldSince, len(lines))
 	for _, raw := range lines[skip:] {
 		msg, err := control.LineToMessage(raw, v.root, v.refs())
@@ -313,7 +313,7 @@ func (v *remoteTurnView) catchUp(lines []json.RawMessage) {
 			v.toolResult(msg)
 		}
 	}
-	v.committed += uint64(len(lines))
+	v.committed = from + uint64(len(lines))
 	v.toldSince = 0
 }
 
