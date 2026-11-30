@@ -24,6 +24,15 @@ type StoreConfig struct {
 	Path            string
 	DefaultMetadata *Metadata
 	AutoSessionTTL  time.Duration
+	// NamedSessionTTL, when set, is the idle expiry of every named session
+	// that was not given a TTL of its own (through its metadata), read each
+	// time expiry is checked: on Acquire, in lease-free views and in the
+	// sweep. It replaces the stored default for those sessions, so a host
+	// can change the expiry of every stored conversation at once, without
+	// opening them; zero or less means they never expire. A session's own
+	// Metadata.TTL still reports what is stored. It must be safe to call
+	// from any goroutine and must not call back into the store.
+	NamedSessionTTL func() time.Duration
 	// CleanupInterval sets how often the background sweep deletes expired
 	// sessions; zero keeps the one-hour default. The sweep only bounds how
 	// long expired rows linger unobserved — Acquire retires an expired,

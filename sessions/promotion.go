@@ -57,7 +57,7 @@ func (s *SQLiteStore) promoteLocked(ctx context.Context, path string) (*sql.DB, 
 	if s.mode == ModeDisk {
 		return nil, nil
 	}
-	destination, err := OpenStore(StoreConfig{Mode: ModeDisk, Path: path, DefaultMetadata: s.defaults, AutoSessionTTL: s.autoTTL, CleanupInterval: s.cleanup})
+	destination, err := OpenStore(StoreConfig{Mode: ModeDisk, Path: path, DefaultMetadata: s.defaults, AutoSessionTTL: s.autoTTL, NamedSessionTTL: s.namedTTL, CleanupInterval: s.cleanup})
 	if err != nil {
 		return nil, err
 	}

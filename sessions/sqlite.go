@@ -83,6 +83,7 @@ type SQLiteStore struct {
 	path     string
 	defaults *Metadata
 	autoTTL  time.Duration
+	namedTTL func() time.Duration
 	cleanup  time.Duration
 
 	ctx    context.Context
@@ -251,6 +252,7 @@ func OpenStore(config StoreConfig) (*SQLiteStore, error) {
 		path:     dsnPath,
 		defaults: cloneMetadata(config.DefaultMetadata),
 		autoTTL:  config.AutoSessionTTL,
+		namedTTL: config.NamedSessionTTL,
 		cleanup:  sweep,
 		ctx:      ctx,
 		cancel:   cancel,

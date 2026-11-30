@@ -227,8 +227,11 @@ func (s *SQLiteStore) tryAcquire(ctx context.Context, name string, options Acqui
 	err = s.withTransactionNow(ctx, "BEGIN IMMEDIATE", func(conn *sql.Conn) error {
 		var storedID []byte
 		var updatedNS, ttlNS int64
+		var retention string
+		var ttlExplicit int
 		err := conn.QueryRowContext(ctx,
-			"SELECT id, updated_ns, ttl_ns FROM sessions WHERE name = ?", name).Scan(&storedID, &updatedNS, &ttlNS)
+			"SELECT id, updated_ns, ttl_ns, retention, ttl_explicit FROM sessions WHERE name = ?", name).Scan(&storedID, &updatedNS, &ttlNS, &retention, &ttlExplicit)
+		ttlNS = s.effectiveTTL(retention, ttlExplicit, ttlNS)
 		if options.ExpectedID != "" && (errors.Is(err, sql.ErrNoRows) || err == nil && hex.EncodeToString(storedID) != options.ExpectedID) {
 			return ErrSessionNotFound
 		}
@@ -588,6 +591,30 @@ var retainedSQL = `(` + swarmPinnedSQL + ` OR ` + leaseActiveSQL("sessions.id") 
 // twice. expiredAt is the same rule for values already read.
 const expiredSQL = `(sessions.ttl_ns > 0 AND sessions.updated_ns <= ? AND sessions.ttl_ns <= ? - sessions.updated_ns)`
 
+// liveNamedSQL matches the sessions StoreConfig.NamedSessionTTL governs: named,
+// with no TTL of their own. effectiveTTL is the same rule for values already read.
+const liveNamedSQL = `(sessions.retention = 'named' AND sessions.ttl_explicit = 0)`
+
+// effectiveTTL is the TTL a session expires by: the live named-session TTL
+// when the store has one and the session has none of its own, else its stored one.
+func (s *SQLiteStore) effectiveTTL(retention string, ttlExplicit int, storedNS int64) int64 {
+	if s.namedTTL == nil || retention != retentionNamed || ttlExplicit != 0 {
+		return storedNS
+	}
+	return max(0, int64(s.namedTTL()))
+}
+
+// expiredWhere is the sweep's predicate and its arguments: expiredSQL by the
+// stored TTL, or, with a live named-session TTL, by that for the sessions it governs.
+func (s *SQLiteStore) expiredWhere(nowNS int64) (string, []any) {
+	if s.namedTTL == nil {
+		return expiredSQL, []any{nowNS, nowNS}
+	}
+	liveNS := max(0, int64(s.namedTTL()))
+	return `((` + liveNamedSQL + ` AND ? > 0 AND sessions.updated_ns <= ? AND ? <= ? - sessions.updated_ns)
+		OR (NOT ` + liveNamedSQL + ` AND ` + expiredSQL + `))`, []any{liveNS, nowNS, liveNS, nowNS, nowNS, nowNS}
+}
+
 func expiredAt(updatedNS, ttlNS, nowNS int64) bool {
 	return ttlNS > 0 && updatedNS <= nowNS && ttlNS <= nowNS-updatedNS
 }
@@ -597,12 +624,14 @@ func expiredAt(updatedNS, ttlNS, nowNS int64) bool {
 // it (a swarm parent or member outlives its TTL until the family is cleaned
 // up). It also reports the live lease, for a view's InUse. An invisible
 // session is ErrSessionNotFound.
-func visibleSession(ctx context.Context, conn rowQuerier, id []byte, updatedNS, ttlNS, nowNS int64) (inUse bool, err error) {
+func (s *SQLiteStore) visibleSession(ctx context.Context, conn rowQuerier, id []byte, updatedNS, ttlNS, nowNS int64) (inUse bool, err error) {
 	var pinned bool
-	if err := conn.QueryRowContext(ctx, "SELECT "+leaseActiveSQL("sessions.id")+", "+swarmPinnedSQL+" FROM sessions WHERE id = ?", nowNS, id).Scan(&inUse, &pinned); err != nil {
+	var retention string
+	var ttlExplicit int
+	if err := conn.QueryRowContext(ctx, "SELECT "+leaseActiveSQL("sessions.id")+", "+swarmPinnedSQL+", sessions.retention, sessions.ttl_explicit FROM sessions WHERE id = ?", nowNS, id).Scan(&inUse, &pinned, &retention, &ttlExplicit); err != nil {
 		return false, err
 	}
-	if !inUse && !pinned && expiredAt(updatedNS, ttlNS, nowNS) {
+	if !inUse && !pinned && expiredAt(updatedNS, s.effectiveTTL(retention, ttlExplicit, ttlNS), nowNS) {
 		return false, ErrSessionNotFound
 	}
 	return inUse, nil
@@ -615,7 +644,8 @@ func (s *SQLiteStore) Expire(ctx context.Context) error {
 	nowNS := time.Now().UTC().UnixNano()
 	deleted := false
 	err := s.withWrite(ctx, func(conn *sql.Conn) (err error) {
-		deleted, err = deleteSessions(ctx, conn, expiredSQL+" AND NOT "+retainedSQL, nowNS, nowNS, nowNS)
+		where, args := s.expiredWhere(nowNS)
+		deleted, err = deleteSessions(ctx, conn, where+" AND NOT "+retainedSQL, append(args, nowNS)...)
 		return err
 	})
 	if err != nil {
