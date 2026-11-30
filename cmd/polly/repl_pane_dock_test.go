@@ -56,10 +56,14 @@ func TestAPanelTheUserDockedOpensDocked(t *testing.T) {
 	}
 	r.openAttention()
 	r.render()
-	if r.panes.pane == nil || r.panes.pane.docked || fake.floated() != 2 {
-		t.Fatalf("the view opened docked, or in no window (%d floating)", fake.floated())
+	if r.panes.pane == nil || r.panes.pane.docked {
+		t.Fatal("the view opened docked, or asked for no window")
 	}
+	// The host opens the window off the event loop: count it once it answered.
 	pumpUI(t, r, func() bool { return r.panes.pane.blockID != "" })
+	if fake.floated() != 2 {
+		t.Fatalf("the view opened in no window of its own (%d floating)", fake.floated())
+	}
 	screen, err := headlessscreen.New(60, 20)
 	if err != nil {
 		t.Fatal(err)
