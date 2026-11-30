@@ -42,7 +42,7 @@ func (r *managedREPL) finishPendingScreenshot() {
 		r.model.appendNoticeLine("screenshot: " + saved)
 	}
 	r.model.mu.Unlock()
-	r.postUITask(func() {})
+	r.wakeTabs()
 }
 
 // captureSource reads presented output when the installed screen can decode

@@ -4,6 +4,7 @@ import (
 	"context"
 	"image"
 	"os"
+	"sync"
 	"time"
 
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/style"
@@ -61,9 +62,12 @@ type managedREPL struct {
 	// quitDeadline then bounds how long the loop waits for them to settle
 	// before returning anyway. quitWarned records the idle Ctrl-C that
 	// reported turns running in other tabs, so the next one quits.
-	quitting     bool
-	quitDeadline <-chan time.Time
-	quitWarned   bool
+	quitting            bool
+	quitDeadline        <-chan time.Time
+	quitTimedOut        bool
+	quitWarned          bool
+	turnWG              sync.WaitGroup
+	turnShutdownTimeout time.Duration
 
 	// suspendProcess stops polly's foreground process group after tcell has
 	// restored the terminal. The shell resumes the group with SIGCONT on `fg`.
@@ -71,9 +75,11 @@ type managedREPL struct {
 	suspendProcess func() error
 
 	// openImage launches the OS viewer for a clicked transcript thumbnail,
-	// and openURL the browser for a sign-in page; both swappable in tests.
-	openImage func(path string) error
-	openURL   func(url string) error
+	// openURL the browser for a sign-in page, and captureClipboard reads an
+	// image from the clipboard; all swappable in tests.
+	openImage        func(path string) error
+	openURL          func(url string) error
+	captureClipboard func(ctx context.Context, dir string) (string, error)
 
 	// uiTasks carries deferred UI mutations (e.g. a finished clipboard read)
 	// onto the event loop, which repaints after running each one. Tasks take

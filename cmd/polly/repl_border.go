@@ -3,6 +3,7 @@ package main
 import (
 	"image"
 
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/style"
 	"github.com/gdamore/tcell/v3"
 	ui "github.com/metaspartan/gotui/v5"
 )
@@ -10,7 +11,8 @@ import (
 // chromeColor resolves a semantic color role from the parser's map, so the
 // chrome uses the same terminal palette slots as the transcript.
 func chromeColor(name string) ui.Color {
-	return ui.StyleParserColorMap[name]
+	color, _ := style.Color(name)
+	return color
 }
 
 func screenCell(screen tcell.Screen, pt image.Point, cell ui.Cell) {

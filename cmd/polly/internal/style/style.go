@@ -138,6 +138,8 @@ func styledLiteralRune(r rune) (rune, bool) {
 }
 
 func ParseCells(text string, defaultStyle ui.Style) []ui.Cell {
+	colorMapMu.RLock()
+	defer colorMapMu.RUnlock()
 	if cells, ok := parseFlatCells(text, defaultStyle); ok {
 		return cells
 	}
@@ -158,7 +160,9 @@ func NewLiteralParagraph() *LiteralParagraph {
 }
 
 func (p *LiteralParagraph) Draw(buf *ui.Buffer) {
+	colorMapMu.RLock()
 	p.Paragraph.Draw(buf)
+	colorMapMu.RUnlock()
 	RestoreLiterals(buf, p.Inner)
 }
 

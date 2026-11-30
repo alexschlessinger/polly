@@ -471,6 +471,9 @@ func (r *managedREPL) closeTabs() error {
 	if err := r.work.close(); err != nil {
 		errs = append(errs, err)
 	}
+	if !r.quitTimedOut {
+		r.waitTurns(r.turnShutdownTimeout)
+	}
 	for _, tab := range r.tabs {
 		if tab.stopWatch != nil {
 			tab.stopWatch()

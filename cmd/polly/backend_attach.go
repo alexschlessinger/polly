@@ -155,8 +155,7 @@ func (b *remoteBackend) attachSession(ctx context.Context, config *Config, o *co
 	if err != nil {
 		return err
 	}
-	view.committed = from
-	view.catchUp(lines)
+	view.catchUp(from, lines)
 	started := time.Now()
 	var reply control.Reply
 	if view.ended {
