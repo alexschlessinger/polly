@@ -297,6 +297,9 @@ func (r *managedREPL) closePanes() {
 		timer.Stop()
 	}
 	r.untitlePane()
+	if closer, ok := r.panes.opener.(interface{ CloseHost() error }); ok {
+		_ = closer.CloseHost()
+	}
 	r.panes.opener = nil
 	r.panes.mu.Lock()
 	for _, entry := range r.panes.execs {

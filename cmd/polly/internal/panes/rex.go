@@ -52,9 +52,22 @@ type Rex struct {
 	placed map[string]RexPlaced
 }
 
-// NewRex constructs a Rex pane host anchored at anchor.
+// NewRex constructs a Rex pane host anchored at anchor. It talks directly to
+// the local Rex control API without requiring the rex CLI binary on PATH.
 func NewRex(anchor string) *Rex {
-	return &Rex{Anchor: anchor, Client: rex.NewClient(), placed: map[string]RexPlaced{}}
+	client := rex.NewClient(
+		rex.WithClientInfo(rex.ClientInfo{Kind: "cli", Name: "polly"}),
+		rex.WithCLIFallback(false),
+	)
+	return &Rex{Anchor: anchor, Client: client, placed: map[string]RexPlaced{}}
+}
+
+// Close closes the underlying Rex control connection cleanly.
+func (h *Rex) CloseHost() error {
+	if h == nil || h.Client == nil {
+		return nil
+	}
+	return h.Client.Close()
 }
 
 // PutPlaced records where polly placed floating layer id.
