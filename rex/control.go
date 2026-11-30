@@ -27,6 +27,11 @@ const (
 	helloMaxBytes          = 512
 	defaultIdleTimeout     = 30 * time.Second
 	controlPingInterval    = 120 * time.Second
+	// controlWriteTimeout bounds one frame's write on a connection in
+	// service. Rex reads continuously, so a frame that cannot be written
+	// for this long means it stopped: the connection is dropped, which
+	// frees every call waiting on it.
+	controlWriteTimeout = 10 * time.Second
 )
 
 type wireHello struct {
@@ -137,6 +142,7 @@ func openControlConn(ctx context.Context, dialFn DialFunc, ep endpoint, info Cli
 		return nil, fmt.Errorf("%w: read welcome: %w", ErrUnreachable, err)
 	}
 	_ = ws.conn.SetDeadline(time.Time{})
+	ws.writeTimeout = controlWriteTimeout
 
 	var welcome wireWelcome
 	if err := json.Unmarshal(welcomeRaw, &welcome); err != nil {
@@ -332,6 +338,9 @@ func (cc *controlConn) call(ctx context.Context, method string, payload json.Raw
 		}
 	}
 
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	ch := make(chan rpcOutcome, 1)
 	cc.mu.Lock()
 	if cc.dead {
@@ -341,11 +350,22 @@ func (cc *controlConn) call(ctx context.Context, method string, payload json.Raw
 	cc.pending[id] = ch
 	cc.mu.Unlock()
 
-	if err := cc.ws.WriteText(reqBytes); err != nil {
+	// The write is under ctx too: a server that stopped reading would
+	// otherwise hold it, and every call queued behind it, past any
+	// cancellation or timeout.
+	if err := cc.ws.WriteTextContext(ctx, reqBytes); err != nil {
 		cc.mu.Lock()
 		delete(cc.pending, id)
 		cc.mu.Unlock()
+		if errors.Is(err, errNothingWritten) {
+			// ctx ended while waiting behind another write. Nothing of this
+			// request is on the wire, and the connection is whole.
+			return nil, ctx.Err()
+		}
 		cc.closeWithError(fmt.Errorf("%w: write %s: %w", ErrUnreachable, method, err), false)
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, ctxErr
+		}
 		return nil, errConnBeforeSend
 	}
 
@@ -519,6 +539,9 @@ func (p *controlPool) acquire(ctx context.Context, ep endpoint) (*controlConn, b
 	p.conn = cc
 	p.attachedAll = attachedAll
 	p.attachedSessions = make(map[string]bool)
+	// The mappings were kept fresh by the last connection's events. Whatever
+	// closed or moved while there was none went unseen, so they start over.
+	p.blockSessions = make(map[string]string)
 	p.inFlight++
 	if p.idleTimer != nil {
 		p.idleTimer.Stop()

@@ -122,12 +122,19 @@ func (c *Client) resolveTargetDirect(ctx context.Context, pool *controlPool, ep 
 	}
 }
 
-func (c *Client) resolveSessionDirect(ctx context.Context, pool *controlPool, ep endpoint, rawSession string) (sessionID string, cached bool, err error) {
+// resolveSessionDirect resolves a session named by its id, a label, or a
+// block it holds. A block's session is remembered, but a block moves with its
+// window to another session, and nothing says so while the session it left
+// lives on. cacheOK is for a caller whose request would fail on the session
+// the block left, and who retries on that failure (see callDirect). Anyone
+// else would be answered by the wrong session without a word, and asks
+// afresh.
+func (c *Client) resolveSessionDirect(ctx context.Context, pool *controlPool, ep endpoint, rawSession string, cacheOK bool) (sessionID string, cached bool, err error) {
 	rawSession = strings.TrimSpace(rawSession)
 	if isCanonicalSessionID(rawSession) {
 		return rawSession, false, nil
 	}
-	if isCanonicalBlockID(rawSession) {
+	if cacheOK && isCanonicalBlockID(rawSession) {
 		if sid, ok := pool.cachedBlockSession(rawSession); ok {
 			return sid, true, nil
 		}
@@ -201,7 +208,7 @@ func (c *Client) resolveBlockForCall(ctx context.Context, session, blockID strin
 		return bid, nil
 	}
 	pool := c.ensurePool()
-	sid, _, err := c.resolveSessionDirect(ctx, pool, ep, c.resolveSession(session))
+	sid, _, err := c.resolveSessionDirect(ctx, pool, ep, c.resolveSession(session), false)
 	if err != nil {
 		return "", err
 	}
@@ -211,7 +218,9 @@ func (c *Client) resolveBlockForCall(ctx context.Context, session, blockID strin
 // callDirect executes a single server or block RPC method over /api/control,
 // resolving session_id (including labels and block-ID-as-session) and
 // retrying once if a cached block->session mapping became stale after a window
-// transfer.
+// transfer. Only a request that names a block uses the cached mapping: the
+// session that block left refuses it, which is what the retry waits for. A
+// session-wide request the old session can still answer resolves afresh.
 func (c *Client) callDirect(ctx context.Context, pool *controlPool, ep endpoint, session, method string, args json.RawMessage, applyTimeout bool) (json.RawMessage, error) {
 	if applyTimeout && c.timeout > 0 {
 		var cancel context.CancelFunc
@@ -252,7 +261,7 @@ func (c *Client) callDirect(ctx context.Context, pool *controlPool, ep endpoint,
 	attachSession := ""
 	usedCache := false
 	if needSession {
-		sid, cached, err := c.resolveSessionDirect(ctx, pool, ep, rawSession)
+		sid, cached, err := c.resolveSessionDirect(ctx, pool, ep, rawSession, namesBlock(obj))
 		if err != nil {
 			return nil, err
 		}
@@ -273,7 +282,7 @@ func (c *Client) callDirect(ctx context.Context, pool *controlPool, ep endpoint,
 	res, err := pool.call(ctx, ep, attachSession, method, payload)
 	if err != nil && usedCache && isStaleSessionError(err) {
 		pool.evictBlockSession(rawSession)
-		sid, _, rerr := c.resolveSessionDirect(ctx, pool, ep, rawSession)
+		sid, _, rerr := c.resolveSessionDirect(ctx, pool, ep, rawSession, false)
 		if rerr != nil {
 			return nil, err
 		}
@@ -290,6 +299,12 @@ func (c *Client) callDirect(ctx context.Context, pool *controlPool, ep endpoint,
 		res, err = pool.call(ctx, ep, attachSession, method, payload)
 	}
 	return res, err
+}
+
+// namesBlock reports whether a request's payload names the block it acts on.
+func namesBlock(obj map[string]json.RawMessage) bool {
+	var block string
+	return json.Unmarshal(obj["block_id"], &block) == nil && block != ""
 }
 
 func marshalObjectOrEmpty(obj map[string]json.RawMessage) (json.RawMessage, error) {

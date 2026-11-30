@@ -9,7 +9,6 @@ import (
 	"net"
 	"os"
 	"os/exec"
-	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -205,7 +204,12 @@ func (b *rexToolBase) policyEnvLookup(key string) string {
 		if v, ok := b.sandboxCfg.Env[key]; ok {
 			return v
 		}
-		if slices.Contains(b.sandboxCfg.PassEnv, key) {
+		// What the sandboxed rex command would inherit, by the same rule:
+		// a strict AllowEnv alone decides when set, and otherwise all but
+		// the sensitive names pass, with PassEnv's exempted. REX_SERVER is
+		// no secret, so the server a launch selected reaches direct calls
+		// as it reached the command.
+		if b.sandboxCfg.AmbientEnvAllowed(key) {
 			return os.Getenv(key)
 		}
 		// Base directories are used only to locate candidate local socket paths;

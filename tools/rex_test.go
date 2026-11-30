@@ -555,3 +555,45 @@ func TestRexToolsDirectAPIAndSandboxPolicyEnforcement(t *testing.T) {
 		t.Fatalf("version after layer revoke err = %v, want sandbox_denied", err)
 	}
 }
+
+// Direct calls read the environment the sandboxed rex command would have
+// inherited, by the sandbox's own rules: explicit Env first, then a strict
+// AllowEnv alone when one is set, otherwise everything but the sensitive
+// names plus PassEnv's.
+func TestRexPolicyEnvLookupFollowsTheSandboxEnvRules(t *testing.T) {
+	t.Setenv("REX_SERVER", "unix:///run/selected.sock")
+	t.Setenv("REX_SESSION", "session:ambient")
+	t.Setenv("SERVICE_TOKEN", "secret")
+	t.Setenv("HOME", "/home/someone")
+	for _, tc := range []struct {
+		name string
+		cfg  sandbox.Config
+		want map[string]string
+	}{
+		{"default filter passes a selected server and holds a secret", sandbox.Config{},
+			map[string]string{"REX_SERVER": "unix:///run/selected.sock", "REX_SESSION": "session:ambient", "SERVICE_TOKEN": ""}},
+		{"passEnv exempts a sensitive name", sandbox.Config{PassEnv: []string{"SERVICE_TOKEN"}},
+			map[string]string{"REX_SERVER": "unix:///run/selected.sock", "SERVICE_TOKEN": "secret"}},
+		{"allowEnv passes what it names", sandbox.Config{AllowEnv: []string{"PATH", "REX_SERVER"}},
+			map[string]string{"REX_SERVER": "unix:///run/selected.sock", "REX_SESSION": "", "SERVICE_TOKEN": ""}},
+		{"allowEnv ignores passEnv", sandbox.Config{AllowEnv: []string{"PATH"}, PassEnv: []string{"REX_SESSION", "SERVICE_TOKEN"}},
+			map[string]string{"REX_SERVER": "", "REX_SESSION": "", "SERVICE_TOKEN": ""}},
+		{"explicit Env wins", sandbox.Config{AllowEnv: []string{"PATH"}, Env: map[string]string{"REX_SERVER": "unix:///run/configured.sock"}},
+			map[string]string{"REX_SERVER": "unix:///run/configured.sock"}},
+		{"socket base directories stay readable for discovery", sandbox.Config{AllowEnv: []string{"PATH"}},
+			map[string]string{"HOME": "/home/someone"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := tc.cfg
+			b := &rexToolBase{name: "rex_inspect", sandbox: &mockSandbox{}, sandboxCfg: &cfg}
+			for key, want := range tc.want {
+				if got := b.policyEnvLookup(key); got != want {
+					t.Errorf("policyEnvLookup(%s) = %q, want %q", key, got, want)
+				}
+			}
+		})
+	}
+	if got := (&rexToolBase{name: "rex_inspect", sandbox: &mockSandbox{}}).policyEnvLookup("REX_SERVER"); got != "" {
+		t.Fatalf("lookup without a policy = %q, want nothing", got)
+	}
+}

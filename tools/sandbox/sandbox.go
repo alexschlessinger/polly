@@ -1124,6 +1124,8 @@ func isSensitiveEnv(name string) bool {
 // sensitive-looking vars — see isSensitiveEnv — minus the exact names in
 // passEnv, which are exempted. passEnv never injects a variable that is
 // absent from env.
+//
+// AmbientEnvAllowed is the same rule for one name, and must stay so.
 func filterEnv(env, allowEnv, passEnv []string) (filtered, stripped []string) {
 	// Never leave filtered nil: os/exec treats a nil Env as "inherit the full
 	// parent environment", so a config that strips every var (e.g. an allowEnv
@@ -1157,6 +1159,17 @@ func filterEnv(env, allowEnv, passEnv []string) (filtered, stripped []string) {
 		}
 	}
 	return filtered, stripped
+}
+
+// AmbientEnvAllowed reports whether a process sandboxed under cfg would
+// inherit the ambient variable name: filterEnv's rule, for code that acts in
+// process on the sandbox's behalf and reads one variable at a time. It says
+// nothing of cfg.Env, whose values a wrapped process gets whatever this says.
+func (cfg Config) AmbientEnvAllowed(name string) bool {
+	if len(cfg.AllowEnv) > 0 {
+		return slices.Contains(cfg.AllowEnv, name)
+	}
+	return !isSensitiveEnv(name) || slices.Contains(cfg.PassEnv, name)
 }
 
 // commandSummary returns the first two argv entries — enough to identify the

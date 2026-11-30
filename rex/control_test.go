@@ -39,6 +39,10 @@ type mockRexServer struct {
 	recordedCalls  []string
 	activeWS       []*mockWSConn
 	sendPingOnCall bool
+	// stallReads, once set, stops the server reading after the request it
+	// is on, until the channel closes: a server alive but no longer
+	// draining its socket.
+	stallReads chan struct{}
 }
 
 func newMockRexServer(t *testing.T) *mockRexServer {
@@ -130,6 +134,12 @@ func (s *mockRexServer) serveConn(conn net.Conn) {
 	_ = mws.writeJSON(welcome)
 
 	for {
+		s.mu.Lock()
+		stall := s.stallReads
+		s.mu.Unlock()
+		if stall != nil {
+			<-stall
+		}
 		raw, opcode, err := mws.readMessage()
 		if err != nil {
 			return
@@ -985,5 +995,151 @@ func TestDirectAPIReadsResponseLargerThanRequestLimit(t *testing.T) {
 	}
 	if got := srv.conns.Load(); got != 1 {
 		t.Fatalf("connections = %d, want the one kept", got)
+	}
+}
+
+// A server that stopped reading leaves a request's write blocked with no
+// deadline of the connection's own. The call's context must still end it, and
+// the connection it cut a frame on must not be used again.
+func TestDirectAPIWriteToAStalledServerEndsWithItsContext(t *testing.T) {
+	srv := newMockRexServer(t)
+	c := NewClient(
+		WithServer("http://127.0.0.1:7297"),
+		WithDialContext(srv.dialContext),
+		WithCLIFallback(false),
+	)
+	stall := make(chan struct{})
+	defer c.Close()
+	defer close(stall)
+
+	ctx := context.Background()
+	if _, err := c.CallRaw(ctx, "session:1", "session.view", nil); err != nil {
+		t.Fatalf("opening call: %v", err)
+	}
+	srv.mu.Lock()
+	srv.stallReads = stall
+	srv.mu.Unlock()
+	// The server answers this one and reads nothing after it.
+	if _, err := c.CallRaw(ctx, "session:1", "session.view", nil); err != nil {
+		t.Fatalf("last call before the stall: %v", err)
+	}
+
+	short, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, err := c.CallRaw(short, "session:1", "session.view", nil)
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("stalled call = %v, want its context's deadline", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("a write to a stalled server outlived its context")
+	}
+
+	// The frame was cut short, so the next call dials afresh.
+	other := newMockRexServer(t)
+	c.pool.dialFn = other.dialContext
+	if _, err := c.CallRaw(ctx, "session:1", "session.view", nil); err != nil {
+		t.Fatalf("call after the stall: %v", err)
+	}
+	if got := other.conns.Load(); got != 1 {
+		t.Fatalf("connections after the stall = %d, want a fresh one", got)
+	}
+}
+
+// A block moves with its window to another session while the session it left
+// lives on, and no event says so. A session-wide request the old session can
+// still answer must not go there on a remembered mapping; a request naming
+// the block may, since the old session refuses it and the call retries.
+func TestDirectAPIStaleBlockSessionNeverAnswersForTheSessionItLeft(t *testing.T) {
+	srv := newMockRexServer(t)
+	var holder atomic.Value
+	holder.Store("session:old")
+	var resolves atomic.Int32
+	srv.handler = func(_ *mockWSConn, method string, payload json.RawMessage) (any, *wireError) {
+		var req struct {
+			SessionID string `json:"session_id"`
+			BlockID   string `json:"block_id"`
+		}
+		_ = json.Unmarshal(payload, &req)
+		switch method {
+		case "session.attach_all":
+			return map[string]any{"sessions": []any{}}, nil
+		case "target.resolve":
+			resolves.Add(1)
+			return map[string]any{"results": []map[string]any{{
+				"query": "block:anchor-1", "status": "resolved",
+				"target": map[string]any{"kind": "session", "session_id": holder.Load().(string)},
+			}}}, nil
+		case "session.view":
+			// Both sessions exist: the one the block left still answers.
+			return map[string]any{"revision": 1, "session_id": req.SessionID}, nil
+		case "com.superlogical.terminal.title":
+			if req.SessionID != holder.Load().(string) {
+				return nil, &wireError{Code: "block_not_found", Status: 404, Message: "no such block in this session"}
+			}
+			return map[string]any{"title": req.SessionID}, nil
+		}
+		return map[string]any{}, nil
+	}
+	c := NewClient(
+		WithServer("http://127.0.0.1:7297"),
+		WithDialContext(srv.dialContext),
+		WithCLIFallback(false),
+	)
+	defer c.Close()
+	ctx := context.Background()
+	const anchor = "block:anchor-1"
+
+	title := func(want string) {
+		t.Helper()
+		got, err := c.Title(ctx, anchor, anchor)
+		if err != nil || got.Title != want {
+			t.Fatalf("Title = %+v, %v; want %s", got, err, want)
+		}
+	}
+	view := func(want string) {
+		t.Helper()
+		got, err := c.InspectSession(ctx, anchor)
+		if err != nil || got.SessionID != want {
+			t.Fatalf("InspectSession = %+v, %v; want %s", got, err, want)
+		}
+	}
+
+	// Requests naming the block share one resolution.
+	title("session:old")
+	title("session:old")
+	if got := resolves.Load(); got != 1 {
+		t.Fatalf("resolutions for two block requests = %d, want the one remembered", got)
+	}
+
+	holder.Store("session:new")
+	// The old session would answer this without complaint.
+	view("session:new")
+	// And refuses this, which sends the call round again.
+	holder.Store("session:newer")
+	title("session:newer")
+
+	// A new connection saw none of what moved while there was none, so it
+	// starts with nothing remembered.
+	if sid, ok := c.pool.cachedBlockSession(anchor); !ok || sid != "session:newer" {
+		t.Fatalf("remembered session = %q, %v; want session:newer", sid, ok)
+	}
+	c.pool.mu.Lock()
+	cc := c.pool.conn
+	c.pool.mu.Unlock()
+	_ = cc.Close()
+	if _, err := c.CallRaw(ctx, "", "server.version", nil); err != nil {
+		t.Fatalf("call on a new connection: %v", err)
+	}
+	if got := srv.conns.Load(); got != 2 {
+		t.Fatalf("connections = %d, want a second", got)
+	}
+	if sid, ok := c.pool.cachedBlockSession(anchor); ok {
+		t.Fatalf("the new connection kept %q from the last one", sid)
 	}
 }

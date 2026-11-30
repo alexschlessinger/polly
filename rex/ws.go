@@ -31,7 +31,36 @@ const (
 	wsOpcodePong         = 0xA
 
 	wsFragmentSize = 64 * 1024
+
+	// wsAbortGrace is how long a frame already being written gets to finish
+	// once its context ends. A write to a peer that is reading finishes far
+	// sooner, so a call canceled just as its request goes out does not cut
+	// the frame and cost every other call the connection; a stalled one
+	// fails this much later.
+	wsAbortGrace = 100 * time.Millisecond
 )
+
+// errNothingWritten wraps a context's error when a write gave up while still
+// waiting its turn: no byte of the message reached the wire, and the
+// connection is as good as it was. Any other write error leaves a frame or a
+// fragmented message cut short, and the stream unusable.
+var errNothingWritten = errors.New("websocket write not started")
+
+// ctxMutex is a mutex whose Lock gives up when a context ends.
+type ctxMutex chan struct{}
+
+func newCtxMutex() ctxMutex { return make(ctxMutex, 1) }
+
+func (m ctxMutex) Lock(ctx context.Context) error {
+	select {
+	case m <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (m ctxMutex) Unlock() { <-m }
 
 type wsCloseError struct {
 	Code   uint16
@@ -56,9 +85,16 @@ type wsConn struct {
 	conn net.Conn
 	br   *bufio.Reader
 
-	dataWriteMu  sync.Mutex // serializes multi-fragment data messages
-	frameWriteMu sync.Mutex // serializes individual frames so Pong can interleave
-	closed       atomic.Bool
+	// writeTimeout bounds each frame's write when set, so a peer that
+	// stopped reading fails the write instead of holding it, and every
+	// writer queued behind it, forever. It is set once, after the handshake
+	// (which runs under the connection's own deadline) and before the
+	// connection is shared.
+	writeTimeout time.Duration
+
+	dataWrite  ctxMutex // serializes multi-fragment data messages
+	frameWrite ctxMutex // serializes individual frames so Pong can interleave
+	closed     atomic.Bool
 }
 
 func dialWebSocket(ctx context.Context, dialFn DialFunc, ep endpoint, subprotocol string) (*wsConn, error) {
@@ -155,7 +191,7 @@ func dialWebSocket(ctx context.Context, dialFn DialFunc, ep endpoint, subprotoco
 		_ = rawConn.Close()
 		return nil, fmt.Errorf("websocket handshake: clear deadline: %w", err)
 	}
-	return &wsConn{conn: rawConn, br: br}, nil
+	return &wsConn{conn: rawConn, br: br, dataWrite: newCtxMutex(), frameWrite: newCtxMutex()}, nil
 }
 
 func dialEndpointConn(ctx context.Context, dialFn DialFunc, ep endpoint) (net.Conn, error) {
@@ -239,11 +275,24 @@ func httpAPIError(method string, status int, body []byte) *APIError {
 // WriteText writes one UTF-8 text message, fragmenting payloads larger than
 // wsFragmentSize so control frames (Ping/Pong) can interleave safely.
 func (w *wsConn) WriteText(payload []byte) error {
-	w.dataWriteMu.Lock()
-	defer w.dataWriteMu.Unlock()
+	return w.WriteTextContext(context.Background(), payload)
+}
+
+// WriteTextContext is WriteText giving up when ctx ends, whether it is
+// waiting behind another message or its own frame is stuck on a peer that
+// stopped reading. An error wrapping errNothingWritten left the connection
+// untouched; any other means it must be dropped.
+func (w *wsConn) WriteTextContext(ctx context.Context, payload []byte) error {
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("%w: %w", errNothingWritten, err)
+	}
+	if err := w.dataWrite.Lock(ctx); err != nil {
+		return fmt.Errorf("%w: %w", errNothingWritten, err)
+	}
+	defer w.dataWrite.Unlock()
 
 	if len(payload) <= wsFragmentSize {
-		return w.writeFrame(true, wsOpcodeText, payload)
+		return w.writeFrame(ctx, true, wsOpcodeText, payload)
 	}
 	for offset := 0; offset < len(payload); offset += wsFragmentSize {
 		end := offset + wsFragmentSize
@@ -255,7 +304,11 @@ func (w *wsConn) WriteText(payload []byte) error {
 			opcode = wsOpcodeText
 		}
 		fin := end == len(payload)
-		if err := w.writeFrame(fin, opcode, payload[offset:end]); err != nil {
+		if err := w.writeFrame(ctx, fin, opcode, payload[offset:end]); err != nil {
+			if offset > 0 && errors.Is(err, errNothingWritten) {
+				// Earlier fragments are on the wire: the message is cut.
+				return fmt.Errorf("websocket message cut short after %d bytes: %w", offset, ctx.Err())
+			}
 			return err
 		}
 	}
@@ -266,14 +319,14 @@ func (w *wsConn) WritePing(payload []byte) error {
 	if len(payload) > 125 {
 		payload = payload[:125]
 	}
-	return w.writeFrame(true, wsOpcodePing, payload)
+	return w.writeFrame(context.Background(), true, wsOpcodePing, payload)
 }
 
 func (w *wsConn) WritePong(payload []byte) error {
 	if len(payload) > 125 {
 		payload = payload[:125]
 	}
-	return w.writeFrame(true, wsOpcodePong, payload)
+	return w.writeFrame(context.Background(), true, wsOpcodePong, payload)
 }
 
 // Close sends a WebSocket Close frame (if not already sent) and closes the
@@ -291,15 +344,17 @@ func (w *wsConn) Close(code uint16, reason string) error {
 		binary.BigEndian.PutUint16(payload[:2], code)
 		copy(payload[2:], reason)
 	}
-	_ = w.conn.SetWriteDeadline(time.Now().Add(time.Second))
-	_ = w.writeFrame(true, wsOpcodeClose, payload)
+	// Best effort, and briefly: a write stuck on a peer that stopped reading
+	// may hold the frame lock, and must not hold the close up with it.
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	_ = w.writeFrame(ctx, true, wsOpcodeClose, payload)
 	return w.conn.Close()
 }
 
-func (w *wsConn) writeFrame(fin bool, opcode byte, payload []byte) error {
-	w.frameWriteMu.Lock()
-	defer w.frameWriteMu.Unlock()
-
+// writeFrame writes one frame, waiting its turn behind any other. An error
+// wrapping errNothingWritten means ctx ended during that wait.
+func (w *wsConn) writeFrame(ctx context.Context, fin bool, opcode byte, payload []byte) error {
 	var header [14]byte
 	headerLen := 2
 	b0 := opcode & 0x0f
@@ -335,7 +390,39 @@ func (w *wsConn) writeFrame(fin bool, opcode byte, payload []byte) error {
 		frame[headerLen+i] = payload[i] ^ mask[i&3]
 	}
 
+	if err := w.frameWrite.Lock(ctx); err != nil {
+		return fmt.Errorf("%w: %w", errNothingWritten, err)
+	}
+	defer w.frameWrite.Unlock()
+	return w.writeLocked(ctx, frame)
+}
+
+// writeLocked puts frame on the wire, giving up when the write timeout passes
+// or, after a short grace, when ctx ends. Either leaves the frame cut short.
+// The caller holds frameWrite, so the deadlines set here are this frame's
+// alone.
+func (w *wsConn) writeLocked(ctx context.Context, frame []byte) error {
+	if w.writeTimeout > 0 {
+		_ = w.conn.SetWriteDeadline(time.Now().Add(w.writeTimeout))
+	}
+	var mu sync.Mutex
+	written := false
+	stop := context.AfterFunc(ctx, func() {
+		mu.Lock()
+		defer mu.Unlock()
+		if !written {
+			_ = w.conn.SetWriteDeadline(time.Now().Add(wsAbortGrace))
+		}
+	})
 	_, err := w.conn.Write(frame)
+	mu.Lock()
+	written = true
+	mu.Unlock()
+	if !stop() && err == nil {
+		// ctx ended as the frame went out whole. The deadline that set must
+		// not fail the next frame of a connection that sets none of its own.
+		_ = w.conn.SetWriteDeadline(time.Time{})
+	}
 	return err
 }
 

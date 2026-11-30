@@ -416,7 +416,7 @@ but the same program fails as an MCP server.
 | Path | Enforcement |
 |---|---|
 | Built-in Bash and shell tools | Native process sandbox |
-| Built-in Rex tools | In-process `AllowUnixSockets`, `AllowNetwork`/`DenyDNS`, and `PassEnv` enforcement for direct API calls; native process sandbox for CLI fallbacks (`rex_lua`, `hosts_check`, remote `-S` hosts) |
+| Built-in Rex tools | In-process `AllowUnixSockets`, `AllowNetwork`/`DenyDNS`, and the same `allowEnv`/`passEnv` environment filter as a sandboxed process for direct API calls; native process sandbox for CLI fallbacks (`rex_lua`, `hosts_check`, remote `-S` hosts) |
 | Stdio MCP | The server process is sandboxed for its lifetime |
 | Remote HTTP/SSE MCP | The remote process is outside local containment |
 | Native file/image tools and automatic `AGENTS.md` reads | In-process path checks |

@@ -113,7 +113,7 @@ func (c *Client) subscribeDirect(ctx context.Context, ep endpoint, opts Subscrib
 	var targetSID string
 	if !opts.All {
 		rawSID := c.resolveSession(opts.SessionID)
-		sid, _, err := c.resolveSessionDirect(ctx, c.ensurePool(), ep, rawSID)
+		sid, _, err := c.resolveSessionDirect(ctx, c.ensurePool(), ep, rawSID, false)
 		if err != nil {
 			return nil, err
 		}

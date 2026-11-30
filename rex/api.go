@@ -224,7 +224,7 @@ func (c *Client) CallBlock(ctx context.Context, session, blockID, creator, metho
 	if ep, ok := c.useDirectAPI(); ok {
 		pool := c.ensurePool()
 		if !isCanonicalBlockID(bid) {
-			resolvedSID, _, err := c.resolveSessionDirect(ctx, pool, ep, sid)
+			resolvedSID, _, err := c.resolveSessionDirect(ctx, pool, ep, sid, false)
 			if err != nil {
 				return err
 			}
