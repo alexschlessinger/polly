@@ -215,10 +215,10 @@ func TestAskUserIsRegisteredOnlyInTheTUI(t *testing.T) {
 	if !ok {
 		t.Fatal("the managed TUI did not register ask_user")
 	}
-	if untimed, ok := tool.(tools.UntimedTool); !ok || !untimed.Untimed() {
+	if !tools.Untimed(tool) {
 		t.Fatal("ask_user is timed, so a slow answer would be cut off")
 	}
-	if exclusive, ok := tool.(tools.ExclusiveTool); !ok || !exclusive.ExclusiveBatch() {
+	if !tools.ExclusiveBatch(tool) {
 		t.Fatal("ask_user is not exclusive, so it could run beside a mutating call")
 	}
 	if _, recall := tools.RecallStub(tool); recall {

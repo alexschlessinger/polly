@@ -7,8 +7,6 @@ import (
 	"log/slog"
 	"maps"
 	"strings"
-
-	"github.com/alexschlessinger/pollytool/tools"
 )
 
 // StreamProcessor is a simple processor for message streams from LLMs
@@ -162,7 +160,7 @@ func (p *StreamProcessor) ProcessMessagesToEvents(ctx context.Context, msgChan <
 					}
 					if !send(&StreamEvent{
 						Type: EventTypeToolCall,
-						ToolCall: &tools.ToolCall{
+						ToolCall: &ToolCall{
 							ID:   toolCall.ID,
 							Name: toolCall.Name,
 							Args: args,

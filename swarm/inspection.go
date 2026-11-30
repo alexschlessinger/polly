@@ -26,6 +26,8 @@ type inspectionTool struct {
 	*tools.Func
 }
 
+func (t *inspectionTool) Unwrap() tools.Tool { return t.Func }
+
 func (t *inspectionTool) ExecuteOutput(ctx context.Context, args map[string]any) (tools.ToolOutput, error) {
 	text, err := t.Execute(ctx, args)
 	return inspectionOutput(t.Name, text), err

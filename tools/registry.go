@@ -61,24 +61,18 @@ func (n *NamespacedTool) ExecuteOutput(ctx context.Context, args map[string]any)
 	return ToolOutput{Text: text}, err
 }
 
-func (n *NamespacedTool) ExclusiveBatch() bool {
-	t, ok := n.Tool.(ExclusiveTool)
-	return ok && t.ExclusiveBatch()
-}
-func (n *NamespacedTool) Untimed() bool { t, ok := n.Tool.(UntimedTool); return ok && t.Untimed() }
+func (n *NamespacedTool) Unwrap() Tool { return n.Tool }
+
+func (n *NamespacedTool) ExclusiveBatch() bool { return ExclusiveBatch(n.Tool) }
+func (n *NamespacedTool) Untimed() bool        { return Untimed(n.Tool) }
 func (n *NamespacedTool) RecallStub() string {
 	stub, _ := RecallStub(n.Tool)
 	return stub
 }
 
-func (n *NamespacedTool) Coordinates() bool {
-	t, ok := n.Tool.(CoordinationTool)
-	return ok && t.Coordinates()
-}
-
-func (n *NamespacedTool) ReadsOnly() bool {
-	return ReadsOnly(n.Tool)
-}
+func (n *NamespacedTool) Coordinates() bool  { return Coordinates(n.Tool) }
+func (n *NamespacedTool) ReadsOnly() bool    { return ReadsOnly(n.Tool) }
+func (n *NamespacedTool) IsParentOnly() bool { return ParentOnly(n.Tool) }
 
 // GetSchema returns a schema with the namespaced title
 func (n *NamespacedTool) GetSchema() *schema.ToolSchema {
@@ -180,8 +174,9 @@ type ToolRegistry struct {
 	// viewAllowed. Both are fixed at Derive and cleared by Close. A parent
 	// never holds its tool lock while locking a derived registry: lookups
 	// may call the parent while holding the derived registry's lock.
-	parent      *ToolRegistry
-	viewAllowed func(name string) bool
+	parent         *ToolRegistry
+	viewAllowed    func(name string) bool
+	denyParentOnly bool
 }
 
 type registryOptions struct {
@@ -964,8 +959,9 @@ func newRegistry(o registryOptions) *ToolRegistry {
 type DeriveOption func(*deriveOptions)
 
 type deriveOptions struct {
-	allow []string
-	deny  []string
+	allow          []string
+	deny           []string
+	denyParentOnly bool
 }
 
 // AllowTools limits the tools a derived registry sees to those matching one
@@ -983,6 +979,17 @@ func AllowTools(patterns ...string) DeriveOption {
 func DenyTools(patterns ...string) DeriveOption {
 	return func(o *deriveOptions) {
 		o.deny = appendUniqueStrings(o.deny, patterns)
+	}
+}
+
+// DenyParentOnly hides every inherited parent tool that declares itself
+// parent-only (via ParentOnlyTool, including through ToolWrapper layers) from
+// the derived registry, even if AllowTools matches it or the parent marked it
+// always-allowed or built-in. Tools the derived registry registers directly on
+// itself remain visible.
+func DenyParentOnly() DeriveOption {
+	return func(o *deriveOptions) {
+		o.denyParentOnly = true
 	}
 }
 
@@ -1038,10 +1045,16 @@ func (r *ToolRegistry) Derive(opts ...DeriveOption) *ToolRegistry {
 	derived.executionSandboxPresets = slices.Clone(r.executionSandboxPresets)
 	derived.executionSkills = r.executionSkills
 	derived.viewAllowed = o.filter()
+	derived.denyParentOnly = o.denyParentOnly
 	// Built-ins stay visible and allowed through the view whatever it lets
 	// through of the parent's tools, and whatever policy it activates.
 	r.mu.RLock()
 	for name := range r.builtinTools {
+		if o.denyParentOnly {
+			if tool, ok := r.lookupLocked(name); ok && ParentOnly(tool) {
+				continue
+			}
+		}
 		derived.builtinTools[name] = true
 		derived.alwaysAllowedTools[name] = true
 	}
@@ -1251,6 +1264,9 @@ func (r *ToolRegistry) resolveTool(name string) (tool Tool, owner *ToolRegistry,
 		// A parent's tool must pass the parent's policy first.
 		if tool, owner, version, exists, allowed = r.parent.resolveTool(name); !allowed {
 			return nil, nil, 0, exists, false
+		}
+		if r.denyParentOnly && ParentOnly(tool) {
+			return nil, nil, 0, true, false
 		}
 	}
 	if !r.viewVisibleLocked(name) || !r.isToolAllowedLocked(name) {
@@ -1494,6 +1510,11 @@ func (r *ToolRegistry) allowedToolNamesLocked() []string {
 		for _, name := range r.parent.allowedToolNames() {
 			if _, shadowed := r.tools[name]; shadowed {
 				continue
+			}
+			if r.denyParentOnly {
+				if tool, ok := r.parent.registeredTool(name); ok && ParentOnly(tool) {
+					continue
+				}
 			}
 			if r.viewVisibleLocked(name) && r.isToolAllowedLocked(name) {
 				names = append(names, name)
@@ -2175,6 +2196,11 @@ func (r *ToolRegistry) GetActiveToolLoaders() []ToolLoaderInfo {
 			if _, shadowed := r.tools[info.Name]; shadowed || !r.viewVisibleLocked(info.Name) {
 				continue
 			}
+			if r.denyParentOnly {
+				if tool, ok := r.parent.registeredTool(info.Name); ok && ParentOnly(tool) {
+					continue
+				}
+			}
 			loaders = append(loaders, info)
 		}
 	}
@@ -2374,6 +2400,7 @@ func (r *ToolRegistry) Close() error {
 	// A closed derived registry serves nothing more; the parent is untouched.
 	r.parent = nil
 	r.viewAllowed = nil
+	r.denyParentOnly = false
 	delete(owner.sandboxDependents, r)
 	r.mu.Unlock()
 	owner.sandboxConfigMu.Unlock()

@@ -11,6 +11,7 @@ import (
 
 	"github.com/alexschlessinger/pollytool/llm"
 	"github.com/alexschlessinger/pollytool/messages"
+	"github.com/alexschlessinger/pollytool/subagent"
 	"github.com/alexschlessinger/pollytool/tools"
 	"github.com/alexschlessinger/pollytool/workflow"
 )
@@ -66,9 +67,27 @@ func TestExactCoordinationToolSets(t *testing.T) {
 	}
 	for _, name := range []string{"swarm_control", "workflow_run"} {
 		tool, _, _ := r.config.Registry.GetIfAllowed(name)
-		if !tool.(interface{ Coordinates() bool }).Coordinates() || !tool.(tools.UntimedTool).Untimed() {
+		if !tools.Coordinates(tool) || !tools.Untimed(tool) {
 			t.Errorf("%s lost coordination or timeout traits", name)
 		}
+	}
+	for _, name := range parentCoordinationTools {
+		tool, ok := r.config.Registry.Get(name)
+		if !ok {
+			t.Fatalf("parent tool %s missing", name)
+		}
+		if !tools.ParentOnly(tool) {
+			t.Errorf("parent tool %s does not declare ParentOnly", name)
+		}
+	}
+	for _, allow := range [][]string{nil, {"*"}} {
+		child := subagent.ChildRegistry(r.config.Registry, allow)
+		for _, name := range parentCoordinationTools {
+			if _, ok := child.Get(name); ok {
+				t.Errorf("ChildRegistry(allow=%v) inherited parent tool %s", allow, name)
+			}
+		}
+		_ = child.Close()
 	}
 	for _, typed := range []bool{false, true} {
 		t.Run(fmt.Sprint("typed=", typed), func(t *testing.T) {
