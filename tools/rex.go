@@ -141,6 +141,21 @@ func (b *rexToolBase) BindExecutionContext(bound *ToolRegistry, _ ExecutionConte
 	return rebindNative(bound, b.name)
 }
 
+func (b *rexToolBase) rebuildBase(r *ToolRegistry, policy sandbox.Config) (rexToolBase, bool, error) {
+	if b.sandbox == nil {
+		return rexToolBase{}, false, nil
+	}
+	sb, cfg, err := r.buildSandbox(policy, b.name, nil)
+	if err != nil {
+		return rexToolBase{}, false, err
+	}
+	next := *b
+	next.sandbox = sb
+	next.sandboxCfg = copySandboxConfig(&cfg)
+	next.env = nil
+	return next, true, nil
+}
+
 func (b *rexToolBase) clientForArgs(args map[string]any) *rex.Client {
 	a := Args(args)
 	runner := b.runner
@@ -878,6 +893,38 @@ func (t *rexClientTool) ExecuteOutput(ctx context.Context, args map[string]any) 
 // ---------------------------------------------------------------------------
 // Helpers & native tool registration
 // ---------------------------------------------------------------------------
+
+func rebuildRexTool(b *rexToolBase, r *ToolRegistry, policy sandbox.Config, wrap func(rexToolBase) Tool) (Tool, error) {
+	next, ok, err := b.rebuildBase(r, policy)
+	if !ok || err != nil {
+		return nil, err
+	}
+	return wrap(next), nil
+}
+
+func (t *rexInspectTool) rebuildSandbox(r *ToolRegistry, policy sandbox.Config) (Tool, error) {
+	return rebuildRexTool(&t.rexToolBase, r, policy, func(b rexToolBase) Tool { return &rexInspectTool{rexToolBase: b} })
+}
+
+func (t *rexLayoutTool) rebuildSandbox(r *ToolRegistry, policy sandbox.Config) (Tool, error) {
+	return rebuildRexTool(&t.rexToolBase, r, policy, func(b rexToolBase) Tool { return &rexLayoutTool{rexToolBase: b} })
+}
+
+func (t *rexTerminalTool) rebuildSandbox(r *ToolRegistry, policy sandbox.Config) (Tool, error) {
+	return rebuildRexTool(&t.rexToolBase, r, policy, func(b rexToolBase) Tool { return &rexTerminalTool{rexToolBase: b} })
+}
+
+func (t *rexLuaTool) rebuildSandbox(r *ToolRegistry, policy sandbox.Config) (Tool, error) {
+	return rebuildRexTool(&t.rexToolBase, r, policy, func(b rexToolBase) Tool { return &rexLuaTool{rexToolBase: b} })
+}
+
+func (t *rexAPITool) rebuildSandbox(r *ToolRegistry, policy sandbox.Config) (Tool, error) {
+	return rebuildRexTool(&t.rexToolBase, r, policy, func(b rexToolBase) Tool { return &rexAPITool{rexToolBase: b} })
+}
+
+func (t *rexClientTool) rebuildSandbox(r *ToolRegistry, policy sandbox.Config) (Tool, error) {
+	return rebuildRexTool(&t.rexToolBase, r, policy, func(b rexToolBase) Tool { return &rexClientTool{rexToolBase: b} })
+}
 
 func registerRexNativeTools(r *ToolRegistry) {
 	r.nativeTools["rex_inspect"] = func(registry *ToolRegistry) (Tool, error) {

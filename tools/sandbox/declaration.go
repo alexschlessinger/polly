@@ -1,8 +1,10 @@
 package sandbox
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 )
 
 // Declaration is a tool's own "sandbox" entry as its metadata declares it:
@@ -74,8 +76,18 @@ func parseDeclaration(raw []byte) (config *Config, optOut bool, err error) {
 		}
 		return nil, true, nil
 	}
-	var c Config
-	if json.Unmarshal(raw, &c) == nil {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) > 0 && trimmed[0] == '{' {
+		var c Config
+		dec := json.NewDecoder(bytes.NewReader(trimmed))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&c); err != nil {
+			return nil, false, fmt.Errorf("invalid sandbox config: %w", err)
+		}
+		var trailing any
+		if err := dec.Decode(&trailing); err != io.EOF {
+			return nil, false, fmt.Errorf("invalid sandbox config: unexpected trailing data")
+		}
 		return &c, false, nil
 	}
 	return nil, false, fmt.Errorf("unsupported sandbox value: %s (must be true, false, or an object)", string(raw))

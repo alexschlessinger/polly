@@ -3267,3 +3267,92 @@ func TestLinuxIslandReadGrantAndDenyWriteLeafShareOneBind(t *testing.T) {
 		t.Fatalf("want exactly one read-only bind at %s, got %d in %+v", vendored, binds, plan.ops)
 	}
 }
+
+func TestLinuxPlanMountsDoesNotExposeMaskedCommand(t *testing.T) {
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	temp, run, home := filepath.Join(base, "tmp"), filepath.Join(base, "run"), filepath.Join(base, "home")
+	deniedDir := filepath.Join(home, "secrets")
+	binDir := filepath.Join(home, "bin")
+	for _, dir := range []string{temp, run, deniedDir, binDir} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	maskedBin := filepath.Join(deniedDir, "evil.sh")
+	normalBin := filepath.Join(binDir, "tool.sh")
+	for _, p := range []string{maskedBin, normalBin} {
+		if err := os.WriteFile(p, []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("HOME", home)
+	cfg, err := PrepareConfig(Config{PrivateHome: true, DenyPaths: []string{deniedDir}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	roots := linuxPrivateRootSet{temp: []string{temp}, run: []string{run}, home: []string{home}}
+	grants := planLinuxGrants(cfg, roots.all())
+	masks, islands, err := planLinuxMasks(cfg, grants, roots.all())
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan, err := planLinuxMounts(cfg, roots, grants, masks, islands, denyWriteMountPlan{}, nil, []string{maskedBin, normalBin})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sawMasked, sawNormal bool
+	for _, op := range plan.ops {
+		if op.kind == linuxMountROBind && op.dest == maskedBin {
+			sawMasked = true
+		}
+		if op.kind == linuxMountROBind && op.dest == normalBin {
+			sawNormal = true
+		}
+	}
+	if sawMasked {
+		t.Fatalf("planLinuxMounts auto-exposed masked command %q in %+v", maskedBin, plan.ops)
+	}
+	if !sawNormal {
+		t.Fatalf("planLinuxMounts failed to auto-expose unmasked command %q in %+v", normalBin, plan.ops)
+	}
+}
+
+func TestLinuxPlanMountsAlwaysRemountsPrivateStorageReadOnly(t *testing.T) {
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	temp, run, storage := filepath.Join(base, "tmp"), filepath.Join(base, "run"), filepath.Join(base, ".pollytool")
+	for _, dir := range []string{temp, run, storage} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Neither DenyWrite nor PrivateHome is set, yet private storage roots
+	// must always be remounted read-only.
+	cfg := Config{}
+	roots := linuxPrivateRootSet{temp: []string{temp}, run: []string{run}, storage: []string{storage}}
+	grants := planLinuxGrants(cfg, roots.all())
+	masks, islands, err := planLinuxMasks(cfg, grants, roots.all())
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan, err := planLinuxMounts(cfg, roots, grants, masks, islands, denyWriteMountPlan{}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(plan.remountRO, storage) {
+		t.Fatalf("plan.remountRO = %v, want private storage root %q included even when DenyWrite=false", plan.remountRO, storage)
+	}
+	args, err := bwrapArgs(cfg, plan, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	joined := strings.Join(args, " ")
+	if !strings.Contains(joined, "--remount-ro "+storage) {
+		t.Fatalf("bwrap args missing --remount-ro %s:\n%s", storage, joined)
+	}
+}

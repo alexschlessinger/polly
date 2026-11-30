@@ -1528,3 +1528,46 @@ func TestMergeCopiesGrantSymlinks(t *testing.T) {
 		t.Fatal("Merge aliased the base grantSymlinks backing array")
 	}
 }
+
+func TestPrepareConfigRejectsPollyConfigWriteGrant(t *testing.T) {
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	pollyDir := filepath.Join(home, ".pollytool")
+	configPath := filepath.Join(pollyDir, "config")
+	worktreeDir := filepath.Join(pollyDir, "worktrees", "slot")
+	if err := os.MkdirAll(worktreeDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	// Refused even before ~/.pollytool/config exists.
+	for _, grant := range []string{pollyDir, configPath} {
+		if _, err := PrepareConfig(Config{WritablePaths: []string{grant}}); err == nil ||
+			!strings.Contains(err.Error(), "polly's configuration") ||
+			!strings.Contains(err.Error(), "--nosandbox") {
+			t.Fatalf("PrepareConfig(WritablePaths=[%q]) error = %v, want polly config refusal", grant, err)
+		}
+	}
+
+	// Refused when ~/.pollytool/config exists too.
+	if err := os.WriteFile(configPath, []byte("sandbox = true\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, grant := range []string{pollyDir, configPath} {
+		if _, err := PrepareConfig(Config{WritablePaths: []string{grant}}); err == nil ||
+			!strings.Contains(err.Error(), "polly's configuration") {
+			t.Fatalf("PrepareConfig(WritablePaths=[%q]) with existing config error = %v, want refusal", grant, err)
+		}
+	}
+
+	// Sibling subtrees such as worktrees remain allowed, and DenyWrite makes
+	// writable grants inert.
+	if _, err := PrepareConfig(Config{WritablePaths: []string{worktreeDir}}); err != nil {
+		t.Fatalf("PrepareConfig(WritablePaths=[worktreeDir]) error = %v", err)
+	}
+	if _, err := PrepareConfig(Config{DenyWrite: true, WritablePaths: []string{configPath}}); err != nil {
+		t.Fatalf("PrepareConfig(DenyWrite=true, WritablePaths=[configPath]) error = %v", err)
+	}
+}

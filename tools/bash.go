@@ -59,6 +59,17 @@ func (t *BashTool) withSandboxConfig(sb sandbox.Sandbox, cfg sandbox.Config) *Ba
 	return out
 }
 
+func (t *BashTool) rebuildSandbox(r *ToolRegistry, policy sandbox.Config) (Tool, error) {
+	if t.sandbox == nil {
+		return nil, nil
+	}
+	sb, cfg, err := r.buildSandbox(policy, "bash", nil)
+	if err != nil {
+		return nil, err
+	}
+	return t.withSandboxConfig(sb, cfg), nil
+}
+
 // SandboxDetails reports bash sandbox posture and the effective config if known.
 func (t *BashTool) SandboxDetails() SandboxInfo {
 	return SandboxInfo{

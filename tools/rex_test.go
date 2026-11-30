@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -211,5 +212,74 @@ func TestRexToolRebindsAcrossExecutionContext(t *testing.T) {
 	}
 	if _, ok := bound.Get("rex_inspect"); !ok {
 		t.Fatalf("bound registry missing rex_inspect")
+	}
+}
+
+func TestRexToolsRebuildOnSandboxPolicyChange(t *testing.T) {
+	extraDir := realTempDir(t)
+	layerDir := realTempDir(t)
+	factory := func(cfg sandbox.Config) (sandbox.Sandbox, error) {
+		return &mockSandbox{}, nil
+	}
+	reg := NewToolRegistry(nil, WithNativeTools(), WithSandboxFactory(factory, sandbox.Config{}))
+	defer reg.Close()
+
+	for _, name := range RexToolNames {
+		if _, err := reg.LoadToolAuto(name); err != nil {
+			t.Fatalf("LoadToolAuto(%s): %v", name, err)
+		}
+	}
+
+	// Widening via SetSandboxLayer must rebuild every loaded rex_* tool.
+	change, err := reg.SetSandboxLayer("workspace-profile", &SandboxLayer{
+		Config: sandbox.Config{ReadPaths: []string{layerDir}},
+	})
+	if err != nil {
+		t.Fatalf("SetSandboxLayer(add): %v", err)
+	}
+	for _, name := range RexToolNames {
+		if !slices.Contains(change.Rebuilt, name) {
+			t.Fatalf("expected %s in Rebuilt %v", name, change.Rebuilt)
+		}
+		tool, ok := reg.Get(name)
+		if !ok {
+			t.Fatalf("missing tool %s", name)
+		}
+		info := SandboxDetails(tool)
+		if !info.Active || info.Config == nil || !slices.Contains(info.Config.ReadPaths, layerDir) {
+			t.Fatalf("%s did not receive layer ReadPaths %q: %+v", name, layerDir, info.Config)
+		}
+	}
+
+	// Removing the layer must revoke the grant from every loaded rex_* tool.
+	change, err = reg.SetSandboxLayer("workspace-profile", nil)
+	if err != nil {
+		t.Fatalf("SetSandboxLayer(remove): %v", err)
+	}
+	for _, name := range RexToolNames {
+		if !slices.Contains(change.Rebuilt, name) {
+			t.Fatalf("expected %s in Rebuilt on revoke: %v", name, change.Rebuilt)
+		}
+		tool, _ := reg.Get(name)
+		info := SandboxDetails(tool)
+		if info.Config == nil || slices.Contains(info.Config.ReadPaths, layerDir) {
+			t.Fatalf("%s retained revoked layer ReadPaths %q: %+v", name, layerDir, info.Config)
+		}
+	}
+
+	// AppendBaseReadPaths must rebuild every loaded rex_* tool as well.
+	change, err = reg.AppendBaseReadPaths(extraDir)
+	if err != nil {
+		t.Fatalf("AppendBaseReadPaths: %v", err)
+	}
+	for _, name := range RexToolNames {
+		if !slices.Contains(change.Rebuilt, name) {
+			t.Fatalf("expected %s in Rebuilt after AppendBaseReadPaths: %v", name, change.Rebuilt)
+		}
+		tool, _ := reg.Get(name)
+		info := SandboxDetails(tool)
+		if info.Config == nil || !slices.Contains(info.Config.ReadPaths, extraDir) {
+			t.Fatalf("%s missing appended base ReadPaths %q: %+v", name, extraDir, info.Config)
+		}
 	}
 }

@@ -27,6 +27,12 @@ type SkillActivateTool struct {
 	// ones listed. Activating one is refused rather than delivering
 	// instructions for tools the model cannot call.
 	unavailable map[string][]string
+	// activating serializes concurrent activation attempts for the same skill
+	// so parallel activate_skill calls do not spawn duplicate MCP servers.
+	activating map[string]chan struct{}
+	// checkMCPRead, when non-nil, overrides checkReadPolicy for skill MCP
+	// configs in tests.
+	checkMCPRead func(routes ...string) error
 }
 
 // BindExecutionContext installs the rebound skill runtime in bound and
@@ -42,6 +48,7 @@ func NewSkillActivateTool(catalog *skills.Catalog, registry *ToolRegistry) *Skil
 		registry:    registry,
 		skillTools:  make(map[string][]string),
 		unavailable: make(map[string][]string),
+		activating:  make(map[string]chan struct{}),
 	}
 }
 
@@ -71,7 +78,20 @@ func (t *SkillActivateTool) bashWritablePaths() []string {
 	return append([]string(nil), info.Config.WritablePaths...)
 }
 
-func (t *SkillActivateTool) activate(name string) (string, error) {
+func (t *SkillActivateTool) checkMCPConfigRead(routes ...string) error {
+	if t.checkMCPRead != nil {
+		return t.checkMCPRead(routes...)
+	}
+	return checkReadPolicy(t.registry, routes...)
+}
+
+func (t *SkillActivateTool) activate(ctx context.Context, name string) (string, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	skillName := strings.TrimSpace(name)
 	if skillName == "" {
 		return "", fmt.Errorf("name must be a non-empty string")
@@ -91,16 +111,50 @@ func (t *SkillActivateTool) activate(name string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if err := checkReadPolicy(t.registry, manifest); err != nil {
+	manifestRoutes, _ := localRoutes(manifest)
+	if err := checkReadPolicy(t.registry, manifestRoutes...); err != nil {
 		return "", err
 	}
 
-	t.mu.Lock()
-	_, alreadyActivated := t.skillTools[skill.Name]
-	withheld := t.unavailable[skill.Name]
-	t.mu.Unlock()
-	if len(withheld) > 0 {
-		return "", fmt.Errorf("skill %q is unavailable to this agent: its tools %s are excluded by the agent's tool allow list", skill.Name, strings.Join(withheld, ", "))
+	var alreadyActivated bool
+	var activatingDone chan struct{}
+	for {
+		t.mu.Lock()
+		withheld := t.unavailable[skill.Name]
+		if len(withheld) > 0 {
+			t.mu.Unlock()
+			return "", fmt.Errorf("skill %q is unavailable to this agent: its tools %s are excluded by the agent's tool allow list", skill.Name, strings.Join(withheld, ", "))
+		}
+		if _, ok := t.skillTools[skill.Name]; ok {
+			alreadyActivated = true
+			t.mu.Unlock()
+			break
+		}
+		waitCh := t.activating[skill.Name]
+		if waitCh == nil {
+			activatingDone = make(chan struct{})
+			if t.activating == nil {
+				t.activating = make(map[string]chan struct{})
+			}
+			t.activating[skill.Name] = activatingDone
+			t.mu.Unlock()
+			break
+		}
+		t.mu.Unlock()
+
+		select {
+		case <-waitCh:
+		case <-ctx.Done():
+			return "", ctx.Err()
+		}
+	}
+	if activatingDone != nil {
+		defer func() {
+			t.mu.Lock()
+			delete(t.activating, skill.Name)
+			close(activatingDone)
+			t.mu.Unlock()
+		}()
 	}
 
 	// Always list scripts (just file paths, no side effects)
@@ -121,6 +175,9 @@ func (t *SkillActivateTool) activate(name string) (string, error) {
 	var loadedMCPServers []string
 	allowedPatterns := parseAllowedToolPatterns(skill.AllowedTools)
 	if !alreadyActivated {
+		loadState := t.registry.snapshotMCPLoad()
+		defer t.registry.releaseMCPLoad(loadState)
+
 		var records []stagedToolRecord
 
 		mcpFiles, err := skill.ListFiles("mcp")
@@ -133,10 +190,26 @@ func (t *SkillActivateTool) activate(name string) (string, error) {
 			}
 			configPath, err := skill.ResolvePath(rel)
 			if err != nil {
+				closeStagedToolRecords(records)
 				return "", err
 			}
+			absConfig, err := filepath.Abs(configPath)
+			if err != nil {
+				closeStagedToolRecords(records)
+				return "", err
+			}
+			routes, resolvedConfig := localRoutes(absConfig)
+			if err := t.checkMCPConfigRead(routes...); err != nil {
+				closeStagedToolRecords(records)
+				return "", fmt.Errorf("load skill MCP config %s: %w", rel, err)
+			}
+			configs, err := loadMCPConfigRegular(resolvedConfig)
+			if err != nil {
+				closeStagedToolRecords(records)
+				return "", fmt.Errorf("load skill MCP config %s: %w", rel, err)
+			}
 
-			prepared, result, err := t.registry.prepareMCPServerWithNamespacePrefix(context.Background(), configPath, skill.Name)
+			prepared, result, err := t.registry.prepareMCPServerConfigWithNamespacePrefix(ctx, resolvedConfig, "", configs, skill.Name)
 			if err != nil {
 				closeStagedToolRecords(records)
 				return "", fmt.Errorf("load skill MCP config %s: %w", rel, err)
@@ -148,10 +221,9 @@ func (t *SkillActivateTool) activate(name string) (string, error) {
 			}
 		}
 
-		if len(records) > 0 {
-			t.registry.stagePreparedTools(records)
+		if err := t.registry.stagePreparedToolsChecked(ctx, loadState, records, allowedPatterns, loadedTools); err != nil {
+			return "", err
 		}
-		t.registry.stageSkillAllowance(allowedPatterns, loadedTools)
 
 		t.mu.Lock()
 		t.skillTools[skill.Name] = append([]string(nil), loadedTools...)
@@ -231,8 +303,8 @@ func writeBulleted(b *strings.Builder, header string, items []string) {
 	}
 }
 
-func (t *SkillActivateTool) Execute(_ context.Context, args map[string]any) (string, error) {
-	return t.activate(Args(args).String("name"))
+func (t *SkillActivateTool) Execute(ctx context.Context, args map[string]any) (string, error) {
+	return t.activate(ctx, Args(args).String("name"))
 }
 
 // ActivatedSkills returns the activated skill names in stable order.

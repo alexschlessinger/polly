@@ -17,6 +17,8 @@ func TestDeclarationJSON(t *testing.T) {
 		{raw: `false`, optOut: true, none: true, out: `false`},
 		{raw: `null`, none: true},
 		{raw: `{"allowNetwork":true}`, out: `{"allowNetwork":true}`},
+		{raw: `{"denyWrites":true}`, wantErr: true, none: true, out: `{"denyWrites":true}`},
+		{raw: `{"deny_paths":["/secret"]}`, wantErr: true, none: true, out: `{"deny_paths":["/secret"]}`},
 		{raw: `"yes"`, wantErr: true, none: true, out: `"yes"`},
 	} {
 		t.Run(tc.raw, func(t *testing.T) {
@@ -54,6 +56,9 @@ func TestDeclarationJSON(t *testing.T) {
 	cfg, err := declared.Config()
 	if err != nil || cfg == nil || !cfg.DenyWrite || len(cfg.DenyPaths) != 1 || declared.OptOut() {
 		t.Fatalf("declared overrides did not round-trip: %+v %v", cfg, err)
+	}
+	if _, err := ParseConfig(json.RawMessage(`{"allowNetwork":true}{"denyWrite":true}`)); err == nil {
+		t.Fatal("ParseConfig accepted trailing JSON data")
 	}
 }
 

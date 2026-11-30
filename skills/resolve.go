@@ -4,20 +4,26 @@ import (
 	"archive/tar"
 	"archive/zip"
 	"compress/gzip"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"syscall"
 	"time"
+	"unicode"
+
+	"github.com/alexschlessinger/pollytool/tools/sandbox"
 )
 
 // homeDir is os.UserHomeDir with this package's error spelling.
@@ -142,11 +148,38 @@ type ResolvedSkill struct {
 	Name string // skill name (directory basename)
 }
 
+// ResolveOption configures remote skill resolution.
+type ResolveOption func(*resolveOptions)
+
+type resolveOptions struct {
+	sandboxFactory func(sandbox.Config) (sandbox.Sandbox, error)
+}
+
+// WithResolveSandbox runs remote git skill clones through the supplied sandbox
+// factory instead of directly on the host.
+func WithResolveSandbox(factory func(sandbox.Config) (sandbox.Sandbox, error)) ResolveOption {
+	return func(o *resolveOptions) {
+		o.sandboxFactory = factory
+	}
+}
+
 // ResolveSkill resolves a skill source (local path, git URL, or archive URL)
 // to a local directory. Remote sources are cached under ~/.pollytool/cache/skills/.
 func ResolveSkill(source string) (*ResolvedSkill, error) {
+	return ResolveSkillContext(context.Background(), source)
+}
+
+// ResolveSkillContext is ResolveSkill with cancellation and optional sandbox
+// containment for remote git clones.
+func ResolveSkillContext(ctx context.Context, source string, opts ...ResolveOption) (*ResolvedSkill, error) {
+	var o resolveOptions
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&o)
+		}
+	}
 	if isSkillURL(source) {
-		return resolveRemoteSkill(source)
+		return resolveRemoteSkill(ctx, source, o)
 	}
 	return resolveLocalSkill(source)
 }
@@ -198,7 +231,7 @@ func resolveLocalSkill(source string) (*ResolvedSkill, error) {
 	}, nil
 }
 
-func resolveRemoteSkill(source string) (*ResolvedSkill, error) {
+func resolveRemoteSkill(ctx context.Context, source string, opts resolveOptions) (*ResolvedSkill, error) {
 	cacheDir, err := skillCacheDir(source)
 	if err != nil {
 		return nil, err
@@ -210,9 +243,9 @@ func resolveRemoteSkill(source string) (*ResolvedSkill, error) {
 	}
 
 	if isGitURL(source) {
-		return cloneGitSkill(source, cacheDir)
+		return cloneGitSkill(ctx, source, cacheDir, opts)
 	}
-	return fetchArchiveSkill(source, cacheDir)
+	return fetchArchiveSkill(ctx, source, cacheDir)
 }
 
 // isGitHost reports whether host is a hosting service whose plain repository
@@ -365,6 +398,8 @@ func stageSkill(tree, cacheDir string) (*ResolvedSkill, error) {
 		if err != nil {
 			return nil, err
 		}
+	} else if err := validateSkillName(name); err != nil {
+		return nil, fmt.Errorf("skill directory %q: %w", name, err)
 	}
 	dest := filepath.Join(cacheDir, name)
 	if err := os.RemoveAll(dest); err != nil {
@@ -390,7 +425,135 @@ func skillNameFromFile(path string) (string, error) {
 	return name, nil
 }
 
-func cloneGitSkill(rawURL, cacheDir string) (*ResolvedSkill, error) {
+const gitCloneTimeout = 2 * time.Minute
+
+func validateGitTreeURL(parsed *gitTreeURL) error {
+	if parsed == nil {
+		return nil
+	}
+	if parsed.Ref == "" || strings.HasPrefix(parsed.Ref, "-") || strings.ContainsFunc(parsed.Ref, unicode.IsControl) {
+		return fmt.Errorf("invalid git ref %q", parsed.Ref)
+	}
+	if parsed.Subpath != "" {
+		if err := validateGitSubpath(parsed.Subpath); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func validateGitSubpath(subpath string) error {
+	if strings.ContainsAny(subpath, "\\\x00") || strings.ContainsFunc(subpath, unicode.IsControl) {
+		return fmt.Errorf("subpath %q contains invalid characters", subpath)
+	}
+	if !fs.ValidPath(subpath) {
+		return fmt.Errorf("subpath %q escapes the cloned repository", subpath)
+	}
+	if filepath.IsAbs(subpath) || filepath.VolumeName(subpath) != "" {
+		return fmt.Errorf("subpath %q must be relative to the cloned repository", subpath)
+	}
+	for _, part := range strings.Split(subpath, "/") {
+		if part == "" || part == "." || part == ".." {
+			return fmt.Errorf("subpath %q escapes the cloned repository", subpath)
+		}
+	}
+	return nil
+}
+
+// resolveClonedSubpath resolves subpath inside tmpDir while refusing lexical
+// escapes and symlinks along the path so a remote URL or repo cannot redirect
+// stageSkill/moveDir to an arbitrary host directory.
+func resolveClonedSubpath(tmpDir, subpath string) (string, error) {
+	if err := validateGitSubpath(subpath); err != nil {
+		return "", err
+	}
+	realTmpDir, err := filepath.EvalSymlinks(tmpDir)
+	if err != nil {
+		return "", fmt.Errorf("resolve clone staging dir: %w", err)
+	}
+	realTmpDir = filepath.Clean(realTmpDir)
+
+	current := realTmpDir
+	for _, component := range strings.Split(subpath, "/") {
+		current = filepath.Join(current, component)
+		if !sandbox.PathWithin(current, realTmpDir) {
+			return "", fmt.Errorf("subpath %q escapes the cloned repository", subpath)
+		}
+		info, err := os.Lstat(current)
+		if err != nil {
+			return "", fmt.Errorf("subpath %q not found in repo", subpath)
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return "", fmt.Errorf("subpath %q traverses a symbolic link", subpath)
+		}
+		if !info.IsDir() {
+			return "", fmt.Errorf("subpath %q not found in repo", subpath)
+		}
+	}
+	realSearchDir, err := filepath.EvalSymlinks(current)
+	if err != nil {
+		return "", fmt.Errorf("resolve subpath %q: %w", subpath, err)
+	}
+	realSearchDir = filepath.Clean(realSearchDir)
+	if !sandbox.PathWithin(realSearchDir, realTmpDir) {
+		return "", fmt.Errorf("subpath %q escapes the cloned repository", subpath)
+	}
+	return realSearchDir, nil
+}
+
+func trustedGitForSkillClone(writableDir string) (string, error) {
+	if runtime.GOOS == "windows" {
+		return exec.LookPath("git")
+	}
+	return sandbox.TrustedGitExecutable([]string{writableDir})
+}
+
+func gitCloneArgs(cloneURL, ref, tmpDir string) ([]string, error) {
+	if cloneURL == "" || strings.HasPrefix(cloneURL, "-") || strings.ContainsFunc(cloneURL, unicode.IsControl) {
+		return nil, fmt.Errorf("invalid git clone URL %q", cloneURL)
+	}
+	args := []string{
+		"-c", "core.hooksPath=/dev/null",
+		"-c", "core.fsmonitor=false",
+		"-c", "core.symlinks=false",
+		"-c", "protocol.file.allow=never",
+		"-c", "filter.lfs.smudge=",
+		"-c", "filter.lfs.clean=",
+		"clone", "--depth", "1", "--no-recurse-submodules",
+	}
+	if ref != "" {
+		if strings.HasPrefix(ref, "-") || strings.ContainsFunc(ref, unicode.IsControl) {
+			return nil, fmt.Errorf("invalid git ref %q", ref)
+		}
+		args = append(args, "--branch", ref)
+	}
+	args = append(args, "--", cloneURL, tmpDir)
+	return args, nil
+}
+
+func gitCloneEnv() map[string]string {
+	return map[string]string{
+		"GIT_TERMINAL_PROMPT": "0",
+		"GIT_CONFIG_NOSYSTEM": "1",
+		"GIT_CONFIG_GLOBAL":   os.DevNull,
+	}
+}
+
+func cloneGitSkill(ctx context.Context, rawURL, cacheDir string, opts resolveOptions) (*ResolvedSkill, error) {
+	cloneURL := rawURL
+	var ref, subpath string
+
+	// Handle GitHub/GitLab /tree/ URLs by extracting the real repo URL and
+	// validating ref/subpath before spawning git.
+	if parsed := parseGitTreeURL(rawURL); parsed != nil {
+		if err := validateGitTreeURL(parsed); err != nil {
+			return nil, fmt.Errorf("skill from %s: %w", rawURL, err)
+		}
+		cloneURL = parsed.RepoURL
+		ref = parsed.Ref
+		subpath = parsed.Subpath
+	}
+
 	// Clone into a staging dir beside the cache, then move the skill into
 	// place so a failed clone never leaves partial state in the cache.
 	tmpDir, err := stagingDir(cacheDir)
@@ -399,29 +562,67 @@ func cloneGitSkill(rawURL, cacheDir string) (*ResolvedSkill, error) {
 	}
 	defer os.RemoveAll(tmpDir)
 
-	cloneURL := rawURL
-	var subpath string
-	args := []string{"clone", "--depth", "1"}
-
-	// Handle GitHub/GitLab /tree/ URLs by extracting the real repo URL.
-	if parsed := parseGitTreeURL(rawURL); parsed != nil {
-		cloneURL = parsed.RepoURL
-		subpath = parsed.Subpath
-		args = append(args, "--branch", parsed.Ref)
+	args, err := gitCloneArgs(cloneURL, ref, tmpDir)
+	if err != nil {
+		return nil, fmt.Errorf("git clone %s: %w", rawURL, err)
 	}
-	cmd := exec.Command("git", append(args, cloneURL, tmpDir)...)
-	cmd.Stdout = io.Discard
-	cmd.Stderr = io.Discard
-	if err := cmd.Run(); err != nil {
+	gitPath, err := trustedGitForSkillClone(tmpDir)
+	if err != nil {
 		return nil, fmt.Errorf("git clone %s: %w", rawURL, err)
 	}
 
-	// If a subpath was specified, look for the skill there directly.
+	cloneCtx, cancel := context.WithTimeout(ctx, gitCloneTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(cloneCtx, gitPath, args...)
+	cmd.Stdout = io.Discard
+	cmd.Stderr = io.Discard
+
+	cloneEnv := gitCloneEnv()
+	if opts.sandboxFactory != nil {
+		sb, err := opts.sandboxFactory(sandbox.Config{
+			AllowNetwork:  true,
+			PrivateHome:   true,
+			WritablePaths: []string{tmpDir},
+			Env:           cloneEnv,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("git clone %s: sandbox: %w", rawURL, err)
+		}
+		cleanup, err := sandbox.WrapFiniteCmdManaged(sb, cmd)
+		if err != nil {
+			return nil, fmt.Errorf("git clone %s: sandbox: %w", rawURL, err)
+		}
+		runErr := cmd.Run()
+		if err := errors.Join(runErr, cleanup()); err != nil {
+			return nil, fmt.Errorf("git clone %s: %w", rawURL, err)
+		}
+	} else {
+		// Strip ambient GIT_CONFIG_* overrides so host repo/global hooks cannot
+		// interfere with remote skill cloning when no sandbox factory is wired.
+		env := make([]string, 0, len(os.Environ())+len(cloneEnv))
+		for _, entry := range os.Environ() {
+			name, _, _ := strings.Cut(entry, "=")
+			if strings.HasPrefix(name, "GIT_") {
+				continue
+			}
+			env = append(env, entry)
+		}
+		for k, v := range cloneEnv {
+			env = append(env, k+"="+v)
+		}
+		cmd.Env = env
+		if err := cmd.Run(); err != nil {
+			return nil, fmt.Errorf("git clone %s: %w", rawURL, err)
+		}
+	}
+
+	// If a subpath was specified, verify it stays inside tmpDir without
+	// traversing symlinks before staging.
 	searchDir := tmpDir
 	if subpath != "" {
-		searchDir = filepath.Join(tmpDir, subpath)
-		if info, err := os.Lstat(searchDir); err != nil || !info.IsDir() {
-			return nil, fmt.Errorf("skill from %s: subpath %q not found in repo", rawURL, subpath)
+		searchDir, err = resolveClonedSubpath(tmpDir, subpath)
+		if err != nil {
+			return nil, fmt.Errorf("skill from %s: %w", rawURL, err)
 		}
 	}
 
@@ -459,9 +660,13 @@ func findCachedSkill(dir string) (string, error) {
 	return "", fmt.Errorf("no %s found", skillFileName)
 }
 
-func fetchArchiveSkill(rawURL, cacheDir string) (*ResolvedSkill, error) {
+func fetchArchiveSkill(ctx context.Context, rawURL, cacheDir string) (*ResolvedSkill, error) {
 	client := &http.Client{Timeout: 60 * time.Second}
-	resp, err := client.Get(rawURL)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	if err != nil {
+		return nil, fmt.Errorf("fetch %s: %w", rawURL, err)
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("fetch %s: %w", rawURL, err)
 	}

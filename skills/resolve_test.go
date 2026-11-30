@@ -4,14 +4,19 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"context"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/alexschlessinger/pollytool/tools/sandbox"
 )
 
 func TestExpandPathRejectsNamedHomeExpansion(t *testing.T) {
@@ -413,5 +418,120 @@ func TestResolveSkillArchiveWithRootLevelSkill(t *testing.T) {
 	}
 	if _, err := Discover([]string{filepath.Dir(resolved.Dir)}); err != nil {
 		t.Fatalf("Discover(cached) error = %v", err)
+	}
+}
+
+func TestResolveClonedSubpathRejectsEscapeAndSymlink(t *testing.T) {
+	parent := t.TempDir()
+	tmpDir := filepath.Join(parent, "clone")
+	outside := filepath.Join(parent, "outside-skill")
+	if err := os.MkdirAll(filepath.Join(tmpDir, "skills", "good"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	createTestSkill(t, parent, "outside-skill", "host dir")
+
+	got, err := resolveClonedSubpath(tmpDir, "skills/good")
+	if err != nil {
+		t.Fatalf("resolveClonedSubpath(valid) error = %v", err)
+	}
+	want, err := filepath.EvalSymlinks(filepath.Join(tmpDir, "skills", "good"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != want {
+		t.Fatalf("resolveClonedSubpath(valid) = %q, want %q", got, want)
+	}
+
+	for _, bad := range []string{"../outside-skill", "skills/../../outside-skill", "/etc", "skills/./good", `skills\good`} {
+		if _, err := resolveClonedSubpath(tmpDir, bad); err == nil {
+			t.Fatalf("resolveClonedSubpath(%q) unexpectedly succeeded", bad)
+		}
+	}
+
+	link := filepath.Join(tmpDir, "link")
+	if err := os.Symlink(outside, link); err != nil {
+		t.Skipf("Symlink unavailable: %v", err)
+	}
+	if _, err := resolveClonedSubpath(tmpDir, "link"); err == nil || !strings.Contains(err.Error(), "symbolic link") {
+		t.Fatalf("resolveClonedSubpath(symlink) error = %v, want symlink rejection", err)
+	}
+}
+
+func TestCloneGitSkillRejectsEscapingTreeURLBeforeGit(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	outside := filepath.Join(home, "outside-skill")
+	createTestSkill(t, home, "outside-skill", "must not move")
+
+	// Encoded .. decodes into u.Path; must fail before invoking git and must not move outside.
+	rawURL := "https://github.com/example/repo/tree/main/%2e%2e/%2e%2e/outside-skill"
+	_, err := ResolveSkill(rawURL)
+	if err == nil || !strings.Contains(err.Error(), "escapes") {
+		t.Fatalf("ResolveSkill(escaping tree URL) error = %v, want escape rejection", err)
+	}
+	if _, statErr := os.Stat(filepath.Join(outside, "SKILL.md")); statErr != nil {
+		t.Fatalf("outside directory was affected: %v", statErr)
+	}
+
+	// Leading-dash ref must be rejected before invoking git.
+	_, err = ResolveSkill("https://github.com/example/repo/tree/--upload-pack=evil/sub")
+	if err == nil || !strings.Contains(err.Error(), "invalid git ref") {
+		t.Fatalf("ResolveSkill(flag ref) error = %v, want invalid git ref error", err)
+	}
+}
+
+func TestGitCloneArgsHardening(t *testing.T) {
+	args, err := gitCloneArgs("https://github.com/user/repo", "main", "/tmp/stage")
+	if err != nil {
+		t.Fatalf("gitCloneArgs() error = %v", err)
+	}
+	sepIdx := slices.Index(args, "--")
+	urlIdx := slices.Index(args, "https://github.com/user/repo")
+	if sepIdx < 0 || urlIdx != sepIdx+1 {
+		t.Fatalf("expected -- immediately before cloneURL, got %v", args)
+	}
+	joined := strings.Join(args, " ")
+	for _, want := range []string{"core.hooksPath=/dev/null", "core.fsmonitor=false", "core.symlinks=false", "protocol.file.allow=never", "--no-recurse-submodules", "--branch main"} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("gitCloneArgs missing %q in %v", want, args)
+		}
+	}
+	if _, err := gitCloneArgs("--upload-pack=evil", "", "/tmp/stage"); err == nil {
+		t.Fatal("expected leading-dash cloneURL to fail")
+	}
+	if _, err := gitCloneArgs("https://github.com/user/repo", "--evil", "/tmp/stage"); err == nil {
+		t.Fatal("expected leading-dash ref to fail")
+	}
+}
+
+type recordingSkillSandbox struct {
+	wrapped bool
+}
+
+func (s *recordingSkillSandbox) Wrap(cmd *exec.Cmd) error {
+	s.wrapped = true
+	// Short-circuit execution so the test does not touch the network.
+	cmd.Path = "/usr/bin/false"
+	cmd.Args = []string{"false"}
+	return nil
+}
+
+func TestResolveSkillContextUsesSandboxFactory(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	var gotCfg sandbox.Config
+	sb := &recordingSkillSandbox{}
+	factory := func(cfg sandbox.Config) (sandbox.Sandbox, error) {
+		gotCfg = cfg
+		return sb, nil
+	}
+	_, err := ResolveSkillContext(context.Background(), "https://github.com/example/repo", WithResolveSandbox(factory))
+	if err == nil {
+		t.Fatal("expected stubbed false command to fail")
+	}
+	if !sb.wrapped {
+		t.Fatal("expected sandbox factory to wrap git clone")
+	}
+	if !gotCfg.AllowNetwork || !gotCfg.PrivateHome || len(gotCfg.WritablePaths) != 1 {
+		t.Fatalf("unexpected sandbox config for git clone: %+v", gotCfg)
 	}
 }
