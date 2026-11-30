@@ -9,6 +9,7 @@ import (
 	"os"
 	"slices"
 
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/panes"
 	"github.com/alexschlessinger/pollytool/sessions"
 )
 
@@ -60,7 +61,7 @@ type wallAgent struct {
 // waiting on the user, in a stable order. It takes the root model's lock.
 func (r *managedREPL) wallAgents() []wallAgent {
 	var agents []wallAgent
-	for id, entry := range r.agentsInspectorEntries(agentProgressWidth) {
+	for id, entry := range r.agentsInspectorEntries() {
 		if entry.active || entry.attention {
 			agents = append(agents, wallAgent{id: id, target: entry.target, label: entry.label})
 		}
@@ -205,8 +206,8 @@ func (r *managedREPL) openWall() {
 		r.wallHere("The agent wall needs Rex, tmux or Zellij, showing the agents here")
 		return
 	}
-	host := h.opener.words()
-	unavailable := host.name + " " + host.tab + " unavailable, showing the agents here · "
+	host := h.opener.Words()
+	unavailable := host.Name + " " + host.Tab + " unavailable, showing the agents here · "
 	wall := &paneWall{owner: r.rootTab(r.visibleTab())}
 	var argvs [][]string
 	for _, a := range agents[:min(len(agents), wallMax)] {
@@ -226,13 +227,13 @@ func (r *managedREPL) openWall() {
 		r.model.appendNoticeLine(fmt.Sprintf("Showing %d of %d running agents", wallMax, len(agents)))
 		r.model.mu.Unlock()
 	}
-	panes := slices.Clone(wall.panes)
+	wallPanes := slices.Clone(wall.panes)
 	if !r.background(func() {
-		ctx, cancel := context.WithTimeout(r.work.ctx, paneOpenTimeout)
+		ctx, cancel := context.WithTimeout(r.work.ctx, panes.OpenTimeout)
 		defer cancel()
-		ids, err := opener.tile(ctx, "polly agents", argvs)
+		ids, err := opener.Tile(ctx, "polly agents", argvs)
 		r.postUI(r.work.ctx, func() {
-			if err != nil && !paneBehind(err) {
+			if err != nil && !panes.IsBehind(err) {
 				if h.wall == wall {
 					r.closeWall()
 					h.wallless = true
@@ -240,12 +241,12 @@ func (r *managedREPL) openWall() {
 				}
 				return
 			}
-			for n, p := range panes {
+			for n, p := range wallPanes {
 				r.wallPaneOpened(p, ids[n])
 			}
 			if err != nil && h.wall == wall {
 				r.model.mu.Lock()
-				r.noteBehindLocked("The agent wall opened in a "+host.name+" "+host.tab+" behind this one", err)
+				r.noteBehindLocked("The agent wall opened in a "+host.Name+" "+host.Tab+" behind this one", err)
 				r.model.mu.Unlock()
 			}
 		})
@@ -313,9 +314,9 @@ func (r *managedREPL) growWall(a wallAgent) bool {
 	wall.panes, wall.growing = append(wall.panes, p), true
 	anchor := beside.blockID
 	if !r.background(func() {
-		ctx, cancel := context.WithTimeout(r.work.ctx, paneOpenTimeout)
+		ctx, cancel := context.WithTimeout(r.work.ctx, panes.OpenTimeout)
 		defer cancel()
-		id, err := opener.grow(ctx, anchor, stacked, argv)
+		id, err := opener.Grow(ctx, anchor, stacked, argv)
 		r.postUI(r.work.ctx, func() {
 			wall.growing = false
 			if err != nil {
@@ -382,9 +383,15 @@ func (r *managedREPL) comeForward() {
 		return
 	}
 	r.background(func() {
-		ctx, cancel := context.WithTimeout(r.work.ctx, paneOpenTimeout)
+		ctx, cancel := context.WithTimeout(r.work.ctx, panes.OpenTimeout)
 		defer cancel()
-		_ = opener.focus(ctx, block)
+		// The user is at the wall, in another tab: a host whose Focus
+		// leaves the tab on screen alone must be asked to change it.
+		if front, ok := opener.(panes.Fronter); ok {
+			_ = front.Front(ctx)
+			return
+		}
+		_ = opener.Focus(ctx, block)
 	})
 }
 

@@ -12,6 +12,7 @@ type Func struct {
 	LongRunning bool
 	Exclusive   bool
 	ReadOnly    bool
+	ParentOnly  bool
 	Name        string
 	Desc        string
 	Params      schema.Params
@@ -25,6 +26,7 @@ func (f *Func) Untimed() bool        { return f.LongRunning }
 func (f *Func) ExclusiveBatch() bool { return f.Exclusive }
 func (f *Func) Coordinates() bool    { return f.Coordinator }
 func (f *Func) ReadsOnly() bool      { return f.ReadOnly }
+func (f *Func) IsParentOnly() bool   { return f.ParentOnly }
 
 func (f *Func) GetName() string { return f.Name }
 func (f *Func) GetType() string { return "native" }

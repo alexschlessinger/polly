@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/panes"
 	"github.com/alexschlessinger/pollytool/internal/scratch"
 )
 
@@ -34,7 +35,7 @@ func TestRelaunchArgsKeepOptionsAndReplaceTheSession(t *testing.T) {
 func TestPaneCommandRunsInThePanesOwnTerminal(t *testing.T) {
 	owner := []string{"HOME=/h", "TERM=xterm", "REX_BLOCK=block:owner", "POLLYTOOL_MODEL=m", "COLORTERM=truecolor"}
 	pane := []string{"HOME=/elsewhere", "TERM=xterm-rex", "REX_BLOCK=block:pane", "REX_SERVER=unix:///s", "PATH=/bin"}
-	got := paneExecEnv(owner, pane)
+	got := panes.ExecEnv(owner, pane)
 	want := []string{"HOME=/h", "POLLYTOOL_MODEL=m", "TERM=xterm-rex", "REX_BLOCK=block:pane", "REX_SERVER=unix:///s"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("pane command environment = %q, want %q", got, want)
@@ -44,7 +45,7 @@ func TestPaneCommandRunsInThePanesOwnTerminal(t *testing.T) {
 // becomePane plays the proxy in the terminal the host opened last: it greets
 // the owner with that pane's token and returns the command it is told to
 // become.
-func becomePane(t *testing.T, fake *fakePanes) paneExec {
+func becomePane(t *testing.T, fake *fakePanes) panes.Exec {
 	t.Helper()
 	opened := fake.getOpened()
 	argv := opened[len(opened)-1]
@@ -54,15 +55,15 @@ func becomePane(t *testing.T, fake *fakePanes) paneExec {
 	}
 	defer conn.Close()
 	_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
-	hello := append(paneSize{cols: 80, rows: 24}.encode(), argv[3]...)
-	if err := writePaneFrame(conn, paneFrameHello, append(hello, 0)); err != nil {
+	hello := append(panes.Size{Cols: 80, Rows: 24}.Encode(), argv[3]...)
+	if err := panes.WriteFrame(conn, panes.FrameHello, append(hello, 0)); err != nil {
 		t.Fatal(err)
 	}
 	data, err := io.ReadAll(conn)
-	if err != nil || len(data) == 0 || data[0] != paneModeExec {
+	if err != nil || len(data) == 0 || data[0] != panes.ModeExec {
 		t.Fatalf("the owner answered %q, %v; want a command", data, err)
 	}
-	var x paneExec
+	var x panes.Exec
 	if err := json.Unmarshal(data[1:], &x); err != nil {
 		t.Fatal(err)
 	}
@@ -93,7 +94,7 @@ func TestSessionsOpenAsTabsOfTheHost(t *testing.T) {
 	if len(r.tabs) != 1 || r.opening != "" {
 		t.Fatalf("sessions opened inside this polly: tabs=%d opening=%q", len(r.tabs), r.opening)
 	}
-	if places := fake.getPlaces(); !slices.Equal(places, []panePlace{paneTab, paneTab}) {
+	if places := fake.getPlaces(); !slices.Equal(places, []panes.Place{panes.PlaceTab, panes.PlaceTab}) {
 		t.Fatalf("sessions were placed at %v, want tabs", places)
 	}
 	// The second pane is told to become polly on the named session, with this
@@ -179,6 +180,9 @@ func TestListeningSweepsSocketsOfDeadPollys(t *testing.T) {
 	if err := r.listenPanes(); err != nil {
 		t.Fatal(err)
 	}
+	// Stale-socket sweeping runs off the event loop so startup never blocks on
+	// dead peers; wait for the background sweep to finish before asserting.
+	r.work.wg.Wait()
 	if _, err := os.Stat(dead); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("a dead polly's socket was left behind: %v", err)
 	}
@@ -197,7 +201,7 @@ func TestEditorRunsThroughTheHost(t *testing.T) {
 		t.Fatal(err)
 	}
 	pumpUI(t, r, func() bool { return fake.opens() == 1 })
-	if places := fake.getPlaces(); places[0] != paneIfTerminal {
+	if places := fake.getPlaces(); places[0] != panes.PlaceIfTerminal {
 		t.Fatalf("the editor was placed at %v: only a terminal editor wants a pane", places[0])
 	}
 	// The shell splits the editor's arguments; the path stays one word.
@@ -208,12 +212,12 @@ func TestEditorRunsThroughTheHost(t *testing.T) {
 }
 
 func TestUnclaimedPaneExecExpiresAndCleansUp(t *testing.T) {
-	was := paneExecTimeout
-	paneExecTimeout = 20 * time.Millisecond
-	t.Cleanup(func() { paneExecTimeout = was })
+	was := panes.ExecTimeout
+	panes.ExecTimeout = 20 * time.Millisecond
+	t.Cleanup(func() { panes.ExecTimeout = was })
 
 	var h paneHost
-	h.setExec("tok", paneExec{Argv: []string{"/bin/true"}, Env: []string{"SECRET=1"}})
+	h.setExec("tok", panes.Exec{Argv: []string{"/bin/true"}, Env: []string{"SECRET=1"}})
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
 		h.mu.Lock()

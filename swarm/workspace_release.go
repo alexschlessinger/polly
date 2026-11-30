@@ -108,15 +108,40 @@ func (r *Runtime) explicitReleaseEligibleNow(s *State, c *ExecutionContext, cont
 	return explicitReleaseEligible(s, c, controller, r.active)
 }
 
-func (r *Runtime) contextMutex(id string) *sync.Mutex {
+type contextLock struct {
+	mu    sync.Mutex
+	users int
+}
+
+func (r *Runtime) tryLockContext(id string) (func(), bool) {
 	r.mu.Lock()
-	defer r.mu.Unlock()
-	lock := r.contextLocks[id]
-	if lock == nil {
-		lock = &sync.Mutex{}
-		r.contextLocks[id] = lock
+	if r.contextLocks == nil {
+		r.contextLocks = map[string]*contextLock{}
 	}
-	return lock
+	entry := r.contextLocks[id]
+	if entry == nil {
+		entry = &contextLock{}
+		r.contextLocks[id] = entry
+	}
+	if !entry.mu.TryLock() {
+		r.mu.Unlock()
+		return nil, false
+	}
+	entry.users++
+	r.mu.Unlock()
+	return func() {
+		entry.mu.Unlock()
+		r.releaseContextLock(id, entry)
+	}, true
+}
+
+func (r *Runtime) releaseContextLock(id string, entry *contextLock) {
+	r.mu.Lock()
+	entry.users--
+	if entry.users == 0 && r.contextLocks[id] == entry {
+		delete(r.contextLocks, id)
+	}
+	r.mu.Unlock()
 }
 
 func (r *Runtime) releaseSignal(id string) <-chan struct{} {
@@ -285,6 +310,7 @@ func (r *Runtime) releaseWorkspacesLocked(ctx context.Context, only string) (int
 		}
 	}()
 	holds := memberHolds(s)
+	proofMemo := map[cleanupProofKey]cleanupProofResult{}
 	for _, id := range sortedInspectionIDs(s.Contexts) {
 		if only != "" && id != only {
 			continue
@@ -293,13 +319,13 @@ func (r *Runtime) releaseWorkspacesLocked(ctx context.Context, only string) (int
 		if ok, _ := r.releaseEligibleHeldNow(s, c, holds); !ok && c.Release != WorkspaceReleasing {
 			continue
 		}
-		lock := r.contextMutex(id)
-		if !lock.TryLock() {
+		unlock, ok := r.tryLockContext(id)
+		if !ok {
 			continue
 		}
-		held = append(held, lock.Unlock)
+		held = append(held, unlock)
 		heldIDs = append(heldIDs, id)
-		tree, err := r.contextCleanupTree(ctx, s, c)
+		tree, err := r.contextCleanupTreeCached(ctx, s, c, proofMemo)
 		if err != nil {
 			errs = append(errs, r.releaseFailure(ctx, c, err))
 			r.notifyRelease(id)
@@ -327,7 +353,7 @@ func (r *Runtime) releaseWorkspacesLocked(ctx context.Context, only string) (int
 				continue
 			}
 			if ok, _ := r.releaseEligibleHeldNow(s, c, holds); ok || c.Release == WorkspaceReleasing {
-				c = s.ownContext(proof.ID)
+				c = ownContext(s, proof.ID)
 				c.Release = WorkspaceReleasing
 				c.Reason = ""
 				marked = append(marked, c)
@@ -381,7 +407,7 @@ func (r *Runtime) releaseFailure(ctx context.Context, c *ExecutionContext, err e
 	r.releaseMu.Unlock()
 	if retain {
 		saveErr := r.edit(ctx, func(s *State) error {
-			if saved := s.ownContext(c.ID); saved != nil {
+			if saved := ownContext(s, c.ID); saved != nil {
 				saved.Release = WorkspaceRetained
 				saved.Reason = fmt.Sprintf("%v; inspect the workspace or /swarm cleanup %s", err, c.ID)
 			}

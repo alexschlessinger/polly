@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 )
@@ -71,6 +72,26 @@ type APIList struct {
 // ListMethods fetches the complete self-documented method catalog from the
 // connected Rex server.
 func (c *Client) ListMethods(ctx context.Context) (*APIList, error) {
+	if ep, ok := c.useDirectAPI(); ok {
+		callCtx := ctx
+		if c.timeout > 0 {
+			var cancel context.CancelFunc
+			callCtx, cancel = context.WithTimeout(ctx, c.timeout)
+			defer cancel()
+		}
+		list, err := c.ensurePool().fetchHelpHTTP(callCtx, ep)
+		if err == nil {
+			return list, nil
+		}
+		if !errors.Is(err, ErrNotFound) {
+			return nil, err
+		}
+		var out APIList
+		if cerr := c.CallSession(ctx, "", "help.all", nil, &out); cerr != nil {
+			return nil, cerr
+		}
+		return &out, nil
+	}
 	var out APIList
 	if err := c.runJSON(ctx, []string{"api", "list", "--json"}, nil, "api.list", &out); err != nil {
 		return nil, err
@@ -85,6 +106,37 @@ func (c *Client) DescribeMethod(ctx context.Context, method string) (*MethodDoc,
 	method = strings.TrimSpace(method)
 	if method == "" {
 		return nil, fmt.Errorf("rex describe: method name is required")
+	}
+	if _, ok := c.useDirectAPI(); ok {
+		list, err := c.ListMethods(ctx)
+		if err != nil {
+			return nil, err
+		}
+		for _, m := range list.Methods {
+			if m.Name == method {
+				doc := m
+				return &doc, nil
+			}
+		}
+		for _, bt := range list.BlockTypes {
+			for _, m := range bt.Methods {
+				qualified := m.Name
+				if bt.Creator != "" && !strings.HasPrefix(m.Name, bt.Creator+".") {
+					qualified = bt.Creator + "." + m.Name
+				}
+				if qualified == method || m.Name == method {
+					doc := m
+					doc.Name = qualified
+					return &doc, nil
+				}
+			}
+		}
+		return nil, &APIError{
+			Method:  "api.describe:" + method,
+			Status:  404,
+			Code:    "not_found",
+			Message: fmt.Sprintf("method %q not found", method),
+		}
 	}
 	var out MethodDoc
 	if err := c.runJSON(ctx, []string{"api", "describe", method, "--json"}, nil, "api.describe:"+method, &out); err != nil {
@@ -123,8 +175,8 @@ func (c *Client) CallSession(ctx context.Context, session, method string, args a
 	return nil
 }
 
-// CallRaw invokes a Rex server method with a raw JSON argument object over
-// stdin and returns the raw JSON response bytes.
+// CallRaw invokes a Rex server method with a raw JSON argument object and
+// returns the raw JSON response bytes.
 func (c *Client) CallRaw(ctx context.Context, session, method string, args json.RawMessage) (json.RawMessage, error) {
 	method = strings.TrimSpace(method)
 	if method == "" {
@@ -133,6 +185,13 @@ func (c *Client) CallRaw(ctx context.Context, session, method string, args json.
 	trimmed := bytes.TrimSpace(args)
 	if len(trimmed) == 0 {
 		trimmed = []byte("{}")
+	}
+	if ep, ok := c.useDirectAPI(); ok {
+		res, err := c.callDirect(ctx, c.ensurePool(), ep, session, method, trimmed, true)
+		if err != nil {
+			return nil, err
+		}
+		return bytes.TrimSpace(res), nil
 	}
 	subArgs := []string{"api", "call"}
 	if session != "" {
@@ -148,9 +207,9 @@ func (c *Client) CallRaw(ctx context.Context, session, method string, args json.
 	return bytes.TrimSpace(res.Stdout), nil
 }
 
-// CallBlock invokes a method on a specific block via "block.method" or a
-// creator-qualified block method (such as "com.superlogical.terminal.format").
-// When blockID is empty, c.EffectiveBlock() is used.
+// CallBlock invokes a method on a specific block via a creator-qualified block
+// method (such as "com.superlogical.terminal.format"). When blockID is empty,
+// c.EffectiveBlock() is used.
 func (c *Client) CallBlock(ctx context.Context, session, blockID, creator, method string, args any, out any) error {
 	method = strings.TrimSpace(method)
 	if method == "" {
@@ -162,9 +221,35 @@ func (c *Client) CallBlock(ctx context.Context, session, blockID, creator, metho
 	}
 	sid := c.resolveSession(session)
 
+	if ep, ok := c.useDirectAPI(); ok {
+		pool := c.ensurePool()
+		if !isCanonicalBlockID(bid) {
+			resolvedSID, _, err := c.resolveSessionDirect(ctx, pool, ep, sid, false)
+			if err != nil {
+				return err
+			}
+			resolvedBID, err := c.resolveBlockDirect(ctx, pool, ep, resolvedSID, bid)
+			if err != nil {
+				return err
+			}
+			sid = resolvedSID
+			bid = resolvedBID
+		}
+		if creator == "" && !strings.Contains(method, ".") {
+			details, err := c.DescribeBlock(ctx, sid, bid)
+			if err != nil {
+				return err
+			}
+			if details.Block.CreatorName == "" {
+				return fmt.Errorf("rex block call %s: could not determine creator for block %s", method, bid)
+			}
+			creator = details.Block.CreatorName
+		}
+	}
+
 	// When a creator is specified (or method is already creator-qualified),
-	// call the qualified method directly via rex api call so Rex validates
-	// against the block method's schema; otherwise dispatch through block.method.
+	// call the qualified method directly so Rex validates against the block
+	// method's schema; otherwise fall back to block.method in CLI mode.
 	if creator != "" && !strings.HasPrefix(method, creator+".") {
 		qualified := creator + "." + method
 		req := map[string]any{"block_id": bid}

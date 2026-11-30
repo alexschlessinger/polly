@@ -55,8 +55,7 @@ func (t viewTarget) key() string {
 }
 
 type viewState struct {
-	agents       *agentsInspectorState
-	agentsParent *viewTarget
+	agents *agentsInspectorState
 	// depth is the view's bulk state, what Ctrl-O last set; chunks holds the
 	// chunks folded or opened by hand since, which win over it, and
 	// sections the outputs and thoughts opened by a click. Never persisted.
@@ -165,9 +164,9 @@ func (w *sessionWorkspace) viewState(target viewTarget) *viewState {
 	}
 	s := w.states[target.key()]
 	if s == nil {
-		// An inspected view opens expanded: the reader came to see the work,
-		// so its calls are listed. The main conversation opens collapsed.
-		s = &viewState{follow: true, depth: depthExpanded}
+		// An inspected view opens collapsed like the main conversation; click
+		// or Ctrl-O expands its calls.
+		s = &viewState{follow: true, depth: depthCollapsed}
 		w.states[target.key()] = s
 	}
 	return s

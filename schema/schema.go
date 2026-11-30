@@ -12,6 +12,11 @@ import (
 type Schema struct {
 	Raw    map[string]any // Raw JSON schema
 	Strict bool           // Whether to enforce strict validation
+
+	// resolved caches the compiled validator built at construction time when
+	// Raw has not been mutated since resolvedRaw was snapshotted.
+	resolved    *jsonschema.Resolved
+	resolvedRaw map[string]any
 }
 
 // Validate checks that a JSON string conforms to this schema.
@@ -19,17 +24,20 @@ func (s *Schema) Validate(jsonStr string) error {
 	if s == nil {
 		return fmt.Errorf("schema is required")
 	}
-	schemaBytes, err := json.Marshal(s.Raw)
-	if err != nil {
-		return fmt.Errorf("schema marshal error: %w", err)
-	}
-	var compiled jsonschema.Schema
-	if err := json.Unmarshal(schemaBytes, &compiled); err != nil {
-		return fmt.Errorf("schema validation error: %w", err)
-	}
-	resolved, err := compiled.Resolve(nil)
-	if err != nil {
-		return fmt.Errorf("schema validation error: %w", err)
+	resolved := s.resolved
+	if resolved == nil || s.resolvedRaw == nil || !reflect.DeepEqual(s.Raw, s.resolvedRaw) {
+		schemaBytes, err := json.Marshal(s.Raw)
+		if err != nil {
+			return fmt.Errorf("schema marshal error: %w", err)
+		}
+		var compiled jsonschema.Schema
+		if err := json.Unmarshal(schemaBytes, &compiled); err != nil {
+			return fmt.Errorf("schema validation error: %w", err)
+		}
+		resolved, err = compiled.Resolve(nil)
+		if err != nil {
+			return fmt.Errorf("schema validation error: %w", err)
+		}
 	}
 	instance, err := DecodeJSON(jsonStr)
 	if err != nil {
@@ -85,10 +93,12 @@ func SchemaFromBytes(data []byte) (*Schema, error) {
 	if err := json.Unmarshal(data, &compiled); err != nil {
 		return nil, fmt.Errorf("invalid schema: %w", err)
 	}
-	if _, err := compiled.Resolve(nil); err != nil {
+	resolved, err := compiled.Resolve(nil)
+	if err != nil {
 		return nil, fmt.Errorf("invalid schema: %w", err)
 	}
-	return &Schema{Raw: raw, Strict: true}, nil
+	snapshot, _ := SnapshotMap(raw)
+	return &Schema{Raw: raw, Strict: true, resolved: resolved, resolvedRaw: snapshot}, nil
 }
 
 // MustSchemaFor is SchemaFor for static definitions; it panics on an invalid type.

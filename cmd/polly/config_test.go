@@ -138,7 +138,7 @@ func TestConfigFlagsRejectPurgeWithOtherFlags(t *testing.T) {
 	tests := [][]string{
 		{"--purge", "--model", "openai/gpt-5.4"},
 		{"--purge", "--confirm"},
-		{"--purge", "--meta"},
+		{"--purge", "--metadata"},
 		{"--purge", "--sandbox", "base"},
 		{"--purge", "--nosandbox"},
 		{"--purge", "--denypath", "/secrets"},
@@ -165,7 +165,7 @@ func TestConfigFlagsRejectPurgeWithOtherFlags(t *testing.T) {
 }
 
 func TestDefineFlagsWithGroupsContextManagementMutex(t *testing.T) {
-	_, groups := defineFlagsWithGroups()
+	_, groups := defineFlagsWithGroups(nil)
 	if len(groups) != 1 {
 		t.Fatalf("len(groups) = %d, want 1", len(groups))
 	}
@@ -232,61 +232,34 @@ func TestAskAliases(t *testing.T) {
 	}
 }
 
-func TestParseConfigMeta(t *testing.T) {
+func TestParseConfigMetadata(t *testing.T) {
 	var got bool
+	tracker := newFlagTracker()
 	cmd := &cli.Command{
-		Flags: func() []cli.Flag { f, _ := defineFlagsWithGroups(); return f }(),
+		Flags:    func() []cli.Flag { f, _ := defineFlagsWithGroups(tracker); return f }(),
+		Metadata: tracker.metadata(),
 		Action: func(_ context.Context, c *cli.Command) error {
-			got = parseConfig(c).Meta
+			got = parseConfig(c).Metadata
 			return nil
 		},
 	}
-	if err := cmd.Run(context.Background(), []string{"polly", "--meta", "-p", "hi"}); err != nil {
+	if err := cmd.Run(context.Background(), []string{"polly", "--metadata", "-p", "hi"}); err != nil {
 		t.Fatalf("run error = %v", err)
 	}
 	if !got {
-		t.Fatal("Meta = false, want true when --meta is set")
-	}
-}
-
-func TestParseConfigActivityDetails(t *testing.T) {
-	for _, tc := range []struct {
-		name, env string
-		args      []string
-		want      bool
-	}{
-		{"default", "", nil, false},
-		{"flag", "", []string{"--activity-details"}, true},
-		{"environment", "true", nil, true},
-		{"explicit false", "true", []string{"--activity-details=false"}, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Setenv("POLLYTOOL_ACTIVITY_DETAILS", tc.env)
-			var config *Config
-			cmd := &cli.Command{Flags: outputConfigFlags(), Action: func(_ context.Context, c *cli.Command) error { config = parseConfig(c); return nil }}
-			if err := cmd.Run(context.Background(), append([]string{"polly"}, tc.args...)); err != nil {
-				t.Fatal(err)
-			}
-			if config.ActivityDetails != tc.want {
-				t.Fatalf("details=%v want=%v", config.ActivityDetails, tc.want)
-			}
-			// The env var may be exported globally; a bare REPL must still
-			// start and simply ignore the one-shot trailer.
-			mode, err := selectConversationMode(config, false)
-			if err != nil || mode != conversationModeREPL || config.ActivityDetails {
-				t.Fatalf("mode=%v err=%v details=%v", mode, err, config.ActivityDetails)
-			}
-		})
+		t.Fatal("Metadata = false, want true when --metadata is set")
 	}
 }
 
 func TestSandboxPresetFlagDefaultsAndValidation(t *testing.T) {
 	var parsed *Config
-	flags, groups := defineFlagsWithGroups()
+	tracker := newFlagTracker()
+	flags, groups := defineFlagsWithGroups(tracker)
 	cmd := &cli.Command{
 		Name:                   "polly",
 		Flags:                  flags,
 		MutuallyExclusiveFlags: groups,
+		Metadata:               tracker.metadata(),
 		Action: func(ctx context.Context, cmd *cli.Command) error {
 			parsed = parseConfig(cmd)
 			return nil
@@ -480,11 +453,13 @@ func TestParseConfigCollectsRepeatedAddDirFlags(t *testing.T) {
 }
 
 func runConfigValidationCommand(args ...string) error {
-	flags, groups := defineFlagsWithGroups()
+	tracker := newFlagTracker()
+	flags, groups := defineFlagsWithGroups(tracker)
 	cmd := &cli.Command{
 		Name:                   "polly",
 		Flags:                  flags,
 		MutuallyExclusiveFlags: groups,
+		Metadata:               tracker.metadata(),
 		Action: func(ctx context.Context, cmd *cli.Command) error {
 			return validateSandboxFlagCombination(cmd, parseConfig(cmd))
 		},

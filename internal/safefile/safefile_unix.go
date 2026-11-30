@@ -111,6 +111,53 @@ func openDirectory(path string) (*os.File, error) {
 	return os.NewFile(uintptr(fd), path), nil
 }
 
+// mkdirAllNoFollow walks path from the root one component at a time using
+// openat(..., O_DIRECTORY|O_NOFOLLOW) and creates missing components with
+// mkdirat, refusing any symlink along the route.
+func mkdirAllNoFollow(path string, perm os.FileMode) error {
+	if !filepath.IsAbs(path) {
+		return &os.PathError{Op: "mkdir", Path: path, Err: errors.New("path is not absolute")}
+	}
+	sep := string(os.PathSeparator)
+	components := strings.Split(strings.TrimPrefix(filepath.Clean(path), sep), sep)
+	dirfd, err := openat(unix.AT_FDCWD, sep, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return &os.PathError{Op: "mkdir", Path: sep, Err: err}
+	}
+	if len(components) == 1 && components[0] == "" {
+		unix.Close(dirfd)
+		return nil
+	}
+	for i, component := range components {
+		curPath := sep + strings.Join(components[:i+1], sep)
+		fd, err := openat(dirfd, component, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+		if err == syscall.ENOENT {
+			if mkErr := mkdirat(dirfd, component, uint32(perm.Perm())); mkErr != nil && mkErr != syscall.EEXIST {
+				unix.Close(dirfd)
+				return &os.PathError{Op: "mkdir", Path: curPath, Err: mkErr}
+			}
+			fd, err = openat(dirfd, component, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+		}
+		unix.Close(dirfd)
+		if err != nil {
+			return &os.PathError{Op: "mkdir", Path: curPath, Err: symlinkError(err)}
+		}
+		dirfd = fd
+	}
+	unix.Close(dirfd)
+	return nil
+}
+
+func mkdirat(dirfd int, name string, mode uint32) error {
+	for {
+		err := unix.Mkdirat(dirfd, name, mode)
+		if err == syscall.EINTR {
+			continue
+		}
+		return err
+	}
+}
+
 func openat(dirfd int, name string, flag int, mode uint32) (int, error) {
 	for {
 		fd, err := unix.Openat(dirfd, name, flag, mode)

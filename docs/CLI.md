@@ -121,24 +121,36 @@ Assistant commentary is retained in session history for provider replay and
 is hidden from the main chat and line output, which show only final or unphased
 answer text. The agent panel exposes interim commentary as progress updates.
 
-The settled answer goes to stdout. Live activity goes to stderr and clears
-itself when the turn ends. Redirected stdout gets raw Markdown, and activity is
-left out entirely when stderr is redirected or `TERM=dumb`.
+The settled answer goes to stdout. Live activity goes to stderr as a single
+overwritten line and settles at turn end into a dim summary trailer (model,
+thought time, tool/agent counts, elapsed time, total tokens, aggregate `tok/s`,
+cache hit rate, and total cost across parent and agents). Redirected stdout
+gets raw Markdown, and status output is left out entirely when stderr is
+redirected, `TERM=dumb`, or `--quiet` is set (and the human trailer is omitted
+when `--metadata` owns stderr).
 
-Activity is plain text and ignores the theme. The live line names what the
-turn is doing, counts tools and agents, and ticks its elapsed time once a
-second; when the terminal is narrow it drops fields rather than wrapping. The
-settled summary lists thought time, tool and agent counts, elapsed time,
-tokens, cache hits, and cost. Only failed tool calls, warnings, and a failed
-turn are marked with `✗`, and those are the only lines colored (red);
-`NO_COLOR` turns that off too.
+The status line ignores the theme: a Braille spinner and the current state
+(`thinking`, `writing` while buffering a settled answer, `streaming` under
+`--stream`, `running <tool>`, `waiting for agents`, or retry wait) sit on the
+left in the terminal's normal foreground while fixed-width metadata (tool/agent
+counts, bare model name, elapsed time, aggregate generation `tok/s`, and total
+run cost) right-aligns in ANSI dim so state and metric changes don't shift
+columns horizontally; alerts (warnings, `✗` notices, and retry waits) print
+red, and `NO_COLOR` turns off styling while keeping the spinner and cursor
+updates. When the terminal is narrow, optional metadata drops rather than
+wrapping.
+
+On a live TTY stderr without `--quiet`, one-shot runs also emit terminal
+signals matching the TUI: `OSC 7501` program status (including active workers
+and `--confirm` approval prompts) in Rex, `OSC 9;4` taskbar progress in Ghostty
+and Windows Terminal, and window title updates wrapped in `CSI 22/23` title
+push/pop — all cleared on exit.
 
 | Flag | Effect |
 |---|---|
 | `--stream` | Emit text as it arrives |
 | `--quiet` | Hide activity |
-| `--activity-details` | Print bounded thought, tool, agent, and image summaries at turn end |
-| `--meta` | Emit a `polly-meta` record |
+| `--metadata` | Emit a JSON run-outcome object to stderr |
 
 A turn that hits a token or iteration cap exits with an incomplete-turn status.
 
@@ -291,12 +303,16 @@ report for both `/context` and `/context text`.
 The Changes count, such as `+100 −20`, is informational. Open a tool row for its
 recorded diff; use Git to inspect the net workspace diff.
 
-A `~` anywhere means an estimate. The status bar totals what the session has
-spent since this Polly opened it, swarm members included. `/context text` reports
-the last turn on its own when available: its time, tokens in and out, cache rate,
-and cost, exact when the provider bills it (OpenRouter) and estimated from the
-model's advertised rates otherwise. `--meta` adds `cost_usd`, plus `cost_estimated=true`
-when the cost wasn't billed.
+A `~` anywhere means an estimate. While a turn is running, the status bar's
+left slot shows elapsed time beside live aggregate generation `tok/s` (parent
+and parallel agents combined) whenever horizontal room allows, while the right
+side totals what the session has spent since this Polly opened it, swarm
+members included. The Context popup and `/context text` also report the last
+turn's rollup when available: its time, total tokens in and out across parent
+and agents, aggregate `tok/s`, cache rate, and total turn cost, exact when the
+provider bills it (OpenRouter) and estimated from the model's advertised rates
+otherwise. `--metadata` emits a JSON object to stderr including `tokens_per_second`,
+`cost_usd`, and `cost_estimated` (when estimated rather than billed).
 
 A session open in another running Polly is unavailable in the picker. Inside
 [Rex, tmux, or Zellij](#terminal-multiplexers), picking it switches to that
@@ -347,16 +363,24 @@ own TUI with the same layout and shortcuts.
   (below 120 columns, the agent panel uses the full width and docking is
   unavailable). Press `Alt-P` on a focused panel—or click `◨` / `❐` in its
   border—to dock it beside the conversation as a split pane or float it again.
-  Polly remembers each panel's preference across launches in `POLLYTOOL_PANES`
-  (comma-separated: `agents`, `todo`, `context`) in `~/.pollytool/config`, which
-  the `POLLYTOOL_PANES` environment variable overrides.
-- **Quick pickers.** `/help` opens a filterable command and skill launcher
-  (commands with no arguments run immediately; commands needing arguments or
-  skills populate the composer; the last row opens the full keybinding
-  reference). `/model` lists models for the current provider and switches the
-  session to your choice (falling back to `/setup` if the catalog is
-  unavailable). `/title` with no argument prompts to edit the current session
-  title.
+  `/sessions` (`Ctrl-G`) also supports `Alt-P` to dock as a persistent live
+  sessions sidebar that stays open as you switch between sessions (or float back
+  to a centered dialog). Polly remembers each panel's preference across launches
+  in `POLLYTOOL_PANES` (comma-separated: `agents`, `todo`, `context`,
+  `sessions`) in `~/.pollytool/config`, which the `POLLYTOOL_PANES` environment
+  variable overrides.
+- **Interactive dialogs & quick pickers.** `/setup` (and `/keys`), `/sessions`,
+  `/theme` (with live preview over your unobstructed transcript), `/help`
+  (command/skill launcher and full keybinding reference), `/model`, `/title`,
+  and `/login` open as centered, immediately focused floating windows inside
+  Rex, tmux (3.8+ floating panes or 3.2–3.7 `display-popup`), and Zellij, and
+  fall back to Polly's in-TUI modals everywhere else. In `/help`, commands with
+  no arguments run immediately, commands needing arguments or skills populate
+  the composer, and the last row opens the full keybinding reference. `/model`
+  lists models for the current provider and switches the session to your choice
+  (falling back to `/setup` if the catalog is unavailable). `/title` with no
+  argument prompts to edit the current session title. Turn-awaited approvals
+  and model questions stay in Polly's TUI.
 - **Agent wall (`/wall`).** Inside Rex, tmux, or Zellij, `/wall` opens a
   dedicated tab or window tiled with live panes for up to nine active or
   waiting agents; new agents reuse panes left by finished ones unless you've
@@ -373,11 +397,14 @@ request, Polly falls back to its own TUI.
 
 Across all three hosts, Polly delegates:
 
-- **Panels:** TODO, agent panel, and context open as native floating panes or
-  docked splits, controlled with the same `Tab` and `Alt-P` shortcuts and
-  remembered in `POLLYTOOL_PANES` (context request history renders in text in
-  hosted panes rather than as an image). Moving or resizing a floating pane
-  manually pins it where you put it.
+- **Panels & dialogs:** TODO, agent panel, context, and docked sessions open as
+  native floating panes or docked splits, controlled with the same `Tab` and
+  `Alt-P` shortcuts and remembered in `POLLYTOOL_PANES` (context request history
+  renders in text in hosted panes rather than as an image). Interactive dialogs
+  (`/setup`, `/sessions`, `/theme`, `/help`, `/model`, `/title`, `/login`) open
+  as centered floating windows that take keyboard focus immediately (and return
+  focus when dismissed or applied). Moving or resizing a floating pane manually
+  pins it where you put it.
 - **Sessions as tabs/windows:** `/new` and `/sessions` launch another Polly
   instance in its own tab or window with your current flags and environment.
   Picking a session already open in another Polly on the same multiplexer host
@@ -430,34 +457,41 @@ Across all three hosts, Polly delegates:
   }
   ```
 
-  Without this action, Polly uses its own built-in pickers. Tool approvals and
-  model questions always appear in Polly first, then mirror to the Rex palette
-  immediately if Polly isn't focused or after 15 seconds of inactivity (using a
-  harmless first row so stray keystrokes can't accidentally approve a tool).
-  Whichever side you answer first resolves the prompt. Note that renaming
-  another session with `F2` is only available in Polly's built-in session
-  picker.
+  Without this action (or when `/sessions` is docked via `Alt-P`), Polly opens
+  its built-in pickers in floating Rex windows (or a docked sidebar). Tool
+  approvals and model questions always appear in Polly first, then mirror to the
+  Rex palette immediately if Polly isn't focused or after 15 seconds of
+  inactivity (using a harmless first row so stray keystrokes can't accidentally
+  approve a tool). Whichever side you answer first resolves the prompt. Note
+  that renaming another session with `F2` is only available in Polly's built-in
+  session picker.
 
 #### tmux
 
 - Works out of the box with no configuration.
-- **Floating panes** require tmux 3.8+ (`new-pane`). On older tmux versions,
-  floating panels draw inside Polly's TUI while docked splits, session windows,
-  `/plan edit`, and `/wall` still use tmux natively.
-- Dock or float panels with `Alt-P`, `join-pane`, or `break-pane -W`.
-- Interactive pickers, approvals, and model questions stay in Polly's TUI.
+- **Floating panes & dialogs:** tmux 3.8+ uses native floating panes (`new-pane`)
+  for both side panels and interactive dialogs. On tmux 3.2–3.7, interactive
+  dialogs (`/setup`, `/sessions`, `/theme`, `/help`, `/model`, `/title`,
+  `/login`) open in native centered `display-popup` overlays, while passive
+  floating side panels draw inside Polly's TUI and docked splits (including
+  docked `/sessions`), session windows, `/plan edit`, and `/wall` use tmux
+  natively.
+- Dock or float panels (including `/sessions`) with `Alt-P`, `join-pane`, or
+  `break-pane -W`.
+- Turn-awaited approvals and model questions stay in Polly's TUI.
 
 #### Zellij
 
 - Works out of the box on Zellij versions that support
   `zellij action list-panes` (older versions stay inside Polly's TUI).
 - Floating panels open as pinned floating panes so they stay visible while you
-  type. Embedded panels split side-by-side beside Polly rather than stacking
+  type; interactive dialogs open as focused floating panes and return focus when
+  closed. Embedded panels split side-by-side beside Polly rather than stacking
   vertically.
 - If Zellij binds `Alt-P`, use Zellij's own embed/float keybinding instead.
 - `/plan edit` opens a pane beside Polly for graphical editors as well, since
   Zellij doesn't expose whether a command claimed the terminal.
-- Interactive pickers, approvals, and model questions stay in Polly's TUI.
+- Turn-awaited approvals and model questions stay in Polly's TUI.
 
 ### Keys
 
@@ -872,8 +906,6 @@ earlier rounds of the same turn were saved.
 Reasoning uses the same Markdown layout as responses, including paragraphs,
 lists, code, links, and tables, with muted colors. An opened thought shows the
 retained tail of its step's text and notes when earlier text has been trimmed.
-The line frontend's `--activity-details` prints a short thought tail at
-settlement rather than streaming a live thought preview.
 
 ### Tools and changes
 
@@ -955,18 +987,17 @@ use their own endpoints.
 
 Click the model in the status bar or run `/setup` with no argument to open the
 setup form. It opens in the composer's place, under the rule, with the
-conversation still visible above it. The title row names its scope
-(`launch defaults`) and lists the keys; an error that stops Apply takes the
-place of the scope.
+conversation still visible above it. The title row lists the keys; an error
+that stops Apply takes their place.
 
 `/setup` lists one row per field: provider, model, key, context, endpoint,
 effort, theme, and sandbox. For a provider you sign in to, the key row shows
-the account instead; `/login` signs in. Up/Down moves between rows, Left/Right
-steps the provider, effort, theme, and sandbox, and Tab completes a model name
-and cycles through matches (Shift-Tab goes backward; typing starts a fresh
-cycle). Enter applies from any row, and Escape, Ctrl-C, or a click outside the
-form discards the draft. Notes on the right say where the key comes from, the
-model's prices and context window, and what a sandbox choice means; a sandbox
+the account instead; `/login` signs in. Left/Right steps the provider, effort,
+theme, and sandbox, and Tab completes a model name and cycles through matches
+(Shift-Tab goes backward; typing starts a fresh cycle). Enter applies from any
+row, and Escape, Ctrl-C, or a click outside the form discards the draft. Notes
+on the right say where the key comes from, the model's prices and context
+window, and what a sandbox choice means; a sandbox
 change takes effect from the next launch.
 
 ### Discovery and completion
@@ -1165,6 +1196,13 @@ Six opt-in built-in tools let a model inspect and drive a Rex multiplexer server
 `rex_client`). They aren't enabled by default—select the ones you want with `-t`
 (remembering that `-t` replaces the default tool list, so include `bash`,
 `read_file`, etc. if you still want them).
+
+Local Rex operations—including all TUI pane, float, `/wall`, and command-palette
+features as well as `rex_inspect`, `rex_layout`, `rex_terminal`, `rex_api`, and
+`rex_client`—connect directly to the Rex server API (`/api/control` and
+`/api/help`) without requiring the `rex` binary on `PATH`. Ad-hoc Lua scripts
+(`rex_lua`), `hosts_check`, and remote SSH/Tailscale `-S` hosts still invoke
+the `rex` CLI.
 
 Under a sandbox policy, add the `rex` preset (for example
 `--sandbox default+rex`) to pass `REX_SESSION`, `REX_BLOCK`, and

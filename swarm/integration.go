@@ -7,36 +7,15 @@ import (
 	"time"
 
 	"github.com/alexschlessinger/pollytool/internal/ids"
+	swarmstate "github.com/alexschlessinger/pollytool/swarm/internal/state"
 	"github.com/alexschlessinger/pollytool/worktree"
 )
 
-type IntegrationInput struct {
-	TaskReference
-	Base      worktree.Snapshot `json:"base"`
-	Submitted worktree.Snapshot `json:"submitted"`
-}
+type IntegrationInput = swarmstate.IntegrationInput
 
 // IntegrationCandidate binds an ordered merge and every repair to exact task
 // revisions. Snapshots are immutable; no checkout is allocated by preparation.
-type IntegrationCandidate struct {
-	ID          string              `json:"id"`
-	Run         string              `json:"run"`
-	Status      string              `json:"status"`
-	Inputs      []IntegrationInput  `json:"inputs"`
-	Repairs     []IntegrationInput  `json:"repairs"`
-	Pending     []IntegrationInput  `json:"pending"`
-	Parent      worktree.Snapshot   `json:"parent"`
-	Merged      worktree.Snapshot   `json:"merged"`
-	Conflicts   []worktree.Conflict `json:"conflicts"`
-	Drift       string              `json:"drift"`
-	Plan        worktree.ApplyPlan  `json:"plan"`
-	Accepted    bool                `json:"accepted"`
-	Predecessor string              `json:"predecessor,omitempty"`
-	Successor   string              `json:"successor,omitempty"`
-	Created     time.Time           `json:"created"`
-	// Receipt is hydrated from the authoritative apply domain on reads.
-	Receipt *ApplyRecord `json:"receipt,omitempty"`
-}
+type IntegrationCandidate = swarmstate.IntegrationCandidate
 type IntegrationRefresh struct {
 	*IntegrationCandidate
 	Changed bool `json:"changed"`
@@ -79,7 +58,7 @@ func integrationInputs(s *State, refs []TaskReference) ([]IntegrationInput, stri
 	return inputs, run, nil
 }
 
-func (c *IntegrationCandidate) references() []TaskReference {
+func candidateReferences(c *IntegrationCandidate) []TaskReference {
 	refs := make([]TaskReference, 0, len(c.Inputs)+len(c.Repairs))
 	for _, input := range c.Inputs {
 		refs = append(refs, input.TaskReference)
@@ -120,7 +99,7 @@ func currentCandidate(s *State, task *Task) *IntegrationCandidate {
 		if c.Status != "ready" && c.Status != "conflicted" || validCandidate(s, c) != nil || completedUnchangedCandidate(s, c) {
 			continue
 		}
-		for _, ref := range c.references() {
+		for _, ref := range candidateReferences(c) {
 			if ref.Task == task.ID && (newest == nil || c.Created.After(newest.Created) || c.Created.Equal(newest.Created) && c.ID > newest.ID) {
 				newest = c
 			}
@@ -171,16 +150,16 @@ func storeCandidate(s *State, c *IntegrationCandidate) error {
 		}
 	}
 	tasks := map[string]bool{}
-	for _, ref := range c.references() {
+	for _, ref := range candidateReferences(c) {
 		tasks[ref.Task] = true
 	}
 	for _, old := range s.Integrations {
 		if old.ID == c.ID || validCandidate(s, old) != nil {
 			continue
 		}
-		for _, ref := range old.references() {
+		for _, ref := range candidateReferences(old) {
 			if tasks[ref.Task] {
-				old = s.ownIntegration(old.ID)
+				old = ownIntegration(s, old.ID)
 				old.Status, old.Successor = "superseded", c.ID
 				break
 			}
@@ -279,7 +258,7 @@ func (r *Runtime) ReviseIntegration(ctx context.Context, id string, repair TaskR
 		if run != old.Run || !sameCapturedCommit(&inputs[0].Base, &old.Merged) {
 			return fail("invalid_repair", "repair must start from the exact candidate commit")
 		}
-		for _, ref := range old.references() {
+		for _, ref := range candidateReferences(old) {
 			if ref.Task == repair.Task {
 				return fail("invalid_repair", "repair requires a distinct task")
 			}
@@ -368,18 +347,18 @@ func (r *Runtime) AcceptIntegration(ctx context.Context, id string) (*Integratio
 	r.parentTools.Lock()
 	defer r.parentTools.Unlock()
 	err := r.edit(ctx, func(s *State) error {
-		c := s.ownIntegration(id)
+		c := ownIntegration(s, id)
 		if err := validCandidate(s, c); err != nil {
 			return err
 		}
 		if c.Status != "ready" || len(c.Pending) > 0 || len(c.Conflicts) > 0 {
 			return fail("conflicts", "candidate has unresolved inputs")
 		}
-		for _, ref := range c.references() {
+		for _, ref := range candidateReferences(c) {
 			if err := reactivateTask(s, s.Tasks[ref.Task]); err != nil {
 				return err
 			}
-			s.ownTask(ref.Task).AcceptedRevision = ref.Revision
+			ownTask(s, ref.Task).AcceptedRevision = ref.Revision
 		}
 		c.Accepted = true
 		return nil
@@ -423,7 +402,7 @@ func (r *Runtime) ApplyIntegration(ctx context.Context, id string) (*ApplyRecord
 // applyLocked keeps the receipt read inside the same exclusion even when the
 // caller was canceled after the write's commit boundary.
 func (r *Runtime) applyLocked(ctx context.Context, c *IntegrationCandidate) (*ApplyRecord, error) {
-	if err := r.applyPlanLocked(ctx, c.Plan, c.references()); err != nil {
+	if err := r.applyPlanLocked(ctx, c.Plan, candidateReferences(c)); err != nil {
 		return nil, err
 	}
 	readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), applyOutcomeTimeout)

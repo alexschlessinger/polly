@@ -115,6 +115,38 @@ func retryableStatus(code int) bool {
 // message.
 const maxErrorBody = 1 << 20
 
+// maxDrainTail bounds trailing bytes drained after a response is logically
+// finished so HTTP/1.1 keep-alive returns the connection to the idle pool.
+const maxDrainTail = 4 << 10
+
+// DrainTail consumes a bounded trailing remainder (such as whitespace after a
+// decoded JSON body or the terminating chunk of an SSE stream after [DONE])
+// so HTTP/1.1 keep-alive reuses the underlying TCP connection on Close.
+func DrainTail(r io.Reader) {
+	_, _ = io.Copy(io.Discard, io.LimitReader(r, maxDrainTail))
+}
+
+// drainTailWait bounds DrainTailBounded: the terminating chunk of a finished
+// stream is already in flight or it is not coming.
+const drainTailWait = 100 * time.Millisecond
+
+// DrainTailBounded is DrainTail for a stream whose server may hold the
+// response open after its last event: it gives up after a moment, and the
+// caller's Close of the body then ends the read it left behind.
+func DrainTailBounded(r io.Reader) {
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		DrainTail(r)
+	}()
+	timer := time.NewTimer(drainTailWait)
+	defer timer.Stop()
+	select {
+	case <-done:
+	case <-timer.C:
+	}
+}
+
 // ReadError drains a non-2xx body and decodes the providers' shared error
 // envelope {"error": E}. When the envelope is present it is returned with ok
 // set; otherwise the raw body (empty when it could not be read) is returned

@@ -344,12 +344,12 @@ func TestInspectorSectionsAndLogicalAnchorSurviveRefreshAndEviction(t *testing.T
 	r.inspect(tabViewTarget(r.visibleTab()))
 	v := waitInspector(t, r, 140)
 	s := r.workspace().viewState(v.target)
-	// The view opens expanded; a chunk folded by hand has to stay folded.
+	// The view opens collapsed; a chunk opened by hand has to stay open.
 	for _, rec := range v.model.toolDisclosures.all() {
-		if !v.model.lineOpenOf(rec) {
-			t.Fatal("an inspected view did not open expanded")
+		if v.model.lineOpenOf(rec) {
+			t.Fatal("an inspected view did not open collapsed")
 		}
-		v.model.setLineOpenOf(rec, false)
+		v.model.setLineOpenOf(rec, true)
 	}
 	rememberViewSections(v.model, s)
 	rows := v.view.Rows(v.model, v.geometry.width)
@@ -370,8 +370,8 @@ func TestInspectorSectionsAndLogicalAnchorSurviveRefreshAndEviction(t *testing.T
 		t.Fatalf("lost logical anchor: %d %s", s.top, plainCells(v.model.visual.rows[s.top]))
 	}
 	for _, rec := range v.model.toolDisclosures.all() {
-		if v.model.lineOpenOf(rec) {
-			t.Fatal("a chunk folded by hand reopened")
+		if !v.model.lineOpenOf(rec) {
+			t.Fatal("a chunk opened by hand folded back")
 		}
 	}
 }
@@ -391,8 +391,8 @@ func TestFocusedInspectorCtrlOTogglesItsOwnView(t *testing.T) {
 		t.Fatalf("inspector view carried no activity: thoughts=%d tools=%d",
 			v.model.reasoningRecords.count(), v.model.toolDisclosures.count())
 	}
-	// An inspected view opens expanded; the conversation it shows, collapsed.
-	if v.model.depth != depthExpanded || r.model.depth != depthCollapsed {
+	// Both the inspected view and the main conversation open collapsed.
+	if v.model.depth != depthCollapsed || r.model.depth != depthCollapsed {
 		t.Fatalf("fresh views: inspected=%v conversation=%v", v.model.depth, r.model.depth)
 	}
 	r.workspace().inspector.focused = true
@@ -400,8 +400,8 @@ func TestFocusedInspectorCtrlOTogglesItsOwnView(t *testing.T) {
 	behind := disclosureStates(r.model)
 	r.handleEvent(ui.Event{Type: ui.KeyboardEvent, ID: "<C-o>"})
 	v = waitInspector(t, r, 140)
-	if v.model.depth != depthCollapsed {
-		t.Fatal("focused Ctrl-O did not collapse the inspected view")
+	if v.model.depth != depthExpanded {
+		t.Fatal("focused Ctrl-O did not expand the inspected view")
 	}
 	for _, rec := range v.model.reasoningRecords.all() {
 		if rec.anyOpen() {
@@ -409,31 +409,31 @@ func TestFocusedInspectorCtrlOTogglesItsOwnView(t *testing.T) {
 		}
 	}
 	for _, rec := range v.model.toolDisclosures.all() {
-		if v.model.lineOpenOf(rec) || rec.rows[0].outputExpanded {
-			t.Fatal("focused Ctrl-O left the inspected chunk open or opened its output")
+		if !v.model.lineOpenOf(rec) || rec.rows[0].outputExpanded {
+			t.Fatal("focused Ctrl-O left the inspected chunk folded or opened its output")
 		}
 	}
 	if got := disclosureStates(r.model); got != behind {
 		t.Fatalf("inspected state leaked into the visible conversation: %q, was %q", got, behind)
 	}
-	if s := r.workspace().viewState(v.target); s.depth != depthCollapsed {
+	if s := r.workspace().viewState(v.target); s.depth != depthExpanded {
 		t.Fatal("the bulk state was not stored for the view")
 	}
 	r.model.completeToolDisclosure()
 	later := r.model.appendToolCallStart(messages.ChatMessageToolCall{ID: "later", Name: "view_image"})
 	behind = disclosureStates(r.model)
 	v = waitInspector(t, r, 140)
-	if rec := v.model.toolDisclosures.get(later.id); v.model.lineOpenOf(rec) || rec.rows[0].outputExpanded {
-		t.Fatal("a later projected chunk did not follow the view's collapsed state")
+	if rec := v.model.toolDisclosures.get(later.id); !v.model.lineOpenOf(rec) || rec.rows[0].outputExpanded {
+		t.Fatal("a later projected chunk did not follow the view's expanded state")
 	}
 	r.handleEvent(ui.Event{Type: ui.KeyboardEvent, ID: "<C-o>"})
 	v = waitInspector(t, r, 140)
-	if v.model.depth != depthExpanded {
-		t.Fatal("second Ctrl-O did not expand the inspected view")
+	if v.model.depth != depthCollapsed {
+		t.Fatal("second Ctrl-O did not collapse the inspected view")
 	}
 	for _, rec := range v.model.toolDisclosures.all() {
-		if !v.model.lineOpenOf(rec) || rec.rows[0].outputExpanded {
-			t.Fatal("expanding left the inspected chunk folded or opened its output")
+		if v.model.lineOpenOf(rec) || rec.rows[0].outputExpanded {
+			t.Fatal("collapsing left the inspected chunk open or opened its output")
 		}
 	}
 	if got := disclosureStates(r.model); got != behind {
@@ -453,7 +453,7 @@ func TestFocusedInspectorCtrlOStateHoldsForLaterActivity(t *testing.T) {
 	r.workspace().inspector.focused = true
 	r.handleEvent(ui.Event{Type: ui.KeyboardEvent, ID: "<C-o>"})
 	v := waitInspector(t, r, 140)
-	if s := r.workspace().viewState(v.target); s.depth != depthCollapsed {
+	if s := r.workspace().viewState(v.target); s.depth != depthExpanded {
 		t.Fatal("focused Ctrl-O did not record the state for the view")
 	}
 	r.model.completeToolDisclosure()
@@ -461,22 +461,22 @@ func TestFocusedInspectorCtrlOStateHoldsForLaterActivity(t *testing.T) {
 	r.model.appendThinking("later thought")
 	r.model.appendToolCallStart(messages.ChatMessageToolCall{ID: "later", Name: "bash"})
 	v = waitInspector(t, r, 140)
-	if v.model.toolDisclosures.count() != 2 || v.model.depth != depthCollapsed {
-		t.Fatalf("later activity did not land in the collapsed view: tools=%d depth=%v", v.model.toolDisclosures.count(), v.model.depth)
+	if v.model.toolDisclosures.count() != 2 || v.model.depth != depthExpanded {
+		t.Fatalf("later activity did not land in the expanded view: tools=%d depth=%v", v.model.toolDisclosures.count(), v.model.depth)
 	}
 	for _, rec := range v.model.toolDisclosures.all() {
-		if v.model.lineOpenOf(rec) {
-			t.Fatal("a later chunk did not follow the view's collapsed state")
+		if !v.model.lineOpenOf(rec) {
+			t.Fatal("a later chunk did not follow the view's expanded state")
 		}
 	}
 	r.handleEvent(ui.Event{Type: ui.KeyboardEvent, ID: "<C-o>"})
 	v = waitInspector(t, r, 140)
-	if v.model.depth != depthExpanded {
-		t.Fatal("second Ctrl-O did not expand the view")
+	if v.model.depth != depthCollapsed {
+		t.Fatal("second Ctrl-O did not collapse the view")
 	}
 	for _, rec := range v.model.reasoningRecords.all() {
 		if rec.anyOpen() {
-			t.Fatal("expanding opened an inspected thought's text")
+			t.Fatal("collapsing opened an inspected thought's text")
 		}
 	}
 }
@@ -564,8 +564,16 @@ func TestFocusedInspectorCtrlODoesNotReportNewOutput(t *testing.T) {
 	r.workspace().inspector.focused = true
 	r.handleEvent(ui.Event{Type: ui.KeyboardEvent, ID: "<C-o>"})
 	v = paint()
+	if v.model.depth != depthExpanded {
+		t.Fatal("focused Ctrl-O did not expand the inspected view")
+	}
+	if r.surface.body.OverlayBottom != nil {
+		t.Fatal("expanding every chunk was reported as new output")
+	}
+	r.handleEvent(ui.Event{Type: ui.KeyboardEvent, ID: "<C-o>"})
+	v = paint()
 	if v.model.depth != depthCollapsed {
-		t.Fatal("focused Ctrl-O did not fold the inspected view")
+		t.Fatal("second Ctrl-O did not fold the inspected view")
 	}
 	if r.surface.body.OverlayBottom != nil {
 		t.Fatal("folding every chunk was reported as new output")
@@ -592,12 +600,13 @@ func TestInspectedConversationClickKeepsThoughtTailAcrossProjections(t *testing.
 		{Role: messages.MessageRoleAssistant, Content: "here is the answer"},
 	})
 	r.inspect(viewTarget{session: sessions.ViewTarget{Name: "child"}})
+	r.workspace().viewState(r.workspace().inspector.target).depth = depthExpanded
 	v := waitInspector(t, r, 140)
 	r.render()
 	if len(v.model.disclosurePlacements[activityAll]) == 0 {
 		t.Fatal("inspected conversation laid out no chunk header")
 	}
-	// The agent's chunk opens open, its thought a closed row. A click on
+	// With the chunk expanded, its thought is a closed row. A click on
 	// that row shows the text, another hides it, and each choice survives a
 	// re-projection.
 	for _, open := range []bool{true, false} {
@@ -732,6 +741,7 @@ func TestInspectorMediaFramesAndResize(t *testing.T) {
 	r.model.setLineOpenOf(r.model.currentToolDisclosure(), false)
 	r.model.refreshToolDisclosure(r.model.currentToolDisclosure())
 	watchTestAgent(r, agent)
+	r.workspace().viewState(r.workspace().inspector.target).depth = depthExpanded
 	waitInspector(t, r, 140)
 	for _, width := range []int{140, 80, 120, 180} {
 		screen.SetSize(width, 40)
@@ -938,8 +948,12 @@ func TestParentActionClearsSearchAndWaitsForFirstRead(t *testing.T) {
 	i := &r.workspace().inspector
 	i.searching = true
 	r.inspectorAction("parent")
-	if i.open || i.searching {
-		t.Fatalf("parent navigation left search open or went elsewhere: open=%v searching=%v kind=%v", i.open, i.searching, i.target.kind)
+	if !i.open || i.searching || i.target.kind != agentsViewKind {
+		t.Fatalf("parent navigation left search open or did not return to Agents list: open=%v searching=%v kind=%v", i.open, i.searching, i.target.kind)
+	}
+	r.inspectorAction("parent")
+	if i.open {
+		t.Fatal("parent navigation from Agents list did not close inspector")
 	}
 	r.inspect(viewTarget{session: sessions.ViewTarget{Name: "someone-else"}})
 	i.current = &viewInstance{target: i.target, view: viewFor(i.target.kind), loading: true}
@@ -996,7 +1010,7 @@ func TestInspectorReportsASessionHeldElsewhere(t *testing.T) {
 		t.Fatalf("inspecting a held session: info=%#v tabs=%d", v.info, len(r.tabs))
 	}
 	header := plainStyledText(r.inspectorHeader(80, 3, 0, 0).text)
-	if !strings.Contains(header, "open in another polly") {
+	if !strings.Contains(header, "read-only") {
 		t.Fatalf("header = %q, want the held-elsewhere status", header)
 	}
 	if err := held.Close(); err != nil {
@@ -1007,7 +1021,7 @@ func TestInspectorReportsASessionHeldElsewhere(t *testing.T) {
 	if v.info == nil || v.info.InUse {
 		t.Fatalf("view did not notice the released lease: %#v", v.info)
 	}
-	if header := plainStyledText(r.inspectorHeader(80, 3, 0, 0).text); strings.Contains(header, "open in another polly") {
+	if header := plainStyledText(r.inspectorHeader(80, 3, 0, 0).text); strings.Contains(header, "read-only") {
 		t.Fatalf("header = %q, still reports the released lease", header)
 	}
 }

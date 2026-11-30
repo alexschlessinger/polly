@@ -469,6 +469,56 @@ func TestLastTurnSummaryShowsEstimatesAndCost(t *testing.T) {
 	}
 }
 
+func TestTUIStatusBarAndLastTurnSummaryShowAggregateThroughputAndAgents(t *testing.T) {
+	withDisplayTTY(t)
+	now := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
+	agg := &turnAggregate{now: func() time.Time { return now }}
+
+	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	m := r.model
+	m.status.modelName = "openai/gpt-5.4"
+	m.beginTurn("check")
+	tui := &gotuiTurnUI{repl: r, model: m, config: r.config, turnID: m.turnID}
+	tui.SetTurnAggregate(agg)
+
+	agg.parentGeneratingStart()
+	now = now.Add(2 * time.Second)
+	agg.setParent(2000, 200, 200, false, false, turnCost{usd: 0.02, known: true})
+	agg.memberBeginAttempt("w1")
+	agg.memberStreamed("w1", strings.Repeat("x", 40))
+	agg.memberIteration("w1", 3000, 400, turnCost{usd: 0.05, known: true})
+	agg.parentGeneratingPause()
+
+	// Wide busy status bar shows live aggregate tok/s beside elapsed.
+	wide := plainStyledText(m.statusRow(120))
+	if !strings.Contains(wide, "300 tok/s") {
+		t.Fatalf("wide status bar missing aggregate tok/s: %q", wide)
+	}
+	// Narrow status bar drops tok/s before disturbing right-side fields.
+	narrow := plainStyledText(m.statusRow(24))
+	if strings.Contains(narrow, "tok/s") {
+		t.Fatalf("narrow status bar kept tok/s: %q", narrow)
+	}
+
+	// Live /context summary rolls up parent + agent totals and tok/s.
+	liveSummary := m.lastTurnSummary()
+	for _, want := range []string{"5.0k in / 600 out", "300 tok/s", "$0.07"} {
+		if !strings.Contains(liveSummary, want) {
+			t.Fatalf("live summary missing %q: %q", want, liveSummary)
+		}
+	}
+
+	m.turnStarted = time.Now().Add(-10 * time.Second)
+	agg.finish()
+	r.endTurn(nil)
+	settledSummary := m.lastTurnSummary()
+	for _, want := range []string{"10.0s", "5.0k in / 600 out", "300 tok/s", "$0.07"} {
+		if !strings.Contains(settledSummary, want) {
+			t.Fatalf("settled summary missing %q: %q", want, settledSummary)
+		}
+	}
+}
+
 func TestStatusRowKeepsSpendPrecisionStable(t *testing.T) {
 	m := newReplModel()
 	m.status.modelName = "gpt-mini"
@@ -600,5 +650,29 @@ func TestQueuedPromptEchoNeverTakesAnotherTurnsTime(t *testing.T) {
 				t.Fatalf("prompt rows with a time = %v, want %v", got, want)
 			}
 		})
+	}
+}
+
+// A turn binds its aggregate only once its request is prepared. One that
+// fails before then has spent nothing, and must not settle with the totals
+// the last turn's aggregate still holds.
+func TestTurnFailingBeforeItsAggregateSettlesWithoutTheLastTurnsUsage(t *testing.T) {
+	withDisplayTTY(t)
+	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	m := r.model
+	m.beginTurn("first")
+	agg := newTurnAggregate()
+	(&gotuiTurnUI{repl: r, model: m, config: r.config, turnID: m.turnID}).SetTurnAggregate(agg)
+	agg.setParent(2000, 200, 200, false, false, turnCost{usd: 0.02, known: true})
+	agg.finish()
+	r.endTurn(nil)
+	if m.lastIn != 2000 || m.lastOut != 200 {
+		t.Fatalf("first turn settled %d in, %d out; want 2000 and 200", m.lastIn, m.lastOut)
+	}
+
+	m.beginTurn("second")
+	r.endTurn(errors.New("could not prepare the request"))
+	if m.lastIn != 0 || m.lastOut != 0 || m.lastCost.known || m.lastThroughput.known {
+		t.Fatalf("failed turn inherited the last turn's usage: %d in, %d out, cost %+v, throughput %+v", m.lastIn, m.lastOut, m.lastCost, m.lastThroughput)
 	}
 }

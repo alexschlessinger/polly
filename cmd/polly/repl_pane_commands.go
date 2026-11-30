@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/panes"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/style"
 	"github.com/alexschlessinger/pollytool/llm"
 )
@@ -43,19 +44,19 @@ func (r *managedREPL) pickCommandInHost() bool {
 		return true // The list is up already.
 	}
 	registry := defaultReplCommands
-	var choices []paneChoice
+	var choices []panes.Choice
 	commands := slices.Clone(registry.commands)
 	sort.Slice(commands, func(i, j int) bool { return commands[i].name < commands[j].name })
 	for _, cmd := range commands {
 		if cmd.hidden {
 			continue
 		}
-		choices = append(choices, paneChoice{
-			id:       cmd.name,
-			title:    cmd.usage,
-			subtitle: cmd.summary,
-			detail:   strings.Join(cmd.aliases, " "),
-			icon:     paneIconCommand,
+		choices = append(choices, panes.Choice{
+			ID:       cmd.name,
+			Title:    cmd.usage,
+			Subtitle: cmd.summary,
+			Detail:   strings.Join(cmd.aliases, " "),
+			Icon:     panes.IconCommand,
 		})
 	}
 	if catalog := r.composerCatalog(); catalog != nil {
@@ -64,30 +65,30 @@ func (r *managedREPL) pickCommandInHost() bool {
 			if _, reserved := registry.get("/" + skill.Name); reserved || skill.Command != "" {
 				continue
 			}
-			choices = append(choices, paneChoice{
-				id:       pickSkill + skill.Name,
-				title:    "/" + skill.Name,
-				subtitle: style.Truncate(strings.Join(strings.Fields(skill.Description), " "), pickTitleWidth),
-				detail:   "skill",
-				icon:     paneIconSkill,
+			choices = append(choices, panes.Choice{
+				ID:       pickSkill + skill.Name,
+				Title:    "/" + skill.Name,
+				Subtitle: style.Truncate(strings.Join(strings.Fields(skill.Description), " "), pickTitleWidth),
+				Detail:   "skill",
+				Icon:     panes.IconSkill,
 			})
 		}
 	}
-	choices = append(choices, paneChoice{id: pickHelpPage, title: "Keys and the full help", subtitle: "open the help page in polly", icon: paneIconPage})
-	return r.ask(paneQuestion{title: "Polly commands", hint: "Filter commands and skills", choices: choices}, askCommands, func(answer paneAnswer) {
+	choices = append(choices, panes.Choice{ID: pickHelpPage, Title: "Keys and the full help", Subtitle: "open the help page in polly", Icon: panes.IconPage})
+	return r.ask(panes.Question{Title: "Polly commands", Hint: "Filter commands and skills", Choices: choices}, askCommands, func(answer panes.Answer) {
 		r.model.mu.Lock()
 		defer r.model.mu.Unlock()
-		switch skill, isSkill := strings.CutPrefix(answer.id, pickSkill); {
-		case !answer.given:
-		case answer.id == pickHelpPage:
-			if !r.dialogOpen() {
+		switch skill, isSkill := strings.CutPrefix(answer.ID, pickSkill); {
+		case !answer.Given:
+		case answer.ID == pickHelpPage:
+			if !r.dialogBusy() {
 				r.openHelp(registry.helpLines(), "Help")
 			}
 		case isSkill:
 			// A skill is named at the start of the prompt it is for.
 			r.model.ed.setText("/" + skill + " " + r.model.ed.text())
 		default:
-			if cmd, ok := registry.get(answer.id); ok {
+			if cmd, ok := registry.get(answer.ID); ok {
 				r.typeCommandLocked(cmd)
 			}
 		}
@@ -126,13 +127,13 @@ func (r *managedREPL) editTitle() {
 		return
 	}
 	title := r.model.status.title
-	r.ask(paneQuestion{title: "Session title", hint: "A title for this session", text: true, value: title, confirm: "Save title"}, askTitle, func(answer paneAnswer) {
-		if !answer.given || strings.TrimSpace(answer.text) == "" || !slices.Contains(r.tabs, tab) {
+	r.ask(panes.Question{Title: "Session title", Hint: "A title for this session", Text: true, Value: title, Confirm: "Save title"}, askTitle, func(answer panes.Answer) {
+		if !answer.Given || strings.TrimSpace(answer.Text) == "" || !slices.Contains(r.tabs, tab) {
 			return // Declined, or the session closed while the question was up.
 		}
 		tab.model.mu.Lock()
 		defer tab.model.mu.Unlock()
-		r.runCommandOn(tab, "/title "+answer.text)
+		r.runCommandOn(tab, "/title "+answer.Text)
 	})
 }
 
@@ -158,7 +159,7 @@ func (r *managedREPL) pickModelInHost() bool {
 	form := func() {
 		r.model.mu.Lock()
 		defer r.model.mu.Unlock()
-		if r.model == tab.model && !r.dialogOpen() {
+		if r.model == tab.model && !r.dialogBusy() {
 			r.openSetupForm()
 		}
 	}
@@ -172,16 +173,16 @@ func (r *managedREPL) pickModelInHost() bool {
 				form()
 				return
 			}
-			choices = append(choices, paneChoice{id: pickSetupForm, title: "Setup…", subtitle: "provider, keys and launch defaults", icon: paneIconSetup})
+			choices = append(choices, panes.Choice{ID: pickSetupForm, Title: "Setup…", Subtitle: "provider, keys and launch defaults", Icon: panes.IconSetup})
 			r.model.mu.Lock()
-			asked := r.model == tab.model && r.ask(paneQuestion{title: "Model for this session", hint: "Filter " + provider + " models", choices: choices}, askModels, func(answer paneAnswer) {
+			asked := r.model == tab.model && r.ask(panes.Question{Title: "Model for this session", Hint: "Filter " + provider + " models", Choices: choices}, askModels, func(answer panes.Answer) {
 				switch {
-				case answer.given && answer.id == pickSetupForm:
+				case answer.Given && answer.ID == pickSetupForm:
 					form()
-				case answer.given && slices.Contains(r.tabs, tab):
+				case answer.Given && slices.Contains(r.tabs, tab):
 					tab.model.mu.Lock()
 					defer tab.model.mu.Unlock()
-					r.runCommandOn(tab, "/set model "+answer.id)
+					r.runCommandOn(tab, "/set model "+answer.ID)
 				}
 			})
 			r.model.mu.Unlock()
@@ -195,23 +196,23 @@ func (r *managedREPL) pickModelInHost() bool {
 // modelChoices is the rows of the models list: the models the catalog does
 // not rule out for text and tools, as the setup form suggests them, each
 // under the name /set takes.
-func modelChoices(provider, current string, catalog llm.ModelCatalog) []paneChoice {
-	var choices []paneChoice
+func modelChoices(provider, current string, catalog llm.ModelCatalog) []panes.Choice {
+	var choices []panes.Choice
 	for _, info := range catalog.Models {
 		base, effective := info.ModelCapabilities, info.EffectiveCapabilities("")
 		if !textTools(base) && !textTools(effective) && (textToolsRuledOut(base) || textToolsRuledOut(effective)) {
 			continue
 		}
-		choice := paneChoice{id: provider + "/" + info.ID, title: info.ID}
+		choice := panes.Choice{ID: provider + "/" + info.ID, Title: info.ID}
 		if info.Name != "" && info.Name != info.ID {
-			choice.subtitle = info.Name
+			choice.Subtitle = info.Name
 		}
-		if choice.id == current {
-			choice.detail = "current"
+		if choice.ID == current {
+			choice.Detail = "current"
 		}
 		choices = append(choices, choice)
 	}
-	sort.Slice(choices, func(i, j int) bool { return choices[i].id < choices[j].id })
+	sort.Slice(choices, func(i, j int) bool { return choices[i].ID < choices[j].ID })
 	// One row is kept for the setup form.
 	return choices[:min(len(choices), 1999)]
 }

@@ -427,3 +427,23 @@ func TestContextDashboardNarrowRowsAndThemeInvalidation(t *testing.T) {
 		t.Fatal("Enter did not close the read-only dashboard")
 	}
 }
+
+func TestContextPopoverDisplaysLastTurnAggregateSummary(t *testing.T) {
+	d := &contextPopover{
+		snapshot: contextSnapshot{cache: "unknown"},
+		lastTurn: "10.0s · 5.0k in / 600 out · 300 tok/s · $0.07",
+	}
+	var lines []string
+	for _, item := range d.items(60) {
+		lines = append(lines, item.label)
+	}
+	got := strings.Join(lines, "\n")
+	if !strings.Contains(got, "Last turn") || !strings.Contains(got, "300 tok/s") || !strings.Contains(got, "$0.07") {
+		t.Fatalf("context popover missing last turn aggregate:\n%s", got)
+	}
+	m := &replModal{}
+	d.updateDetails(m)
+	if !strings.Contains(strings.Join(m.details, "\n"), "last turn: 10.0s · 5.0k in / 600 out · 300 tok/s · $0.07") {
+		t.Fatalf("context details missing last turn: %v", m.details)
+	}
+}

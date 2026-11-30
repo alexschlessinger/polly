@@ -223,11 +223,93 @@ type NewWindowRequest struct {
 
 // Whoami returns connection, server, and ambient session/window/block details.
 func (c *Client) Whoami(ctx context.Context) (*WhoamiInfo, error) {
+	if ep, ok := c.useDirectAPI(); ok {
+		return c.whoamiDirect(ctx, ep)
+	}
 	var out WhoamiInfo
 	if err := c.runJSON(ctx, []string{"whoami", "--json"}, nil, "whoami", &out); err != nil {
 		return nil, err
 	}
 	return &out, nil
+}
+
+func (c *Client) whoamiDirect(ctx context.Context, ep endpoint) (*WhoamiInfo, error) {
+	var (
+		whoResp struct {
+			Principal *Principal `json:"principal,omitempty"`
+			Account   string     `json:"account,omitempty"`
+		}
+		status *ServerStatus
+		ver    *VersionInfo
+	)
+	if err := c.CallSession(ctx, "", "server.whoami", nil, &whoResp); err != nil {
+		return nil, err
+	}
+	var err error
+	if status, err = c.Status(ctx); err != nil {
+		return nil, err
+	}
+	if ver, err = c.Version(ctx); err != nil {
+		return nil, err
+	}
+
+	out := &WhoamiInfo{
+		Account:      whoResp.Account,
+		Principal:    whoResp.Principal,
+		Endpoint:     ep.raw,
+		RexVersion:   ver.RexVersion,
+		APIRevision:  ver.APIRevision,
+		PID:          status.PID,
+		InstanceID:   status.InstanceID,
+		HostID:       status.HostID,
+		StartedAt:    status.StartedAt,
+		ExitEmpty:    status.ExitEmpty,
+		SessionCount: status.SessionCount,
+		Tailscale:    status.Tailscale,
+	}
+	if out.APIRevision == 0 {
+		out.APIRevision = status.APIRevision
+	}
+	if len(status.Listeners) > 0 {
+		var listeners []struct {
+			Endpoint string `json:"endpoint"`
+			Primary  bool   `json:"primary"`
+		}
+		if json.Unmarshal(status.Listeners, &listeners) == nil {
+			for _, l := range listeners {
+				if l.Primary && l.Endpoint != "" {
+					out.Endpoint = l.Endpoint
+					break
+				}
+			}
+		}
+	}
+
+	// Best-effort resolution of ambient local session/window/block context.
+	if amb := c.ambientResolveContext(); amb != nil {
+		pool := c.ensurePool()
+		if amb.BlockID != "" {
+			if target, rerr := c.resolveTargetDirect(ctx, pool, ep, targetResolveRequest{
+				Kinds:   []string{"block"},
+				Queries: []string{amb.BlockID},
+				Context: amb,
+			}); rerr == nil && target != nil {
+				out.SessionID = target.SessionID
+				out.WindowID = target.WindowID
+				out.BlockID = target.BlockID
+			}
+		}
+		if out.SessionID == "" && amb.SessionID != "" {
+			if target, rerr := c.resolveTargetDirect(ctx, pool, ep, targetResolveRequest{
+				Kinds:   []string{"session"},
+				Queries: []string{amb.SessionID},
+				Context: amb,
+			}); rerr == nil && target != nil {
+				out.SessionID = target.SessionID
+			}
+		}
+	}
+	return out, nil
 }
 
 // Version returns the connected server's version and API revision.
@@ -313,9 +395,13 @@ func (c *Client) ListBlocks(ctx context.Context, session string) ([]BlockSummary
 
 // DescribeBlock returns a block's metadata and supported methods/events/actions.
 func (c *Client) DescribeBlock(ctx context.Context, session, blockID string) (*BlockDetails, error) {
+	bid, err := c.resolveBlockForCall(ctx, session, blockID)
+	if err != nil {
+		return nil, err
+	}
 	var out BlockDetails
-	err := c.CallSession(ctx, session, "session.describe_block", map[string]any{
-		"block_id": c.resolveBlock(blockID),
+	err = c.CallSession(ctx, session, "session.describe_block", map[string]any{
+		"block_id": bid,
 	}, &out)
 	if err != nil {
 		return nil, err

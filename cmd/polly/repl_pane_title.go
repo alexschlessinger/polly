@@ -3,11 +3,13 @@ package main
 import (
 	"context"
 	"time"
+
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/panes"
 )
 
 // The tab polly runs in is named after its session, where a pane host has
 // tabs to name: a row of pollys is told apart by what each is working on. A
-// name someone else gave the tab is left alone (see paneOpener.title), and
+// name someone else gave the tab is left alone (see panes.Opener.Title), and
 // the host's own name comes back when polly leaves.
 
 // titlePane names polly's tab label, the visible session's title, once per
@@ -28,10 +30,10 @@ func (r *managedREPL) titlePane(label, name string) {
 	opener := h.opener
 	h.titling = true
 	if !r.background(func() {
-		ctx, cancel := context.WithTimeout(r.work.ctx, paneOpenTimeout)
+		ctx, cancel := context.WithTimeout(r.work.ctx, panes.OpenTimeout)
 		defer cancel()
 		// A host that cannot name the tab is not asked again for this title.
-		_ = opener.title(ctx, was, label)
+		_ = opener.Title(ctx, was, label)
 		r.postUI(r.work.ctx, func() { h.titling, h.titled = false, label })
 	}) {
 		h.titling = false
@@ -47,6 +49,6 @@ func (r *managedREPL) untitlePane() {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	_ = h.opener.title(ctx, h.titled, "")
+	_ = h.opener.Title(ctx, h.titled, "")
 	h.titled = ""
 }

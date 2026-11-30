@@ -454,8 +454,14 @@ func PrepareConfig(cfg Config) (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	if err := rejectExplicitPollyConfigWriteGrant(cfg); err != nil {
+		return Config{}, err
+	}
 	cfg, err = freezeAuthorityPathsForPlatform(cfg)
 	if err != nil {
+		return Config{}, err
+	}
+	if err := rejectPollyConfigWriteGrant(cfg); err != nil {
 		return Config{}, err
 	}
 	return applyFinalGitPolicy(cfg)
@@ -655,6 +661,63 @@ func rejectHomeGrant(cfg Config, homeRoots []string) error {
 		if pathEqualsAny(grant, homeRoots) {
 			return fmt.Errorf("sandbox grant %q is the home directory; grant a subdirectory instead", grant)
 		}
+	}
+	return nil
+}
+
+// pollyConfigPaths returns the canonical paths for ~/.pollytool and
+// ~/.pollytool/config, or empty strings when the home directory is unavailable.
+func pollyConfigPaths() (configDir, configPath string) {
+	home, err := os.UserHomeDir()
+	if err != nil || !filepath.IsAbs(home) {
+		return "", ""
+	}
+	configDir = canonicalPolicyPath(filepath.Join(home, ".pollytool"))
+	configPath = canonicalPolicyPath(filepath.Join(home, ".pollytool", "config"))
+	return configDir, configPath
+}
+
+func pollyConfigWriteRefusalError() error {
+	return fmt.Errorf("sandbox writable paths cover polly's configuration ~/.pollytool/config, which a sandboxed command could use to turn the sandbox off for later sessions; remove the originating --writepath/POLLYTOOL_WRITEPATHS or tool writablePaths entry, or run with --nosandbox to disable the sandbox openly")
+}
+
+// rejectExplicitPollyConfigWriteGrant refuses explicit writable grants naming
+// ~/.pollytool or ~/.pollytool/config even before freezeAuthorityPaths drops
+// nonexistent entries.
+func rejectExplicitPollyConfigWriteGrant(cfg Config) error {
+	if cfg.DenyWrite {
+		return nil
+	}
+	configDir, configPath := pollyConfigPaths()
+	if configPath == "" {
+		return nil
+	}
+	for _, grant := range cfg.WritablePaths {
+		canonical := canonicalPolicyPath(expandTilde(grant))
+		if canonical == configDir || canonical == configPath {
+			return pollyConfigWriteRefusalError()
+		}
+	}
+	return nil
+}
+
+// rejectPollyConfigWriteGrant refuses any policy whose explicit writable paths
+// allow writing ~/.pollytool/config.
+func rejectPollyConfigWriteGrant(cfg Config) error {
+	if err := rejectExplicitPollyConfigWriteGrant(cfg); err != nil {
+		return err
+	}
+	if cfg.DenyWrite {
+		return nil
+	}
+	_, configPath := pollyConfigPaths()
+	if configPath == "" {
+		return nil
+	}
+	checkCfg := cfg
+	checkCfg.DenyHostTemp = true
+	if WriteAllowed(checkCfg, configPath) == nil {
+		return pollyConfigWriteRefusalError()
 	}
 	return nil
 }
@@ -1061,6 +1124,8 @@ func isSensitiveEnv(name string) bool {
 // sensitive-looking vars — see isSensitiveEnv — minus the exact names in
 // passEnv, which are exempted. passEnv never injects a variable that is
 // absent from env.
+//
+// AmbientEnvAllowed is the same rule for one name, and must stay so.
 func filterEnv(env, allowEnv, passEnv []string) (filtered, stripped []string) {
 	// Never leave filtered nil: os/exec treats a nil Env as "inherit the full
 	// parent environment", so a config that strips every var (e.g. an allowEnv
@@ -1096,6 +1161,17 @@ func filterEnv(env, allowEnv, passEnv []string) (filtered, stripped []string) {
 	return filtered, stripped
 }
 
+// AmbientEnvAllowed reports whether a process sandboxed under cfg would
+// inherit the ambient variable name: filterEnv's rule, for code that acts in
+// process on the sandbox's behalf and reads one variable at a time. It says
+// nothing of cfg.Env, whose values a wrapped process gets whatever this says.
+func (cfg Config) AmbientEnvAllowed(name string) bool {
+	if len(cfg.AllowEnv) > 0 {
+		return slices.Contains(cfg.AllowEnv, name)
+	}
+	return !isSensitiveEnv(name) || slices.Contains(cfg.PassEnv, name)
+}
+
 // commandSummary returns the first two argv entries — enough to identify the
 // wrapped tool in debug logs without capturing argument payloads.
 func commandSummary(args []string) string {
@@ -1105,23 +1181,51 @@ func commandSummary(args []string) string {
 	return strings.Join(args, " ")
 }
 
-// allDeniedPaths combines the built-in deny list with cfg.DenyPaths, all
-// tilde-expanded. User entries get their kind from a stat (missing paths
-// default to file; platforms that need existence handle that themselves).
 // grantBoundaries lists the rules that can sit between two nested grants and
 // hide the inner one's tree: every denied path and every in-process private
 // root, in the canonical spelling the frozen grants use.
 func grantBoundaries(cfg Config) []string {
-	var boundaries []string
-	for _, denied := range allDeniedPaths(cfg) {
-		boundaries = append(boundaries, canonicalPolicyPath(denied.Path))
+	deniedPaths := allDeniedPathStrings(cfg)
+	roots := policyPrivateRoots(cfg)
+	boundaries := make([]string, 0, len(deniedPaths)+len(roots))
+	for _, denied := range deniedPaths {
+		boundaries = append(boundaries, canonicalPolicyPath(denied))
 	}
-	for _, root := range policyPrivateRoots(cfg) {
+	for _, root := range roots {
 		boundaries = append(boundaries, canonicalPolicyPath(expandTilde(root)))
 	}
 	return boundaries
 }
 
+// allDeniedPathStrings combines the built-in deny list with cfg.DenyPaths, all
+// tilde-expanded, without statting user entries for their DeniedPathKind.
+// Callers that only need path strings (maskRoutes, grantBoundaries) use this
+// instead of allDeniedPaths to avoid redundant os.Stat calls.
+func allDeniedPathStrings(cfg Config) []string {
+	home, homeErr := os.UserHomeDir()
+	capHint := len(cfg.DenyPaths)
+	if homeErr == nil {
+		capHint += len(DeniedPaths)
+	}
+	paths := make([]string, 0, capHint)
+	if homeErr == nil {
+		for _, p := range DeniedPaths {
+			path := p.Path
+			if strings.HasPrefix(path, "~/") {
+				path = filepath.Join(home, path[2:])
+			}
+			paths = append(paths, path)
+		}
+	}
+	for _, p := range cfg.DenyPaths {
+		paths = append(paths, expandTilde(p))
+	}
+	return paths
+}
+
+// allDeniedPaths combines the built-in deny list with cfg.DenyPaths, all
+// tilde-expanded. User entries get their kind from a stat (missing paths
+// default to file; platforms that need existence handle that themselves).
 func allDeniedPaths(cfg Config) []DeniedPath {
 	paths := ExpandHome(DeniedPaths)
 	for _, p := range cfg.DenyPaths {

@@ -440,7 +440,7 @@ func (c *classifier) decision(tf taskFact) DecisionItem {
 	item := DecisionItem{Kind: KindTask, ID: task.ID, Label: fmt.Sprintf("task %s revision %d", task.ID, task.Revision), Member: task.Owner, State: memberDisplay(s, task.Owner)}
 	switch {
 	case tf.execution != nil && tf.execution.Status == "paused" && tf.execution.RetryPause != nil:
-		item.Why = tf.execution.RetryPause.description()
+		item.Why = retryPauseDescription(tf.execution.RetryPause)
 		item.Action = fmt.Sprintf("continue explicitly with followup_task %s once eligible; do not replay the original request", tf.execution.Member)
 	case tf.execution != nil && tf.execution.Status == "paused" && tf.execution.StopReason == messages.StopReasonMaxIterations:
 		item.Why = fmt.Sprintf("paused at its iteration limit (%d/%d model calls)", tf.execution.Iterations, tf.execution.Request.MaxIterations)

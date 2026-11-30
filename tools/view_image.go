@@ -40,15 +40,17 @@ func (t *viewImageTool) BindExecutionContext(bound *ToolRegistry, _ ExecutionCon
 	return NewViewImageTool(bound), nil
 }
 
+var viewImageSchema = schema.Tool(
+	"view_image",
+	"Attach an image to the conversation so you can see it. Use this to inspect a screenshot, figure, or other raster image file (PNG, JPEG, WebP, GIF, BMP) by filesystem path or http(s) URL.",
+	schema.Params{
+		"source": schema.S("Filesystem path or http(s) URL of the image to view"),
+	},
+	"source",
+)
+
 func (t *viewImageTool) GetSchema() *schema.ToolSchema {
-	return schema.Tool(
-		"view_image",
-		"Attach an image to the conversation so you can see it. Use this to inspect a screenshot, figure, or other raster image file (PNG, JPEG, WebP, GIF, BMP) by filesystem path or http(s) URL.",
-		schema.Params{
-			"source": schema.S("Filesystem path or http(s) URL of the image to view"),
-		},
-		"source",
-	)
+	return viewImageSchema
 }
 
 func (t *viewImageTool) Execute(ctx context.Context, args map[string]any) (string, error) {
@@ -74,7 +76,7 @@ func (t *viewImageTool) ExecuteOutput(ctx context.Context, raw map[string]any) (
 				return ToolOutput{}, err
 			}
 		}
-		data, name, err = fetchImageURL(ctx, source, u)
+		data, name, err = fetchImageURL(ctx, source, u, sandboxCfg, sandboxActive)
 	} else {
 		data, name, err = readImageFile(t.registry, source)
 	}
@@ -108,12 +110,32 @@ func readImageFile(registry *ToolRegistry, path string) ([]byte, string, error) 
 	return data, filepath.Base(abs), nil
 }
 
-func fetchImageURL(ctx context.Context, source string, u *url.URL) ([]byte, string, error) {
+func fetchImageURL(ctx context.Context, source string, u *url.URL, sandboxCfg sandbox.Config, sandboxActive bool) ([]byte, string, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, source, nil)
 	if err != nil {
 		return nil, "", fmt.Errorf("fetch %s: %w", source, err)
 	}
-	resp, err := http.DefaultClient.Do(req)
+	client := &http.Client{
+		Transport: http.DefaultTransport,
+		CheckRedirect: func(next *http.Request, via []*http.Request) error {
+			if len(via) >= 10 {
+				return fmt.Errorf("stopped after 10 redirects")
+			}
+			if next.URL == nil {
+				return fmt.Errorf("redirect missing URL")
+			}
+			if next.URL.Scheme != "http" && next.URL.Scheme != "https" {
+				return fmt.Errorf("redirect to unsupported URL scheme %q", next.URL.Scheme)
+			}
+			if sandboxActive {
+				if err := sandbox.NetworkAllowed(sandboxCfg, next.URL.Hostname()); err != nil {
+					return err
+				}
+			}
+			return nil
+		},
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		return nil, "", fmt.Errorf("fetch %s: %w", source, err)
 	}

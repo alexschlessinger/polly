@@ -36,17 +36,17 @@ type backendConfig struct {
 // enabled reports a run on a control backend.
 func (b backendConfig) enabled() bool { return b.URL != "" }
 
-func backendConfigFlags() []cli.Flag {
+func backendConfigFlags(tracker *flagTracker) []cli.Flag {
 	return []cli.Flag{
 		&cli.StringFlag{
 			Name:    "backend",
 			Usage:   "Run turns in a control daemon instead of this process: unix:///path/to/serve.sock, exec:///path/to/binary or exec://NAME (on PATH)",
-			Sources: envDefault(envVarBackend),
+			Sources: tracker.envDefault(envVarBackend),
 		},
 		&cli.StringFlag{
 			Name:    "workspace",
 			Usage:   "Where a --backend's tools work: local, ssh:HOST[:DIR] or docker:CONTAINER[:DIR]",
-			Sources: envDefault(envVarWorkspace),
+			Sources: tracker.envDefault(envVarWorkspace),
 		},
 		&cli.StringFlag{
 			Name:  "attach",

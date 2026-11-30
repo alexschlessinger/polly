@@ -22,10 +22,11 @@ func (s *SQLiteStore) ReadCoordinationView(ctx context.Context, rootID string) (
 	if err != nil {
 		return nil, err
 	}
-	if err := s.coordination.hold(ctx); err != nil {
+	release, err := s.coordination.holdFamily(ctx, string(id))
+	if err != nil {
 		return nil, err
 	}
-	defer s.coordination.release()
+	defer release()
 	state := &CoordinationState{ActorID: rootID, ParentID: rootID}
 	// A family this store drives is the one in memory: the handle on its
 	// root says the session is there, and the table may be a checkpoint behind.
@@ -48,7 +49,7 @@ func (s *SQLiteStore) ReadCoordinationView(ctx context.Context, rootID string) (
 		if len(parentID) > 0 {
 			return ErrSessionNotFound
 		}
-		if _, err := visibleSession(ctx, conn, id, updatedNS, ttlNS, time.Now().UnixNano()); err != nil {
+		if _, err := s.visibleSession(ctx, conn, id, updatedNS, ttlNS, time.Now().UnixNano()); err != nil {
 			return err
 		}
 		state.Records, state.Revision, err = s.coordination.records(ctx, conn, id, s.drives)

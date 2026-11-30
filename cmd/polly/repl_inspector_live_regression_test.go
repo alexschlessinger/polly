@@ -82,7 +82,7 @@ func TestInspectorSavedChildTabNeverAdvertisesLive(t *testing.T) {
 	if v.live.active || v.saved == nil || strings.Contains(inspectorText(v), "stale display only") || !strings.Contains(inspectorText(v), "saved child answer") {
 		t.Fatalf("saved tab used local model as live source: %+v %q", v.live, inspectorText(v))
 	}
-	if text := r.inspectorHeader(100, 20, 0, 0).text; !headerSaved(text) || strings.Contains(text, "Live transcript") {
+	if text := plainStyledText(r.inspectorHeader(100, 20, 0, 0).text); strings.Contains(text, "Live transcript") {
 		t.Fatalf("saved child falsely advertises live output: %q", text)
 	}
 }

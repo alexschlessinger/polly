@@ -60,7 +60,6 @@ type replTab struct {
 	// Event-loop-owned display snapshot; the runtime remains the execution owner.
 	swarmSnapshot   *swarm.State
 	swarmActivities map[string]swarm.LiveActivity
-	agentIdle       map[string]agentIdleClock
 	swarmView       swarm.StateCache
 	// remoteAgents is a backend root's children, as their rows last said
 	// (backend_agents.go); nil for a tab of polly's own engine.
@@ -471,6 +470,9 @@ func (r *managedREPL) closeTabs() error {
 	var errs []error
 	if err := r.work.close(); err != nil {
 		errs = append(errs, err)
+	}
+	if !r.quitTimedOut {
+		r.waitTurns(r.turnShutdownTimeout)
 	}
 	for _, tab := range r.tabs {
 		if tab.stopWatch != nil {

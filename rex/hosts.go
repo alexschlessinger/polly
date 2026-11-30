@@ -2,11 +2,13 @@ package rex
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -84,8 +86,13 @@ type ForwardEntry struct {
 	Extra     json.RawMessage `json:"-"`
 }
 
+const creatorTunnel = "com.superlogical.tunnel"
+
 // ListForwards lists port forwards in session (or across all sessions when all is true).
 func (c *Client) ListForwards(ctx context.Context, session string, all bool) ([]ForwardEntry, error) {
+	if _, ok := c.useDirectAPI(); ok {
+		return c.listForwardsDirect(ctx, session, all)
+	}
 	subArgs := []string{"forward", "ls", "--json"}
 	if all {
 		subArgs = append(subArgs, "--all")
@@ -101,6 +108,61 @@ func (c *Client) ListForwards(ctx context.Context, session string, all bool) ([]
 	return out.Forwards, nil
 }
 
+func (c *Client) listForwardsDirect(ctx context.Context, session string, all bool) ([]ForwardEntry, error) {
+	var sessionIDs []string
+	if all {
+		sessions, err := c.ListSessions(ctx)
+		if err != nil {
+			return nil, err
+		}
+		for _, s := range sessions {
+			sessionIDs = append(sessionIDs, s.SessionID)
+		}
+	} else {
+		sessionIDs = []string{c.resolveSession(session)}
+	}
+
+	var forwards []ForwardEntry
+	for _, sid := range sessionIDs {
+		blocks, err := c.ListBlocks(ctx, sid)
+		if err != nil {
+			return nil, err
+		}
+		for _, b := range blocks {
+			if b.CreatorName != creatorTunnel {
+				continue
+			}
+			var raw json.RawMessage
+			if err := c.CallBlock(ctx, sid, b.BlockID, creatorTunnel, "info", nil, &raw); err != nil {
+				return nil, err
+			}
+			var info struct {
+				Flavor        string `json:"flavor"`
+				Target        string `json:"target"`
+				Address       string `json:"address"`
+				ClientAddress string `json:"client_address"`
+				ClientTarget  string `json:"client_target"`
+			}
+			_ = json.Unmarshal(raw, &info)
+			state := "active"
+			if b.Owner == "" {
+				state = "orphaned"
+			}
+			forwards = append(forwards, ForwardEntry{
+				BlockID:   b.BlockID,
+				ID:        b.BlockID,
+				SessionID: sid,
+				Direction: info.Flavor,
+				Listen:    cmp.Or(info.Address, info.ClientAddress),
+				Target:    cmp.Or(info.Target, info.ClientTarget),
+				State:     state,
+				Extra:     raw,
+			})
+		}
+	}
+	return forwards, nil
+}
+
 // CloseForwardsRequest configures "rex forward close".
 type CloseForwardsRequest struct {
 	SessionID string
@@ -111,6 +173,26 @@ type CloseForwardsRequest struct {
 
 // CloseForwards closes specific, orphaned, or all tunnel blocks in a session.
 func (c *Client) CloseForwards(ctx context.Context, req CloseForwardsRequest) error {
+	if _, ok := c.useDirectAPI(); ok {
+		sid := c.resolveSession(req.SessionID)
+		blocks, err := c.ListBlocks(ctx, sid)
+		if err != nil {
+			return err
+		}
+		for _, b := range blocks {
+			if b.CreatorName != creatorTunnel {
+				continue
+			}
+			match := req.All || (req.Orphaned && b.Owner == "") || slices.Contains(req.IDs, b.BlockID) || (b.Label != "" && slices.Contains(req.IDs, b.Label))
+			if !match {
+				continue
+			}
+			if _, err := c.CloseBlock(ctx, sid, b.BlockID); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
 	subArgs := []string{"forward", "close"}
 	if sid := c.resolveSession(req.SessionID); sid != "" {
 		subArgs = append(subArgs, "-s", sid)

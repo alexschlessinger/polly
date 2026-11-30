@@ -2,6 +2,7 @@ package style
 
 import (
 	"errors"
+	"image"
 	"reflect"
 	"slices"
 	"sync"
@@ -415,4 +416,55 @@ func TestSurfaceRolesResolve(t *testing.T) {
 	if fg, bg := Surface(); fg != ui.ColorClear || bg.Hex() != 0xfdf6e3 {
 		t.Fatalf("surface = %v/%#x, want clear/0xfdf6e3", fg, bg.Hex())
 	}
+}
+
+// TestApplyConcurrentWithParseAndWrap verifies that theme updates do not race
+// with concurrent cell parsing, wrapping, color lookups, or paragraph drawing.
+func TestApplyConcurrentWithParseAndWrap(t *testing.T) {
+	restoreDefaultTheme(t)
+	alt, err := ParseTheme("alt", []byte(`{"colors":{"accent":"#112233","muted":"#445566","ok":"#228833","background":"#101010","foreground":"#f0f0f0"}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	def := DefaultTheme()
+
+	flatText := Styled("▎", "accent", "bold") + " prompt " + Styled("meta", "muted", "dim") + "\n" + Rail + Styled("detail line", "ok", "")
+	nestedText := "[outer [inner](fg:accent)](fg:muted)"
+
+	var wg sync.WaitGroup
+	stop := make(chan struct{})
+	for range 4 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			buf := ui.NewBuffer(image.Rect(0, 0, 40, 6))
+			p := NewLiteralParagraph()
+			p.SetRect(0, 0, 40, 6)
+			p.Text = flatText
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+					cells := ParseCells(flatText, ui.StyleClear)
+					_, _ = WrapCellRows(cells, 24)
+					_ = ParseCells(nestedText, ui.StyleClear)
+					_, _ = Color("accent")
+					_, _ = Surface()
+					_, _ = ColorMapSnapshot()
+					p.Draw(buf)
+				}
+			}
+		}()
+	}
+
+	for i := range 60 {
+		if i%2 == 0 {
+			Apply(alt)
+		} else {
+			Apply(def)
+		}
+	}
+	close(stop)
+	wg.Wait()
 }

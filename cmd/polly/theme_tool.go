@@ -88,7 +88,8 @@ func registerThemeTool(state *conversationState) {
 		return
 	}
 	state.toolRegistry.Register(&tools.Func{
-		Name: themeToolName,
+		Name:       themeToolName,
+		ParentOnly: true,
 		Desc: "Change the colors of this session's interface, and optionally save the theme under " +
 			"~/.pollytool/themes so later launches use it. Without persist the change lasts only for this " +
 			"session. persist without confirm writes nothing and answers with the exact file and colors: show " +

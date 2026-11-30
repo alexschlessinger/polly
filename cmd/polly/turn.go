@@ -47,6 +47,7 @@ type turnExecution struct {
 	settledOutput bool
 	stats         turnToolStats
 	usage         turnUsage
+	agg           *turnAggregate
 	// wroteWorkspace records that a call in this turn may have changed the
 	// workspace. The turn-end report costs a full snapshot, so a turn made
 	// only of reads skips it; a tool that does not declare ReadsOnly counts
@@ -135,7 +136,7 @@ func composeSessionContracts(ctx context.Context, state *conversationState, sett
 		}
 		var instructions string
 		var instructionWarnings []string
-		profileReads, profileWrites := state.sandboxProfile.grantedPaths()
+		profileReads, profileWrites := state.sandboxProfile.GrantedPaths()
 		instructions, instructionWarnings = loadRepositoryInstructions(state.toolRegistry, slices.Concat(extraDirs, profileReads), profileWrites)
 		warnings = append(warnings, instructionWarnings...)
 		contract = codingContract + "\n\n" + contract + "\n\n" + instructions
@@ -236,6 +237,7 @@ func (t *turnExecution) callbacks() *llm.AgentCallbacks {
 		OnModelRequest: func(iteration, attempt int) {
 			trimLeadingNL = false
 			t.usage.beginAttempt()
+			t.agg.parentBeginAttempt()
 			if ui, ok := turnUI.(attemptTurnUI); ok {
 				ui.ModelAttemptStarted(iteration, attempt)
 			}
@@ -243,6 +245,9 @@ func (t *turnExecution) callbacks() *llm.AgentCallbacks {
 		},
 		OnRetry: func(event llm.RetryEvent) {
 			t.audit.retry(event)
+			if event.Waiting {
+				t.agg.parentGeneratingPause()
+			}
 			// HTTP retry notifications may arrive on a provider goroutine.
 			// They touch only the UI's locked status, never usage bookkeeping.
 			if ui, ok := turnUI.(retryStatusUI); ok {
@@ -260,20 +265,35 @@ func (t *turnExecution) callbacks() *llm.AgentCallbacks {
 		},
 		OnReasoning: func(content string) {
 			trimLeadingNL = true
+			if content != "" {
+				t.agg.parentGeneratingStart()
+			}
 			turnUI.ShowThinking(content)
 			t.usage.streamed(content)
 			t.pushUsage()
 		},
 		OnCommentary: func(text messages.AssistantText, _ bool) {
 			turnUI.ThinkingEnded()
+			if text.Text != "" {
+				t.agg.parentGeneratingStart()
+			}
 			t.usage.streamed(text.Text)
 			t.pushUsage()
 		},
 		OnContent: func(content string) {
 			turnUI.ThinkingEnded()
+			if content != "" {
+				t.agg.parentGeneratingStart()
+			}
 			t.usage.streamed(content)
 			t.pushUsage()
-			if config.SchemaPath != "" || t.settledOutput {
+			if config.SchemaPath != "" {
+				return
+			}
+			if t.settledOutput {
+				if content != "" {
+					notifyAssistantWriting(turnUI)
+				}
 				return
 			}
 			if trimLeadingNL {
@@ -286,6 +306,7 @@ func (t *turnExecution) callbacks() *llm.AgentCallbacks {
 			turnUI.AppendAssistantText(content)
 		},
 		OnToolStart: func(calls []messages.ChatMessageToolCall) {
+			t.agg.parentGeneratingPause()
 			turnUI.AppendToolStart(calls)
 		},
 		// A spawned child's approvals come back through this turn's UI.
@@ -300,7 +321,7 @@ func (t *turnExecution) callbacks() *llm.AgentCallbacks {
 				t.noteWorkspaceWriter(call.Name)
 			}
 			ctx = t.bindAcceptedPlanRead(ctx, call)
-			return withToolCall(withParentTurnUI(ctx, turnUI), call)
+			return withToolCall(withTurnAggregate(withParentTurnUI(ctx, turnUI), t.agg), call)
 		},
 		ApproveToolCalls: func(ctx context.Context, calls []messages.ChatMessageToolCall) ([]bool, error) {
 			return approveToolCalls(ctx, turnUI, "", calls), ctx.Err()
@@ -333,6 +354,7 @@ func (t *turnExecution) callbacks() *llm.AgentCallbacks {
 		},
 		OnIterationUsage: func(_ int, in, out int) {
 			turnUI.ThinkingEnded()
+			t.agg.parentGeneratingPause()
 			t.usage.record(in, out)
 			t.pushUsage()
 			// Without a reported input, the request's own size stands.
@@ -343,6 +365,7 @@ func (t *turnExecution) callbacks() *llm.AgentCallbacks {
 	}
 	if ui, ok := turnUI.(attemptTurnUI); ok && ui.SupportsAttemptRecovery() {
 		callbacks.OnAttemptAborted = func(iteration, attempt int, err error) {
+			t.agg.parentGeneratingPause()
 			t.usage.abortAttempt()
 			trimLeadingNL = false
 			ui.ModelAttemptAborted(iteration, attempt, err)
@@ -355,8 +378,11 @@ func (t *turnExecution) callbacks() *llm.AgentCallbacks {
 // pushUsage shows the turn's tokens and, when it can be known, its cost.
 func (t *turnExecution) pushUsage() {
 	in, out, estimated := t.usage.tokens()
+	cost := t.usage.cost()
+	totIn, totOut, genOut, inEst, outEst := t.usage.totalTokens()
+	t.agg.setParent(totIn, totOut, genOut, inEst, outEst, cost)
 	t.turnUI.RecordTurnTokens(in, out, estimated)
-	if cost := t.usage.cost(); cost.known {
+	if cost.known {
 		t.turnUI.RecordTurnCost(cost.usd, cost.estimated)
 		t.state.spend.observeTurn(cost)
 	}
@@ -553,17 +579,23 @@ func executeTurnWithUserMessage(ctx context.Context, config *Config, state *conv
 	if turnUI == nil {
 		turnUI = newLineTurnUIWithCapabilities(config, inputReader, state.outputCapabilities)
 	}
+	t.agg = newTurnAggregate()
 	t.turnUI = turnUI
+	setTurnModel(turnUI, t.settings.Model, turnModelSpeed(config, state, t.settings))
+	setTurnAggregate(turnUI, t.agg)
 	turnUI.Start()
 	defer turnUI.Stop()
 	state.setTurnUI(turnUI)
 	defer state.setTurnUI(nil)
+	state.setTurnAggregate(t.agg)
+	defer state.setTurnAggregate(nil)
 	activityStart := time.Now()
 	completed := false
 	var cache turnCacheUsage
 	complete := func(reason messages.StopReason, err error) {
 		if !completed {
 			completed = true
+			t.agg.finish()
 			turnUI.CompleteTurn(turnCompletion{Reason: reason, Err: err, Elapsed: time.Since(activityStart), ProgressSaved: err == nil || turnProgressSaved(err), Cache: cache})
 		}
 	}
@@ -665,8 +697,13 @@ func executeTurnWithUserMessage(ctx context.Context, config *Config, state *conv
 	}
 	stopReason, code := classifyOutcome(resp, runErr)
 	complete(stopReason, runErr)
-	if config.Meta {
-		writeMetaTrailer(os.Stderr, buildMeta(stopReason, resp, runErr, t.settings.Model, &t.stats, in, out, cost, time.Since(turnStart).Milliseconds()))
+	if config.Metadata {
+		aggSnap := t.agg.snapshot()
+		metaIn, metaOut, metaCost := in, out, cost
+		if aggSnap.in > 0 || aggSnap.out > 0 || aggSnap.cost.known {
+			metaIn, metaOut, metaCost = aggSnap.in, aggSnap.out, aggSnap.cost
+		}
+		writeMetadata(os.Stderr, buildMetadata(stopReason, resp, runErr, t.settings.Model, &t.stats, metaIn, metaOut, metaCost, aggSnap.throughput, time.Since(turnStart).Milliseconds()))
 	}
 	return code, runErr
 }

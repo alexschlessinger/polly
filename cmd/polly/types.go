@@ -56,6 +56,7 @@ type Config struct {
 	SwarmDirectory                   string
 	SwarmApplyTimeout                time.Duration
 	Launch                           Settings
+	flagTracker                      *flagTracker
 
 	// Runtime configuration
 	Timeout       time.Duration
@@ -108,14 +109,13 @@ type Config struct {
 	ManagementArg string
 
 	// Input/Output configuration
-	Prompt          string
-	PromptSet       bool
-	Files           []string // Files/images to include
-	SchemaPath      string   // Path to JSON schema file
-	Meta            bool     // Emit a machine-readable run-outcome trailer (polly-meta lines) to stderr
-	ActivityDetails bool     // Print bounded turn details to stderr in one-shot mode
-	Quiet           bool
-	Debug           bool
+	Prompt     string
+	PromptSet  bool
+	Files      []string // Files/images to include
+	SchemaPath string   // Path to JSON schema file
+	Metadata   bool     // Emit a JSON run-outcome metadata object to stderr
+	Quiet      bool
+	Debug      bool
 	// ShotScript is a headless shot script to play instead of reading a
 	// keyboard ("-" is stdin), and ShotSize is the virtual terminal it paints
 	// at, as WxH. Both describe the run only, so they stay out of sessions.

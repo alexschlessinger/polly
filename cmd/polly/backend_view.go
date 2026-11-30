@@ -20,6 +20,7 @@ import (
 type remoteTurnView struct {
 	state            *conversationState
 	ui               TurnUI
+	agg              *turnAggregate
 	settled, schema  bool
 	root             control.ID
 	onChild          func(control.Event)
@@ -32,6 +33,8 @@ type remoteTurnView struct {
 	ends             map[string]remoteToolEnd
 	started          map[string]bool
 	peakIn, totalOut int
+	totalIn          int
+	liveOutGuess     int
 	cacheRead        int
 	cacheWrite       int
 	summaryIn        int
@@ -52,11 +55,23 @@ type remoteToolEnd struct {
 }
 
 func newRemoteTurnView(state *conversationState, ui TurnUI, settled, schema bool) *remoteTurnView {
-	v := &remoteTurnView{state: state, ui: ui, settled: settled, schema: schema, seen: map[string]uint64{}, calls: map[string]messages.ChatMessageToolCall{}, ends: map[string]remoteToolEnd{}, started: map[string]bool{}, children: newRemoteChildren()}
+	agg := newTurnAggregate()
+	setTurnAggregate(ui, agg)
+	v := &remoteTurnView{state: state, ui: ui, agg: agg, settled: settled, schema: schema, seen: map[string]uint64{}, calls: map[string]messages.ChatMessageToolCall{}, ends: map[string]remoteToolEnd{}, started: map[string]bool{}, children: newRemoteChildren()}
 	if state != nil && state.remote != nil {
 		v.root = state.remote.session.ID()
 	}
 	return v
+}
+
+func (v *remoteTurnView) syncParentAggregate(outEst bool) {
+	if v.agg == nil {
+		return
+	}
+	in := v.totalIn + v.summaryIn
+	out := v.totalOut + v.summaryOut + v.liveOutGuess
+	genOut := v.totalOut + v.liveOutGuess
+	v.agg.setParent(in, out, genOut, false, outEst && v.liveOutGuess > 0, turnCost{})
 }
 
 // watched takes what a watch found: the committed count, and, of a root at
@@ -81,7 +96,7 @@ func (v *remoteTurnView) refs() control.OutputRefs {
 // event tells one event.
 func (v *remoteTurnView) event(ev control.Event) {
 	if ev.Agent != v.root {
-		v.children.event(v.ui, ev)
+		v.children.event(v.ui, v.agg, ev)
 		if v.onChild != nil {
 			v.onChild(ev)
 		}
@@ -111,6 +126,7 @@ func (v *remoteTurnView) delta(d control.Delta) {
 	if d.Last {
 		// The reply's text has ended: the next reply's text starts at 0.
 		v.seen = map[string]uint64{}
+		v.agg.parentGeneratingPause()
 		return
 	}
 	text := d.Text
@@ -124,6 +140,11 @@ func (v *remoteTurnView) delta(d control.Delta) {
 		text = text[skip:]
 	}
 	v.seen[d.Kind] = max(v.seen[d.Kind], d.At+uint64(len(d.Text)))
+	if text != "" {
+		v.liveOutGuess += messages.EstimatedStringTokens(text)
+		v.agg.parentGeneratingStart()
+		v.syncParentAggregate(true)
+	}
 	switch d.Kind {
 	case control.TextReasoning:
 		if text != "" {
@@ -132,7 +153,13 @@ func (v *remoteTurnView) delta(d control.Delta) {
 		}
 	case control.TextAnswer:
 		v.ui.ThinkingEnded()
-		if v.schema || v.settled {
+		if v.schema {
+			return
+		}
+		if v.settled {
+			if text != "" {
+				notifyAssistantWriting(v.ui)
+			}
 			return
 		}
 		if v.afterReasoning {
@@ -157,6 +184,8 @@ func (v *remoteTurnView) message(raw json.RawMessage, usage *control.LineUsage) 
 	switch msg.Role {
 	case messages.MessageRoleAssistant:
 		v.ui.ThinkingEnded()
+		v.agg.parentGeneratingPause()
+		v.liveOutGuess = 0
 		for _, call := range msg.ToolCalls {
 			v.calls[call.ID] = call
 		}
@@ -167,7 +196,9 @@ func (v *remoteTurnView) message(raw json.RawMessage, usage *control.LineUsage) 
 		}
 		if usage != nil && usage.TokensReported {
 			v.peakIn = max(v.peakIn, int(usage.InputTokens))
+			v.totalIn += int(usage.InputTokens)
 			v.totalOut += int(usage.OutputTokens)
+			v.syncParentAggregate(false)
 			v.ui.RecordTurnTokens(v.peakIn, v.totalOut+v.summaryOut, false)
 			if usage.InputTokens > 0 {
 				v.ui.RecordContextUsage(int(usage.InputTokens), false, v.budget())
@@ -202,6 +233,7 @@ func (v *remoteTurnView) callOf(id, name string) messages.ChatMessageToolCall {
 func (v *remoteTurnView) tool(t control.ToolEvent) {
 	switch t.State {
 	case "start":
+		v.agg.parentGeneratingPause()
 		call := v.callOf(t.ID, t.Name)
 		if call.DisplayID == "" {
 			call.DisplayID = t.Display
@@ -261,6 +293,9 @@ func (v *remoteTurnView) notice(n control.Notice) {
 		}
 		v.ui.AppendWarning(n.Text)
 	case "retry":
+		if n.Waiting {
+			v.agg.parentGeneratingPause()
+		}
 		ui, ok := v.ui.(retryStatusUI)
 		if !ok {
 			return
@@ -280,14 +315,15 @@ func (v *remoteTurnView) notice(n control.Notice) {
 		if n.Usage != nil {
 			v.summaryIn += int(n.Usage.InputTokens)
 			v.summaryOut += int(n.Usage.OutputTokens)
+			v.syncParentAggregate(false)
 			v.ui.RecordTurnTokens(v.peakIn, v.totalOut+v.summaryOut, false)
 		}
 	}
 }
 
 // catchUp tells the committed lines a connection that ended missed: those
-// past the ones it was told.
-func (v *remoteTurnView) catchUp(lines []json.RawMessage) {
+// past the ones it was told, starting from line index from.
+func (v *remoteTurnView) catchUp(from uint64, lines []json.RawMessage) {
 	skip := min(v.toldSince, len(lines))
 	for _, raw := range lines[skip:] {
 		msg, err := control.LineToMessage(raw, v.root, v.refs())
@@ -313,7 +349,7 @@ func (v *remoteTurnView) catchUp(lines []json.RawMessage) {
 			v.toolResult(msg)
 		}
 	}
-	v.committed += uint64(len(lines))
+	v.committed = from + uint64(len(lines))
 	v.toldSince = 0
 }
 
@@ -341,6 +377,14 @@ func (v *remoteTurnView) finish(ctx context.Context, config *Config, schema *llm
 		in = int(reply.Usage.InputTokens)
 	}
 	out := int(reply.Usage.OutputTokens)
+	v.totalIn = max(v.totalIn, int(reply.Usage.InputTokens))
+	v.totalOut = max(v.totalOut, out)
+	v.liveOutGuess = 0
+	v.syncParentAggregate(false)
+	// The agents' totals so far came from their live events alone, and
+	// catching up reads only the root's lines. The reply counts them all.
+	v.agg.reconcileMembers(int(reply.Agents.InputTokens), int(reply.Agents.OutputTokens))
+	v.agg.finish()
 	v.ui.RecordTurnTokens(in, out, false)
 	if reply.Context.Used > 0 {
 		budget := v.budget()
@@ -403,16 +447,22 @@ func (v *remoteTurnView) finish(ctx context.Context, config *Config, schema *llm
 		err, code = errors.Join(err, outputErr), 1
 	}
 	complete(reason, err)
-	if config.Meta {
-		meta := metaFields{
+	if config.Metadata {
+		aggSnap := v.agg.snapshot()
+		metaIn, metaOut, metaCost := int(reply.Usage.InputTokens), int(reply.Usage.OutputTokens), turnCost{}
+		if aggSnap.in > 0 || aggSnap.out > 0 || aggSnap.cost.known {
+			metaIn, metaOut, metaCost = aggSnap.in, aggSnap.out, aggSnap.cost
+		}
+		meta := metadataFields{
 			StopReason: reason, Model: model, Iterations: int(reply.ModelCalls), ToolCalls: int(reply.ToolCalls), ToolErrors: int(reply.ToolFails),
-			LastTool: v.lastTool, InputTokens: int(reply.Usage.InputTokens), OutputTokens: int(reply.Usage.OutputTokens),
-			CacheReadTokens: int(reply.Usage.CacheReadTokens), CacheWriteTokens: int(reply.Usage.CacheWriteTokens), DurationMS: time.Since(started).Milliseconds(),
+			LastTool: v.lastTool, InputTokens: metaIn, OutputTokens: metaOut,
+			CacheReadTokens: int(reply.Usage.CacheReadTokens), CacheWriteTokens: int(reply.Usage.CacheWriteTokens),
+			Throughput: aggSnap.throughput, Cost: metaCost, DurationMS: time.Since(started).Milliseconds(),
 		}
 		if err != nil {
 			meta.Err = err.Error()
 		}
-		writeMetaTrailer(os.Stderr, meta)
+		writeMetadata(os.Stderr, meta)
 	}
 	return code, err
 }

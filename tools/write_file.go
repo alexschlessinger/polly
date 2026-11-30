@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/alexschlessinger/pollytool/internal/safefile"
 	"github.com/alexschlessinger/pollytool/schema"
 )
 
@@ -33,16 +34,18 @@ func (t *writeFileTool) BindExecutionContext(bound *ToolRegistry, _ ExecutionCon
 	return rebindNative(bound, t.GetName())
 }
 
+var writeFileSchema = schema.Tool(
+	"write_file",
+	"Write content to a local file, creating it (and any missing parent directories) or replacing its contents entirely. For a partial change to an existing file use edit_file instead.",
+	schema.Params{
+		"path":    schema.S("Filesystem path of the file to write"),
+		"content": schema.S("Complete content to write to the file"),
+	},
+	"path", "content",
+)
+
 func (t *writeFileTool) GetSchema() *schema.ToolSchema {
-	return schema.Tool(
-		"write_file",
-		"Write content to a local file, creating it (and any missing parent directories) or replacing its contents entirely. For a partial change to an existing file use edit_file instead.",
-		schema.Params{
-			"path":    schema.S("Filesystem path of the file to write"),
-			"content": schema.S("Complete content to write to the file"),
-		},
-		"path", "content",
-	)
+	return writeFileSchema
 }
 
 func (t *writeFileTool) Execute(ctx context.Context, raw map[string]any) (string, error) {
@@ -88,11 +91,11 @@ func (t *writeFileTool) write(ctx context.Context, raw map[string]any) (string, 
 	}
 	unlock := lockLocalFiles()
 	defer unlock()
-	existing, err := os.Lstat(resolved)
-	if err != nil && !os.IsNotExist(err) {
+	if err := safefile.MkdirAllNoFollow(filepath.Dir(resolved), 0o755); err != nil {
 		return "", none, fmt.Errorf("write %s: %w", abs, err)
 	}
-	if err := os.MkdirAll(filepath.Dir(resolved), 0o755); err != nil {
+	existing, err := os.Lstat(resolved)
+	if err != nil && !os.IsNotExist(err) {
 		return "", none, fmt.Errorf("write %s: %w", abs, err)
 	}
 	// The file is opened for reading as well so the previous content can be

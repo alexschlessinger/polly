@@ -21,6 +21,7 @@ type compactionImage struct {
 
 func projectedCompactionView(req *CompletionRequest, history []messages.ChatMessage) (compactionView, error) {
 	view := messages.ModelVisible(history)
+	owned := len(view) > 0 && (len(history) == 0 || &view[0] != &history[0])
 	out := compactionView{images: make(map[compactionImage]int)}
 	imageTokens := make([]int, len(view))
 	charge := func(i int, key compactionImage, tokens int) {
@@ -45,6 +46,9 @@ func projectedCompactionView(req *CompletionRequest, history []messages.ChatMess
 		if err != nil {
 			return compactionView{}, err
 		}
+		if len(prepared.Messages) > 0 && (len(view) == 0 || &prepared.Messages[0] != &view[0]) {
+			owned = true
+		}
 		view = prepared.Messages
 	}
 	if !noImages {
@@ -52,7 +56,7 @@ func projectedCompactionView(req *CompletionRequest, history []messages.ChatMess
 		if err != nil {
 			return compactionView{}, err
 		}
-		view, _, err = projectSelectedImages(view, selection, func(part messages.ContentPart) (messages.ContentPart, error) {
+		view, _, _, err = projectSelectedImages(view, selection, owned, func(part messages.ContentPart) (messages.ContentPart, error) {
 			// Image estimation is flat: artifact bytes are unnecessary. Keep
 			// the reference so its identity remains comparable after relocation.
 			if part.Artifact != nil {

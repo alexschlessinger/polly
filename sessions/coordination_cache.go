@@ -5,12 +5,24 @@ import (
 	"database/sql"
 	"encoding/json"
 	"sync"
-	"sync/atomic"
 )
 
 // maxCachedFamilies bounds the families whose records stay in memory. A
 // process normally drives a handful; past the bound the cache starts over.
 const maxCachedFamilies = 64
+
+// familyLock coordinates exclusive and shared access on one family root without
+// blocking unrelated families or non-coordination sessions. Exclusive holders
+// mutate family records or close handles; shared holders append only their own
+// session's transcript while the family is driven in memory. Waiting writers
+// block new shared readers to prevent starvation.
+type familyLock struct {
+	readers int
+	writer  bool
+	waiting int
+	notify  chan struct{}
+	users   int
+}
 
 // coordinationCache holds each family's records in memory so a read or an
 // update does not scan the table for them. For a family this store drives,
@@ -20,28 +32,26 @@ const maxCachedFamilies = 64
 // table is the truth and memory only spares a scan while nothing was
 // committed through another connection.
 //
-// Callers hold the cache across their whole transaction and the bookkeeping
-// that follows its commit, so nobody sees a family between the two. A caller
-// outside this package gets a copy: it may edit a payload's bytes in place.
+// Callers hold their family's lock across their whole transaction and the
+// bookkeeping that follows its commit, so nobody sees that family between the
+// two, while unrelated families proceed concurrently. A caller outside this
+// package gets a copy: it may edit a payload's bytes in place.
 type coordinationCache struct {
-	held chan struct{}
+	locksMu sync.Mutex
+	locks   map[string]*familyLock
+
+	// mu guards conn, version, families and revisions.
+	mu sync.RWMutex
 	// conn and version identify the database content the families were read
 	// from. SQLite's data_version moves when another connection, in this
 	// process or another, commits; a different connection has a counter of
-	// its own. Either difference discards every family.
-	conn    any
-	version int64
-	// mu lets a reader that does not hold the cache ask a family's revision.
-	// Only the holder writes families, and it takes mu to do so.
-	mu       sync.RWMutex
+	// its own.
+	conn     any
+	version  int64
 	families map[string]cachedFamily
 	// revisions never repeats, so equal revisions mean equal records even
 	// after a family was dropped and read again.
 	revisions uint64
-	// distrusted is set by a checkpoint that could not write a family's
-	// records: memory then holds what the table never will, and the next
-	// holder forgets every family.
-	distrusted atomic.Bool
 }
 
 type cachedFamily struct {
@@ -49,62 +59,183 @@ type cachedFamily struct {
 	revision uint64
 }
 
-// family returns the family as memory holds it. The caller holds the cache
-// and has made sure this store drives the family.
-func (c *coordinationCache) family(parent []byte) (cachedFamily, bool) {
-	if c.distrusted.CompareAndSwap(true, false) {
-		c.clear()
+func newCoordinationCache() *coordinationCache {
+	return &coordinationCache{
+		locks:    map[string]*familyLock{},
+		families: map[string]cachedFamily{},
 	}
+}
+
+func (c *coordinationCache) lockEntryLocked(root string) *familyLock {
+	entry := c.locks[root]
+	if entry == nil {
+		entry = &familyLock{}
+		c.locks[root] = entry
+	}
+	entry.users++
+	return entry
+}
+
+func (c *coordinationCache) dropLockEntryLocked(root string, entry *familyLock) {
+	entry.users--
+	if entry.users == 0 && c.locks[root] == entry {
+		delete(c.locks, root)
+	}
+}
+
+func (l *familyLock) waitChanLocked() chan struct{} {
+	if l.notify == nil {
+		l.notify = make(chan struct{})
+	}
+	return l.notify
+}
+
+func (l *familyLock) wakeLocked() {
+	if l.notify != nil {
+		close(l.notify)
+		l.notify = nil
+	}
+}
+
+// holdFamily waits for exclusive coordination access to the family rooted at
+// root and returns its release function.
+func (c *coordinationCache) holdFamily(ctx context.Context, root string) (func(), error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, context.Cause(ctx)
+	}
+	c.locksMu.Lock()
+	entry := c.lockEntryLocked(root)
+	entry.waiting++
+	for entry.writer || entry.readers > 0 {
+		ch := entry.waitChanLocked()
+		c.locksMu.Unlock()
+		select {
+		case <-ch:
+		case <-ctx.Done():
+			c.locksMu.Lock()
+			entry.waiting--
+			if entry.waiting == 0 && !entry.writer {
+				entry.wakeLocked()
+			}
+			c.dropLockEntryLocked(root, entry)
+			c.locksMu.Unlock()
+			return nil, context.Cause(ctx)
+		}
+		c.locksMu.Lock()
+	}
+	entry.waiting--
+	entry.writer = true
+	c.locksMu.Unlock()
+	return func() {
+		c.locksMu.Lock()
+		entry.writer = false
+		entry.wakeLocked()
+		c.dropLockEntryLocked(root, entry)
+		c.locksMu.Unlock()
+	}, nil
+}
+
+// holdFamilyUninterruptible acquires exclusive coordination access to root
+// without context cancellation, for close and acquire bookkeeping.
+func (c *coordinationCache) holdFamilyUninterruptible(root string) func() {
+	c.locksMu.Lock()
+	entry := c.lockEntryLocked(root)
+	entry.waiting++
+	for entry.writer || entry.readers > 0 {
+		ch := entry.waitChanLocked()
+		c.locksMu.Unlock()
+		<-ch
+		c.locksMu.Lock()
+	}
+	entry.waiting--
+	entry.writer = true
+	c.locksMu.Unlock()
+	return func() {
+		c.locksMu.Lock()
+		entry.writer = false
+		entry.wakeLocked()
+		c.dropLockEntryLocked(root, entry)
+		c.locksMu.Unlock()
+	}
+}
+
+// holdFamilyShared acquires shared coordination access to root, allowing
+// concurrent per-session transcript appends while still fencing exclusive
+// family record mutations and session/root closes.
+func (c *coordinationCache) holdFamilyShared(ctx context.Context, root string) (func(), error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, context.Cause(ctx)
+	}
+	c.locksMu.Lock()
+	entry := c.lockEntryLocked(root)
+	for entry.writer || entry.waiting > 0 {
+		ch := entry.waitChanLocked()
+		c.locksMu.Unlock()
+		select {
+		case <-ch:
+		case <-ctx.Done():
+			c.locksMu.Lock()
+			c.dropLockEntryLocked(root, entry)
+			c.locksMu.Unlock()
+			return nil, context.Cause(ctx)
+		}
+		c.locksMu.Lock()
+	}
+	entry.readers++
+	c.locksMu.Unlock()
+	return func() {
+		c.locksMu.Lock()
+		entry.readers--
+		if entry.readers == 0 {
+			entry.wakeLocked()
+		}
+		c.dropLockEntryLocked(root, entry)
+		c.locksMu.Unlock()
+	}, nil
+}
+
+// family returns the family as memory holds it. The caller holds the family's
+// lock and has made sure this store drives the family.
+func (c *coordinationCache) family(parent []byte) (cachedFamily, bool) {
+	c.mu.RLock()
 	family, ok := c.families[string(parent)]
+	c.mu.RUnlock()
 	return family, ok
 }
 
-// peek is family's revision for a caller that does not hold the cache.
+// peek is family's revision for a caller that does not hold the family lock.
 func (c *coordinationCache) peek(parent string) (uint64, bool) {
-	if c.distrusted.Load() {
-		return 0, false
-	}
 	c.mu.RLock()
 	family, ok := c.families[parent]
 	c.mu.RUnlock()
 	return family.revision, ok
 }
 
-func (c *coordinationCache) set(parent []byte, family cachedFamily) {
+// clearUndriven drops cached families this store does not drive, after
+// recovering another store's update log.
+func (c *coordinationCache) clearUndriven(driven func(root string) bool) {
 	c.mu.Lock()
-	c.families[string(parent)] = family
-	c.mu.Unlock()
-}
-
-func (c *coordinationCache) clear() {
-	c.mu.Lock()
-	clear(c.families)
-	c.mu.Unlock()
-}
-
-func newCoordinationCache() *coordinationCache {
-	return &coordinationCache{held: make(chan struct{}, 1), families: map[string]cachedFamily{}}
-}
-
-// hold waits for exclusive use of the cache.
-func (c *coordinationCache) hold(ctx context.Context) error {
-	select {
-	case c.held <- struct{}{}:
-		return nil
-	case <-ctx.Done():
-		return context.Cause(ctx)
+	for root := range c.families {
+		if !driven(root) {
+			delete(c.families, root)
+		}
 	}
+	c.mu.Unlock()
 }
-
-func (c *coordinationCache) release() { <-c.held }
 
 // records returns the family's records as conn's open transaction sees them,
 // and their revision, reading the table only when memory does not hold them.
 // A commit through another connection discards the families this store does
 // not drive, as driven reports: nobody else changes the records of one it
 // does, and memory may hold values of theirs that were never written. The
-// caller holds the cache, has already read from the transaction, and must not
-// modify the result.
+// caller holds the family's lock, has already read from the transaction, and
+// must not modify the result.
 func (c *coordinationCache) records(ctx context.Context, conn *sql.Conn, parent []byte, driven func(root string) bool) (map[string]map[string]json.RawMessage, uint64, error) {
 	var version int64
 	if err := conn.QueryRowContext(ctx, `PRAGMA data_version`).Scan(&version); err != nil {
@@ -114,54 +245,57 @@ func (c *coordinationCache) records(ctx context.Context, conn *sql.Conn, parent 
 	if err := conn.Raw(func(d any) error { driver = d; return nil }); err != nil {
 		return nil, 0, err
 	}
-	if c.distrusted.CompareAndSwap(true, false) {
-		c.clear()
-	}
+	c.mu.Lock()
 	if driver != c.conn || version != c.version {
-		c.mu.Lock()
 		for root := range c.families {
 			if driver != c.conn || !driven(root) {
 				delete(c.families, root)
 			}
 		}
-		c.mu.Unlock()
 		c.conn, c.version = driver, version
 	}
 	if family, ok := c.families[string(parent)]; ok {
+		c.mu.Unlock()
 		return family.records, family.revision, nil
 	}
+	c.mu.Unlock()
+
 	records, err := readSwarmRecords(ctx, conn, parent)
 	if err != nil {
 		return nil, 0, err
 	}
+	c.mu.Lock()
 	if len(c.families) >= maxCachedFamilies {
 		// The families this store drives stay: forgetting one changes its
 		// revision, which its runtime then takes for a change by someone
 		// else. Only when they alone fill the cache does it start over.
-		c.mu.Lock()
 		for root := range c.families {
 			if !driven(root) {
 				delete(c.families, root)
 			}
 		}
-		c.mu.Unlock()
 		if len(c.families) >= maxCachedFamilies {
-			c.clear()
+			clear(c.families)
 		}
 	}
 	c.revisions++
-	c.set(parent, cachedFamily{records, c.revisions})
-	return records, c.revisions, nil
+	rev := c.revisions
+	c.families[string(parent)] = cachedFamily{records, rev}
+	c.mu.Unlock()
+	return records, rev, nil
 }
 
 // replace records the family's committed records and returns their revision.
-// The caller holds the cache and gives up records.
+// The caller holds the family's lock and gives up records.
 func (c *coordinationCache) replace(parent []byte, records map[string]map[string]json.RawMessage) uint64 {
+	c.mu.Lock()
 	c.revisions++
+	rev := c.revisions
 	if _, ok := c.families[string(parent)]; ok {
-		c.set(parent, cachedFamily{records, c.revisions})
+		c.families[string(parent)] = cachedFamily{records, rev}
 	}
-	return c.revisions
+	c.mu.Unlock()
+	return rev
 }
 
 // forget drops a family whose stored records may no longer match memory.

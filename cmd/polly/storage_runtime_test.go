@@ -585,13 +585,15 @@ func parseStorageTestConfig(t *testing.T, args ...string) (*Config, *cli.Command
 		})
 	}
 
-	flags, groups := defineFlagsWithGroups()
+	tracker := newFlagTracker()
+	flags, groups := defineFlagsWithGroups(tracker)
 	var config *Config
 	var parsedCommand *cli.Command
 	command := &cli.Command{
 		Name:                   "polly",
 		Flags:                  flags,
 		MutuallyExclusiveFlags: groups,
+		Metadata:               tracker.metadata(),
 		Action: func(_ context.Context, cmd *cli.Command) error {
 			config = parseConfig(cmd)
 			parsedCommand = cmd

@@ -1,8 +1,9 @@
 package main
 
 import (
-	"context"
+	"bytes"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -463,6 +464,8 @@ func turnBusyLabel(state turnState, toolName string, canceling bool) string {
 		return "thinking"
 	case turnStateStreaming:
 		return "streaming"
+	case turnStateWriting:
+		return "writing"
 	case turnStateTool:
 		if toolName != "" {
 			return "running " + toolName
@@ -499,6 +502,10 @@ func loadHistory(path string) []string {
 	if err != nil {
 		return nil
 	}
+	return parseHistoryBytes(data)
+}
+
+func parseHistoryBytes(data []byte) []string {
 	var lines []string
 	for _, l := range strings.Split(string(data), "\n") {
 		if strings.TrimSpace(l) != "" && !attachmentTokenPattern.MatchString(l) {
@@ -510,6 +517,34 @@ func loadHistory(path string) []string {
 	}
 	return lines
 }
+
+func formatHistoryBytes(lines []string) []byte {
+	if len(lines) == 0 {
+		return nil
+	}
+	var b strings.Builder
+	for _, l := range lines {
+		b.WriteString(l)
+		b.WriteByte('\n')
+	}
+	return []byte(b.String())
+}
+
+func readHistoryFile(f *os.File) ([]byte, []string, error) {
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		return nil, nil, err
+	}
+	data, err := io.ReadAll(f)
+	if err != nil {
+		return nil, nil, err
+	}
+	return data, parseHistoryBytes(data), nil
+}
+
+var (
+	lockHistoryFile   = lockFile
+	unlockHistoryFile = unlockFile
+)
 
 // initHistory loads prior history into the model and opens an append handle,
 // rewriting the file to its trimmed tail so it stays bounded. The file is
@@ -527,24 +562,42 @@ func (r *managedREPL) initHistory() {
 		r.model.hist.entries = loadHistory(path)
 		return
 	}
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	// Open without O_APPEND for the locked read-and-trim phase: on Windows,
+	// O_APPEND omits FILE_WRITE_DATA so Truncate(0) fails with access denied.
+	// Read directly from this handle while locked (Windows LockFileEx blocks
+	// reads through a second handle), then switch to an O_APPEND handle for
+	// concurrent session appends.
+	rw, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		r.model.hist.entries = loadHistory(path)
 		return
 	}
-	if err := lockFile(f); err != nil {
-		r.model.hist.entries = loadHistory(path)
-		r.histFile = f
+	if err := lockHistoryFile(rw); err != nil {
+		if _, entries, readErr := readHistoryFile(rw); readErr == nil {
+			r.model.hist.entries = entries
+		}
+		_ = rw.Close()
+		if f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600); err == nil {
+			r.histFile = f
+		}
 		return
 	}
-	r.model.hist.entries = loadHistory(path)
-	if err := f.Truncate(0); err == nil {
-		for _, l := range r.model.hist.entries {
-			fmt.Fprintln(f, l)
+	if data, entries, err := readHistoryFile(rw); err == nil {
+		r.model.hist.entries = entries
+		formatted := formatHistoryBytes(entries)
+		if !bytes.Equal(data, formatted) {
+			if _, err := rw.Seek(0, io.SeekStart); err == nil {
+				if err := rw.Truncate(0); err == nil && len(formatted) > 0 {
+					_, _ = rw.Write(formatted)
+				}
+			}
 		}
 	}
-	_ = unlockFile(f)
-	r.histFile = f
+	_ = unlockHistoryFile(rw)
+	_ = rw.Close()
+	if f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600); err == nil {
+		r.histFile = f
+	}
 }
 
 func (r *managedREPL) closeHistory() {
@@ -656,14 +709,18 @@ func (r *managedREPL) captureClipboardToComposer() {
 	if m.clipboardCapture {
 		return
 	}
+	capture := r.captureClipboard
+	if capture == nil {
+		capture = captureClipboardImage
+	}
 	m.clipboardCapture = true
-	go func() {
+	if !r.background(func() {
 		dir, err := attachmentCacheDir()
 		var path string
 		if err == nil {
-			path, err = captureClipboardImage(context.Background(), dir)
+			path, err = capture(r.work.ctx, dir)
 		}
-		r.postUITask(func() {
+		posted := r.postUI(r.work.ctx, func() {
 			m.mu.Lock()
 			defer m.mu.Unlock()
 			m.clipboardCapture = false
@@ -678,7 +735,14 @@ func (r *managedREPL) captureClipboardToComposer() {
 			}
 			m.insertEditorText(m.registerAttachment(img.Path, "clipboard image") + " ")
 		})
-	}()
+		if !posted {
+			m.mu.Lock()
+			m.clipboardCapture = false
+			m.mu.Unlock()
+		}
+	}) {
+		m.clipboardCapture = false
+	}
 }
 
 // runComposerCommandLocked submits a slash command typed into the composer and

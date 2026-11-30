@@ -120,7 +120,7 @@ func TestInspectorWatchesSameProcessMemberBeforeCheckpoint(t *testing.T) {
 	if text := inspectorRowsText(v, 70); strings.Count(text, thoughtGlyph+" Thought") != 1 || thinking() != 1 {
 		t.Fatalf("checkpoint lost or duplicated recent thinking (%d records): %q", thinking(), text)
 	}
-	if text := r.inspectorHeader(100, 20, 0, 0).text; !headerSaved(text) {
-		t.Fatalf("terminal header still advertises live stream: %q", text)
+	if header := r.inspectorHeader(100, 20, 0, 0); header.rows != 2 || strings.Contains(plainStyledText(header.text), "Live transcript") {
+		t.Fatalf("terminal header still advertises live stream: %q", plainStyledText(header.text))
 	}
 }

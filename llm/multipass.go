@@ -6,9 +6,11 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"os"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/alexschlessinger/pollytool/llm/anthropic"
 	"github.com/alexschlessinger/pollytool/llm/codex"
@@ -29,15 +31,25 @@ type providerFactory func(apiKey, baseURL string) (LLM, error)
 // when the target names a model. Each provider package exports one.
 type metadataFetcher func(context.Context, *http.Client, ModelTarget) (ModelCatalog, error)
 
+// providerEntry pairs a provider prefix with its spec in canonical display order.
+type providerEntry struct {
+	name string
+	spec providerSpec
+}
+
 // providerSpec is everything the package knows about one provider prefix:
 // how to build its chat client, the endpoint used when a request names
 // none, whether a request may go without a credential, and the optional
-// capabilities only some providers offer. Chat routing, embeddings, and
-// context-window discovery all read this one table, so a provider is
-// described in exactly one place.
+// capabilities only some providers offer. Chat routing, embeddings,
+// context-window discovery, and CLI/control registries all read this one
+// table, so a provider is described in exactly one place.
 type providerSpec struct {
 	metadata metadataFetcher
 	new      providerFactory
+	// internal hides test/fixture providers from public provider listings.
+	internal bool
+	// controlBackend marks providers served by the control daemon backend.
+	controlBackend bool
 	// defaultBaseURL fills an empty request base URL before new runs. Empty
 	// lets the provider client choose its own endpoint and API mode.
 	defaultBaseURL string
@@ -56,6 +68,9 @@ type providerSpec struct {
 	keyless func(baseURL string) bool
 	// keylessCatalog reports that the model catalog is public.
 	keylessCatalog bool
+	// lazyCatalogDetails reports that catalog listings omit per-model details
+	// and should be resolved lazily for typed prefixes in pickers.
+	lazyCatalogDetails bool
 	// hostRouting accepts CompletionRequest.ModelHost to pin one route.
 	hostRouting bool
 	// splitHost separates a model id from the route suffix it may carry.
@@ -66,6 +81,10 @@ type providerSpec struct {
 	// shape changes.
 	routedCatalog  bool
 	catalogVersion string
+	// alwaysPrepareCapabilities ensures PrepareCapabilities runs with zero
+	// capabilities even when metadata lookup returns nil (e.g. a gateway
+	// whose thinking policy requires explicit offline resolution).
+	alwaysPrepareCapabilities bool
 	// thinkingEfforts is the effort vocabulary the provider's API accepts
 	// when a model advertises no list of its own. nil keeps every advertised
 	// word: a native provider clamps a level it cannot spell (OpenAI folds
@@ -76,6 +95,13 @@ type providerSpec struct {
 	// that save an effort. nil means the provider clamps whatever it is
 	// given, so there is nothing to report and nothing to refuse.
 	resolveThinking func(ThinkingEffort, ModelCapabilities) (string, error)
+	// adaptRequestThinking adapts a request's thinking preference during
+	// PrepareCapabilities and returns any user-facing adaptation notice.
+	// nil uses the default adaptation.
+	adaptRequestThinking func(req *CompletionRequest, c ModelCapabilities) string
+	// promptCacheFingerprint returns extra provider-specific request identity
+	// folded into the prompt cache key. nil adds none.
+	promptCacheFingerprint func(req *CompletionRequest, target ModelTarget) string
 	// supportsTier checks the same model and catalog policy as the wire builder.
 	// Nil means this provider has no selectable service tier.
 	supportsTier func(model, tier string, caps ModelCapabilities) bool
@@ -88,6 +114,10 @@ type providerSpec struct {
 	// so the projection charges it. Others replay only the signed or
 	// encrypted state their metadata holds, if any.
 	replaysReasoning bool
+	// reasoningReplayKeys names the metadata keys under which this provider
+	// stores opaque reasoning replay payloads, used by route-agnostic token
+	// estimation when no target provider is known.
+	reasoningReplayKeys []string
 	// reasoningTokens charges only the signed/encrypted state the provider's
 	// replay helpers select for the target route, model and message shape.
 	// nil means no opaque reasoning is replayed.
@@ -99,8 +129,10 @@ type providerSpec struct {
 	// signIn marks a provider served on a signed-in account rather than
 	// an API key; login is that sign-in, nil until the router is given
 	// one, and requests are refused until then.
-	signIn bool
-	login  Login
+	signIn         bool
+	login          Login
+	loginLabel     string
+	openLoginStore func(path string) LoginStore
 }
 
 // signedIn reports whether the provider can be asked for a completion as
@@ -145,14 +177,125 @@ func (p providerSpec) routeHost(model string) string {
 	return host
 }
 
+// providerOrder holds the default provider specs in canonical display order.
+var providerOrder = sync.OnceValue(func() []providerEntry { return defaultProviderEntries(providerDeps{}) })
+
 // providerTable is the default provider table for paths that have no
 // MultiPass in hand: request targets, route hosts, and embeddings.
 var providerTable = sync.OnceValue(func() map[string]providerSpec { return defaultProviders(providerDeps{}) })
+
+// allReasoningReplayKeys lists every unique metadata key under which providers
+// store opaque replayed reasoning, derived from the provider table.
+var allReasoningReplayKeys = sync.OnceValue(func() []string {
+	seen := map[string]bool{}
+	var keys []string
+	for _, entry := range providerOrder() {
+		for _, key := range entry.spec.reasoningReplayKeys {
+			if key == "" || seen[key] {
+				continue
+			}
+			seen[key] = true
+			keys = append(keys, key)
+		}
+	}
+	return keys
+})
 
 // needsKey reports whether a request against the caller's base URL needs a
 // credential once the URL is scoped to what the provider accepts.
 func (p providerSpec) needsKey(baseURL string) bool {
 	return p.new != nil && p.requiresKey(p.scopeBaseURL(baseURL))
+}
+
+// ModelProviders lists every public chat/completion provider prefix in
+// canonical order.
+func ModelProviders() []string {
+	var out []string
+	for _, entry := range providerOrder() {
+		if !entry.spec.internal {
+			out = append(out, entry.name)
+		}
+	}
+	return out
+}
+
+// EmbedProviders lists every public provider prefix that supports embeddings
+// in canonical order.
+func EmbedProviders() []string {
+	var out []string
+	for _, entry := range providerOrder() {
+		if !entry.spec.internal && entry.spec.embed != nil {
+			out = append(out, entry.name)
+		}
+	}
+	return out
+}
+
+// APIKeyEnvVars returns a fresh map from provider prefix to environment
+// variable name for every public provider that accepts an API key.
+func APIKeyEnvVars() map[string]string {
+	out := make(map[string]string)
+	for _, entry := range providerOrder() {
+		if !entry.spec.internal && !entry.spec.signIn {
+			out[entry.name] = getEnvVarNameForProvider(entry.name)
+		}
+	}
+	return out
+}
+
+// ControlBackendAPIKeyEnvVars returns a fresh map from provider prefix to
+// environment variable name for providers served by the control backend.
+func ControlBackendAPIKeyEnvVars() map[string]string {
+	out := make(map[string]string)
+	for _, entry := range providerOrder() {
+		if !entry.spec.internal && !entry.spec.signIn && entry.spec.controlBackend {
+			out[entry.name] = getEnvVarNameForProvider(entry.name)
+		}
+	}
+	return out
+}
+
+// LoadAPIKeysFromEnv loads API keys from the process environment for every
+// public API-key provider.
+func LoadAPIKeysFromEnv() map[string]string {
+	vars := APIKeyEnvVars()
+	keys := make(map[string]string, len(vars))
+	for provider, envVar := range vars {
+		keys[provider] = os.Getenv(envVar)
+	}
+	return keys
+}
+
+// ProviderKeylessWithBaseURL reports whether provider runs without an API key
+// when given a custom base URL.
+func ProviderKeylessWithBaseURL(provider string) bool {
+	spec := providerFor(provider)
+	return spec.new != nil && !spec.signIn && !spec.needsKey("https://custom.invalid")
+}
+
+// ProviderSupportsHostRouting reports whether provider accepts ModelHost to
+// pin an upstream route.
+func ProviderSupportsHostRouting(provider string) bool {
+	return providerFor(provider).hostRouting
+}
+
+// ProviderSplitsHostSuffix reports whether provider parses a :host suffix
+// directly from model IDs.
+func ProviderSplitsHostSuffix(provider string) bool {
+	return providerFor(provider).splitHost != nil
+}
+
+// ProviderHasRoutedEndpoints reports whether provider exposes per-endpoint
+// :host completions in model pickers.
+func ProviderHasRoutedEndpoints(provider string) bool {
+	spec := providerFor(provider)
+	return spec.hostRouting || spec.splitHost != nil
+}
+
+// ProviderLazyCatalogDetails reports whether provider's catalog listing omits
+// per-model details until fetched lazily.
+func ProviderLazyCatalogDetails(provider string) bool {
+	return providerFor(provider).lazyCatalogDetails
 }
 
 // ProviderRequiresKey reports whether a request for model (provider/name)
@@ -194,11 +337,21 @@ func providerFor(provider string) providerSpec {
 	return providerTable()[strings.ToLower(provider)]
 }
 
+type providerClientKey struct {
+	provider string
+	apiKey   string
+	baseURL  string
+}
+
+const maxCachedProviderClients = 64
+
 // MultiPass routes requests to different LLM providers based on model prefix.
 type MultiPass struct {
 	apiKeyMu       sync.RWMutex
 	apiKeys        map[string]string
 	runtimeAPIKeys map[string]string
+	clientMu       sync.Mutex
+	clients        atomic.Pointer[map[providerClientKey]LLM]
 	providers      map[string]providerSpec
 	metadata       *modelMetadataService
 }
@@ -237,14 +390,47 @@ func (m *MultiPass) SetAPIKey(provider, apiKey string) {
 	m.apiKeyMu.Lock()
 	m.runtimeAPIKeys[provider] = apiKey
 	m.apiKeyMu.Unlock()
+	m.evictProviderClients(provider)
 }
 
 // ClearAPIKey removes only the process-local override, revealing any key that
 // was supplied when MultiPass was constructed.
 func (m *MultiPass) ClearAPIKey(provider string) {
+	provider = strings.ToLower(strings.TrimSpace(provider))
 	m.apiKeyMu.Lock()
-	delete(m.runtimeAPIKeys, strings.ToLower(strings.TrimSpace(provider)))
+	delete(m.runtimeAPIKeys, provider)
 	m.apiKeyMu.Unlock()
+	m.evictProviderClients(provider)
+}
+
+func (m *MultiPass) evictProviderClients(provider string) {
+	m.clientMu.Lock()
+	defer m.clientMu.Unlock()
+	cur := m.clients.Load()
+	if cur == nil {
+		return
+	}
+	found := false
+	for k := range *cur {
+		if k.provider == provider {
+			found = true
+			break
+		}
+	}
+	if !found {
+		return
+	}
+	next := make(map[providerClientKey]LLM, len(*cur))
+	for k, v := range *cur {
+		if k.provider != provider {
+			next[k] = v
+		}
+	}
+	if len(next) == 0 {
+		m.clients.Store(nil)
+		return
+	}
+	m.clients.Store(&next)
 }
 
 // MissingAPIKey reports whether a request for model against baseURL would be
@@ -312,153 +498,259 @@ func splitHuggingFaceModel(model string) (string, string) {
 	return model, ""
 }
 
-// defaultProviders is the provider table. Add a provider here and every
-// router in the package knows it; nothing else in the package names one.
+// responsesReasoningTokens sizes the items the provider's replay helper
+// selected, without encoding their potentially large encrypted payloads. The
+// small fixed charges approximate JSON framing, as jsonLength does for metadata.
+func responsesReasoningTokens(items []openai.ResponseInputItem) int {
+	n := 0
+	for _, item := range items {
+		n += len(item.ID) + len(item.EncryptedContent) + 64
+		if item.Summary != nil {
+			for _, part := range *item.Summary {
+				n += len(part.Type) + len(part.Text) + 24
+			}
+		}
+	}
+	return (n + 2) / 3
+}
+
+// codexLoginStore adapts *codex.Store to the provider-agnostic LoginStore contract.
+type codexLoginStore struct{ *codex.Store }
+
+func (s codexLoginStore) StartBrowserLogin() (BrowserLogin, error) {
+	l, err := s.Store.StartLogin()
+	if err != nil {
+		return nil, err
+	}
+	return l, nil
+}
+
+func (s codexLoginStore) StartDeviceLogin(ctx context.Context) (DeviceLogin, error) {
+	d, err := s.Store.StartDeviceLogin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return d, nil
+}
+
+// defaultProviders builds the provider lookup table from defaultProviderEntries.
 func defaultProviders(deps providerDeps) map[string]providerSpec {
+	entries := defaultProviderEntries(deps)
+	out := make(map[string]providerSpec, len(entries))
+	for _, entry := range entries {
+		out[entry.name] = entry.spec
+	}
+	return out
+}
+
+// defaultProviderEntries is the provider table in canonical display order.
+// Add a provider here and every router, registry, and CLI/control helper
+// knows it; nothing else in the package names one.
+func defaultProviderEntries(deps providerDeps) []providerEntry {
 	httpClient := deps.httpClient
-	return map[string]providerSpec{
-		"openai": {
-			metadata: openai.ListModels,
-			// An empty base URL keeps the native Responses API; any other
-			// endpoint is Chat Completions.
-			catalogBaseURL: "https://api.openai.com/v1",
-			new: func(apiKey, baseURL string) (LLM, error) {
-				return openai.NewProvider(apiKey, baseURL, openai.WithHTTPClient(httpClient)), nil
-			},
-			keyless:      customEndpointKeyless,
-			supportsTier: openai.SupportsServiceTier,
-			reasoningTokens: func(msg messages.ChatMessage, target ModelTarget) int {
-				// A custom endpoint uses Chat Completions, not Responses.
-				if strings.TrimSpace(target.BaseURL) != "" {
-					return 0
-				}
-				return responsesReasoningTokens(openai.ReplayReasoningItems(msg, target.Model))
-			},
-			embed: func(ctx context.Context, req *EmbeddingRequest, model, key string) (*EmbeddingResponse, error) {
-				return openai.Embed(ctx, req, model, key, openai.WithHTTPClient(httpClient))
-			},
-		},
-		"anthropic": {
-			metadata:       anthropic.ListModels,
-			defaultBaseURL: "https://api.anthropic.com/v1",
-			nativeEndpoint: true,
-			schemaViaTool:  true,
-			reasoningTokens: func(msg messages.ChatMessage, _ ModelTarget) int {
-				n := 0
-				for _, block := range anthropic.ReplayThinkingBlocks(msg) {
-					n += len(block.Thinking) + len(block.Signature) + len(block.Data) + 48
-				}
-				return (n + 2) / 3
-			},
-			new: func(apiKey, baseURL string) (LLM, error) {
-				return anthropic.NewProvider(apiKey, baseURL, anthropic.WithHTTPClient(httpClient)), nil
-			},
-		},
-		"gemini": {
-			metadata:       gemini.ListModels,
-			defaultBaseURL: "https://generativelanguage.googleapis.com/v1beta",
-			nativeEndpoint: true,
-			inputWindow:    true,
-			reasoningTokens: func(msg messages.ChatMessage, _ ModelTarget) int {
-				n := 0
-				for _, call := range msg.ToolCalls {
-					if signature := gemini.ReplayThoughtSignature(msg, call.ID); len(signature) > 0 {
-						n += base64.StdEncoding.EncodedLen(len(signature)) + 24
+	return []providerEntry{
+		{
+			name: "openai",
+			spec: providerSpec{
+				controlBackend: true,
+				metadata:       openai.ListModels,
+				// An empty base URL keeps the native Responses API; any other
+				// endpoint is Chat Completions.
+				catalogBaseURL: "https://api.openai.com/v1",
+				new: func(apiKey, baseURL string) (LLM, error) {
+					return openai.NewProvider(apiKey, baseURL, openai.WithHTTPClient(httpClient)), nil
+				},
+				keyless:             customEndpointKeyless,
+				supportsTier:        openai.SupportsServiceTier,
+				reasoningReplayKeys: []string{openai.ResponsesReasoningItemsKey},
+				reasoningTokens: func(msg messages.ChatMessage, target ModelTarget) int {
+					// A custom endpoint uses Chat Completions, not Responses.
+					if strings.TrimSpace(target.BaseURL) != "" {
+						return 0
 					}
-				}
-				return (n + 2) / 3
+					return responsesReasoningTokens(openai.ReplayReasoningItems(msg, target.Model))
+				},
+				embed: func(ctx context.Context, req *EmbeddingRequest, model, key string) (*EmbeddingResponse, error) {
+					return openai.Embed(ctx, req, model, key, openai.WithHTTPClient(httpClient))
+				},
 			},
-			new: func(apiKey, baseURL string) (LLM, error) {
-				return gemini.NewProvider(apiKey, baseURL, gemini.WithHTTPClient(httpClient))
-			},
-			embed: func(ctx context.Context, req *EmbeddingRequest, model, key string) (*EmbeddingResponse, error) {
-				return gemini.Embed(ctx, req, model, key, gemini.WithHTTPClient(httpClient))
-			},
-			embedTaskTypes: true,
 		},
-		"ollama": {
-			metadata: ollama.ListModels,
-			new: func(apiKey, baseURL string) (LLM, error) {
-				return ollama.NewProvider(baseURL, apiKey, ollama.WithHTTPClient(httpClient)), nil
+		{
+			name: "anthropic",
+			spec: providerSpec{
+				controlBackend:      true,
+				metadata:            anthropic.ListModels,
+				defaultBaseURL:      "https://api.anthropic.com/v1",
+				nativeEndpoint:      true,
+				schemaViaTool:       true,
+				reasoningReplayKeys: []string{anthropic.ThinkingBlocksKey},
+				reasoningTokens: func(msg messages.ChatMessage, _ ModelTarget) int {
+					n := 0
+					for _, block := range anthropic.ReplayThinkingBlocks(msg) {
+						n += len(block.Thinking) + len(block.Signature) + len(block.Data) + 48
+					}
+					return (n + 2) / 3
+				},
+				new: func(apiKey, baseURL string) (LLM, error) {
+					return anthropic.NewProvider(apiKey, baseURL, anthropic.WithHTTPClient(httpClient)), nil
+				},
 			},
-			defaultBaseURL: ollama.DefaultBaseURL,
-			keyless:        alwaysKeyless,
-			keylessCatalog: true,
 		},
-		"huggingface": {
-			metadata: openai.ListHuggingFaceModels,
-			new: func(apiKey, baseURL string) (LLM, error) {
-				return openai.NewProvider(apiKey, baseURL, openai.WithHTTPClient(httpClient)), nil
+		{
+			name: "gemini",
+			spec: providerSpec{
+				metadata:            gemini.ListModels,
+				defaultBaseURL:      "https://generativelanguage.googleapis.com/v1beta",
+				nativeEndpoint:      true,
+				inputWindow:         true,
+				reasoningReplayKeys: []string{gemini.ThoughtSignaturesKey},
+				reasoningTokens: func(msg messages.ChatMessage, _ ModelTarget) int {
+					n := 0
+					for _, call := range msg.ToolCalls {
+						if signature := gemini.ReplayThoughtSignature(msg, call.ID); len(signature) > 0 {
+							n += base64.StdEncoding.EncodedLen(len(signature)) + 24
+						}
+					}
+					return (n + 2) / 3
+				},
+				new: func(apiKey, baseURL string) (LLM, error) {
+					return gemini.NewProvider(apiKey, baseURL, gemini.WithHTTPClient(httpClient))
+				},
+				embed: func(ctx context.Context, req *EmbeddingRequest, model, key string) (*EmbeddingResponse, error) {
+					return gemini.Embed(ctx, req, model, key, gemini.WithHTTPClient(httpClient))
+				},
+				embedTaskTypes: true,
 			},
-			defaultBaseURL: defaultHuggingFaceBaseURL,
-			keylessCatalog: true,
-			splitHost:      splitHuggingFaceModel,
 		},
-		"qwencloud": {
-			metadata: qwencloud.ListModels,
-			new: func(apiKey, baseURL string) (LLM, error) {
-				return qwencloud.NewProvider(apiKey, baseURL, qwencloud.WithHTTPClient(httpClient)), nil
+		{
+			name: "ollama",
+			spec: providerSpec{
+				metadata: ollama.ListModels,
+				new: func(apiKey, baseURL string) (LLM, error) {
+					return ollama.NewProvider(baseURL, apiKey, ollama.WithHTTPClient(httpClient)), nil
+				},
+				defaultBaseURL:     ollama.DefaultBaseURL,
+				keyless:            alwaysKeyless,
+				keylessCatalog:     true,
+				lazyCatalogDetails: true,
 			},
-			defaultBaseURL:   qwencloud.DefaultBaseURL,
-			replaysReasoning: true,
 		},
-		"deepseek": {
-			metadata: deepseek.ListModels,
-			new: func(apiKey, baseURL string) (LLM, error) {
-				return deepseek.NewProvider(apiKey, baseURL, deepseek.WithHTTPClient(httpClient)), nil
+		{
+			name: "huggingface",
+			spec: providerSpec{
+				controlBackend: true,
+				metadata:       openai.ListHuggingFaceModels,
+				new: func(apiKey, baseURL string) (LLM, error) {
+					return openai.NewProvider(apiKey, baseURL, openai.WithHTTPClient(httpClient)), nil
+				},
+				defaultBaseURL: defaultHuggingFaceBaseURL,
+				keylessCatalog: true,
+				splitHost:      splitHuggingFaceModel,
 			},
-			defaultBaseURL:   deepseek.DefaultBaseURL,
-			replaysReasoning: true,
+		},
+		{
+			name: "deepseek",
+			spec: providerSpec{
+				controlBackend: true,
+				metadata:       deepseek.ListModels,
+				new: func(apiKey, baseURL string) (LLM, error) {
+					return deepseek.NewProvider(apiKey, baseURL, deepseek.WithHTTPClient(httpClient)), nil
+				},
+				defaultBaseURL:   deepseek.DefaultBaseURL,
+				replaysReasoning: true,
+			},
+		},
+		{
+			name: "qwencloud",
+			spec: providerSpec{
+				metadata: qwencloud.ListModels,
+				new: func(apiKey, baseURL string) (LLM, error) {
+					return qwencloud.NewProvider(apiKey, baseURL, qwencloud.WithHTTPClient(httpClient)), nil
+				},
+				defaultBaseURL:   qwencloud.DefaultBaseURL,
+				replaysReasoning: true,
+			},
+		},
+		{
+			name: "openrouter",
+			spec: providerSpec{
+				controlBackend: true,
+				metadata:       openrouter.ListModels,
+				new: func(apiKey, baseURL string) (LLM, error) {
+					return openrouter.NewProvider(apiKey, baseURL, openrouter.WithHTTPClient(httpClient)), nil
+				},
+				defaultBaseURL:            openrouter.DefaultBaseURL,
+				keylessCatalog:            true,
+				hostRouting:               true,
+				routedCatalog:             true,
+				catalogVersion:            "reasoning-policy-v2",
+				alwaysPrepareCapabilities: true,
+				thinkingEfforts:           openrouter.Efforts,
+				resolveThinking: func(e ThinkingEffort, c ModelCapabilities) (string, error) {
+					resolved, err := openrouter.ResolveThinking(e, c)
+					return resolved.Display, err
+				},
+				adaptRequestThinking: func(req *CompletionRequest, c ModelCapabilities) string {
+					return openrouter.ResolveRequestThinking(req.ThinkingEffort, c).Notice
+				},
+				promptCacheFingerprint: func(req *CompletionRequest, target ModelTarget) string {
+					return openrouter.PromptCacheFingerprint(req, target.Model)
+				},
+				reasoningReplayKeys: []string{openrouter.MetadataKey},
+				reasoningTokens: func(msg messages.ChatMessage, target ModelTarget) int {
+					// OpenRouter replays exactly what openrouter.Replay returns, in place
+					// of the reasoning the message holds.
+					plain, details := openrouter.Replay(msg, openrouter.Endpoint(target.BaseURL), target.Model)
+					if details != nil {
+						return estimatedStringTokens(string(details))
+					}
+					return estimatedStringTokens(plain)
+				},
+			},
 		},
 		// codex serves OpenAI's Codex backend on a signed-in ChatGPT
 		// account: no API key, a sign-in instead, and only its own
 		// endpoint. Its catalog is read on the sign-in too.
-		"codex": {
-			metadata: func(ctx context.Context, client *http.Client, t ModelTarget) (ModelCatalog, error) {
-				return codex.ListModels(ctx, client, t, deps.logins["codex"])
-			},
-			new: func(_, baseURL string) (LLM, error) {
-				return codex.NewProvider(deps.logins["codex"], baseURL, codex.WithHTTPClient(httpClient)), nil
-			},
-			defaultBaseURL: codex.DefaultBaseURL,
-			nativeEndpoint: true,
-			inputWindow:    true,
-			keyless:        alwaysKeyless,
-			keylessCatalog: true,
-			catalogVersion: "service-tiers-v2",
-			supportsTier: func(_ string, tier string, caps ModelCapabilities) bool {
-				return codex.SupportsServiceTier(tier, caps)
-			},
-			signIn: true,
-			login:  deps.logins["codex"],
-			reasoningTokens: func(msg messages.ChatMessage, target ModelTarget) int {
-				return responsesReasoningTokens(codex.ReplayReasoningItems(msg, target.Model))
+		{
+			name: "codex",
+			spec: providerSpec{
+				metadata: func(ctx context.Context, client *http.Client, t ModelTarget) (ModelCatalog, error) {
+					return codex.ListModels(ctx, client, t, deps.logins["codex"])
+				},
+				new: func(_, baseURL string) (LLM, error) {
+					return codex.NewProvider(deps.logins["codex"], baseURL, codex.WithHTTPClient(httpClient)), nil
+				},
+				defaultBaseURL: codex.DefaultBaseURL,
+				nativeEndpoint: true,
+				inputWindow:    true,
+				keyless:        alwaysKeyless,
+				keylessCatalog: true,
+				catalogVersion: "service-tiers-v2",
+				supportsTier: func(_ string, tier string, caps ModelCapabilities) bool {
+					return codex.SupportsServiceTier(tier, caps)
+				},
+				signIn:              true,
+				login:               deps.logins["codex"],
+				loginLabel:          "ChatGPT",
+				openLoginStore:      func(path string) LoginStore { return codexLoginStore{codex.NewStore(path)} },
+				reasoningReplayKeys: []string{openai.ResponsesReasoningItemsKey},
+				reasoningTokens: func(msg messages.ChatMessage, target ModelTarget) int {
+					return responsesReasoningTokens(codex.ReplayReasoningItems(msg, target.Model))
+				},
 			},
 		},
 		// replay plays a headless shot fixture's scripted turns; it answers
 		// only a model a fixture was installed for and is keyless because
 		// there is no upstream. A global base URL never applies.
-		"replay": {
-			metadata:       replay.ListModels,
-			new:            func(apiKey, baseURL string) (LLM, error) { return replay.NewProvider(), nil },
-			nativeEndpoint: true,
-			keyless:        alwaysKeyless,
-			keylessCatalog: true,
-		},
-		"openrouter": {
-			metadata: openrouter.ListModels,
-			new: func(apiKey, baseURL string) (LLM, error) {
-				return openrouter.NewProvider(apiKey, baseURL, openrouter.WithHTTPClient(httpClient)), nil
-			},
-			defaultBaseURL:  openrouter.DefaultBaseURL,
-			keylessCatalog:  true,
-			hostRouting:     true,
-			routedCatalog:   true,
-			catalogVersion:  "reasoning-policy-v2",
-			thinkingEfforts: contract.OpenRouterEfforts,
-			resolveThinking: func(e ThinkingEffort, c ModelCapabilities) (string, error) {
-				resolved, err := contract.ResolveOpenRouterThinking(e, c)
-				return resolved.Display, err
+		{
+			name: "replay",
+			spec: providerSpec{
+				internal:       true,
+				metadata:       replay.ListModels,
+				new:            func(apiKey, baseURL string) (LLM, error) { return replay.NewProvider(), nil },
+				nativeEndpoint: true,
+				keyless:        alwaysKeyless,
+				keylessCatalog: true,
 			},
 		},
 	}
@@ -508,7 +800,7 @@ func (m *MultiPass) ChatCompletionStream(ctx context.Context, req *CompletionReq
 		return processor.ProcessMessagesToEvents(ctx, singleErrorMessage(err))
 	}
 
-	// Create a provider client for this request.
+	// Reuse or create a provider client for this request.
 	client, err := m.clientFor(provider, req.APIKey, req.BaseURL)
 	if err != nil {
 		return processor.ProcessMessagesToEvents(ctx, singleErrorMessage(err))
@@ -517,7 +809,10 @@ func (m *MultiPass) ChatCompletionStream(ctx context.Context, req *CompletionReq
 	return client.ChatCompletionStream(ctx, req, processor)
 }
 
-// clientFor creates a provider client for the current request.
+// clientFor returns a cached provider client for (provider, apiKey, baseURL),
+// building and storing one on first use. Readers consult an immutable map
+// snapshot so concurrent requests incur no lock contention or per-call client
+// allocations while keeping credentials and endpoints isolated.
 func (m *MultiPass) clientFor(provider, apiKey, baseURL string) (LLM, error) {
 	spec, ok := m.providers[provider]
 	if !ok {
@@ -527,7 +822,35 @@ func (m *MultiPass) clientFor(provider, apiKey, baseURL string) (LLM, error) {
 	if baseURL == "" {
 		baseURL = spec.defaultBaseURL
 	}
-	return spec.new(apiKey, baseURL)
+	key := providerClientKey{provider: provider, apiKey: apiKey, baseURL: baseURL}
+	if cur := m.clients.Load(); cur != nil {
+		if client := (*cur)[key]; client != nil {
+			return client, nil
+		}
+	}
+
+	m.clientMu.Lock()
+	defer m.clientMu.Unlock()
+	cur := m.clients.Load()
+	if cur != nil {
+		if client := (*cur)[key]; client != nil {
+			return client, nil
+		}
+	}
+	client, err := spec.new(apiKey, baseURL)
+	if err != nil {
+		return nil, err
+	}
+	var next map[providerClientKey]LLM
+	if cur == nil || len(*cur) >= maxCachedProviderClients {
+		next = map[providerClientKey]LLM{key: client}
+	} else {
+		next = make(map[providerClientKey]LLM, len(*cur)+1)
+		maps.Copy(next, *cur)
+		next[key] = client
+	}
+	m.clients.Store(&next)
+	return client, nil
 }
 
 func singleErrorMessage(err error) <-chan messages.ChatMessage {

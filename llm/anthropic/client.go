@@ -91,6 +91,7 @@ func (c *Client) CreateMessage(ctx context.Context, req *MessageRequest) (*Messa
 	if err := json.NewDecoder(resp.Body).Decode(out); err != nil {
 		return nil, fmt.Errorf("anthropic: decoding response: %w", err)
 	}
+	httpx.DrainTail(resp.Body)
 	return out, nil
 }
 

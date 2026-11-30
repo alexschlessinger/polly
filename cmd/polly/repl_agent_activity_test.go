@@ -7,7 +7,6 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
-	"unicode/utf8"
 
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/style"
 	"github.com/alexschlessinger/pollytool/llm"
@@ -26,69 +25,96 @@ func TestAgentActivityShowsOneLineWithoutOpeningChild(t *testing.T) {
 	now := time.Now()
 	a := swarm.LiveActivity{Execution: e.ID, Generation: 2, Phase: "thinking", Since: now.Add(-6*time.Minute - 14*time.Second), RequestStarted: now.Add(-6*time.Minute - 14*time.Second), LastData: now.Add(-time.Second), RequestActive: true, Attempt: 1, StallTimeout: 30 * time.Minute, Deadline: 2 * time.Hour, StreamedBytes: 16000}
 	root.swarmActivities = map[string]swarm.LiveActivity{m.ID: a}
-	if status, warn := agentRowStatus(s, m, a, now); status != "thinking   6m" || warn {
+	if status, warn := agentPanelLiveStatus(s, m, a, now); status != "thinking 6m" || warn {
 		t.Fatal(status, warn)
 	}
 	r.openAgentsInspector()
 	v := waitInspector(t, r, 160)
-	if got := r.agentsInspectorEntries(80)[m.ID].status; got != "thinking   6m" {
+	if got := r.agentsInspectorEntries()[m.ID].status; got != "thinking 6m" {
 		t.Fatalf("list status %q", got)
 	}
-	// Names of different lengths still start their statuses in one column.
-	columns := map[string]int{}
-	for _, line := range strings.Split(inspectorText(v), "\n") {
-		for _, status := range []string{"approval needed", "thinking   6m"} {
-			if i := strings.Index(line, status); i >= 0 {
-				columns[status] = utf8.RuneCountInString(line[:i])
-			}
-		}
+	// Active tool calls show the short tool name instead of generic "toolcall".
+	aTools := a
+	aTools.Phase = "tools"
+	aTools.Tools = []swarm.LiveToolActivity{{Call: messages.ChatMessageToolCall{Name: "read_file"}}}
+	if status, _ := agentPanelLiveStatus(s, m, aTools, now); status != "read 6m" {
+		t.Fatalf("tool status %q, want %q", status, "read 6m")
 	}
-	if len(columns) != 2 || columns["approval needed"] != columns["thinking   6m"] {
-		t.Fatalf("status columns %v:\n%s", columns, inspectorText(v))
+	// List rows right-align their statuses to the pane width.
+	width := r.inspectorGeometry(160).width
+	for _, row := range v.view.Rows(v.model, width) {
+		if style.CellsWidth(row) != width {
+			t.Fatalf("list row not right-aligned to width %d: got %d (%q)", width, style.CellsWidth(row), plainCells(row))
+		}
 	}
 	r.inspectorAction("agents-open:" + m.ID)
 	waitInspector(t, r, 160)
 	for _, width := range []int{15, 36, 80} {
 		header := r.inspectorHeader(width, 40, 0, 0)
 		checkInspectorHeaderGeometry(t, header, image.Rect(0, 0, width, header.rows))
-		text := plainStyledText(header.text)
-		status, warn := agentRowStatus(s, m, a, now)
-		if !strings.Contains(header.text, rowStatusMarkup(status, "muted", warn)) || strings.Contains(text, "timeout") || strings.Contains(text, "elapsed:") {
-			t.Fatalf("header differs from inline status or duplicates its clock: %s", text)
+		// Strictly 1 content row + 1 muted rule row.
+		if header.rows != 2 {
+			t.Fatalf("width %d: header rows=%d, want 2: %q", width, header.rows, plainStyledText(header.text))
 		}
-		// The status sits on the title row when a readable name fits beside
-		// it, else on its own row; the saved word follows it whole.
-		if inline := strings.HasSuffix(headerTitle(header.text), "  "+status+" · saved"); inline != (width >= 36) || !inline && !strings.Contains(text, "\n"+status+"\nsaved") {
-			t.Fatalf("width %d: saved word split from the status: %q", width, text)
+		text := plainStyledText(header.text)
+		if strings.Contains(text, "saved") || strings.Contains(text, "timeout") {
+			t.Fatalf("width %d: unexpected header noise: %q", width, text)
+		}
+		if width >= 36 && !strings.HasSuffix(headerTitle(header.text), "  thinking 6m") {
+			t.Fatalf("width %d: header missing right-aligned status: %q", width, headerTitle(header.text))
 		}
 		if !headerButton(header.buttons, "stop").Empty() || !headerButton(header.buttons, "resume").Empty() {
 			t.Fatal("read-only view offered execution controls")
 		}
 	}
-	// Another attempt warns the same clock in both views; inspection spells
-	// out why below it. Wrapping must keep the clock's color and hitboxes.
+	// Another attempt warns the clock in the 1-line header without adding rows.
 	a.Attempt = 2
 	root.swarmActivities[m.ID] = a
-	for _, width := range []int{3, 10, 12, 15, 36, 80} {
+	for _, width := range []int{3, 10, 15, 36, 80} {
 		header := r.inspectorHeader(width, 80, 0, 0)
 		checkInspectorHeaderGeometry(t, header, image.Rect(0, 0, width, header.rows))
-		if !strings.Contains(header.text, style.Styled(" 6m", "active", "")) {
+		if header.rows != 2 {
+			t.Fatalf("width %d: warned header wrapped to %d rows: %q", width, header.rows, plainStyledText(header.text))
+		}
+		if width >= 36 && !strings.Contains(header.text, style.Styled("6m", "active", "")) {
 			t.Fatalf("width %d: header clock not warned: %s", width, header.text)
 		}
-		if width >= 15 {
-			status, warn := agentRowStatus(s, m, a, now)
-			if !strings.Contains(header.text, rowStatusMarkup(status, "muted", warn)) || !strings.Contains(plainStyledText(header.text)+"\n", "\nattempt 2\n") {
-				t.Fatalf("request attempt missing from inspection: %s", header.text)
-			}
-		}
 	}
-	if status, warn := agentRowStatus(s, m, a, now); status != "thinking   6m" || !warn {
-		t.Fatalf("compact list lost its warned clock: %q, warn %v", status, warn)
+	if status, warn := agentPanelLiveStatus(s, m, a, now); status != "thinking 6m" || !warn {
+		t.Fatalf("panel status lost its warned clock: %q, warn %v", status, warn)
 	}
 	if sessionInUse(t, root.state.sessionStore, m.Name) {
 		t.Fatal("activity display acquired child lease")
 	}
 }
+
+func TestInspectorExecutionFailureAppearsInTranscriptNotHeader(t *testing.T) {
+	r, ids := agentsInspectorFixture(t)
+	s := r.visibleTab().swarmSnapshot
+	m := s.Members[ids[1]]
+	e := s.Executions[m.Execution]
+	e.Status, e.Error = "failed", "provider rate limited"
+	r.inspect(viewTarget{session: sessions.ViewTarget{ID: m.ID, Name: m.Name}})
+	v := waitInspector(t, r, 120)
+	header := r.inspectorHeader(80, 20, 0, 0)
+	if header.rows != 2 || strings.Contains(plainStyledText(header.text), "rate limited") {
+		t.Fatalf("error leaked into header: %q", plainStyledText(header.text))
+	}
+	if !strings.HasSuffix(headerTitle(header.text), "  failed") {
+		t.Fatalf("header missing failed status: %q", headerTitle(header.text))
+	}
+	if text := inspectorText(v); !strings.Contains(text, "Error: provider rate limited") {
+		t.Fatalf("failure reason missing from transcript: %q", text)
+	}
+	// Transitioning to paused replaces with a paused notice on next refresh.
+	e.Status, e.Error = "paused", "iteration limit reached"
+	r.workspace().inspector.refreshAt = time.Time{}
+	v = waitInspector(t, r, 120)
+	if text := inspectorText(v); !strings.Contains(text, "Paused: iteration limit reached") {
+		t.Fatalf("paused reason missing from transcript: %q", text)
+	}
+}
+
 func TestInspectorUserStopAndResume(t *testing.T) {
 	var calls atomic.Int32
 	started, resumed := make(chan struct{}), make(chan struct{})
@@ -131,21 +157,21 @@ func TestInspectorUserStopAndResume(t *testing.T) {
 	waitSwarmIdle(t, r.state.swarm)
 	refreshPickerSwarm(t, r)
 	header := r.inspectorHeader(80, 30, 0, 0)
-	if headerButton(header.buttons, "resume").Empty() || !headerButton(header.buttons, "stop").Empty() || !strings.Contains(plainStyledText(header.text), "Stopped by you") {
-		t.Fatalf("stopped controls: %s", header.text)
+	if headerButton(header.buttons, "resume").Empty() || !headerButton(header.buttons, "stop").Empty() || !strings.HasSuffix(headerTitle(header.text), "  stopped") {
+		t.Fatalf("stopped controls: %s", plainStyledText(header.text))
 	}
 	r.inspectorAction("resume")
 	r.applyTabRequests()
 	select {
 	case <-resumed:
 	case <-time.After(5 * time.Second):
-		t.Fatal("Resume agent did not run the child")
+		t.Fatal("Resume did not run the child")
 	}
 	waitSwarmIdle(t, r.state.swarm)
 	refreshPickerSwarm(t, r)
 	header = r.inspectorHeader(80, 30, 0, 0)
-	if strings.Contains(plainStyledText(header.text), "Stopped by you") || !headerButton(header.buttons, "resume").Empty() {
-		t.Fatalf("resumed controls: %s", header.text)
+	if strings.Contains(plainStyledText(header.text), "stopped") || !headerButton(header.buttons, "resume").Empty() {
+		t.Fatalf("resumed controls: %s", plainStyledText(header.text))
 	}
 	if len(r.tabs) != 1 {
 		t.Fatal("resuming created an inspection runtime")
@@ -172,8 +198,14 @@ func TestAgentActivityFencesGenerationAndSettlement(t *testing.T) {
 	if got, _ := agentRowStatus(s, m, a, time.Now()); got != "Stopping · stopped by you" {
 		t.Fatal(got)
 	}
+	if got, _ := agentPanelLiveStatus(s, m, a, time.Now()); got != "stopping" {
+		t.Fatal(got)
+	}
 	e.Status = "paused"
 	if got, _ := agentRowStatus(s, m, a, time.Now()); got != "Stopped by you" {
+		t.Fatal(got)
+	}
+	if got, _ := agentPanelLiveStatus(s, m, a, time.Now()); got != "stopped" {
 		t.Fatal(got)
 	}
 	e.Error = "context canceled"
@@ -209,8 +241,6 @@ func TestAgentActivityLineNamesAttemptsAndNearLimits(t *testing.T) {
 		}, "waiting   29m", "attempt 2 · timeout in 50s"},
 		{func() { a.Phase, a.LastData = "thinking", now.Add(-time.Second) }, "thinking  29m", "attempt 2"},
 		{func() { a.Attempt = 1 }, "thinking  29m", ""},
-		// The deadline is sooner than a fresh silence window once the
-		// request has run most of its two hours.
 		{func() { a.RequestStarted = now.Add(-110 * time.Minute) }, "thinking  29m", "timeout in 10m00s"},
 		{func() { a.StallTimeout, a.Deadline = 0, 0 }, "thinking  29m", ""},
 		{func() { a.Phase, a.Since, a.RequestActive = "tools", now.Add(-12*time.Second), false }, "toolcall  12s", ""},

@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -59,6 +60,17 @@ func (t *BashTool) withSandboxConfig(sb sandbox.Sandbox, cfg sandbox.Config) *Ba
 	return out
 }
 
+func (t *BashTool) rebuildSandbox(r *ToolRegistry, policy sandbox.Config) (Tool, error) {
+	if t.sandbox == nil {
+		return nil, nil
+	}
+	sb, cfg, err := r.buildSandbox(policy, "bash", nil)
+	if err != nil {
+		return nil, err
+	}
+	return t.withSandboxConfig(sb, cfg), nil
+}
+
 // SandboxDetails reports bash sandbox posture and the effective config if known.
 func (t *BashTool) SandboxDetails() SandboxInfo {
 	return SandboxInfo{
@@ -81,44 +93,73 @@ func (t *BashTool) GetSource() string { return "builtin" }
 // bashAlternatives names the shell commands each dedicated tool replaces.
 // Steering lives on bash — the tool the model is about to misuse — because
 // that is the description it attends to when reaching for cat or grep.
-var bashAlternatives = []struct{ name, replaces string }{
+var bashAlternatives = [...]struct{ name, replaces string }{
 	{"read_file", "cat/head/tail"},
 	{"list_dir", "ls/find"},
 	{"write_file", "echo/tee redirection"},
 	{"edit_file", "sed/awk in-place edits"},
 }
 
-func (t *BashTool) GetSchema() *schema.ToolSchema {
+// bashSchemaCache caches immutable bash schemas across the 3 sandbox postures
+// (unsandboxed, sandboxed, sandboxed with read-only .git) and 16 combinations
+// of visible sibling file tools.
+var bashSchemaCache [3][1 << len(bashAlternatives)]atomic.Pointer[schema.ToolSchema]
+
+func buildBashSchema(sandboxMode int, siblingMask uint8) *schema.ToolSchema {
 	// Mirror the shell-tool annotation so the model knows writes and network
 	// may be restricted; call out a read-only .git specifically, since a
 	// failing commit otherwise surfaces as an unexplained EPERM the model
 	// will retry.
 	description := "Run bash -c on " + runtime.GOOS + "; return output. Fresh shell per call: cd, exports, variables, and options do not persist. Repeat setup or source a setup file each call. Put caches and disposable build output in supplied writable scratch/temp paths. Sandbox denials are environment limits; do not bypass by changing ownership, persistent user configuration, or project code. Tool success means final exit 0; earlier commands and pipeline stages may fail. Run required checks separately or explicitly propagate their status. Opt into strict execution with set -e -o pipefail; handle expected nonzero exits and early-closing pipelines. Use portable flags; do not assume GNU utilities"
-	if t.sandbox != nil {
-		switch {
-		case t.sandboxCfg != nil && t.sandboxCfg.GitMetadataReadOnly():
-			description += " [sandboxed: .git is read-only, git commit will fail]"
-		default:
-			description += " [sandboxed]"
-		}
+	switch sandboxMode {
+	case 1:
+		description += " [sandboxed]"
+	case 2:
+		description += " [sandboxed: .git is read-only, git commit will fail]"
 	}
-	if t.siblingLoaded != nil {
+	if siblingMask != 0 {
 		var prefer []string
-		for _, alt := range bashAlternatives {
-			if t.siblingLoaded(alt.name) {
+		for i, alt := range bashAlternatives {
+			if siblingMask&(1<<i) != 0 {
 				prefer = append(prefer, alt.name+" instead of "+alt.replaces)
 			}
 		}
-		if len(prefer) > 0 {
-			description += ". IMPORTANT: for file work, use the dedicated tools: " +
-				strings.Join(prefer, ", ") +
-				". Reserve bash for what only a shell can do (pipelines, git, builds, running programs)"
-		}
+		description += ". IMPORTANT: for file work, use the dedicated tools: " +
+			strings.Join(prefer, ", ") +
+			". Reserve bash for what only a shell can do (pipelines, git, builds, running programs)"
 	}
 	return schema.Tool("bash", description,
 		schema.Params{"command": schema.S("The shell command to execute")},
 		"command",
 	)
+}
+
+func (t *BashTool) GetSchema() *schema.ToolSchema {
+	mode := 0
+	if t.sandbox != nil {
+		if t.sandboxCfg != nil && t.sandboxCfg.GitMetadataReadOnly() {
+			mode = 2
+		} else {
+			mode = 1
+		}
+	}
+	var mask uint8
+	if t.siblingLoaded != nil {
+		for i, alt := range bashAlternatives {
+			if t.siblingLoaded(alt.name) {
+				mask |= 1 << i
+			}
+		}
+	}
+	slot := &bashSchemaCache[mode][mask]
+	if s := slot.Load(); s != nil {
+		return s
+	}
+	s := buildBashSchema(mode, mask)
+	if !slot.CompareAndSwap(nil, s) {
+		return slot.Load()
+	}
+	return s
 }
 
 func (t *BashTool) Execute(ctx context.Context, args map[string]any) (string, error) {

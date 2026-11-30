@@ -45,3 +45,32 @@ type Account struct {
 
 // ErrNotSignedIn reports that a provider needing a sign-in has none.
 var ErrNotSignedIn = errors.New("not signed in")
+
+// ErrLoginClosed reports a sign-in closed before it finished.
+var ErrLoginClosed = errors.New("the sign-in was closed")
+
+// BrowserLogin is an interactive browser sign-in in progress.
+type BrowserLogin interface {
+	URL() string
+	Callback() string
+	Submit(pasted string) error
+	Wait(context.Context) (Account, error)
+	Close()
+}
+
+// DeviceLogin is an interactive device-code sign-in in progress.
+type DeviceLogin interface {
+	UserCode() string
+	VerifyURL() string
+	Wait(context.Context) (Account, error)
+}
+
+// LoginStore is a persistent sign-in store for a provider: it acts as the
+// runtime Login credential source and also starts interactive sign-ins and
+// clears saved credentials.
+type LoginStore interface {
+	Login
+	StartBrowserLogin() (BrowserLogin, error)
+	StartDeviceLogin(context.Context) (DeviceLogin, error)
+	Clear() error
+}

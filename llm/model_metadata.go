@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/alexschlessinger/pollytool/llm/internal/contract"
+	"github.com/alexschlessinger/pollytool/llm/internal/httpx"
 )
 
 // ModelMetadataProvider is optional; custom LLMs without it retain unknown capabilities.
@@ -44,17 +45,12 @@ type modelMetadataService struct {
 }
 
 func newModelMetadataService() *modelMetadataService {
-	return &modelMetadataService{entries: map[string]metadataEntry{}, pending: map[string]chan struct{}{}, work: make(chan struct{}, 4), client: &http.Client{Timeout: 10 * time.Second}}
+	return &modelMetadataService{entries: map[string]metadataEntry{}, pending: map[string]chan struct{}{}, work: make(chan struct{}, 4), client: &http.Client{Transport: httpx.DefaultTransport(), Timeout: 10 * time.Second}}
 }
 func (m *MultiPass) SetModelMetadataCache(cache ModelMetadataCache) {
 	m.metadata.mu.Lock()
 	defer m.metadata.mu.Unlock()
 	m.metadata.cache = cache
-}
-func (a *Agent) SetModelMetadataCache(cache ModelMetadataCache) {
-	if m := a.multiPass(); m != nil {
-		m.SetModelMetadataCache(cache)
-	}
 }
 
 func (m *MultiPass) metadataTarget(t ModelTarget) (ModelTarget, providerSpec, error) {
@@ -128,10 +124,10 @@ func (m *MultiPass) LookupModel(ctx context.Context, t ModelTarget, refresh bool
 	}()
 	detail, detailErr := m.modelMetadata(ctx, t, refresh, "")
 	catalog := <-catalogRead
-	return mergeOpenRouterCatalog(detail, catalog, t.Model), openRouterDetailError(detail, catalog, t.Model, detailErr)
+	return mergeRoutedCatalog(detail, catalog, t.Model), routedDetailError(detail, catalog, t.Model, detailErr)
 }
 
-func openRouterDetailError(detail, catalog ModelCatalog, model string, err error) error {
+func routedDetailError(detail, catalog ModelCatalog, model string, err error) error {
 	if len(detail.Models) > 0 {
 		return err
 	}
@@ -143,7 +139,7 @@ func openRouterDetailError(detail, catalog ModelCatalog, model string, err error
 	return err
 }
 
-func mergeOpenRouterCatalog(detail, catalog ModelCatalog, model string) ModelCatalog {
+func mergeRoutedCatalog(detail, catalog ModelCatalog, model string) ModelCatalog {
 	for _, info := range catalog.Models {
 		if info.ID != model {
 			continue
@@ -164,13 +160,9 @@ func mergeOpenRouterCatalog(detail, catalog ModelCatalog, model string) ModelCat
 	return detail
 }
 
-// CachedModelInfo reads only in-memory metadata. It neither waits for a fetch
+// cachedModelInfo reads only in-memory metadata. It neither waits for a fetch
 // nor accesses storage/network, so completion and settings rendering stay fast.
-func (a *Agent) CachedModelInfo(t ModelTarget) *ModelInfo {
-	m := a.multiPass()
-	if m == nil {
-		return nil
-	}
+func (m *MultiPass) cachedModelInfo(t ModelTarget) *ModelInfo {
 	t, spec, err := m.metadataTarget(t)
 	if err != nil {
 		return nil
@@ -185,31 +177,12 @@ func (a *Agent) CachedModelInfo(t ModelTarget) *ModelInfo {
 	if spec.routedCatalog {
 		catalogTarget := t
 		catalogTarget.Model, catalogTarget.Host = "", ""
-		detail = mergeOpenRouterCatalog(detail, read(catalogTarget), t.Model)
+		detail = mergeRoutedCatalog(detail, read(catalogTarget), t.Model)
 	}
 	if len(detail.Models) == 0 {
 		return nil
 	}
 	return &detail.Models[0]
-}
-func (a *Agent) ListModels(ctx context.Context, t ModelTarget, refresh bool) (ModelCatalog, error) {
-	if m := a.multiPass(); m != nil {
-		return m.ListModels(ctx, t, refresh)
-	}
-	return ModelCatalog{}, ErrModelMetadataUnknown
-}
-func (a *Agent) LookupModel(ctx context.Context, t ModelTarget, refresh bool) (ModelCatalog, error) {
-	if m := a.multiPass(); m != nil {
-		return m.LookupModel(ctx, t, refresh)
-	}
-	if m, ok := a.client.(ModelMetadataProvider); ok {
-		info, err := m.GetModelInfo(ctx, t)
-		if info != nil {
-			return ModelCatalog{Models: []ModelInfo{*info}}, err
-		}
-		return ModelCatalog{}, err
-	}
-	return ModelCatalog{}, ErrModelMetadataUnknown
 }
 func (m *MultiPass) GetModelInfo(ctx context.Context, t ModelTarget) (*ModelInfo, error) {
 	cat, err := m.LookupModel(ctx, t, false)
@@ -236,12 +209,7 @@ func copyCatalog(c ModelCatalog, model string) ModelCatalog {
 	return cloneCatalog(c)
 }
 func cloneCatalog(c ModelCatalog) ModelCatalog {
-	raw, _ := json.Marshal(c)
-	var out ModelCatalog
-	_ = json.Unmarshal(raw, &out)
-	out.Stale = c.Stale
-	out.Error = c.Error
-	return out
+	return c.Clone()
 }
 
 // modelMetadata returns a copy of the target's catalog, narrowed to only's
@@ -367,12 +335,8 @@ func metadataKey(t ModelTarget, version string) string {
 	return hex.EncodeToString(hash[:])
 }
 
-// ModelMetadataIdentity is an opaque scope token used to fence asynchronous UI reads.
-func (a *Agent) ModelMetadataIdentity(t ModelTarget) string {
-	m := a.multiPass()
-	if m == nil {
-		return ""
-	}
+// modelMetadataIdentity is an opaque scope token used to fence asynchronous UI reads.
+func (m *MultiPass) modelMetadataIdentity(t ModelTarget) string {
 	t, spec, err := m.metadataTarget(t)
 	if err != nil {
 		return ""

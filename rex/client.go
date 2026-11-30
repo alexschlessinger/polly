@@ -1,6 +1,8 @@
 // Package rex provides a programmatic Go client for the Rex terminal
-// multiplexer via Rex's official CLI JSON RPC, Lua scripting, event streaming,
-// and port forwarding surfaces.
+// multiplexer over Rex's direct control WebSocket (/api/control, rex.control.v1)
+// and HTTP (/api/help) APIs, with automatic CLI fallback for CLI-only features
+// such as ad-hoc Lua evaluation ("rex do"), remote SSH/Tailscale hosts, and
+// active port-forwarding tunnels.
 package rex
 
 import (
@@ -10,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"os/exec"
 	"regexp"
@@ -17,6 +20,10 @@ import (
 	"strings"
 	"time"
 )
+
+// DialFunc dials a network connection for direct Rex API requests (for example
+// a Unix domain socket or TCP endpoint).
+type DialFunc func(ctx context.Context, network, addr string) (net.Conn, error)
 
 // Sentinel errors returned or wrapped by Client operations.
 var (
@@ -204,12 +211,17 @@ func (e *APIError) Unwrap() error {
 		return e.Err
 	}
 	switch e.Code {
-	case "not_found", "session_not_found", "window_not_found", "block_not_found":
+	case "not_found", "session_not_found", "window_not_found", "block_not_found", "method_not_found":
 		return ErrNotFound
-	case "bad_request":
+	case "bad_request", "revision_too_low", "not_supported":
 		return ErrBadRequest
-	case "conflict":
+	case "conflict", "client_unavailable":
 		return ErrConflict
+	case "refused":
+		lower := strings.ToLower(e.Message)
+		if e.Method == "client.perform" || strings.Contains(lower, "not accepting actions") || strings.Contains(lower, "remote control") {
+			return ErrRemoteControlDisabled
+		}
 	}
 	lower := strings.ToLower(e.Message)
 	switch {
@@ -280,7 +292,10 @@ func WithBinary(binary string) Option {
 // unless WithSession or WithBlock is also supplied explicitly.
 func WithServer(server string) Option {
 	return func(c *Client) {
-		c.server = server
+		if c.server != server {
+			c.server = server
+			c.pool = nil
+		}
 	}
 }
 
@@ -323,11 +338,48 @@ func WithAutoStart(enabled bool) Option {
 }
 
 // WithCommandRunner installs a custom CommandRunner (e.g. sandbox-backed or fake).
+// When passed without WithDialContext, the Client runs through the supplied
+// CommandRunner instead of opening a direct API connection.
 func WithCommandRunner(runner CommandRunner) Option {
 	return func(c *Client) {
 		if runner != nil {
 			c.runner = runner
+			c.runnerExplicit = true
 		}
+	}
+}
+
+// WithDialContext installs a custom network dialer for direct Rex API
+// connections (Unix sockets or TCP/TLS). Passing WithDialContext enables the
+// direct API even when WithCommandRunner is also supplied as a CLI fallback.
+func WithDialContext(fn DialFunc) Option {
+	return func(c *Client) {
+		if fn != nil {
+			c.dialFn = fn
+			c.dialExplicit = true
+			c.pool = nil
+		}
+	}
+}
+
+// WithClientInfo sets the client metadata advertised in the Rex control hello
+// handshake (visible in "rex client ls" and client.list).
+func WithClientInfo(info ClientInfo) Option {
+	return func(c *Client) {
+		if c.clientInfo != info {
+			c.clientInfo = info
+			c.pool = nil
+		}
+	}
+}
+
+// WithCLIFallback controls whether CLI-only operations (such as EvalLua,
+// CheckHosts, active port forwards, and remote SSH/Tailscale -S targets) may
+// invoke the rex binary. Defaults to true.
+func WithCLIFallback(enabled bool) Option {
+	return func(c *Client) {
+		c.cliFallbackSet = true
+		c.cliFallback = enabled
 	}
 }
 
@@ -336,13 +388,15 @@ func WithEnvLookup(lookup func(string) string) Option {
 	return func(c *Client) {
 		if lookup != nil {
 			c.getenv = lookup
+			c.pool = nil
 		}
 	}
 }
 
-// Client invokes a Rex server through the rex CLI. A Client value is safe for
+// Client invokes a Rex server over the direct control WebSocket/HTTP API (with
+// automatic CLI fallback for CLI-only features). A Client value is safe for
 // concurrent use once constructed; use Clone or the scoping helpers to derive
-// modified copies.
+// modified copies, and call Close when a long-lived Client is no longer needed.
 type Client struct {
 	binary          string
 	server          string
@@ -355,7 +409,14 @@ type Client struct {
 	autoStartSet    bool
 	autoStart       bool
 	runner          CommandRunner
+	runnerExplicit  bool
+	dialFn          DialFunc
+	dialExplicit    bool
+	clientInfo      ClientInfo
+	cliFallbackSet  bool
+	cliFallback     bool
 	getenv          func(string) string
+	pool            *controlPool
 }
 
 // NewClient constructs a Rex Client with the given functional options.
@@ -370,16 +431,33 @@ func NewClient(opts ...Option) *Client {
 			opt(c)
 		}
 	}
+	c.pool = newControlPool(c.dialFn, c.clientInfo)
 	return c
 }
 
-// Clone returns a shallow copy of c with additional options applied.
+// Close closes any open direct control connection cleanly (sending a WebSocket
+// close frame so Rex releases the client immediately). Safe to call multiple
+// times or on CLI-only clients.
+func (c *Client) Close() error {
+	if c == nil || c.pool == nil {
+		return nil
+	}
+	return c.pool.Close()
+}
+
+// Clone returns a shallow copy of c with additional options applied. Clones
+// targeting the same server and transport share the underlying control
+// connection pool; changing the server, dialer, env lookup, or client identity
+// allocates a fresh pool for the copy.
 func (c *Client) Clone(opts ...Option) *Client {
 	cp := *c
 	for _, opt := range opts {
 		if opt != nil {
 			opt(&cp)
 		}
+	}
+	if cp.pool == nil {
+		cp.pool = newControlPool(cp.dialFn, cp.clientInfo)
 	}
 	return &cp
 }
@@ -394,6 +472,9 @@ func (c *Client) ForServer(server string) *Client {
 	}
 	if !cp.blockExplicit {
 		cp.block = ""
+	}
+	if server != c.server || cp.pool == nil {
+		cp.pool = newControlPool(cp.dialFn, cp.clientInfo)
 	}
 	return &cp
 }
@@ -477,7 +558,48 @@ func (c *Client) resolveBlock(override string) string {
 	return c.EffectiveBlock()
 }
 
+func (c *Client) allowCLIFallback() bool {
+	if c.cliFallbackSet {
+		return c.cliFallback
+	}
+	return true
+}
+
+func (c *Client) ensurePool() *controlPool {
+	if c.pool != nil {
+		return c.pool
+	}
+	return newControlPool(c.dialFn, c.clientInfo)
+}
+
+func (c *Client) useDirectAPI() (endpoint, bool) {
+	if c.runnerExplicit && !c.dialExplicit {
+		return endpoint{}, false
+	}
+	ep := resolveEndpoint(c.server, c.getenv)
+	if ep.kind == endpointCLIOnly {
+		return ep, false
+	}
+	if ep.kind == endpointUnix && !ep.exists && c.autoStartSet && c.autoStart && c.allowCLIFallback() {
+		return ep, false
+	}
+	return ep, true
+}
+
+func (c *Client) requireCLI(op string) error {
+	if c.runnerExplicit && !c.dialExplicit {
+		return nil
+	}
+	if !c.allowCLIFallback() {
+		return fmt.Errorf("rex %s: requires the rex CLI (CLI fallback disabled)", op)
+	}
+	return nil
+}
+
 func (c *Client) runRaw(ctx context.Context, subArgs []string, stdin []byte, method string) (CommandResult, error) {
+	if err := c.requireCLI(methodOrCommand(method, subArgs)); err != nil {
+		return CommandResult{}, err
+	}
 	args := append(c.globalArgs(), subArgs...)
 	res, err := c.runner.Run(ctx, CommandSpec{
 		Binary: c.binary,
@@ -512,6 +634,9 @@ func (c *Client) runJSON(ctx context.Context, subArgs []string, stdin []byte, me
 }
 
 func (c *Client) startStream(ctx context.Context, subArgs []string, stdin []byte) (StreamProcess, error) {
+	if err := c.requireCLI(methodOrCommand("", subArgs)); err != nil {
+		return nil, err
+	}
 	args := append(c.globalArgs(), subArgs...)
 	proc, err := c.runner.Start(ctx, CommandSpec{
 		Binary: c.binary,

@@ -41,3 +41,22 @@ func TestOpenRouterMetadataDecodeKeepsOtherNamespacesUnchanged(t *testing.T) {
 		}
 	}
 }
+
+func TestAttributedMetadataDecodeIsProviderAgnostic(t *testing.T) {
+	raw := `{"role":"assistant","metadata":{"input_tokens":7,"custom_gateway":{"endpoint":"https://gw.example/v1","requested_model":"m","opaque":9007199254740993},"unattributed":{"opaque":9007199254740993}}}`
+	var msg ChatMessage
+	if err := json.Unmarshal([]byte(raw), &msg); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := msg.Metadata["input_tokens"].(float64); !ok {
+		t.Fatal("ordinary scalar metadata changed type")
+	}
+	gw := msg.Metadata["custom_gateway"].(map[string]any)
+	if gw["opaque"] != json.Number("9007199254740993") {
+		t.Fatalf("custom_gateway opaque = %T %v, want json.Number", gw["opaque"], gw["opaque"])
+	}
+	unattributed := msg.Metadata["unattributed"].(map[string]any)
+	if _, ok := unattributed["opaque"].(float64); !ok {
+		t.Fatalf("unattributed opaque = %T, want float64", unattributed["opaque"])
+	}
+}

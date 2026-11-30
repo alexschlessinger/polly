@@ -62,6 +62,17 @@ func (s *ShellTool) withSandboxConfig(sb sandbox.Sandbox, cfg sandbox.Config) *S
 	return out
 }
 
+func (s *ShellTool) rebuildSandbox(r *ToolRegistry, policy sandbox.Config) (Tool, error) {
+	if s.sandbox == nil {
+		return nil, nil
+	}
+	sb, cfg, err := r.buildSandbox(policy, s.Command, s.SandboxConfig(), s.Command)
+	if err != nil {
+		return nil, err
+	}
+	return s.withSandboxConfig(sb, cfg), nil
+}
+
 // SandboxDetails reports shell tool sandbox posture and the effective config if known.
 func (s *ShellTool) SandboxDetails() SandboxInfo {
 	return SandboxInfo{

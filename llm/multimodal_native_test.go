@@ -65,8 +65,7 @@ func TestMultimodalImageSurvivesJSONReloadIntoNativeRequests(t *testing.T) {
 
 	t.Run("anthropic base64 source", func(t *testing.T) {
 		serverURL, captured := newNativeRequestCaptureServer(t, `{}`)
-		routeDefaultTransportTo(t, serverURL)
-		client := anthropic.NewProvider("test-key", "")
+		client := anthropic.NewProvider("test-key", "", anthropic.WithHTTPClient(routedHTTPClient(t, serverURL)))
 		got := captureNativeCompletionRequest(t, client, "claude-sonnet-4-6", reloaded, captured)
 		if got.path != "/v1/messages" {
 			t.Fatalf("request path = %q, want /v1/messages", got.path)
@@ -79,8 +78,7 @@ func TestMultimodalImageSurvivesJSONReloadIntoNativeRequests(t *testing.T) {
 
 	t.Run("gemini inlineData", func(t *testing.T) {
 		serverURL, captured := newNativeRequestCaptureServer(t, `{"candidates":[{"content":{"parts":[{"text":"ok"}]},"finishReason":"STOP"}]}`)
-		routeDefaultTransportTo(t, serverURL)
-		client, err := gemini.NewProvider("test-key", "")
+		client, err := gemini.NewProvider("test-key", "", gemini.WithHTTPClient(routedHTTPClient(t, serverURL)))
 		if err != nil {
 			t.Fatalf("gemini.NewProvider: %v", err)
 		}
@@ -128,25 +126,26 @@ func TestUnreferencedHistoricalImageIsAbsentFromNativeProviderRequests(t *testin
 		name     string
 		model    string
 		response string
-		client   func(string) LLM
+		client   func(*testing.T, string) LLM
 		path     string
-		route    bool
 	}{
 		{
 			name: "openai", model: "gpt-5.4", response: `{}`, path: "/v1/responses",
-			client: func(serverURL string) LLM {
+			client: func(_ *testing.T, serverURL string) LLM {
 				client := openai.NewResponsesProvider("test-key", serverURL+"/v1")
 				return client
 			},
 		},
 		{
-			name: "anthropic", model: "claude-sonnet-4-6", response: `{}`, path: "/v1/messages", route: true,
-			client: func(string) LLM { return anthropic.NewProvider("test-key", "") },
+			name: "anthropic", model: "claude-sonnet-4-6", response: `{}`, path: "/v1/messages",
+			client: func(t *testing.T, serverURL string) LLM {
+				return anthropic.NewProvider("test-key", "", anthropic.WithHTTPClient(routedHTTPClient(t, serverURL)))
+			},
 		},
 		{
-			name: "gemini", model: "gemini-2.5-flash", response: `{"candidates":[{"content":{"parts":[{"text":"ok"}]},"finishReason":"STOP"}]}`, path: "/v1beta/models/gemini-2.5-flash:generateContent", route: true,
-			client: func(string) LLM {
-				client, err := gemini.NewProvider("test-key", "")
+			name: "gemini", model: "gemini-2.5-flash", response: `{"candidates":[{"content":{"parts":[{"text":"ok"}]},"finishReason":"STOP"}]}`, path: "/v1beta/models/gemini-2.5-flash:generateContent",
+			client: func(t *testing.T, serverURL string) LLM {
+				client, err := gemini.NewProvider("test-key", "", gemini.WithHTTPClient(routedHTTPClient(t, serverURL)))
 				if err != nil {
 					t.Fatalf("gemini.NewProvider: %v", err)
 				}
@@ -155,16 +154,13 @@ func TestUnreferencedHistoricalImageIsAbsentFromNativeProviderRequests(t *testin
 		},
 		{
 			name: "ollama", model: "llava", response: `{"done":true}`, path: "/api/chat",
-			client: func(serverURL string) LLM { return ollama.NewProvider(serverURL, "") },
+			client: func(_ *testing.T, serverURL string) LLM { return ollama.NewProvider(serverURL, "") },
 		},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			serverURL, captured := newNativeRequestCaptureServer(t, tc.response)
-			if tc.route {
-				routeDefaultTransportTo(t, serverURL)
-			}
-			got := captureNativeCompletionMessages(t, tc.client(serverURL), tc.model, projected, captured)
+			got := captureNativeCompletionMessages(t, tc.client(t, serverURL), tc.model, projected, captured)
 			if got.path != tc.path {
 				t.Fatalf("request path = %q, want %q", got.path, tc.path)
 			}
@@ -202,26 +198,25 @@ func newNativeRequestCaptureServer(t *testing.T, responseBody string) (string, <
 	return server.URL, captured
 }
 
-// Anthropic and Gemini calls select their native public API endpoints. Their
-// HTTP clients use http.DefaultTransport, so rerouting it in this sequential
-// test exercises the real clients while keeping traffic local.
-func routeDefaultTransportTo(t *testing.T, serverURL string) {
+// Anthropic and Gemini calls select their native public API endpoints when
+// baseURL is empty; routing a caller-owned HTTP client to the local test
+// server exercises the real clients without mutating http.DefaultTransport.
+func routedHTTPClient(t *testing.T, serverURL string) *http.Client {
 	t.Helper()
 	target, err := url.Parse(serverURL)
 	if err != nil {
 		t.Fatalf("parse test server URL: %v", err)
 	}
-	previous := http.DefaultTransport
-	http.DefaultTransport = nativeRoundTripper(func(req *http.Request) (*http.Response, error) {
-		clone := req.Clone(req.Context())
-		clone.URL.Scheme = target.Scheme
-		clone.URL.Host = target.Host
-		clone.Host = target.Host
-		return previous.RoundTrip(clone)
-	})
-	t.Cleanup(func() {
-		http.DefaultTransport = previous
-	})
+	base := http.DefaultTransport
+	return &http.Client{
+		Transport: nativeRoundTripper(func(req *http.Request) (*http.Response, error) {
+			clone := req.Clone(req.Context())
+			clone.URL.Scheme = target.Scheme
+			clone.URL.Host = target.Host
+			clone.Host = target.Host
+			return base.RoundTrip(clone)
+		}),
+	}
 }
 
 type nativeRoundTripper func(*http.Request) (*http.Response, error)

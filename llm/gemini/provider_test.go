@@ -167,3 +167,36 @@ func TestJSONSchemaToSchemaTypeUnions(t *testing.T) {
 		t.Errorf("title = %+v, want non-nullable STRING", title)
 	}
 }
+
+func TestMessagesToContent_MultiSystemAndParts(t *testing.T) {
+	msgs := []messages.ChatMessage{
+		{
+			Role: messages.MessageRoleSystem,
+			Parts: []messages.ContentPart{
+				{Type: "text", Text: "first system"},
+				{Type: "text", Text: " part"},
+			},
+		},
+		{Role: messages.MessageRoleSystem, Content: "  "},
+		{Role: messages.MessageRoleSystem, Content: "second system"},
+		{Role: messages.MessageRoleUser, Content: "hello"},
+		{
+			Role:       messages.MessageRoleTool,
+			ToolCallID: "call-1",
+			ToolName:   "lookup",
+			Parts:      []messages.ContentPart{{Type: "text", Text: `{"answer":"ok"}`}},
+		},
+	}
+
+	contents, systemInstruction := messagesToContent(msgs, &contract.ReplayCache{})
+	if want := "first system part\n\nsecond system"; systemInstruction != want {
+		t.Fatalf("systemInstruction = %q, want %q", systemInstruction, want)
+	}
+	if len(contents) != 2 {
+		t.Fatalf("contents len = %d, want 2", len(contents))
+	}
+	fr := contents[1].Parts[0].FunctionResponse
+	if fr == nil || string(fr.responseJSON) != `{"answer":"ok"}` {
+		t.Fatalf("FunctionResponse = %+v, want response JSON", fr)
+	}
+}

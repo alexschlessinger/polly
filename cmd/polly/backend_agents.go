@@ -139,27 +139,33 @@ func (b *remoteBackend) childRows(ctx context.Context, parent control.ID, since 
 	return rows, finals, nil
 }
 
-// remoteRowStatus is a child row's status as the agents list shows one.
+// remoteRowStatus is a child row's short status as the agents list shows one.
 func remoteRowStatus(row control.Row) string {
 	switch row.State {
 	case control.StateRunning:
-		parts := []string{}
 		if row.Phase != "" {
-			parts = append(parts, row.Phase)
+			return row.Phase
 		}
-		if row.Activity != "" {
-			parts = append(parts, style1Line(row.Activity))
-		}
-		if len(parts) == 0 {
-			return "running"
-		}
-		return strings.Join(parts, " · ")
+		return "running"
 	case control.StateCancelled:
 		return "canceled"
 	case "":
 		return "starting"
 	}
 	return row.State
+}
+
+func remoteRowGlyph(row control.Row) (glyph, color string) {
+	switch row.State {
+	case control.StateRunning:
+		return "●", "run"
+	case control.StateFailed:
+		return "✗", "err"
+	case control.StateDone:
+		return "✓", "ok"
+	default:
+		return "·", "muted"
+	}
 }
 
 func style1Line(text string) string {
@@ -183,13 +189,15 @@ func remoteAgentEntries(root *replTab) map[string]agentsInspectorEntry {
 			label = "agent " + id[:8]
 		}
 		active := row.Running()
+		glyph, glyphColor := remoteRowGlyph(row)
 		entries[id] = agentsInspectorEntry{
-			target:  sessions.ViewTarget{ID: id},
-			label:   label,
-			status:  remoteRowStatus(row),
-			warn:    row.State == control.StateFailed,
-			active:  active,
-			history: !active,
+			target:     sessions.ViewTarget{ID: id},
+			label:      label,
+			status:     remoteRowStatus(row),
+			glyph:      glyph,
+			glyphColor: glyphColor,
+			active:     active,
+			history:    !active,
 		}
 	}
 	return entries
@@ -252,10 +260,38 @@ type remoteChildren struct {
 	byChild map[control.ID]string
 	taken   map[string]bool
 	labels  map[string]string
+	// seen is how far each child's reply has been told, by kind of text.
+	seen map[control.ID]map[string]uint64
 }
 
 func newRemoteChildren() *remoteChildren {
-	return &remoteChildren{byChild: map[control.ID]string{}, taken: map[string]bool{}, labels: map[string]string{}}
+	return &remoteChildren{byChild: map[control.ID]string{}, taken: map[string]bool{}, labels: map[string]string{}, seen: map[control.ID]map[string]uint64{}}
+}
+
+// fresh is the part of a child's delta not told before. A watcher that came
+// late is told a reply from where it was, as the root's is (see
+// remoteTurnView.delta), and text counted twice would inflate the child's
+// tokens.
+func (c *remoteChildren) fresh(child control.ID, d control.Delta) string {
+	if d.Last {
+		delete(c.seen, child)
+		return ""
+	}
+	seen := c.seen[child]
+	if seen == nil {
+		seen = map[string]uint64{}
+		c.seen[child] = seen
+	}
+	text := d.Text
+	if at := seen[d.Kind]; d.At < at {
+		skip := at - d.At
+		if skip >= uint64(len(text)) {
+			return ""
+		}
+		text = text[skip:]
+	}
+	seen[d.Kind] = max(seen[d.Kind], d.At+uint64(len(d.Text)))
+	return text
 }
 
 // spawned notes a spawn_agent call as it starts.
@@ -296,10 +332,37 @@ func (c *remoteChildren) callOf(child control.ID, label string) string {
 	return pick
 }
 
-// event shows a child's event on its row.
-func (c *remoteChildren) event(ui TurnUI, ev control.Event) {
+// event shows a child's event on its row and feeds its usage/throughput into
+// the turn aggregate.
+func (c *remoteChildren) event(ui TurnUI, agg *turnAggregate, ev control.Event) {
+	if ev.Parent == "" {
+		return
+	}
+	agentID := string(ev.Agent)
+	switch {
+	case ev.Delta != nil:
+		text := c.fresh(ev.Agent, *ev.Delta)
+		if ev.Delta.Last {
+			agg.memberPauseGen(agentID)
+		} else if text != "" {
+			agg.memberStreamed(agentID, text)
+		}
+	case ev.Message != nil:
+		agg.memberPauseGen(agentID)
+		if ev.Message.Usage != nil && ev.Message.Usage.TokensReported {
+			agg.memberIteration(agentID, int(ev.Message.Usage.InputTokens), int(ev.Message.Usage.OutputTokens), turnCost{})
+		}
+	case ev.Tool != nil && ev.Tool.State == "start":
+		agg.memberPauseGen(agentID)
+	case ev.Notice != nil && ev.Notice.Kind == "retry" && ev.Notice.Waiting:
+		agg.memberPauseGen(agentID)
+	case ev.Notice != nil && ev.Notice.Kind == "summary" && ev.Notice.Usage != nil:
+		agg.memberCompaction(agentID, int(ev.Notice.Usage.InputTokens), int(ev.Notice.Usage.OutputTokens), turnCost{})
+	case ev.End != nil:
+		agg.memberPauseGen(agentID)
+	}
 	linker, ok := ui.(remoteAgentLinker)
-	if !ok || ev.Parent == "" {
+	if !ok {
 		return
 	}
 	call := c.callOf(ev.Agent, ev.Label)
@@ -307,6 +370,12 @@ func (c *remoteChildren) event(ui TurnUI, ev control.Event) {
 		return
 	}
 	switch {
+	case ev.Delta != nil && !ev.Delta.Last && ev.Delta.Text != "":
+		if ev.Delta.Kind == control.TextReasoning {
+			linker.remoteAgentActivity(call, "", "thinking")
+		} else if ev.Delta.Kind == control.TextAnswer {
+			linker.remoteAgentActivity(call, "", "writing")
+		}
 	case ev.Tool != nil && ev.Tool.State == "start":
 		live := ev.Tool.Name
 		if ev.Tool.Summary != "" {

@@ -13,10 +13,6 @@ import (
 	"strings"
 
 	"github.com/alexschlessinger/pollytool/artifacts"
-	"github.com/alexschlessinger/pollytool/llm/anthropic"
-	"github.com/alexschlessinger/pollytool/llm/gemini"
-	"github.com/alexschlessinger/pollytool/llm/openai"
-	"github.com/alexschlessinger/pollytool/llm/openrouter"
 	"github.com/alexschlessinger/pollytool/messages"
 	"github.com/alexschlessinger/pollytool/tools"
 )
@@ -126,46 +122,44 @@ func recallStubsFor(list []tools.Tool) recallStubs {
 	return stubs
 }
 
-// reasoningReplayKeys are the metadata keys under which providers keep
-// reasoning they replay: signed, encrypted or signature-bound state that is
-// sent back whole with the messages it belongs to.
-var reasoningReplayKeys = []string{
-	anthropic.ThinkingBlocksKey,
-	openai.ResponsesReasoningItemsKey,
-	openai.ResponsesReasoningModelKey,
-	gemini.ThoughtSignaturesKey,
-	openrouter.MetadataKey,
-}
-
 // projectCompletionRequest resolves req's history into what one provider
 // call carries: skills resolved, internal messages dropped, the images the
 // latest exchange selects hydrated from the store, and artifact references
 // stripped. It shrinks nothing; compaction keeps requests within budget. A
 // nil state projects once without cross-request reuse.
 func projectCompletionRequest(ctx context.Context, req *CompletionRequest, store artifacts.Store, state *runState) ([]messages.ChatMessage, ProjectionStats, error) {
+	return projectCompletionRequestOwned(ctx, req, store, state, false)
+}
+
+func projectCompletionRequestOwned(ctx context.Context, req *CompletionRequest, store artifacts.Store, state *runState, owned bool) ([]messages.ChatMessage, ProjectionStats, error) {
 	images := &imageCache{}
 	var shape *requestShapeCache
 	if state != nil {
 		images, shape = state.images, state.shape
 	}
 	history := req.Messages
-	if req.Skills != nil && !req.Skills.IsEmpty() {
+	if req.HasSkills() {
 		history = req.ResolvedMessages()
+		owned = true
 	}
-	// Own the message slice; transformations copy nested slices only when
-	// changing them. The durable strings and untouched containers are shared.
-	// Image selection reports what ValidateImageProjection would.
-	projected, hydrated, err := projectImages(ctx, messages.ModelVisible(history), store, images)
+	visible := messages.ModelVisible(history)
+	if len(visible) > 0 && (len(history) == 0 || &visible[0] != &history[0]) {
+		owned = true
+	}
+	// Own the message slice on first mutation; transformations copy nested
+	// slices only when changing them. Durable strings and untouched containers
+	// are shared. Image selection reports what ValidateImageProjection would.
+	projected, hydrated, owned, err := projectImages(ctx, visible, store, images, owned)
 	if err != nil {
 		return nil, ProjectionStats{}, err
 	}
 	stats := ProjectionStats{HydratedImages: hydrated}
 	estimate := messageEstimator(req)
-	for _, msg := range projected {
-		stats.EstimatedTokens += estimate(msg)
+	for i := range projected {
+		stats.EstimatedTokens += estimate(projected[i])
 	}
 	stats.RequestEstimatedTokens = stats.EstimatedTokens + estimateRequestToolSchemaTokens(req, shape)
-	return stripArtifactParts(projected), stats, nil
+	return stripArtifactParts(projected, owned), stats, nil
 }
 
 // previewWindows bounds the head and tail slices fed to artifactPreview, which
@@ -195,6 +189,7 @@ func EstimateMessageTokens(msg messages.ChatMessage) int {
 
 type imageSelection struct {
 	latestUser int
+	hasImages  bool
 	selected   map[[2]int]bool
 }
 
@@ -212,6 +207,32 @@ func isAssistant(msg messages.ChatMessage) bool { return msg.Role == messages.Me
 
 func selectProjectedImages(history []messages.ChatMessage) (imageSelection, error) {
 	latestUser := lastIndex(history, isRealUser)
+	hasAnyImages := false
+	for i := range history {
+		if len(history[i].Parts) == 0 {
+			continue
+		}
+		for _, part := range history[i].Parts {
+			if isImagePart(part) {
+				hasAnyImages = true
+				break
+			}
+		}
+		if hasAnyImages {
+			break
+		}
+	}
+	if !hasAnyImages {
+		if latestUser >= 0 {
+			latestText := messageText(history[latestUser])
+			if strings.Contains(latestText, "[image ") {
+				if token := stableImageTokenPattern.FindString(latestText); token != "" {
+					return imageSelection{}, fmt.Errorf("image reference %q is not available in this session", token)
+				}
+			}
+		}
+		return imageSelection{latestUser: latestUser}, nil
+	}
 	latestText := ""
 	if latestUser >= 0 {
 		latestText = messageText(history[latestUser])
@@ -388,19 +409,19 @@ func selectProjectedImages(history []messages.ChatMessage) (imageSelection, erro
 	if totalEncoded > maxProjectedEncodedImageBytes {
 		return imageSelection{}, fmt.Errorf("selected images would send about %d encoded bytes; portable limit is %d MiB", totalEncoded, maxProjectedEncodedImageBytes>>20)
 	}
-	return imageSelection{latestUser: latestUser, selected: selected}, nil
+	return imageSelection{latestUser: latestUser, hasImages: true, selected: selected}, nil
 }
 
-func projectImages(ctx context.Context, history []messages.ChatMessage, store artifacts.Store, cache *imageCache) ([]messages.ChatMessage, int, error) {
+func projectImages(ctx context.Context, history []messages.ChatMessage, store artifacts.Store, cache *imageCache, owned bool) ([]messages.ChatMessage, int, bool, error) {
 	if cache.omit {
-		return history, 0, nil
+		return history, 0, owned, nil
 	}
 	selection, err := selectProjectedImages(history)
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, owned, err
 	}
 	cache.retainSelectedImages(history, selection.selected)
-	return projectSelectedImages(history, selection, func(part messages.ContentPart) (messages.ContentPart, error) {
+	return projectSelectedImages(history, selection, owned, func(part messages.ContentPart) (messages.ContentPart, error) {
 		return cache.hydrateImage(ctx, part, store)
 	})
 }
@@ -408,7 +429,16 @@ func projectImages(ctx context.Context, history []messages.ChatMessage, store ar
 // projectSelectedImages applies selection and relocates images to the current
 // exchange. hydrate supplies either provider bytes or an accounting placeholder;
 // both paths retain exactly the same messages, parts and explanatory labels.
-func projectSelectedImages(history []messages.ChatMessage, selection imageSelection, hydrate func(messages.ContentPart) (messages.ContentPart, error)) ([]messages.ChatMessage, int, error) {
+func projectSelectedImages(history []messages.ChatMessage, selection imageSelection, owned bool, hydrate func(messages.ContentPart) (messages.ContentPart, error)) ([]messages.ChatMessage, int, bool, error) {
+	if !selection.hasImages {
+		return history, 0, owned, nil
+	}
+	ensureOwned := func() {
+		if !owned {
+			history = slices.Clone(history)
+			owned = true
+		}
+	}
 	latestUser, selected := selection.latestUser, selection.selected
 	var referenced []messages.ContentPart
 	var currentToolImages []messages.ContentPart
@@ -429,7 +459,7 @@ func projectSelectedImages(history []messages.ChatMessage, selection imageSelect
 			}
 			hydratedPart, err := hydrate(part)
 			if err != nil {
-				return nil, hydrated, err
+				return nil, hydrated, owned, err
 			}
 			hydrated++
 			switch {
@@ -442,6 +472,7 @@ func projectSelectedImages(history []messages.ChatMessage, selection imageSelect
 				referenced = append(referenced, hydratedPart)
 			}
 		}
+		ensureOwned()
 		history[i].Parts = parts
 		if i == latestUser && selectedCurrentImage {
 			promoteMessageContentToTextPart(&history[i])
@@ -449,11 +480,13 @@ func projectSelectedImages(history []messages.ChatMessage, selection imageSelect
 	}
 
 	if latestUser >= 0 && len(referenced) > 0 {
+		ensureOwned()
 		promoteMessageContentToTextPart(&history[latestUser])
 		parts := history[latestUser].Parts
 		history[latestUser].Parts = append(parts[:len(parts):len(parts)], referenced...)
 	}
 	if len(currentToolImages) > 0 {
+		ensureOwned()
 		parts := []messages.ContentPart{{Type: "text", Text: "Images returned by the preceding tool call(s):"}}
 		parts = append(parts, currentToolImages...)
 		history = append(history, messages.ChatMessage{
@@ -462,10 +495,13 @@ func projectSelectedImages(history []messages.ChatMessage, selection imageSelect
 			Metadata: map[string]any{messages.MetadataKeyAgentSynthetic: true},
 		})
 	}
-	return history, hydrated, nil
+	return history, hydrated, owned, nil
 }
 
 func messageText(msg messages.ChatMessage) string {
+	if len(msg.Parts) == 0 {
+		return msg.Content
+	}
 	var b strings.Builder
 	if msg.Content != "" {
 		b.WriteString(msg.Content)
@@ -711,10 +747,17 @@ func isArtifactPart(part messages.ContentPart) bool {
 }
 
 // stripArtifactParts drops artifact-backed parts, giving only the messages it
-// changes their own part slice.
-func stripArtifactParts(history []messages.ChatMessage) []messages.ChatMessage {
+// changes their own part slice and copying history first when not already owned.
+func stripArtifactParts(history []messages.ChatMessage, owned bool) []messages.ChatMessage {
 	for i := range history {
+		if len(history[i].Parts) == 0 {
+			continue
+		}
 		if slices.ContainsFunc(history[i].Parts, isArtifactPart) {
+			if !owned {
+				history = slices.Clone(history)
+				owned = true
+			}
 			history[i].Parts = slices.DeleteFunc(slices.Clone(history[i].Parts), isArtifactPart)
 		}
 	}
@@ -732,57 +775,28 @@ func cloneMessages(history []messages.ChatMessage) []messages.ChatMessage {
 // messageEstimator estimates what a message costs a request like req,
 // charging reasoning as req's provider replays it.
 func messageEstimator(req *CompletionRequest) func(messages.ChatMessage) int {
-	if !req.IsOpenRouter() {
-		target := targetForRequest(req)
-		spec := providerFor(target.Provider)
-		return func(msg messages.ChatMessage) int {
-			base := messages.EstimateMessageTokens(msg) - estimatedStringTokens(msg.Reasoning)
-			if msg.Role != messages.MessageRoleAssistant {
-				return base
-			}
-			if target.Provider == "" {
-				// Direct clients use bare models: neither their provider nor
-				// their API dialect is known here. Conservatively keep opaque
-				// replay costs without assuming plain reasoning is replayed.
-				return estimateMessageTokensWith(msg, false)
-			}
-			plain, replayed := 0, 0
-			if spec.replaysReasoning {
-				plain = estimatedStringTokens(msg.Reasoning)
-			}
-			if spec.reasoningTokens != nil {
-				replayed = spec.reasoningTokens(msg, target)
-			}
-			return base + max(plain, replayed)
-		}
-	}
-	endpoint, model := openrouter.Endpoint(req.BaseURL), targetForRequest(req).Model
+	target := targetForRequest(req)
+	spec := providerFor(target.Provider)
 	return func(msg messages.ChatMessage) int {
-		// OpenRouter replays exactly what openrouter.Replay returns, in place
-		// of the reasoning the message holds.
-		plain, details := openrouter.Replay(msg, endpoint, model)
-		n := messages.EstimateMessageTokens(msg) - estimatedStringTokens(msg.Reasoning)
-		if details != nil {
-			return n + estimatedStringTokens(string(details))
+		base := messages.EstimateMessageTokens(msg) - estimatedStringTokens(msg.Reasoning)
+		if msg.Role != messages.MessageRoleAssistant {
+			return base
 		}
-		return n + estimatedStringTokens(plain)
-	}
-}
-
-// responsesReasoningTokens sizes the items the provider's replay helper
-// selected, without encoding their potentially large encrypted payloads. The
-// small fixed charges approximate JSON framing, as jsonLength does for metadata.
-func responsesReasoningTokens(items []openai.ResponseInputItem) int {
-	n := 0
-	for _, item := range items {
-		n += len(item.ID) + len(item.EncryptedContent) + 64
-		if item.Summary != nil {
-			for _, part := range *item.Summary {
-				n += len(part.Type) + len(part.Text) + 24
-			}
+		if target.Provider == "" {
+			// Direct clients use bare models: neither their provider nor
+			// their API dialect is known here. Conservatively keep opaque
+			// replay costs without assuming plain reasoning is replayed.
+			return estimateMessageTokensWith(msg, false)
 		}
+		plain, replayed := 0, 0
+		if spec.replaysReasoning {
+			plain = estimatedStringTokens(msg.Reasoning)
+		}
+		if spec.reasoningTokens != nil {
+			replayed = spec.reasoningTokens(msg, target)
+		}
+		return base + max(plain, replayed)
 	}
-	return (n + 2) / 3
 }
 
 // estimateMessageTokensWith is the route-agnostic estimate for callers without
@@ -804,9 +818,9 @@ func estimateMessageTokensWith(msg messages.ChatMessage, plainReasoning bool) in
 // so a message is charged the larger of what its provider replays.
 func reasoningReplayTokens(msg messages.ChatMessage) int {
 	total := 0
-	for _, key := range reasoningReplayKeys {
+	for _, key := range allReasoningReplayKeys() {
 		value, ok := msg.Metadata[key]
-		if !ok || key == openai.ResponsesReasoningModelKey {
+		if !ok {
 			continue
 		}
 		if n := jsonLength(value); n > 0 {
@@ -878,6 +892,10 @@ func estimateToolSchemaTokens(list []tools.Tool) int {
 	for _, tool := range list {
 		schema := tool.GetSchema()
 		if schema == nil {
+			continue
+		}
+		if shared := lookupImmutableBuiltinSchema(tool, schema); shared != nil {
+			total += shared.tokens
 			continue
 		}
 		total += 8

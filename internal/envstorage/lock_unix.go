@@ -11,8 +11,8 @@ import (
 	"path/filepath"
 	"sync"
 	"syscall"
-	"time"
 
+	"github.com/alexschlessinger/pollytool/internal/filelock"
 	"github.com/alexschlessinger/pollytool/internal/safefile"
 	"golang.org/x/sys/unix"
 )
@@ -59,28 +59,11 @@ func LockContext(ctx context.Context, path string) (func(), error) {
 	if err != nil {
 		return nil, err
 	}
-	for {
-		if err := ctx.Err(); err != nil {
-			f.Close()
-			return nil, err
-		}
-		err := unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB)
-		if err == nil {
-			return func() { _ = f.Close() }, nil
-		}
-		if !errors.Is(err, unix.EWOULDBLOCK) && !errors.Is(err, unix.EAGAIN) {
-			f.Close()
-			return nil, err
-		}
-		timer := time.NewTimer(25 * time.Millisecond)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			f.Close()
-			return nil, ctx.Err()
-		case <-timer.C:
-		}
+	if err := filelock.LockContext(ctx, f); err != nil {
+		f.Close()
+		return nil, err
 	}
+	return func() { _ = f.Close() }, nil
 }
 
 // Lease is held for the lifetime of a session using an environment. Separate
@@ -96,14 +79,14 @@ func OpenLease(path string) (*Lease, error) {
 		return nil, err
 	}
 	defer guard.Close()
-	if err := unix.Flock(int(guard.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
+	if err := filelock.TryLock(guard); err != nil {
 		return nil, fmt.Errorf("environment is being reset: %w", err)
 	}
 	f, err := lockOpen(path)
 	if err != nil {
 		return nil, err
 	}
-	if err := unix.Flock(int(f.Fd()), unix.LOCK_SH|unix.LOCK_NB); err != nil {
+	if err := filelock.TryRLock(f); err != nil {
 		f.Close()
 		return nil, fmt.Errorf("environment is being reset: %w", err)
 	}
@@ -121,17 +104,17 @@ func (l *Lease) Exclusive(run func() error) error {
 		return err
 	}
 	defer guard.Close()
-	if err := unix.Flock(int(guard.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
+	if err := filelock.TryLock(guard); err != nil {
 		return errors.New("environment cleanup is already in progress")
 	}
-	if err := unix.Flock(int(l.f.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
-		if e := unix.Flock(int(l.f.Fd()), unix.LOCK_SH); e != nil {
+	if err := filelock.TryLock(l.f); err != nil {
+		if e := filelock.RLock(l.f); e != nil {
 			return errors.Join(err, e)
 		}
 		return errors.New("environment is in use by another session; close it before cleanup")
 	}
 	err = run()
-	return errors.Join(err, unix.Flock(int(l.f.Fd()), unix.LOCK_SH))
+	return errors.Join(err, filelock.RLock(l.f))
 }
 func (l *Lease) Close() error {
 	if l == nil {

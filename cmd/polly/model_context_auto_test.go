@@ -19,7 +19,8 @@ func TestAutomaticContextConfigAndPersistence(t *testing.T) {
 	}{
 		{nil, true, 256000}, {[]string{"--maxcontext", "256000"}, false, 256000}, {[]string{"--maxcontext", "0"}, false, 0},
 	} {
-		cmd := &cli.Command{Flags: historyConfigFlags(), Action: func(_ context.Context, c *cli.Command) error {
+		tracker := newFlagTracker()
+		cmd := &cli.Command{Flags: historyConfigFlags(tracker), Metadata: tracker.metadata(), Action: func(_ context.Context, c *cli.Command) error {
 			s := parseConfig(c).Launch
 			if s.AutoMaxContext != tc.auto || s.MaxHistoryTokens != tc.budget {
 				t.Fatalf("%v: %+v", tc.args, s)

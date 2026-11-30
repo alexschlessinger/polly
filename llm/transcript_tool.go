@@ -27,17 +27,19 @@ func (t *readTranscriptTool) RecallStub() string {
 	return "[read_transcript result elided to save space; the call above shows its arguments. Call read_transcript again to re-read.]"
 }
 
+var readTranscriptSchema = schema.Tool(
+	"read_transcript",
+	"Page or search the durable conversation transcript as numbered lines or raw byte windows, including the conversation compaction summarized and the full content of cleared tool results.",
+	schema.Params{
+		"offset":      schema.Int("1-based starting line (default 1)"),
+		"limit":       schema.Int("Maximum lines or matches (default 200, maximum 500)"),
+		"query":       schema.S("Optional case-sensitive literal search"),
+		"byte_offset": schema.Int("0-based byte position; returns a raw byte window instead of numbered lines (for transcripts with very long lines)"),
+	},
+)
+
 func (t *readTranscriptTool) GetSchema() *schema.ToolSchema {
-	return schema.Tool(
-		"read_transcript",
-		"Page or search the durable conversation transcript as numbered lines or raw byte windows, including the conversation compaction summarized and the full content of cleared tool results.",
-		schema.Params{
-			"offset":      schema.Int("1-based starting line (default 1)"),
-			"limit":       schema.Int("Maximum lines or matches (default 200, maximum 500)"),
-			"query":       schema.S("Optional case-sensitive literal search"),
-			"byte_offset": schema.Int("0-based byte position; returns a raw byte window instead of numbered lines (for transcripts with very long lines)"),
-		},
-	)
+	return readTranscriptSchema
 }
 
 func (t *readTranscriptTool) Execute(ctx context.Context, raw map[string]any) (string, error) {

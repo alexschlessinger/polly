@@ -48,8 +48,8 @@ func (r *managedREPL) inspectorAction(action string) {
 		i.searchInput.setText(s.search)
 	case "parent":
 		i.searching = false
-		if i.target.kind == conversationViewKind && s.agentsParent != nil {
-			r.returnToAgents(*s.agentsParent)
+		if i.target.kind == agentsViewKind {
+			r.closeInspector()
 			return
 		}
 		if i.target.kind != conversationViewKind {
@@ -62,6 +62,18 @@ func (r *managedREPL) inspectorAction(action string) {
 				r.inspect(t)
 			}
 		} else {
+			if r.targetsVisibleTab(i.target) {
+				r.closeInspector()
+				return
+			}
+			if i.position > 0 && i.history[i.position-1].kind == agentsViewKind && r.scoped == nil {
+				selectedID := i.target.session.ID
+				if selectedID == "" && i.target.session.Name != "" {
+					selectedID = "name:" + i.target.session.Name
+				}
+				r.returnToAgents(selectedID)
+				return
+			}
 			if v := i.current; v != nil && v.loading && v.info == nil {
 				// The parent is unknown until the first read lands; that is
 				// not the root, so do not close.
@@ -70,6 +82,12 @@ func (r *managedREPL) inspectorAction(action string) {
 			if i.current != nil && i.current.info != nil && i.current.info.ParentID != "" && i.current.info.ParentID != r.visibleTab().viewID() {
 				t := viewTarget{session: sessions.ViewTarget{ID: i.current.info.ParentID, Name: i.current.info.Metadata.Parent}}
 				r.inspect(t)
+			} else if r.scoped == nil {
+				selectedID := i.target.session.ID
+				if selectedID == "" && i.target.session.Name != "" {
+					selectedID = "name:" + i.target.session.Name
+				}
+				r.returnToAgents(selectedID)
 			} else {
 				r.closeInspector()
 			}

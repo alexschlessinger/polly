@@ -3,10 +3,10 @@ package messages
 import (
 	"bytes"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"image"
 	"io"
-	"maps"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -49,17 +49,143 @@ func (m ChatMessage) Clone() ChatMessage {
 	}
 	m.ToolCalls = slices.Clone(m.ToolCalls)
 	m.TextBlocks = slices.Clone(m.TextBlocks)
-	m.Metadata = maps.Clone(m.Metadata)
+	m.Metadata = cloneMetadataMap(m.Metadata, 0)
 	return m
 }
 
+const maxMetadataCloneDepth = 64
+
+func cloneMetadataMap(src map[string]any, depth int) map[string]any {
+	if src == nil {
+		return nil
+	}
+	dst := make(map[string]any, len(src))
+	if depth >= maxMetadataCloneDepth {
+		for k, v := range src {
+			dst[k] = v
+		}
+		return dst
+	}
+	for k, v := range src {
+		dst[k] = cloneMetadataValue(v, depth+1)
+	}
+	return dst
+}
+
+func cloneMetadataValue(v any, depth int) any {
+	if depth >= maxMetadataCloneDepth {
+		return v
+	}
+	switch val := v.(type) {
+	case map[string]any:
+		return cloneMetadataMap(val, depth)
+	case map[string]string:
+		if val == nil {
+			return nil
+		}
+		dst := make(map[string]string, len(val))
+		for k, s := range val {
+			dst[k] = s
+		}
+		return dst
+	case []any:
+		if val == nil {
+			return nil
+		}
+		dst := make([]any, len(val))
+		for i, item := range val {
+			dst[i] = cloneMetadataValue(item, depth+1)
+		}
+		return dst
+	case []map[string]any:
+		if val == nil {
+			return nil
+		}
+		dst := make([]map[string]any, len(val))
+		for i, item := range val {
+			dst[i] = cloneMetadataMap(item, depth+1)
+		}
+		return dst
+	case []string:
+		return slices.Clone(val)
+	case []byte:
+		return slices.Clone(val)
+	case json.RawMessage:
+		return slices.Clone(val)
+	case []json.RawMessage:
+		if val == nil {
+			return nil
+		}
+		dst := make([]json.RawMessage, len(val))
+		for i, item := range val {
+			dst[i] = slices.Clone(item)
+		}
+		return dst
+	case []map[string]json.RawMessage:
+		if val == nil {
+			return nil
+		}
+		dst := make([]map[string]json.RawMessage, len(val))
+		for i, m := range val {
+			if m == nil {
+				continue
+			}
+			copied := make(map[string]json.RawMessage, len(m))
+			for k, raw := range m {
+				copied[k] = slices.Clone(raw)
+			}
+			dst[i] = copied
+		}
+		return dst
+	case TurnAudit:
+		return cloneTurnAudit(val)
+	case *TurnAudit:
+		if val == nil {
+			return nil
+		}
+		copied := cloneTurnAudit(*val)
+		return &copied
+	default:
+		return v
+	}
+}
+
+func cloneTurnAudit(a TurnAudit) TurnAudit {
+	if a.Attempts != nil {
+		attempts := make([]ModelAttemptAudit, len(a.Attempts))
+		for i, att := range a.Attempts {
+			if att.FinishedAt != nil {
+				ts := *att.FinishedAt
+				att.FinishedAt = &ts
+			}
+			attempts[i] = att
+		}
+		a.Attempts = attempts
+	}
+	a.Retries = slices.Clone(a.Retries)
+	return a
+}
+
 // ModelVisible returns the messages of history a provider may see: every
-// message that is not an internal marker.
+// message that is not an internal marker. When no internal messages are
+// present, history is returned directly without allocating; callers that
+// modify the returned slice in place must copy it first.
 func ModelVisible(history []ChatMessage) []ChatMessage {
-	visible := make([]ChatMessage, 0, len(history))
-	for _, msg := range history {
-		if msg.Role != MessageRoleInternal {
-			visible = append(visible, msg)
+	first := -1
+	for i := range history {
+		if history[i].Role == MessageRoleInternal {
+			first = i
+			break
+		}
+	}
+	if first < 0 {
+		return history
+	}
+	visible := make([]ChatMessage, first, len(history)-1)
+	copy(visible, history[:first])
+	for i := first + 1; i < len(history); i++ {
+		if history[i].Role != MessageRoleInternal {
+			visible = append(visible, history[i])
 		}
 	}
 	return visible
@@ -157,7 +283,7 @@ func ValidatePortableImagePart(part ContentPart) error {
 // upgraded and leaves the rest as they are. Messages are copied only when a
 // part changes, so history itself is never mutated.
 func NormalizeImages(history []ChatMessage) []ChatMessage {
-	normalized, _ := normalizeImages(history, false)
+	normalized, _, _ := normalizeImages(history, false)
 	return normalized
 }
 
@@ -171,18 +297,19 @@ func PortableImageRequest(history []ChatMessage) ([]ChatMessage, error) {
 	if err := ValidateEncodedImageBudget(history); err != nil {
 		return nil, err
 	}
-	normalized, err := normalizeImages(history, true)
+	normalized, validated, err := normalizeImages(history, true)
 	if err != nil {
 		return nil, err
 	}
-	if err := ValidatePortableImageRequest(normalized); err != nil {
+	if err := validatePortableImageRequest(normalized, validated); err != nil {
 		return nil, err
 	}
 	return normalized, nil
 }
 
-func normalizeImages(history []ChatMessage, strict bool) ([]ChatMessage, error) {
+func normalizeImages(history []ChatMessage, strict bool) ([]ChatMessage, map[[2]int]bool, error) {
 	normalized := make([]ChatMessage, len(history))
+	var validated map[[2]int]bool
 	for i, msg := range history {
 		normalized[i] = msg
 		cloned := false
@@ -190,11 +317,17 @@ func normalizeImages(history []ChatMessage, strict bool) ([]ChatMessage, error) 
 			upgraded, changed, err := portableImagePart(part)
 			if err != nil {
 				if strict {
-					return nil, fmt.Errorf("model-visible message %d has a legacy image that cannot be normalized: %w", i+1, err)
+					return nil, nil, fmt.Errorf("model-visible message %d has a legacy image that cannot be normalized: %w", i+1, err)
 				}
 				continue
 			}
 			if !changed {
+				if strict && part.Type == "image_base64" {
+					if validated == nil {
+						validated = make(map[[2]int]bool)
+					}
+					validated[[2]int{i, j}] = true
+				}
 				continue
 			}
 			if !cloned {
@@ -203,7 +336,7 @@ func normalizeImages(history []ChatMessage, strict bool) ([]ChatMessage, error) 
 			normalized[i].Parts[j] = upgraded
 		}
 	}
-	return normalized, nil
+	return normalized, validated, nil
 }
 
 // ValidateImageMessage checks one prepared message against the portable
@@ -231,13 +364,17 @@ func ValidateImageMessage(msg ChatMessage) error {
 // replayed to the provider too and can otherwise poison a restored draft or a
 // new prompt.
 func ValidatePortableImageRequest(history []ChatMessage) error {
+	return validatePortableImageRequest(history, nil)
+}
+
+func validatePortableImageRequest(history []ChatMessage, validated map[[2]int]bool) error {
 	if err := ValidateEncodedImageBudget(history); err != nil {
 		return err
 	}
 	totalImages := 0
 	for messageIndex, msg := range history {
 		imageCount := 0
-		for _, part := range msg.Parts {
+		for partIndex, part := range msg.Parts {
 			switch part.Type {
 			case "image_base64":
 				imageCount++
@@ -248,8 +385,10 @@ func ValidatePortableImageRequest(history []ChatMessage) error {
 				if totalImages > MaxPortableRequestImages {
 					return fmt.Errorf("model-visible history has %d images; portable request maximum is %d", totalImages, MaxPortableRequestImages)
 				}
-				if err := ValidatePortableImagePart(part); err != nil {
-					return fmt.Errorf("model-visible message %d has a nonportable image: %w", messageIndex+1, err)
+				if !validated[[2]int{messageIndex, partIndex}] {
+					if err := ValidatePortableImagePart(part); err != nil {
+						return fmt.Errorf("model-visible message %d has a nonportable image: %w", messageIndex+1, err)
+					}
 				}
 			case "image_url":
 				return fmt.Errorf("model-visible message %d has an image URL; portable requests require prepared PNG, JPEG, or WebP bytes", messageIndex+1)

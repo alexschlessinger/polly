@@ -12,6 +12,7 @@ import (
 	"sync/atomic"
 
 	"github.com/alexschlessinger/pollytool/artifacts"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/sandboxprofile"
 	"github.com/alexschlessinger/pollytool/llm"
 	"github.com/alexschlessinger/pollytool/messages"
 	"github.com/alexschlessinger/pollytool/sessions"
@@ -62,7 +63,7 @@ type conversationState struct {
 	sandboxProbe *sandboxProbe
 	// sandboxProfile is the workspace's sandbox profile as this session
 	// applies it; nil under --nosandbox.
-	sandboxProfile *sandboxProfileState
+	sandboxProfile *sandboxprofile.State
 	// sandboxInit is the session's /sandbox-init once the user first runs it:
 	// the sandbox setup tools it added and whether its run is live. Only the
 	// command sets it.
@@ -83,6 +84,7 @@ type conversationState struct {
 	uiMu     sync.Mutex
 	memberUI TurnUI
 	turnUI   TurnUI
+	turnAgg  *turnAggregate
 	// spend totals this session's cost since this process opened it,
 	// including its swarm members' model calls.
 	spend sessionSpend
@@ -109,6 +111,18 @@ func (s *conversationState) setTurnUI(ui TurnUI) {
 	s.uiMu.Lock()
 	defer s.uiMu.Unlock()
 	s.turnUI = ui
+}
+
+func (s *conversationState) setTurnAggregate(agg *turnAggregate) {
+	s.uiMu.Lock()
+	defer s.uiMu.Unlock()
+	s.turnAgg = agg
+}
+
+func (s *conversationState) hostTurnAggregate() *turnAggregate {
+	s.uiMu.Lock()
+	defer s.uiMu.Unlock()
+	return s.turnAgg
 }
 
 // hostTurnUI is the UI a swarm member without a parent turn reports to, or

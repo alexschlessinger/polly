@@ -45,8 +45,7 @@ func TestProviderPromptCacheRequestPoliciesAndUsage(t *testing.T) {
 			"stop_reason":"end_turn",
 			"usage":{"input_tokens":5,"output_tokens":2,"cache_creation_input_tokens":7,"cache_read_input_tokens":11}
 		}`)
-		routeDefaultTransportTo(t, serverURL)
-		got, message := capturePromptCacheRequest(t, anthropic.NewProvider("test-key", ""), &CompletionRequest{
+		got, message := capturePromptCacheRequest(t, anthropic.NewProvider("test-key", "", anthropic.WithHTTPClient(routedHTTPClient(t, serverURL))), &CompletionRequest{
 			Model: "claude-sonnet-4-6", PromptCacheKey: promptKey, CacheSessionID: sessionID, StreamMode: Buffered,
 		}, captured)
 		body := decodeCapturedBody(t, got.body)
@@ -144,8 +143,7 @@ func TestAutomaticCacheUsageProvidersSendNoControls(t *testing.T) {
 			"candidates":[{"content":{"parts":[{"text":"ok"}]},"finishReason":"STOP"}],
 			"usageMetadata":{"promptTokenCount":17,"candidatesTokenCount":2,"cachedContentTokenCount":9}
 		}`)
-		routeDefaultTransportTo(t, serverURL)
-		client, err := gemini.NewProvider("test-key", "")
+		client, err := gemini.NewProvider("test-key", "", gemini.WithHTTPClient(routedHTTPClient(t, serverURL)))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -179,9 +177,8 @@ func TestStreamingProviderCacheUsageParsing(t *testing.T) {
 			"data: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"ok\"}}\n\n"+
 			"data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":2}}\n\n"+
 			"data: {\"type\":\"message_stop\"}\n\n")
-		routeDefaultTransportTo(t, serverURL)
 		streamMode := Streaming
-		_, message := capturePromptCacheRequest(t, anthropic.NewProvider("test-key", ""), &CompletionRequest{
+		_, message := capturePromptCacheRequest(t, anthropic.NewProvider("test-key", "", anthropic.WithHTTPClient(routedHTTPClient(t, serverURL))), &CompletionRequest{
 			Model: "claude-sonnet-4-6", StreamMode: streamMode,
 		}, captured)
 		if got := message.GetInputTokens(); got != 23 {

@@ -25,6 +25,10 @@ type CompletionRequest = contract.CompletionRequest
 // Sampling holds optional sampling controls beyond temperature.
 type Sampling = contract.Sampling
 
+// SkillCatalog supplies optional runtime skill guidance injected into a
+// completion request's system prompt. *skills.Catalog satisfies it.
+type SkillCatalog = contract.SkillCatalog
+
 // StreamMode selects how the provider delivers a completion.
 type StreamMode = contract.StreamMode
 
@@ -97,26 +101,6 @@ func ThinkingEffortWords() []string { return contract.ThinkingEffortWords() }
 
 // ThinkingEffortForms spells out every accepted effort form for usage text.
 func ThinkingEffortForms() string { return contract.ThinkingEffortForms() }
-
-// OpenRouterReasoning is OpenRouter's unified reasoning control as sent on
-// the wire.
-type OpenRouterReasoning = contract.OpenRouterReasoning
-
-// OpenRouterThinking is a request-only resolution of an OpenRouter reasoning
-// preference; the saved preference is never changed.
-type OpenRouterThinking = contract.OpenRouterThinking
-
-// ResolveOpenRouterThinking combines the preference with advertised policy.
-func ResolveOpenRouterThinking(e ThinkingEffort, c ModelCapabilities) (OpenRouterThinking, error) {
-	return contract.ResolveOpenRouterThinking(e, c)
-}
-
-// ResolveOpenRouterRequestThinking adapts an outgoing request's preference to
-// its model, falling back to the provider default when the saved preference
-// is unsupported. It is what the OpenRouter provider sends.
-func ResolveOpenRouterRequestThinking(e ThinkingEffort, c ModelCapabilities) OpenRouterThinking {
-	return contract.ResolveOpenRouterRequestThinking(e, c)
-}
 
 // Complete prepares a request and returns the full completion, including usage,
 // reasoning, tool calls and stop reason. It does not execute tools. On failure it

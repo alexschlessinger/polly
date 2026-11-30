@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -9,7 +10,7 @@ import (
 
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/style"
 	"github.com/alexschlessinger/pollytool/llm"
-	"github.com/alexschlessinger/pollytool/llm/codex"
+	tcell "github.com/gdamore/tcell/v3"
 	rw "github.com/mattn/go-runewidth"
 	ui "github.com/metaspartan/gotui/v5"
 )
@@ -74,7 +75,9 @@ func (r *managedREPL) openLogin(provider string, device bool) {
 		login:    d,
 		onCancel: func() { m.appendNoticeLine("sign-in cancelled") },
 	}
-	r.openModal(d.modal)
+	if !r.openDialogPanel(floatLogin, d.modal, "polly login", loginWant) {
+		r.openModal(d.modal)
+	}
 	r.startLogin(d)
 }
 
@@ -111,7 +114,7 @@ func (r *managedREPL) startLogin(d *loginDialog) {
 			r.postUI(r.work.ctx, func() {
 				m.mu.Lock()
 				defer m.mu.Unlock()
-				if m.modal == nil || m.modal.login != d || d.attempt != attempt {
+				if !r.modalActiveForModel(m, d.modal) || d.attempt != attempt {
 					return
 				}
 				d.code, d.userCode, d.verifyURL = code, code.UserCode(), code.VerifyURL()
@@ -145,7 +148,7 @@ func (r *managedREPL) startLogin(d *loginDialog) {
 		r.postUI(r.work.ctx, func() {
 			m.mu.Lock()
 			defer m.mu.Unlock()
-			if m.modal == nil || m.modal.login != d || d.attempt != attempt {
+			if !r.modalActiveForModel(m, d.modal) || d.attempt != attempt {
 				return
 			}
 			r.finishLogin(m, d, acct, err)
@@ -162,15 +165,15 @@ func (r *managedREPL) startLogin(d *loginDialog) {
 func (r *managedREPL) finishLogin(m *replModel, d *loginDialog, acct llm.Account, err error) {
 	d.running, d.cancel = false, nil
 	if err != nil {
-		if errors.Is(err, context.Canceled) || errors.Is(err, codex.ErrLoginClosed) {
+		if errors.Is(err, context.Canceled) || errors.Is(err, llm.ErrLoginClosed) {
 			return
 		}
 		d.setStatus("sign-in failed: "+err.Error(), "err")
 		return
 	}
-	if m == r.model {
-		r.closeModal()
-	} else {
+	if r.modalActive(d.modal) {
+		r.closeDialog(d.modal, true)
+	} else if m.modal == d.modal {
 		d.modal.wipe()
 		m.modal, m.pendingModal = m.pendingModal, nil
 	}
@@ -203,6 +206,13 @@ func (d *loginDialog) buttons() []string {
 
 // handleLoginEvent is the dialog's input.
 func (r *managedREPL) handleLoginEvent(d *loginDialog, e ui.Event) bool {
+	return r.handleLoginEventFor(d, e, false)
+}
+
+func (r *managedREPL) handleLoginEventFor(d *loginDialog, e ui.Event, hosted bool) bool {
+	if key, ok := e.Payload.(*tcell.EventKey); ok && (key.Key() == tcell.KeyBacktab || key.Key() == tcell.KeyTab && key.Modifiers()&tcell.ModShift != 0) {
+		e.ID = "<S-Tab>"
+	}
 	switch e.ID {
 	case pasteStartID:
 		d.pasting = true
@@ -212,11 +222,11 @@ func (r *managedREPL) handleLoginEvent(d *loginDialog, e ui.Event) bool {
 		return true
 	}
 	if e.Type == ui.MouseEvent {
-		r.handleLoginMouse(d, e)
+		r.handleLoginMouse(d, e, hosted)
 		return true
 	}
 	if e.ID == "<Escape>" {
-		r.dismissModal()
+		r.dismissDialog(d.modal, hosted)
 		return true
 	}
 	buttons := d.buttons()
@@ -235,7 +245,7 @@ func (r *managedREPL) handleLoginEvent(d *loginDialog, e ui.Event) bool {
 			d.focus++
 		}
 		return true
-	case "<S-Tab>":
+	case "<S-Tab>", "<Backtab>":
 		if d.focus == first {
 			d.focus = len(buttons) - 1
 		} else {
@@ -246,7 +256,7 @@ func (r *managedREPL) handleLoginEvent(d *loginDialog, e ui.Event) bool {
 		if d.focus == loginPasteRow {
 			r.submitLoginPaste(d)
 		} else {
-			r.pressLoginButton(d, buttons[d.focus])
+			r.pressLoginButton(d, buttons[d.focus], hosted)
 		}
 		return true
 	}
@@ -273,17 +283,21 @@ func (r *managedREPL) handleLoginEvent(d *loginDialog, e ui.Event) bool {
 	return true
 }
 
-func (r *managedREPL) handleLoginMouse(d *loginDialog, e ui.Event) {
+func (r *managedREPL) handleLoginMouse(d *loginDialog, e ui.Event, hosted bool) {
 	mouse, ok := e.Payload.(ui.Mouse)
 	if !ok || e.ID != "<MouseLeft>" {
 		return
 	}
 	point := image.Pt(mouse.X, mouse.Y)
-	if !d.modal.bounds.Empty() && !point.In(d.modal.bounds) {
-		r.dismissModal()
+	if !hosted && !d.modal.bounds.Empty() && !point.In(d.modal.bounds) {
+		r.dismissDialog(d.modal, false)
 		return
 	}
-	local := point.Sub(d.modal.bounds.Min.Add(image.Pt(1, 1)))
+	origin := d.modal.bounds.Min.Add(image.Pt(1, 1))
+	if hosted {
+		origin = d.modal.bounds.Min.Add(image.Pt(0, 1))
+	}
+	local := point.Sub(origin)
 	if local.Y != d.buttonsY {
 		return
 	}
@@ -292,7 +306,7 @@ func (r *managedREPL) handleLoginMouse(d *loginDialog, e ui.Event) {
 			buttons := d.buttons()
 			if i < len(buttons) {
 				d.focus = i
-				r.pressLoginButton(d, buttons[i])
+				r.pressLoginButton(d, buttons[i], hosted)
 			}
 			return
 		}
@@ -318,7 +332,7 @@ func (r *managedREPL) submitLoginPaste(d *loginDialog) {
 }
 
 // pressLoginButton runs one of the dialog's buttons.
-func (r *managedREPL) pressLoginButton(d *loginDialog, label string) {
+func (r *managedREPL) pressLoginButton(d *loginDialog, label string, hosted bool) {
 	switch label {
 	case loginBrowserButton:
 		if d.url == "" || r.openURL == nil {
@@ -336,7 +350,7 @@ func (r *managedREPL) pressLoginButton(d *loginDialog, label string) {
 		d.device = true
 		r.startLogin(d)
 	case loginCancelButton:
-		r.dismissModal()
+		r.dismissDialog(d.modal, hosted)
 	}
 }
 
@@ -349,9 +363,10 @@ func (d *loginDialog) text(maxRows, modalWidth int) string {
 			lines = append(lines, style.Styled(row, role, mod))
 		}
 	}
+	label := cmp.Or(d.flow.label, llm.LoginProviderLabel(d.provider), d.provider)
 	switch {
 	case d.device && d.userCode == "":
-		add("Asking ChatGPT for a device code…", "muted", "")
+		add("Asking "+label+" for a device code…", "muted", "")
 	case d.device:
 		add("On any device, open", "", "")
 		add("  "+d.verifyURL, "accent", "")
@@ -360,7 +375,7 @@ func (d *loginDialog) text(maxRows, modalWidth int) string {
 		lines = append(lines, "")
 		add("Waiting for the code to be approved…", "muted", "")
 	default:
-		add("Sign in to ChatGPT in your browser:", "", "")
+		add("Sign in to "+label+" in your browser:", "", "")
 		add("  "+d.url, "accent", "")
 		lines = append(lines, "")
 		if d.callback != "" {

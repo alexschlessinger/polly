@@ -170,12 +170,12 @@ func (f *modelForm) text(maxRows, width int) string {
 	return strings.Join(f.setupRows(maxRows, width), "\n")
 }
 
-// titleRow names the form and what Apply changes, or the error that stopped
-// it, with the key hints on the right; "apply" is a link.
+// titleRow names the form, or the error that stopped Apply, with the key
+// hints on the right; "apply" is a link.
 func (f *modelForm) titleRow(width, y int) string {
-	left := []formSpan{{"Setup", "", "bold"}, {"  launch defaults", "muted", ""}}
+	left := []formSpan{{"Setup", "", "bold"}}
 	if f.err != "" {
-		left[1] = formSpan{"  " + f.err, "err", ""}
+		left = append(left, formSpan{"  " + f.err, "err", ""})
 	}
 	room := max(1, width-2*formPad) - spansWidth(left) - formNoteGap
 	for _, pairs := range hintVariants(f.keyHints()) {
@@ -194,12 +194,9 @@ func (f *modelForm) titleRow(width, y int) string {
 }
 
 func (f *modelForm) keyHints() [][2]string {
-	hints := [][2]string{{"↑↓", "move"}}
-	switch {
-	case f.focus == formFieldModel:
+	var hints [][2]string
+	if f.focus == formFieldModel {
 		hints = append(hints, [2]string{"Tab", "complete"})
-	case f.cycles(f.focus):
-		hints = append(hints, [2]string{"←→", "change"})
 	}
 	return append(hints, [2]string{"Enter", "apply"}, [2]string{"Esc", "cancel"})
 }

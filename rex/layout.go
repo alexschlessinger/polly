@@ -301,9 +301,13 @@ func (c *Client) ZoomBlock(ctx context.Context, req ZoomBlockRequest) (*ZoomBloc
 
 // FocusBlock focuses blockID and activates its window.
 func (c *Client) FocusBlock(ctx context.Context, session, blockID string) (*RevisionResponse, error) {
+	bid, err := c.resolveBlockForCall(ctx, session, blockID)
+	if err != nil {
+		return nil, err
+	}
 	var out RevisionResponse
-	err := c.CallSession(ctx, session, "session.focus_block", map[string]any{
-		"block_id": c.resolveBlock(blockID),
+	err = c.CallSession(ctx, session, "session.focus_block", map[string]any{
+		"block_id": bid,
 	}, &out)
 	if err != nil {
 		return nil, err
@@ -326,9 +330,13 @@ func (c *Client) FocusDirection(ctx context.Context, session, direction string, 
 
 // SetBlockLabel updates a block's display label.
 func (c *Client) SetBlockLabel(ctx context.Context, session, blockID, label string) (*RevisionResponse, error) {
+	bid, err := c.resolveBlockForCall(ctx, session, blockID)
+	if err != nil {
+		return nil, err
+	}
 	var out RevisionResponse
-	err := c.CallSession(ctx, session, "session.set_block_label", map[string]any{
-		"block_id": c.resolveBlock(blockID),
+	err = c.CallSession(ctx, session, "session.set_block_label", map[string]any{
+		"block_id": bid,
 		"label":    label,
 	}, &out)
 	if err != nil {
@@ -339,9 +347,13 @@ func (c *Client) SetBlockLabel(ctx context.Context, session, blockID, label stri
 
 // DetachBlock removes blockID from its window layout while keeping it running.
 func (c *Client) DetachBlock(ctx context.Context, session, blockID string) (*RevisionResponse, error) {
+	bid, err := c.resolveBlockForCall(ctx, session, blockID)
+	if err != nil {
+		return nil, err
+	}
 	var out RevisionResponse
-	err := c.CallSession(ctx, session, "session.detach_block", map[string]any{
-		"block_id": c.resolveBlock(blockID),
+	err = c.CallSession(ctx, session, "session.detach_block", map[string]any{
+		"block_id": bid,
 	}, &out)
 	if err != nil {
 		return nil, err
@@ -357,9 +369,13 @@ type CloseBlockResponse struct {
 
 // CloseBlock closes a block and terminates the program running inside it.
 func (c *Client) CloseBlock(ctx context.Context, session, blockID string) (*CloseBlockResponse, error) {
+	bid, err := c.resolveBlockForCall(ctx, session, blockID)
+	if err != nil {
+		return nil, err
+	}
 	var out CloseBlockResponse
-	err := c.CallSession(ctx, session, "block.close", map[string]any{
-		"block_id": c.resolveBlock(blockID),
+	err = c.CallSession(ctx, session, "block.close", map[string]any{
+		"block_id": bid,
 	}, &out)
 	if err != nil {
 		return nil, err
@@ -375,9 +391,13 @@ type LayerResponse struct {
 
 // FloatBlock moves a tiled block into a new floating layer at bounds.
 func (c *Client) FloatBlock(ctx context.Context, session, blockID string, bounds Rect) (*LayerResponse, error) {
+	bid, err := c.resolveBlockForCall(ctx, session, blockID)
+	if err != nil {
+		return nil, err
+	}
 	var out LayerResponse
-	err := c.CallSession(ctx, session, "session.float_block", map[string]any{
-		"block_id": c.resolveBlock(blockID),
+	err = c.CallSession(ctx, session, "session.float_block", map[string]any{
+		"block_id": bid,
 		"bounds":   bounds,
 	}, &out)
 	if err != nil {

@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/panes"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/style"
 )
 
@@ -36,32 +37,32 @@ type hostAsk struct {
 //
 // False means the host is not asked and answered never runs: there is none,
 // it failed before, or it is showing another question.
-func (r *managedREPL) askHost(q paneQuestion, about any, answered func(answer paneAnswer, asked bool)) bool {
+func (r *managedREPL) askHost(q panes.Question, about any, answered func(answer panes.Answer, asked bool)) bool {
 	h := &r.panes
 	prompts, ok := h.prompts()
 	if !ok || h.asked != nil || r.work == nil || (!h.askRetryAt.IsZero() && time.Now().Before(h.askRetryAt)) {
 		return false
 	}
-	ctx, cancel := context.WithTimeout(r.work.ctx, cmp.Or(q.wait, paneAskTime)+paneOpenTimeout)
+	ctx, cancel := context.WithTimeout(r.work.ctx, cmp.Or(q.Wait, panes.AskTime)+panes.OpenTimeout)
 	ask := &hostAsk{about: about, cancel: cancel}
 	h.asked = ask
-	name := h.opener.words().name
+	name := h.opener.Words().Name
 	if !r.background(func() {
 		defer cancel()
-		answer, err := prompts.ask(ctx, q)
+		answer, err := prompts.Ask(ctx, q)
 		if ctx.Err() != nil {
 			// Withdrawn, or up for as long as a question can be: no answer.
-			answer, err = paneAnswer{}, nil
+			answer, err = panes.Answer{}, nil
 		}
 		r.postUI(r.work.ctx, func() {
 			if h.asked == ask {
 				h.asked = nil
 			}
-			if errors.Is(err, errAskUnconfigured) {
-				h.askRetryAt = time.Now().Add(askUnconfiguredBackoff)
+			if errors.Is(err, panes.ErrAskUnconfigured) {
+				h.askRetryAt = time.Now().Add(panes.AskUnconfiguredBackoff)
 			} else if err == nil {
 				h.askRetryAt = time.Time{}
-			} else if !errors.Is(err, errAskLater) {
+			} else if !errors.Is(err, panes.ErrAskLater) {
 				h.listless = true
 				r.model.mu.Lock()
 				r.model.appendNoticeLine(name + " could not ask, asking here from now on · " + err.Error())
@@ -99,8 +100,8 @@ const ownListWidth = 76
 // event loop with no lock held; an answer that is not given is the user
 // declining to. False means nobody could ask: a dialog is open. Caller holds
 // the visible model's lock.
-func (r *managedREPL) ask(q paneQuestion, about any, answered func(paneAnswer)) bool {
-	if r.askHost(q, about, func(answer paneAnswer, asked bool) {
+func (r *managedREPL) ask(q panes.Question, about any, answered func(panes.Answer)) bool {
+	if r.askHost(q, about, func(answer panes.Answer, asked bool) {
 		if asked {
 			answered(answer)
 			return
@@ -109,7 +110,7 @@ func (r *managedREPL) ask(q paneQuestion, about any, answered func(paneAnswer)) 
 		own := r.askOwn(q, answered)
 		r.model.mu.Unlock()
 		if !own {
-			answered(paneAnswer{})
+			answered(panes.Answer{})
 		}
 	}) {
 		return true
@@ -120,41 +121,43 @@ func (r *managedREPL) ask(q paneQuestion, about any, answered func(paneAnswer)) 
 // askOwn asks q in a dialog on polly's own screen: a list to filter and
 // choose from, or a line to type. False means a dialog is already open.
 // Caller holds the visible model's lock.
-func (r *managedREPL) askOwn(q paneQuestion, answered func(paneAnswer)) bool {
-	if r.dialogOpen() {
+func (r *managedREPL) askOwn(q panes.Question, answered func(panes.Answer)) bool {
+	if r.dialogBusy() {
 		return false
 	}
 	m := r.model
 	// The dialog's keys run with the model locked, and whoever hears the
 	// answer takes the lock it needs itself.
-	reply := func(answer paneAnswer) {
+	reply := func(answer panes.Answer) {
 		m.mu.Unlock()
 		defer m.mu.Lock()
 		answered(answer)
 	}
-	d := &replModal{title: q.title, width: ownListWidth, onCancel: func() { reply(paneAnswer{}) }}
-	if q.text {
+	d := &replModal{title: q.Title, width: ownListWidth, onCancel: func() { reply(panes.Answer{}) }}
+	if q.Text {
 		d.inputMode = true
-		d.helper = "Enter " + strings.ToLower(cmp.Or(q.confirm, "save")) + " · Esc cancel"
-		d.input.setText(q.value)
-		d.onSubmit = func(text string) { reply(paneAnswer{given: true, text: text}) }
+		d.helper = "Enter " + strings.ToLower(cmp.Or(q.Confirm, "save")) + " · Esc cancel"
+		d.input.setText(q.Value)
+		d.onSubmit = func(text string) { reply(panes.Answer{Given: true, Text: text}) }
 	} else {
-		for _, choice := range q.choices {
+		for _, choice := range q.Choices {
 			d.items = append(d.items, ownListRow(choice))
 		}
-		d.onSubmit = func(id string) { reply(paneAnswer{given: true, id: id}) }
+		d.onSubmit = func(id string) { reply(panes.Answer{Given: true, ID: id}) }
 	}
-	r.openModal(d)
+	if !r.openDialogPanel(floatAsk, d, dialogLabelFor(floatAsk, d), dynamicAskWant(q)) {
+		r.openModal(d)
+	}
 	return true
 }
 
 // ownListRow is a choice as a row of polly's own list: its title, what it is
 // in muted words after it, and its detail last.
-func ownListRow(choice paneChoice) replModalItem {
+func ownListRow(choice panes.Choice) replModalItem {
 	const room = ownListWidth - 6 // The border, the selection mark, and a margin.
-	title := style.Truncate(choice.title, room)
+	title := style.Truncate(choice.Title, room)
 	rest := ""
-	for _, part := range []string{choice.subtitle, choice.detail} {
+	for _, part := range []string{choice.Subtitle, choice.Detail} {
 		if part != "" {
 			rest += "  " + part
 		}
@@ -165,9 +168,9 @@ func ownListRow(choice paneChoice) replModalItem {
 		muted = style.Styled(rest, "muted", "")
 	}
 	return replModalItem{
-		label:           choice.title,
-		value:           choice.id,
-		searchText:      choice.title + " " + choice.subtitle + " " + choice.detail,
+		label:           choice.Title,
+		value:           choice.ID,
+		searchText:      choice.Title + " " + choice.Subtitle + " " + choice.Detail,
 		display:         style.Escape(title) + muted,
 		selectedDisplay: style.Styled(title, "accent", "bold") + muted,
 	}

@@ -2,8 +2,13 @@ package sandbox
 
 import (
 	"cmp"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 )
 
 // PathWithin reports whether path lexically equals parent or lies beneath it.
@@ -105,4 +110,178 @@ func boundaryBetween(path, parent string, boundaries []string) bool {
 		}
 	}
 	return false
+}
+
+// resolveExistingPathPrefix resolves symlinks component by component while
+// preserving missing trailing entries. Reading link targets directly matters
+// for a dangling external link into the workspace: EvalSymlinks alone loses
+// that target precisely until a sandboxed tool creates it.
+func resolveExistingPathPrefix(path string) (string, error) {
+	return resolveExistingPathPrefixObserved(path, nil)
+}
+
+// ResolveExistingPathPrefix resolves symlinks along the absolute path the way
+// the kernel would, resolving as far as the deepest existing component and
+// appending the rest lexically. It yields the spelling a policy check and a
+// subsequent no-follow open must agree on for a path that may not exist yet.
+func ResolveExistingPathPrefix(path string) (string, error) {
+	return resolveExistingPathPrefix(path)
+}
+
+// resolveExistingPathPrefixObserved is resolveExistingPathPrefix with a hook
+// for every candidate reached during traversal. Symlink targets are processed
+// component by component so that dot-dot entries apply after earlier symlinks,
+// matching kernel path resolution rather than lexical filepath.Clean behavior.
+func resolveExistingPathPrefixObserved(path string, observe func(string) error) (string, error) {
+	resolved, _, _, err := resolveExistingPathPrefixDetail(path, observe, false)
+	return resolved, err
+}
+
+func finishIdentityChain(root string, forward []os.FileInfo) []os.FileInfo {
+	chain := make([]os.FileInfo, 0, len(forward)+1)
+	for i := len(forward) - 1; i >= 0; i-- {
+		chain = append(chain, forward[i])
+	}
+	if rootInfo, err := os.Stat(root); err == nil {
+		chain = append(chain, rootInfo)
+	}
+	return chain
+}
+
+// resolveExistingPathPrefixDetail implements resolveExistingPathPrefixObserved.
+// When collectChain is true and path resolves with no symlinks to itself, it
+// also returns the ancestor identity chain collected from the single Lstat walk
+// (deepest first, matching ancestorIdentityChain), avoiding a second Stat pass.
+func resolveExistingPathPrefixDetail(path string, observe func(string) error, collectChain bool) (string, []os.FileInfo, bool, error) {
+	path = filepath.Clean(path)
+	if !filepath.IsAbs(path) {
+		return "", nil, false, fmt.Errorf("path %q is not absolute", path)
+	}
+	root, pending := absolutePathComponents(path)
+	resolved := root
+	symlinks := 0
+	var forward []os.FileInfo
+	if collectChain {
+		forward = make([]os.FileInfo, 0, len(pending)+1)
+	}
+	for len(pending) > 0 {
+		component := pending[0]
+		pending = pending[1:]
+		if component == ".." {
+			resolved = filepath.Dir(resolved)
+			collectChain = false
+			continue
+		}
+		candidate := filepath.Join(resolved, component)
+		if observe != nil {
+			if err := observe(candidate); err != nil {
+				return "", nil, false, err
+			}
+		}
+		info, err := os.Lstat(candidate)
+		if os.IsNotExist(err) || errors.Is(err, syscall.ENOTDIR) {
+			resolved = candidate
+			for _, trailing := range pending {
+				if trailing == ".." {
+					resolved = filepath.Dir(resolved)
+					collectChain = false
+					continue
+				}
+				resolved = filepath.Join(resolved, trailing)
+				if observe != nil {
+					if err := observe(resolved); err != nil {
+						return "", nil, false, err
+					}
+				}
+			}
+			final := filepath.Clean(resolved)
+			if collectChain && symlinks == 0 && final == path {
+				return final, finishIdentityChain(root, forward), true, nil
+			}
+			return final, nil, false, nil
+		}
+		if err != nil {
+			return "", nil, false, err
+		}
+		if info.Mode()&os.ModeSymlink == 0 {
+			resolved = candidate
+			if collectChain && symlinks == 0 {
+				forward = append(forward, info)
+			}
+			continue
+		}
+		symlinks++
+		forward = nil
+		if symlinks > 255 {
+			return "", nil, false, fmt.Errorf("too many symlinks while resolving %q", path)
+		}
+		target, err := os.Readlink(candidate)
+		if err != nil {
+			return "", nil, false, err
+		}
+		targetRoot, targetComponents := absolutePathComponents(target)
+		if filepath.IsAbs(target) {
+			resolved = targetRoot
+		} else {
+			resolved = filepath.Dir(candidate)
+		}
+		pending = append(targetComponents, pending...)
+	}
+	final := filepath.Clean(resolved)
+	if collectChain && symlinks == 0 && final == path {
+		return final, finishIdentityChain(root, forward), true, nil
+	}
+	return final, nil, false, nil
+}
+
+func absolutePathComponents(path string) (string, []string) {
+	volume := filepath.VolumeName(path)
+	root := volume + string(filepath.Separator)
+	rel := strings.TrimPrefix(path, root)
+	components := strings.Split(rel, string(filepath.Separator))
+	filtered := components[:0]
+	for _, component := range components {
+		if component != "" && component != "." {
+			filtered = append(filtered, component)
+		}
+	}
+	return root, filtered
+}
+
+func pathWithinPolicy(path, parent string) bool {
+	if PathWithin(path, parent) {
+		return true
+	}
+	parentInfo, err := os.Stat(filepath.Clean(parent))
+	if err != nil {
+		return false
+	}
+	if existingAncestorHasIdentity(path, parentInfo) {
+		return true
+	}
+	// Resolve an existing symlink prefix as well. This catches a missing path
+	// reached through an external symlink into the workspace, while SameFile
+	// makes case-varied spellings work only on filesystems that actually alias
+	// those names (for example default APFS, but not a case-sensitive volume).
+	resolved, err := resolveExistingPathPrefix(path)
+	return err == nil && resolved != filepath.Clean(path) && existingAncestorHasIdentity(resolved, parentInfo)
+}
+
+func existingAncestorHasIdentity(path string, parentInfo fs.FileInfo) bool {
+	current := filepath.Clean(path)
+	for {
+		info, err := os.Stat(current)
+		if err == nil {
+			if os.SameFile(info, parentInfo) {
+				return true
+			}
+		} else if !os.IsNotExist(err) && !errors.Is(err, syscall.ENOTDIR) {
+			return false
+		}
+		parent := filepath.Dir(current)
+		if parent == current {
+			return false
+		}
+		current = parent
+	}
 }

@@ -43,18 +43,20 @@ func (t *editFileTool) BindExecutionContext(bound *ToolRegistry, _ ExecutionCont
 	return rebindNative(bound, t.GetName())
 }
 
+var editFileSchema = schema.Tool(
+	"edit_file",
+	"Replace an exact literal string in a local text file. old_string must match the file byte-for-byte (indentation and line endings included) and occur exactly once unless replace_all is set; never include the \"N: \" line-number prefix that read_file displays. Use write_file to create or fully replace a file.",
+	schema.Params{
+		"path":        schema.S("Filesystem path of the file to edit"),
+		"old_string":  schema.S("Exact literal text to replace"),
+		"new_string":  schema.S("Replacement text (may be empty to delete old_string)"),
+		"replace_all": schema.Bool("Replace every occurrence instead of requiring old_string to be unique (default false)"),
+	},
+	"path", "old_string", "new_string",
+)
+
 func (t *editFileTool) GetSchema() *schema.ToolSchema {
-	return schema.Tool(
-		"edit_file",
-		"Replace an exact literal string in a local text file. old_string must match the file byte-for-byte (indentation and line endings included) and occur exactly once unless replace_all is set; never include the \"N: \" line-number prefix that read_file displays. Use write_file to create or fully replace a file.",
-		schema.Params{
-			"path":        schema.S("Filesystem path of the file to edit"),
-			"old_string":  schema.S("Exact literal text to replace"),
-			"new_string":  schema.S("Replacement text (may be empty to delete old_string)"),
-			"replace_all": schema.Bool("Replace every occurrence instead of requiring old_string to be unique (default false)"),
-		},
-		"path", "old_string", "new_string",
-	)
+	return editFileSchema
 }
 
 func (t *editFileTool) Execute(ctx context.Context, raw map[string]any) (string, error) {

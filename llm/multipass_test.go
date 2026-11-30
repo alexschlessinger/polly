@@ -2,9 +2,19 @@ package llm
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
+	"github.com/alexschlessinger/pollytool/llm/internal/httpx"
 	"github.com/alexschlessinger/pollytool/llm/ollama"
 	"github.com/alexschlessinger/pollytool/llm/openai"
 	"github.com/alexschlessinger/pollytool/llm/openrouter"
@@ -139,24 +149,310 @@ func TestNewMultiPass_DoesNotConstructProviders(t *testing.T) {
 	}
 }
 
-func TestMultiPass_ClientFor_DoesNotCacheClients(t *testing.T) {
-	var calls int
+func TestMultiPass_ClientFor_CachesAndIsolatesClients(t *testing.T) {
+	var calls atomic.Int32
+	var failNext atomic.Bool
 
-	m := newMultiPass(nil, map[string]providerSpec{
+	m := newMultiPass(map[string]string{"openai": "env-key"}, map[string]providerSpec{
+		"openai": {
+			defaultBaseURL: "https://default.example/v1",
+			new: func(apiKey, baseURL string) (LLM, error) {
+				calls.Add(1)
+				if failNext.Swap(false) {
+					return nil, errors.New("boom")
+				}
+				return &recordingLLM{}, nil
+			},
+		},
+		"other": {
+			new: func(apiKey, baseURL string) (LLM, error) {
+				calls.Add(1)
+				return &recordingLLM{}, nil
+			},
+		},
+	})
+
+	// Same (provider, apiKey, baseURL) reuses the same cached instance.
+	c1, err := m.clientFor("openai", "test-key", "")
+	if err != nil {
+		t.Fatalf("first clientFor() error = %v", err)
+	}
+	c2, err := m.clientFor("openai", "test-key", "https://default.example/v1")
+	if err != nil {
+		t.Fatalf("second clientFor() error = %v", err)
+	}
+	if c1 != c2 || calls.Load() != 1 {
+		t.Fatalf("expected cached client reuse across normalized defaultBaseURL: same=%t calls=%d", c1 == c2, calls.Load())
+	}
+
+	// Distinct API key builds an isolated client.
+	cKey, err := m.clientFor("openai", "other-key", "")
+	if err != nil {
+		t.Fatalf("other-key clientFor() error = %v", err)
+	}
+	if cKey == c1 || calls.Load() != 2 {
+		t.Fatalf("expected distinct client per API key: same=%t calls=%d", cKey == c1, calls.Load())
+	}
+
+	// Distinct baseURL builds an isolated client.
+	cURL, err := m.clientFor("openai", "test-key", "https://custom.example/v1")
+	if err != nil {
+		t.Fatalf("custom-url clientFor() error = %v", err)
+	}
+	if cURL == c1 || calls.Load() != 3 {
+		t.Fatalf("expected distinct client per baseURL: same=%t calls=%d", cURL == c1, calls.Load())
+	}
+
+	// Cache another provider so we can verify eviction is provider-scoped.
+	cOther, err := m.clientFor("other", "other-provider-key", "")
+	if err != nil {
+		t.Fatalf("other provider clientFor() error = %v", err)
+	}
+	if calls.Load() != 4 {
+		t.Fatalf("calls = %d, want 4", calls.Load())
+	}
+
+	// SetAPIKey evicts cached entries for that provider without disturbing others.
+	m.SetAPIKey("openai", "runtime-key")
+	cAfterSet, err := m.clientFor("openai", "test-key", "")
+	if err != nil {
+		t.Fatalf("post-SetAPIKey clientFor() error = %v", err)
+	}
+	if cAfterSet == c1 || calls.Load() != 5 {
+		t.Fatalf("expected SetAPIKey to evict openai cache: same=%t calls=%d", cAfterSet == c1, calls.Load())
+	}
+	cOther2, err := m.clientFor("other", "other-provider-key", "")
+	if err != nil {
+		t.Fatalf("other provider second clientFor() error = %v", err)
+	}
+	if cOther2 != cOther || calls.Load() != 5 {
+		t.Fatalf("SetAPIKey(openai) evicted unrelated provider: same=%t calls=%d", cOther2 == cOther, calls.Load())
+	}
+
+	// ClearAPIKey evicts cached entries for that provider too.
+	m.ClearAPIKey("openai")
+	cAfterClear, err := m.clientFor("openai", "test-key", "")
+	if err != nil {
+		t.Fatalf("post-ClearAPIKey clientFor() error = %v", err)
+	}
+	if cAfterClear == cAfterSet || calls.Load() != 6 {
+		t.Fatalf("expected ClearAPIKey to evict openai cache: same=%t calls=%d", cAfterClear == cAfterSet, calls.Load())
+	}
+
+	// Factory errors must not be cached.
+	failNext.Store(true)
+	if _, err := m.clientFor("openai", "retry-key", ""); err == nil {
+		t.Fatal("expected factory error")
+	}
+	if _, err := m.clientFor("openai", "retry-key", ""); err != nil {
+		t.Fatalf("retry after factory error failed: %v", err)
+	}
+	if calls.Load() != 8 {
+		t.Fatalf("calls = %d, want 8", calls.Load())
+	}
+
+	// Cache size stays bounded when many distinct keys are seen.
+	for i := range maxCachedProviderClients + 10 {
+		if _, err := m.clientFor("openai", fmt.Sprintf("key-%d", i), ""); err != nil {
+			t.Fatalf("clientFor(key-%d) error = %v", i, err)
+		}
+	}
+	if cur := m.clients.Load(); cur == nil || len(*cur) > maxCachedProviderClients {
+		t.Fatalf("cached client map exceeded cap: len=%d cap=%d", len(*cur), maxCachedProviderClients)
+	}
+}
+
+func TestMultiPass_ClientFor_ConcurrentAccessAndKeyRotation(t *testing.T) {
+	var calls atomic.Int32
+	m := newMultiPass(map[string]string{"openai": "env-key"}, map[string]providerSpec{
 		"openai": {new: func(apiKey, baseURL string) (LLM, error) {
-			calls++
+			calls.Add(1)
 			return &recordingLLM{}, nil
 		}},
 	})
 
-	if _, err := m.clientFor("openai", "test-key", ""); err != nil {
-		t.Fatalf("first clientFor() error = %v", err)
+	// 32 concurrent callers for the exact same key construct only one client.
+	const workers = 32
+	results := make([]LLM, workers)
+	var wg sync.WaitGroup
+	for i := range workers {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			c, err := m.clientFor("openai", "same-key", "https://api.example/v1")
+			if err != nil {
+				t.Errorf("clientFor error: %v", err)
+				return
+			}
+			results[idx] = c
+		}(i)
 	}
-	if _, err := m.clientFor("openai", "test-key", ""); err != nil {
-		t.Fatalf("second clientFor() error = %v", err)
+	wg.Wait()
+	if calls.Load() != 1 {
+		t.Fatalf("concurrent cold-start factory calls = %d, want 1", calls.Load())
 	}
-	if calls != 2 {
-		t.Fatalf("provider factory calls = %d, want 2", calls)
+	for i := 1; i < workers; i++ {
+		if results[i] != results[0] {
+			t.Fatalf("worker %d got different cached client instance", i)
+		}
+	}
+
+	// Concurrent reads mixed with SetAPIKey / ClearAPIKey must remain race-free.
+	for i := range workers {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			for j := range 20 {
+				if idx%4 == 0 {
+					m.SetAPIKey("openai", fmt.Sprintf("rot-%d", j))
+				} else if idx%4 == 1 {
+					m.ClearAPIKey("openai")
+				} else {
+					if _, err := m.clientFor("openai", fmt.Sprintf("k-%d", j%3), ""); err != nil {
+						t.Errorf("clientFor error: %v", err)
+					}
+				}
+			}
+		}(i)
+	}
+	wg.Wait()
+}
+
+func TestMultiPass_IsolatesCustomHTTPClients(t *testing.T) {
+	var hitsA, hitsB atomic.Int32
+	newStub := func(counter *atomic.Int32) *http.Client {
+		return &http.Client{Transport: nativeRoundTripper(func(req *http.Request) (*http.Response, error) {
+			counter.Add(1)
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(`{"choices":[{"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]}`)),
+			}, nil
+		})}
+	}
+
+	routerA := NewMultiPass(map[string]string{"openai": "shared-key"}, WithHTTPClient(newStub(&hitsA)))
+	routerB := NewMultiPass(map[string]string{"openai": "shared-key"}, WithHTTPClient(newStub(&hitsB)))
+
+	for range 3 {
+		for _, router := range []*MultiPass{routerA, routerB} {
+			drainEvents(router.ChatCompletionStream(context.Background(), &CompletionRequest{
+				Model:        "openai/m",
+				BaseURL:      "http://custom.invalid/v1",
+				StreamMode:   Buffered,
+				Capabilities: &ModelCapabilities{},
+			}, messages.NewStreamProcessor()))
+		}
+	}
+	if hitsA.Load() != 3 || hitsB.Load() != 3 {
+		t.Fatalf("custom HTTP client isolation broken: hitsA=%d hitsB=%d, want 3/3", hitsA.Load(), hitsB.Load())
+	}
+}
+
+func TestMultiPass_ReusesConnectionsAcrossConcurrentRounds(t *testing.T) {
+	const (
+		workers = 32
+		rounds  = 5
+	)
+
+	var (
+		acceptedConns atomic.Int64
+		totalRequests atomic.Int64
+		roundMu       sync.Mutex
+		roundReady    = make(chan struct{})
+		roundInFlight int
+	)
+
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		totalRequests.Add(1)
+		roundMu.Lock()
+		ch := roundReady
+		roundInFlight++
+		if roundInFlight == workers {
+			roundInFlight = 0
+			roundReady = make(chan struct{})
+			close(ch)
+		}
+		roundMu.Unlock()
+
+		select {
+		case <-ch:
+		case <-r.Context().Done():
+			return
+		}
+
+		w.Header().Set("Content-Type", "application/json")
+		if strings.HasSuffix(r.URL.Path, "/api/chat") {
+			fmt.Fprint(w, "{\"model\":\"m\",\"message\":{\"role\":\"assistant\",\"content\":\"ok\"},\"done\":true,\"done_reason\":\"stop\"}\n")
+			return
+		}
+		fmt.Fprint(w, "{\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":\"ok\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":4,\"completion_tokens\":1}}\n")
+	}))
+	server.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		if state == http.StateNew {
+			acceptedConns.Add(1)
+		}
+	}
+	server.Start()
+	defer server.Close()
+
+	router := NewMultiPass(map[string]string{
+		"openai":     "openai-key",
+		"openrouter": "openrouter-key",
+		"ollama":     "ollama-key",
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	models := []string{"openai/m", "openrouter/m", "ollama/m"}
+	for round := range rounds {
+		var wg sync.WaitGroup
+		errCh := make(chan error, workers)
+		for i := range workers {
+			wg.Add(1)
+			go func(idx int) {
+				defer wg.Done()
+				model := models[idx%len(models)]
+				events := router.ChatCompletionStream(ctx, &CompletionRequest{
+					Model:        model,
+					BaseURL:      server.URL,
+					Messages:     messages.User("hi"),
+					StreamMode:   Buffered,
+					Capabilities: &ModelCapabilities{},
+				}, messages.NewStreamProcessor())
+				var complete *messages.ChatMessage
+				for ev := range events {
+					if ev == nil {
+						continue
+					}
+					switch ev.Type {
+					case messages.EventTypeError:
+						errCh <- ev.Error
+						return
+					case messages.EventTypeComplete:
+						complete = ev.Message
+					}
+				}
+				if complete == nil || complete.Content != "ok" {
+					errCh <- fmt.Errorf("%s unexpected completion: %+v", model, complete)
+				}
+			}(i)
+		}
+		wg.Wait()
+		close(errCh)
+		for err := range errCh {
+			t.Fatalf("round %d failed: %v", round, err)
+		}
+	}
+
+	if got := totalRequests.Load(); got != workers*rounds {
+		t.Fatalf("totalRequests = %d, want %d", got, workers*rounds)
+	}
+	if got := acceptedConns.Load(); got > workers {
+		t.Fatalf("accepted TCP connections = %d across %d requests (%d rounds x %d concurrent), want <= %d", got, workers*rounds, rounds, workers, workers)
+	}
+	if httpx.DefaultClient().Transport != httpx.DefaultTransport() {
+		t.Fatalf("shared default client transport was mutated to %T", httpx.DefaultClient().Transport)
 	}
 }
 

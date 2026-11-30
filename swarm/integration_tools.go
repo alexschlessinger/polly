@@ -52,7 +52,7 @@ func (r *Runtime) integrateOperation(ctx context.Context, args map[string]any) (
 
 func (r *Runtime) registerIntegrationTool(registry *tools.ToolRegistry) {
 	reference := map[string]any{"type": "object", "properties": schema.Params{"task": schema.S("Task ID"), "revision": schema.Int("Expected revision")}, "required": []string{"task", "revision"}, "additionalProperties": false}
-	registry.Register(&tools.Func{Name: "swarm_integrate", Coordinator: true, LongRunning: true,
+	registry.Register(&tools.Func{Name: "swarm_integrate", Coordinator: true, LongRunning: true, ParentOnly: true,
 		Desc:   "Accept and integrate exact editing task revisions in one call. Name tasks to prepare and apply them, or a ready candidate to finish a repair or refresh. Unchanged tasks finish without an apply. Conflicts retain one candidate with repair guidance. Research completes on delivery or explicit review. Drift belongs only to tasks: paths (default) or tree.",
 		Params: schema.Params{"tasks": schema.Array("Exact task revisions to integrate together", reference), "candidate": schema.S("Existing candidate ID; omit tasks and drift"), "drift": schema.S("paths (default) or tree; only with tasks")},
 		Run: func(ctx context.Context, a tools.Args) (string, error) {

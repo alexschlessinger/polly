@@ -27,6 +27,7 @@ type linuxSandbox struct {
 	tempRoots      []string
 	runRoots       []string
 	homeRoots      []string
+	storageRoots   []string
 	authorityPaths []authorityPathIdentity
 }
 
@@ -40,7 +41,9 @@ func New(cfg Config) (Sandbox, error) {
 	if err != nil {
 		return nil, err
 	}
-	cfg, err = prepareLinuxConfig(cfg, tempRoots, runRoots, homeRoots)
+	storageRoots := linuxPrivateStorageRoots(tempRoots, runRoots, homeRoots)
+	privateHomeAndStorage := concatStrings(homeRoots, storageRoots)
+	cfg, err = prepareLinuxConfig(cfg, tempRoots, runRoots, privateHomeAndStorage)
 	if err != nil {
 		return nil, err
 	}
@@ -58,7 +61,7 @@ func New(cfg Config) (Sandbox, error) {
 	if _, _, err := nativeAuditArch(); err != nil {
 		return nil, err
 	}
-	privateRoots := concatStrings(concatStrings(tempRoots, runRoots), homeRoots)
+	privateRoots := concatStrings(concatStrings(tempRoots, runRoots), privateHomeAndStorage)
 	authorityPaths, err := captureAuthorityPathIdentities(linuxAuthoritySourcePaths(cfg, privateRoots))
 	if err != nil {
 		return nil, err
@@ -69,6 +72,7 @@ func New(cfg Config) (Sandbox, error) {
 		tempRoots:      tempRoots,
 		runRoots:       runRoots,
 		homeRoots:      homeRoots,
+		storageRoots:   storageRoots,
 		authorityPaths: authorityPaths,
 	}, nil
 }
@@ -79,12 +83,22 @@ func prepareLinuxConfig(cfg Config, tempRoots, runRoots, homeRoots []string) (Co
 	if err != nil {
 		return Config{}, err
 	}
+	if err := rejectExplicitPollyConfigWriteGrant(cfg); err != nil {
+		return Config{}, err
+	}
 	privateRoots := concatStrings(concatStrings(tempRoots, runRoots), homeRoots)
 	cfg, err = freezeAuthorityPaths(cfg, privateRoots...)
 	if err != nil {
 		return Config{}, err
 	}
-	if err := rejectHomeGrant(cfg, homeRoots); err != nil {
+	homeGrantRoots := homeRoots
+	if home := resolvedHomeDir(); home != "" && !pathEqualsAny(home, homeGrantRoots) {
+		homeGrantRoots = concatStrings(homeGrantRoots, []string{home})
+	}
+	if err := rejectHomeGrant(cfg, homeGrantRoots); err != nil {
+		return Config{}, err
+	}
+	if err := rejectPollyConfigWriteGrant(cfg); err != nil {
 		return Config{}, err
 	}
 	return applyFinalGitPolicyWithHostWritable(cfg, func(path string) bool {
@@ -205,26 +219,32 @@ func privateLinuxRoots() (tempRoots []string, runRoots []string) {
 	return tempRoots, runRoots
 }
 
-// linuxPrivateHomeRoots hides Polly runtime and managed storage independently
-// of home visibility. PrivateHome additionally hides all ungranted home paths.
+// linuxPrivateHomeRoots returns the private home mount root when PrivateHome is
+// enabled. Non-home Polly runtime and managed storage roots are tracked
+// separately in linuxPrivateStorageRoots so they are always remounted read-only.
 func linuxPrivateHomeRoots(cfg Config) ([]string, error) {
 	home, err := privateHomeRoot()
 	if err != nil {
 		return nil, err
 	}
-	var roots []string
-	if cfg.PrivateHome {
-		roots = append(roots, home)
+	if !cfg.PrivateHome {
+		return nil, nil
 	}
-	tempRoots, runRoots := privateLinuxRoots()
-	alreadyPrivate := concatStrings(concatStrings(tempRoots, runRoots), roots)
-	// Custom XDG storage may lie outside both home and temp.
+	return []string{home}, nil
+}
+
+// linuxPrivateStorageRoots lists existing Polly runtime and managed storage
+// roots outside tempRoots, runRoots, and homeRoots. They are mounted as private
+// tmpfs overlays and always remounted read-only, matching macOS write denials.
+func linuxPrivateStorageRoots(tempRoots, runRoots, homeRoots []string) []string {
+	alreadyPrivate := concatStrings(concatStrings(tempRoots, runRoots), homeRoots)
+	var roots []string
 	for _, path := range traversablePrivateRoots() {
 		if info, err := os.Stat(path); err == nil && info.IsDir() && !isWithinAny(path, alreadyPrivate) {
 			roots = append(roots, canonicalPolicyPath(path))
 		}
 	}
-	return roots, nil
+	return roots
 }
 
 // allPrivateLinuxRoots returns the temp, run and home roots as one list for
@@ -529,7 +549,7 @@ func planLinuxMounts(cfg Config, roots linuxPrivateRootSet, grants []linuxGrant,
 	}
 	for _, commandPath := range commandPaths {
 		commandPath = filepath.Clean(commandPath)
-		if rules.nearest(commandPath) != linuxRuleHidden {
+		if rules.nearest(commandPath) != linuxRuleHidden || ReadMasked(cfg, commandPath) != nil {
 			continue
 		}
 		if err := add(linuxMountOp{kind: linuxMountROBind, dest: commandPath, source: commandPath}); err != nil {
@@ -566,6 +586,7 @@ func planLinuxMounts(cfg Config, roots linuxPrivateRootSet, grants []linuxGrant,
 	slices.SortFunc(plan.ops, func(a, b linuxMountOp) int { return comparePathDepth(a.dest, b.dest) })
 	slices.SortFunc(plan.remountRO, func(a, b string) int { return -comparePathDepth(a, b) })
 	plan.remountRO = append(plan.remountRO, roots.run...)
+	plan.remountRO = append(plan.remountRO, roots.storage...)
 	if cfg.DenyWrite {
 		plan.remountRO = append(plan.remountRO, roots.temp...)
 		plan.remountRO = append(plan.remountRO, roots.home...)
@@ -582,16 +603,16 @@ func isStrictlyWithinAny(path string, roots []string) bool {
 }
 
 // linuxPrivateRootSet groups the private roots by the treatment they get:
-// temp roots stay writable unless DenyWrite, run roots are always read-only,
-// and the home root follows the temp roots.
+// temp roots stay writable unless DenyWrite, run and Polly storage roots are
+// always read-only, and the private home root follows the temp roots.
 type linuxPrivateRootSet struct {
-	temp, run, home []string
+	temp, run, home, storage []string
 }
 
-// all lists the temp, run and home roots once each: TMPDIR may be the home
-// directory, and one tmpfs per root is all the plan may emit.
+// all lists the temp, run, home, and storage roots once each: TMPDIR may be
+// the home directory, and one tmpfs per root is all the plan may emit.
 func (r linuxPrivateRootSet) all() []string {
-	roots := concatStrings(concatStrings(r.temp, r.run), r.home)
+	roots := concatStrings(concatStrings(r.temp, r.run), concatStrings(r.home, r.storage))
 	seen := make(map[string]bool, len(roots))
 	kept := roots[:0]
 	for _, root := range roots {
@@ -638,7 +659,7 @@ func (s *linuxSandbox) WrapWithEnv(cmd *exec.Cmd, explicitEnv map[string]string)
 }
 
 func (s *linuxSandbox) privateRoots() linuxPrivateRootSet {
-	return linuxPrivateRootSet{temp: s.tempRoots, run: s.runRoots, home: s.homeRoots}
+	return linuxPrivateRootSet{temp: s.tempRoots, run: s.runRoots, home: s.homeRoots, storage: s.storageRoots}
 }
 
 func (s *linuxSandbox) wrapManaged(cmd *exec.Cmd, explicitEnv map[string]string) error {

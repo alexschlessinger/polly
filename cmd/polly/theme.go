@@ -61,13 +61,13 @@ type themeSelection struct {
 //
 // The flag has no Validator: an unknown theme must be a load-time notice plus
 // a fallback, never a flag-parse failure that stops polly starting.
-func themeConfigFlags() []cli.Flag {
+func themeConfigFlags(tracker *flagTracker) []cli.Flag {
 	return []cli.Flag{
 		&cli.StringFlag{
 			Name:    "theme",
 			Value:   themeNameDefault,
 			Usage:   "Theme: a preset (default or a shipped theme), a name under ~/.pollytool/themes, or a path to a theme file",
-			Sources: envDefault(envVarTheme),
+			Sources: tracker.envDefault(envVarTheme),
 		},
 	}
 }

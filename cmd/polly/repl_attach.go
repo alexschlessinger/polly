@@ -19,6 +19,7 @@ import (
 
 	"github.com/alexschlessinger/pollytool/artifacts"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/markdown"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/sandboxprofile"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/style"
 	"github.com/alexschlessinger/pollytool/images"
 	"github.com/alexschlessinger/pollytool/messages"
@@ -333,7 +334,7 @@ func attachmentCacheDir() (string, error) {
 
 // attachmentCachePath names the attachment cache without creating it.
 func attachmentCachePath() (string, error) {
-	base, err := pollyCacheDir()
+	base, err := sandboxprofile.PollyCacheDir()
 	if err != nil {
 		return "", err
 	}

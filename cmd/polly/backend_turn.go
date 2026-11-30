@@ -66,17 +66,19 @@ func runRemoteTurn(ctx context.Context, config *Config, state *conversationState
 		settled = !config.Stream && !line.interactive
 		line.settledOutput = settled
 	}
+	setTurnModel(turnUI, settings.Model, turnModelSpeed(config, state, &settings))
+	view := newRemoteTurnView(state, turnUI, settled, config.SchemaPath != "")
 	turnUI.Start()
 	defer turnUI.Stop()
 	state.setTurnUI(turnUI)
 	defer state.setTurnUI(nil)
 
 	started := time.Now()
-	view := newRemoteTurnView(state, turnUI, settled, config.SchemaPath != "")
 	completed := false
 	complete := func(reason messages.StopReason, err error) {
 		if !completed {
 			completed = true
+			view.agg.finish()
 			turnUI.CompleteTurn(turnCompletion{Reason: reason, Err: err, Elapsed: time.Since(started), ProgressSaved: true})
 		}
 	}
@@ -265,13 +267,25 @@ func (f *remoteFollow) run(ctx context.Context, replies <-chan promptAnswer) (co
 				}
 				return control.Reply{}, a.err
 			}
-			f.drain()
+			prevSub := f.sub
+			if err := f.drainOrRecover(ctx); err != nil {
+				return control.Reply{}, err
+			}
+			if f.sub != prevSub && f.lastRow != nil && !f.lastRow.Running() {
+				return a.reply, nil
+			}
 			// The end may come just after the answer on a hub.
 			deadline := time.After(2 * time.Second)
 			for !f.view.ended {
 				select {
 				case <-f.sub.Ready():
-					f.drain()
+					prevSub := f.sub
+					if err := f.drainOrRecover(ctx); err != nil {
+						return control.Reply{}, err
+					}
+					if f.sub != prevSub && f.lastRow != nil && !f.lastRow.Running() {
+						return a.reply, nil
+					}
 				case <-deadline:
 					return a.reply, nil
 				case <-f.client.Done():
@@ -281,7 +295,9 @@ func (f *remoteFollow) run(ctx context.Context, replies <-chan promptAnswer) (co
 			}
 			return a.reply, nil
 		case <-f.sub.Ready():
-			f.drain()
+			if err := f.drainOrRecover(ctx); err != nil {
+				return control.Reply{}, err
+			}
 			if replies == nil && f.view.ended {
 				return f.view.endAnswer()
 			}
@@ -348,7 +364,34 @@ func (f *remoteFollow) rejoin(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	f.view.catchUp(lines)
+	f.view.catchUp(committed, lines)
+	return nil
+}
+
+func (f *remoteFollow) recoverBehind(ctx context.Context) error {
+	if f.sub != nil {
+		f.sub.Close()
+	}
+	catchupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer cancel()
+	f.view.ui.AppendNotice("fell behind the backend; caught up from the session")
+	committed := f.view.committed
+	if err := f.watch(catchupCtx, true); err != nil {
+		return err
+	}
+	lines, err := f.client.HistoryFrom(catchupCtx, f.id, committed, nil)
+	if err != nil {
+		return err
+	}
+	f.view.catchUp(committed, lines)
+	return nil
+}
+
+func (f *remoteFollow) drainOrRecover(ctx context.Context) error {
+	f.drain()
+	if errors.Is(f.sub.Err(), control.ErrSubscriptionBehind) {
+		return f.recoverBehind(ctx)
+	}
 	return nil
 }
 

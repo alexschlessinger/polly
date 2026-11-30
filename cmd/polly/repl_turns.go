@@ -269,7 +269,9 @@ func (r *managedREPL) startManagedTurn(ctx context.Context, tab *replTab, turn m
 	if tab.state != nil {
 		tab.state.planWork.Add(1)
 	}
+	r.turnWG.Add(1)
 	go func() {
+		defer r.turnWG.Done()
 		if tab.state != nil {
 			defer tab.state.sandboxInit.finish()
 		}
@@ -287,6 +289,25 @@ func (r *managedREPL) startManagedTurn(ctx context.Context, tab *replTab, turn m
 		done <- err
 		r.wakeTabs()
 	}()
+}
+
+// waitTurns waits for in-flight turn goroutines to unwind after cancellation,
+// bounded by timeout so a wedged turn cannot hang process shutdown forever.
+func (r *managedREPL) waitTurns(timeout time.Duration) {
+	if timeout <= 0 {
+		timeout = turnCancelDetachAfter
+	}
+	done := make(chan struct{})
+	go func() {
+		r.turnWG.Wait()
+		close(done)
+	}()
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case <-done:
+	case <-timer.C:
+	}
 }
 
 // startQueued drains the inputs queued on tab while its turn ran, now that it

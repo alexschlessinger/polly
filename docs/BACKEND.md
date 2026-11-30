@@ -73,7 +73,7 @@ resumed session runs with the settings of the launch that resumes it.
 | Feature | With `--backend` |
 |---|---|
 | `--list`, `--show`, `--export` | Read through the backend |
-| `/sessions`, Ctrl-S, `/new` | Backend sessions |
+| `/sessions`, Ctrl-G, `/new` | Backend sessions |
 | `/model`, `/set`, `/effort`, `/context`, `/copy`, `/theme`, `/help` | Work as usual |
 | Child agents | Shown on their `spawn_agent` rows and in the Agents panel; a child can be stopped on its own |
 | Images | Composer images go to the backend inline; tool images are read back through it |

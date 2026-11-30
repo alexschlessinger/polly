@@ -26,6 +26,7 @@ const (
 	turnStateWaiting
 	turnStateThinking
 	turnStateStreaming
+	turnStateWriting
 	turnStateTool
 	turnStateError
 )
@@ -74,12 +75,46 @@ type transcriptEntry struct {
 	trailer     *turnDockState
 }
 
-// replModel is the mutex-protected state for the TUI. Mutated from both the
-// main event loop and any in-flight turn goroutine, so every read/write
-// holds mu.
+// replModel holds the state for one TUI session tab.
+//
+// Concurrency and ownership boundaries:
+//
+//   - mu guards all cross-goroutine state embedded below (replTranscriptState,
+//     replStreamState, replTurnState, replActivityState, replApprovalState) as
+//     well as cross-goroutine reads of composer fields during session handoff.
+//     Turn goroutines, tool approval/ask goroutines, child-session observers,
+//     and the event loop all acquire mu before reading or mutating these fields.
+//   - replComposerState and replViewState are mutated exclusively on the TUI
+//     event loop (replViewState is never mutated by turn goroutines;
+//     replComposerState fields such as ed/queue/pasting/attachments are still
+//     read/updated under mu when synchronizing tabs).
+//   - notificationMu is an independent short lock guarding notices so painting
+//     one tab never blocks on another tab's transcript mutations.
 type replModel struct {
 	mu sync.Mutex
 
+	// Cross-goroutine state (all reads and writes must hold mu).
+	replTranscriptState
+	replStreamState
+	replTurnState
+	replActivityState
+	replApprovalState
+
+	// Event-loop-owned UI state (mutated only on the TUI event loop).
+	replComposerState
+	replViewState
+
+	// Notifications have their own short lock so painting one tab never waits
+	// for another tab's transcript mutations.
+	notificationMu sync.Mutex
+	notices        []string
+}
+
+// replTranscriptState holds the session transcript, hydration continuation,
+// visual wrap cache, media/artifact metadata, workspace/plan snapshots, and
+// scrollback anchoring. Guarded by replModel.mu (turn goroutines adjust
+// transcript blocks and scroll anchoring via mutateAnchored).
+type replTranscriptState struct {
 	toolBaseDir    string // the inspected conversation's own execution root
 	affordances    affordanceState
 	displayCatalog displayCatalog
@@ -122,35 +157,19 @@ type replModel struct {
 	imageCellWidth  int
 	imageCellHeight int
 	artifactStore   artifacts.Store
-	// imagePlacements is the last rendered frame's native thumbnail geometry,
-	// in absolute screen cells, kept for mouse-click hit-testing.
-	imagePlacements []termimg.Placement
 
-	// attachments maps "[image #N]" composer tokens to validated local images
-	// or durable image artifacts for this session. Tokens resolve once when the
-	// composer accepts a prompt; queues and restored drafts retain prepared references.
-	attachments          map[int]composerAttachment
-	ambiguousAttachments map[int]bool
-	attachmentSeq        int
-	// clipboardCapture serializes Ctrl+V: one platform clipboard read may be
-	// in flight at a time.
-	clipboardCapture        bool
-	referencePasting        bool
-	referencePasteSeq       uint64
-	referenceFilesAt        time.Time
-	referencePreparing      bool
-	referenceSnapshots      map[string]messages.ContentPart
-	referencesPopup         *referenceCompletion
-	referenceDismissed      string
-	referenceFiles          []string
-	referenceFilesLoading   bool
-	referenceFilesLoaded    bool
-	referenceFilePlacements []referenceFilePlacement
-	// pasteBuf accumulates one bracketed paste so its complete text can be
-	// inspected (drag-dropped image paths become attachments) before anything
-	// reaches the editor.
-	pasteBuf []rune
+	visual transcriptVisualCache
 
+	// Scrollback. When followBottom is true, the render trims to the most
+	// recent lines that fit. When false, scrollAnchor names the absolute
+	// transcript-line index of the top visible row.
+	followBottom bool
+	scrollAnchor int
+}
+
+// replStreamState holds the in-flight assistant Markdown streaming buffer,
+// typewriter progress, and caret pulse state. Guarded by replModel.mu.
+type replStreamState struct {
 	// currentAssistant points at the entry that the agent is currently
 	// streaming into, or -1 when no streaming entry exists.
 	currentAssistant int
@@ -167,8 +186,88 @@ type replModel struct {
 	markdownPending  bool
 	markdownWidth    int
 
-	visual transcriptVisualCache
+	// streamCursorFrame is the styled caret currently appended to the
+	// streaming assistant block ("" when hidden). Tracked like the breathing
+	// tool arrows so a pulse flip invalidates the visual cache.
+	streamCursorFrame string
+}
 
+// replTurnState holds active turn lifecycle, status, retry, usage/cost,
+// turn dock/trailers, draft recovery, and background-tab signals.
+// Guarded by replModel.mu.
+type replTurnState struct {
+	busy      bool
+	canceling bool
+	turnID    int64
+
+	state       turnState
+	retry       modelRetryStatus
+	toolName    string
+	turnStarted time.Time
+	// turnStep numbers the model response in progress within the turn, from
+	// zero; turnSteps counts the responses begun. The thought segments and
+	// tool rows a response produces carry its number and, when the turn's
+	// clock is known, turnStepAt: how long after the prompt it began.
+	// Activity lines lay a turn out step by step in that order.
+	turnStep      int
+	turnSteps     int
+	turnStepAt    time.Duration
+	turnStepKnown bool
+	lastIn        int
+	lastOut       int
+	// lastEstimated marks token counts that include an estimate for a
+	// response still streaming; lastCost is the turn's cost when known.
+	lastEstimated  bool
+	lastCost       turnCost
+	lastThroughput turnThroughput
+	lastElapsed    time.Duration
+	lastOutcome    turnOutcome
+	completion     *turnCompletion
+	turnAgg        *turnAggregate
+
+	turnDock     turnDockState
+	turnTrailers transcriptRegistry[*turnTrailerRecord]
+	// settledDock is the latest settled turn's dock, kept after it has been
+	// handed to its activity line or trailer row, for /context.
+	settledDock turnDockState
+
+	status sessionStatus
+	quiet  bool
+	// hidden is set while this model's tab is off screen. Streamed text is
+	// then kept raw and rendered when the tab shows again, since markdown
+	// rendering per chunk only serves a visible transcript.
+	hidden bool
+
+	// runningTools counts tool calls currently in flight this turn. A parallel
+	// batch starts several at once; the turn state returns to "waiting" only
+	// when the last finishes, so quiet-mode/title activity stays accurate.
+	runningTools int
+
+	// Failed/canceled input is restored to the composer. When submitted again
+	// unchanged, restoreDraftNext reuses its already-persisted user message;
+	// edited drafts are ordinary new turns.
+	currentPrompt       string
+	currentTurn         managedTurnInput
+	currentPersistence  *turnPersistenceAck
+	restoredDraft       *managedTurnInput
+	restoredPersistence *turnPersistenceAck
+	restoreDraftNext    bool
+	turnHasOutput       bool
+	outcomeLabeled      bool
+
+	// signals are what happened on this tab while it was hidden — a turn
+	// settling, a tool call needing approval — for the event loop to relay
+	// into the visible transcript as notice lines named after the tab.
+	// Showing the tab drops them: the user now sees the tab itself.
+	signals []tabSignal
+	// unseenOutcome is how the turn that settled while the tab was hidden
+	// ended, kept for the status-row badge until the tab is shown.
+	unseenOutcome turnOutcome
+}
+
+// replActivityState holds live tool calls, tool/reasoning disclosures, fold
+// overrides, and swarm activity projections. Guarded by replModel.mu.
+type replActivityState struct {
 	// activeTools tracks tool calls currently executing, each pinned to its row
 	// inside the current disclosure. While expanded, render() rewrites those
 	// rows with a breathing arrow and live elapsed time. Parallel calls finish
@@ -192,96 +291,6 @@ type replModel struct {
 	toolDisclosures       transcriptRegistry[*toolDisclosureRecord]
 	turnToolDisclosureID  int64
 	turnToolDisclosureIDs []int64 // every disclosure opened this turn
-	// disclosurePlacements is the last rendered frame's chunk headers, in
-	// absolute screen cells, for mouse hit-testing.
-	disclosurePlacements [activityKindCount][]disclosurePlacement
-	toolOutputLinks      []toolOutputLink
-	inlineKeyboardAction string
-	agentLinkPlacements  []agentLink
-	// settledAgentsShown lists the workflows whose settled members are
-	// expanded under their heading; the default folds them into a count.
-	settledAgentsShown map[string]bool
-
-	turnDock     turnDockState
-	turnTrailers transcriptRegistry[*turnTrailerRecord]
-	// settledDock is the latest settled turn's dock, kept after it has been
-	// handed to its activity line or trailer row, for /context.
-	settledDock turnDockState
-	modal       *replModal
-	// pendingModal waits for the open modal to close: the review of a model's
-	// sandbox proposal, which a turn waits on and must not be lost.
-	pendingModal *replModal
-
-	ed            lineEditor
-	busy          bool
-	canceling     bool
-	cancelKey     string // pending keyboard cancellation confirmation, never persisted
-	turnID        int64
-	pasting       bool // inside a bracketed paste; runes go in verbatim
-	approval      *approvalState
-	approvalQueue []*approvalState
-	// swarmParent is the identity the swarm snapshot's decisions are read
-	// for; empty in views that never learn it.
-	swarmParent     string
-	swarmActivities map[string]swarm.LiveActivity
-	// unshownCallIDs are the calls stored history holds before the resumed
-	// window; members they launched stay out of the transcript.
-	unshownCallIDs  map[string]bool
-	approvalsClosed bool
-	hist            promptHistory
-	// Inline answers belong to the request and batch index shown by the last
-	// input frame, which may differ after a concurrent cancellation.
-	paintedApproval      *approvalState
-	paintedApprovalIndex int
-
-	// queue holds inputs submitted while a turn is in flight (the prompt stays
-	// editable during a turn). Commands remain text-only; prompts carry the
-	// exact prepared message accepted from the composer.
-	queue []queuedREPLInput
-
-	// Scrollback. When followBottom is true, the render trims to the most
-	// recent lines that fit. When false, scrollAnchor names the absolute
-	// transcript-line index of the top visible row.
-	followBottom bool
-	scrollAnchor int
-
-	status     sessionStatus
-	parentLink image.Rectangle
-	todoLink   image.Rectangle
-	quiet      bool
-	// masthead heads the transcript flow in root sessions; see mastheadBlock.
-	masthead mastheadState
-	// hoverHint names the wordless target under the pointer in the status
-	// row's idle slot; the frame that paints the status row sets it.
-	hoverHint string
-
-	// hidden is set while this model's tab is off screen. Streamed text is
-	// then kept raw and rendered when the tab shows again, since markdown
-	// rendering per chunk only serves a visible transcript.
-	hidden bool
-
-	state       turnState
-	retry       modelRetryStatus
-	toolName    string
-	turnStarted time.Time
-	// turnStep numbers the model response in progress within the turn, from
-	// zero; turnSteps counts the responses begun. The thought segments and
-	// tool rows a response produces carry its number and, when the turn's
-	// clock is known, turnStepAt: how long after the prompt it began.
-	// Activity lines lay a turn out step by step in that order.
-	turnStep      int
-	turnSteps     int
-	turnStepAt    time.Duration
-	turnStepKnown bool
-	lastIn        int
-	lastOut       int
-	// lastEstimated marks token counts that include an estimate for a
-	// response still streaming; lastCost is the turn's cost when known.
-	lastEstimated bool
-	lastCost      turnCost
-	lastElapsed   time.Duration
-	lastOutcome   turnOutcome
-	completion    *turnCompletion
 
 	// Reasoning disclosures are semantic per-turn records rather than free-form
 	// transcript strings. The UI retains only a bounded tail; successful turns
@@ -296,47 +305,103 @@ type replModel struct {
 	thinkingSegmentStart time.Time
 	reasoningWidth       int // last renderer width; avoids terminal access from provider callbacks
 
+	// swarmParent is the identity the swarm snapshot's decisions are read
+	// for; empty in views that never learn it.
+	swarmParent     string
+	swarmActivities map[string]swarm.LiveActivity
+	// unshownCallIDs are the calls stored history holds before the resumed
+	// window; members they launched stay out of the transcript.
+	unshownCallIDs map[string]bool
+	// settledAgentsShown lists the workflows whose settled members are
+	// expanded under their heading; the default folds them into a count.
+	settledAgentsShown map[string]bool
+}
+
+// replApprovalState holds pending tool-approval batches and modal dialogs
+// queued by in-flight turns. Guarded by replModel.mu.
+type replApprovalState struct {
+	approval        *approvalState
+	approvalQueue   []*approvalState
+	approvalsClosed bool
+	modal           *replModal
+	// pendingModal waits for the open modal to close: the review of a model's
+	// sandbox proposal, which a turn waits on and must not be lost.
+	pendingModal *replModal
+}
+
+// replComposerState holds interactive composer input, prompt history, queued
+// submissions, paste buffering, attachments, and @-reference completion.
+// Mutated on the TUI event loop (accesses coordinate with replModel.mu where
+// tab handoff or draft restoration reads composer state).
+type replComposerState struct {
+	ed        lineEditor
+	hist      promptHistory
+	cancelKey string // pending keyboard cancellation confirmation, never persisted
+	pasting   bool   // inside a bracketed paste; runes go in verbatim
+	// pasteBuf accumulates one bracketed paste so its complete text can be
+	// inspected (drag-dropped image paths become attachments) before anything
+	// reaches the editor.
+	pasteBuf []rune
+
+	// queue holds inputs submitted while a turn is in flight (the prompt stays
+	// editable during a turn). Commands remain text-only; prompts carry the
+	// exact prepared message accepted from the composer.
+	queue []queuedREPLInput
+
+	// attachments maps "[image #N]" composer tokens to validated local images
+	// or durable image artifacts for this session. Tokens resolve once when the
+	// composer accepts a prompt; queues and restored drafts retain prepared references.
+	attachments          map[int]composerAttachment
+	ambiguousAttachments map[int]bool
+	attachmentSeq        int
+	// clipboardCapture serializes Ctrl+V: one platform clipboard read may be
+	// in flight at a time.
+	clipboardCapture      bool
+	referencePasting      bool
+	referencePasteSeq     uint64
+	referenceFilesAt      time.Time
+	referencePreparing    bool
+	referenceSnapshots    map[string]messages.ContentPart
+	referencesPopup       *referenceCompletion
+	referenceDismissed    string
+	referenceFiles        []string
+	referenceFilesLoading bool
+	referenceFilesLoaded  bool
+}
+
+// replViewState holds event-loop-only frame geometry, hit-testing placements,
+// pointer hover hints, terminal focus tracking, masthead state, and the last
+// painted approval snapshot. Never mutated by turn goroutines.
+type replViewState struct {
+	// imagePlacements is the last rendered frame's native thumbnail geometry,
+	// in absolute screen cells, kept for mouse-click hit-testing.
+	imagePlacements         []termimg.Placement
+	referenceFilePlacements []referenceFilePlacement
+	// disclosurePlacements is the last rendered frame's chunk headers, in
+	// absolute screen cells, for mouse hit-testing.
+	disclosurePlacements [activityKindCount][]disclosurePlacement
+	toolOutputLinks      []toolOutputLink
+	inlineKeyboardAction string
+	agentLinkPlacements  []agentLink
+
+	parentLink image.Rectangle
+	todoLink   image.Rectangle
+	// masthead heads the transcript flow in root sessions; see mastheadBlock.
+	masthead mastheadState
+	// hoverHint names the wordless target under the pointer in the status
+	// row's idle slot; the frame that paints the status row sets it.
+	hoverHint string
+
 	// focusKnown/focused mirror the terminal's focus reports (tcell
 	// EnableFocus). Desktop notifications fire only when the terminal has
 	// explicitly said the user is elsewhere; with no reports they stay silent.
 	focusKnown bool
 	focused    bool
 
-	// Notifications have their own short lock so painting one tab never waits
-	// for another tab's transcript mutations.
-	notificationMu sync.Mutex
-	notices        []string
-
-	// signals are what happened on this tab while it was hidden — a turn
-	// settling, a tool call needing approval — for the event loop to relay
-	// into the visible transcript as notice lines named after the tab.
-	// Showing the tab drops them: the user now sees the tab itself.
-	signals []tabSignal
-	// unseenOutcome is how the turn that settled while the tab was hidden
-	// ended, kept for the status-row badge until the tab is shown.
-	unseenOutcome turnOutcome
-
-	// streamCursorFrame is the styled caret currently appended to the
-	// streaming assistant block ("" when hidden). Tracked like the breathing
-	// tool arrows so a pulse flip invalidates the visual cache.
-	streamCursorFrame string
-
-	// Failed/canceled input is restored to the composer. When submitted again
-	// unchanged, restoreDraftNext reuses its already-persisted user message;
-	// edited drafts are ordinary new turns.
-	currentPrompt       string
-	currentTurn         managedTurnInput
-	currentPersistence  *turnPersistenceAck
-	restoredDraft       *managedTurnInput
-	restoredPersistence *turnPersistenceAck
-	restoreDraftNext    bool
-	turnHasOutput       bool
-	outcomeLabeled      bool
-
-	// runningTools counts tool calls currently in flight this turn. A parallel
-	// batch starts several at once; the turn state returns to "waiting" only
-	// when the last finishes, so quiet-mode/title activity stays accurate.
-	runningTools int
+	// Inline answers belong to the request and batch index shown by the last
+	// input frame, which may differ after a concurrent cancellation.
+	paintedApproval      *approvalState
+	paintedApprovalIndex int
 }
 
 type transcriptVisualBlock struct {
@@ -498,14 +563,24 @@ type approvalState struct {
 func newReplModel() *replModel {
 	baseDir, _ := os.Getwd()
 	m := &replModel{
-		currentAssistant: -1,
-		reasoningWidth:   80,
-		imageBaseDir:     baseDir,
-		toolBaseDir:      baseDir,
-		hist:             promptHistory{idx: -1, match: -1},
-		state:            turnStateIdle,
-		followBottom:     true,
-		activeToolsPhase: -1,
+		replTranscriptState: replTranscriptState{
+			imageBaseDir: baseDir,
+			toolBaseDir:  baseDir,
+			followBottom: true,
+		},
+		replStreamState: replStreamState{
+			currentAssistant: -1,
+		},
+		replTurnState: replTurnState{
+			state: turnStateIdle,
+		},
+		replActivityState: replActivityState{
+			reasoningWidth:   80,
+			activeToolsPhase: -1,
+		},
+		replComposerState: replComposerState{
+			hist: promptHistory{idx: -1, match: -1},
+		},
 	}
 	m.ed.goalCol = -1
 	return m

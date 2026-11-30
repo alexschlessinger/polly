@@ -5,18 +5,14 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+
+	"github.com/alexschlessinger/pollytool/llm"
 )
 
 // ProviderKeyVars are the environment variables that hold a provider's API
 // key, by provider, as the backend reads them. Only these providers are
 // served by the control backend.
-var ProviderKeyVars = map[string]string{
-	"anthropic":   "POLLYTOOL_ANTHROPICKEY",
-	"openai":      "POLLYTOOL_OPENAIKEY",
-	"openrouter":  "POLLYTOOL_OPENROUTERKEY",
-	"deepseek":    "POLLYTOOL_DEEPSEEKKEY",
-	"huggingface": "POLLYTOOL_HUGGINGFACEKEY",
-}
+var ProviderKeyVars = llm.ControlBackendAPIKeyEnvVars()
 
 // SupportedProviders lists the providers a control backend serves, sorted.
 func SupportedProviders() []string {
@@ -36,7 +32,9 @@ func ProviderKeyVar(provider string) string {
 
 // KeylessWithBaseURL reports whether provider runs without a key when it is
 // given a base URL (a local OpenAI-compatible server).
-func KeylessWithBaseURL(provider string) bool { return strings.ToLower(provider) == "openai" }
+func KeylessWithBaseURL(provider string) bool {
+	return ProviderKeyVar(provider) != "" && llm.ProviderKeylessWithBaseURL(provider)
+}
 
 // IsProviderKeyVar reports whether name holds any served provider's key.
 func IsProviderKeyVar(name string) bool {

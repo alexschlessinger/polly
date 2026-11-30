@@ -7,7 +7,6 @@ import (
 
 	"github.com/alexschlessinger/pollytool/artifacts"
 	"github.com/alexschlessinger/pollytool/messages"
-	"github.com/alexschlessinger/pollytool/tools"
 )
 
 // StoreMode selects only the SQLite database location. Memory and disk stores
@@ -25,6 +24,15 @@ type StoreConfig struct {
 	Path            string
 	DefaultMetadata *Metadata
 	AutoSessionTTL  time.Duration
+	// NamedSessionTTL, when set, is the idle expiry of every named session
+	// that was not given a TTL of its own (through its metadata), read each
+	// time expiry is checked: on Acquire, in lease-free views and in the
+	// sweep. It replaces the stored default for those sessions, so a host
+	// can change the expiry of every stored conversation at once, without
+	// opening them; zero or less means they never expire. A session's own
+	// Metadata.TTL still reports what is stored. It must be safe to call
+	// from any goroutine and must not call back into the store.
+	NamedSessionTTL func() time.Duration
 	// CleanupInterval sets how often the background sweep deletes expired
 	// sessions; zero keeps the one-hour default. The sweep only bounds how
 	// long expired rows linger unobserved — Acquire retires an expired,
@@ -166,27 +174,27 @@ type Metadata struct {
 	SpawnCallID  string       `json:"spawnCallID,omitempty"`
 	SpawnOutcome ReportStatus `json:"spawnOutcome,omitempty"`
 
-	ModelHost        string                 `json:"modelHost,omitempty"`
-	Model            string                 `json:"model,omitempty"`
-	Temperature      float64                `json:"temperature,omitempty"`
-	TopP             float64                `json:"topP,omitempty"`
-	TopK             int                    `json:"topK,omitempty"`
-	MinP             float64                `json:"minP,omitempty"`
-	PresencePenalty  float64                `json:"presencePenalty,omitempty"`
-	MaxTokens        int                    `json:"maxTokens,omitempty"`
-	MaxHistoryTokens int                    `json:"maxHistoryTokens,omitempty"`
-	AutoMaxContext   bool                   `json:"autoMaxContext,omitempty"`
-	CompactModel     string                 `json:"compactModel,omitempty"`
-	ThinkingEffort   string                 `json:"thinkingEffort,omitempty"`
-	Fast             bool                   `json:"fast,omitempty"`        // legacy representation for priority
-	ServiceTier      string                 `json:"serviceTier,omitempty"` // named tier; takes precedence over Fast
-	SystemPrompt     string                 `json:"systemPrompt,omitempty"`
-	ActiveTools      []tools.ToolLoaderInfo `json:"activeTools,omitempty"`
-	ActiveSkills     []string               `json:"activeSkills,omitempty"`
-	MaxIterations    int                    `json:"maxIterations,omitempty"`
-	ToolTimeout      time.Duration          `json:"toolTimeout,omitempty"`
-	SkillDirs        []string               `json:"skillDirs,omitempty"`
-	SkillSources     []string               `json:"skillSources,omitempty"`
+	ModelHost        string                    `json:"modelHost,omitempty"`
+	Model            string                    `json:"model,omitempty"`
+	Temperature      float64                   `json:"temperature,omitempty"`
+	TopP             float64                   `json:"topP,omitempty"`
+	TopK             int                       `json:"topK,omitempty"`
+	MinP             float64                   `json:"minP,omitempty"`
+	PresencePenalty  float64                   `json:"presencePenalty,omitempty"`
+	MaxTokens        int                       `json:"maxTokens,omitempty"`
+	MaxHistoryTokens int                       `json:"maxHistoryTokens,omitempty"`
+	AutoMaxContext   bool                      `json:"autoMaxContext,omitempty"`
+	CompactModel     string                    `json:"compactModel,omitempty"`
+	ThinkingEffort   string                    `json:"thinkingEffort,omitempty"`
+	Fast             bool                      `json:"fast,omitempty"`        // legacy representation for priority
+	ServiceTier      string                    `json:"serviceTier,omitempty"` // named tier; takes precedence over Fast
+	SystemPrompt     string                    `json:"systemPrompt,omitempty"`
+	ActiveTools      []messages.ToolLoaderInfo `json:"activeTools,omitempty"`
+	ActiveSkills     []string                  `json:"activeSkills,omitempty"`
+	MaxIterations    int                       `json:"maxIterations,omitempty"`
+	ToolTimeout      time.Duration             `json:"toolTimeout,omitempty"`
+	SkillDirs        []string                  `json:"skillDirs,omitempty"`
+	SkillSources     []string                  `json:"skillSources,omitempty"`
 	// ExtraReadDirs lists the canonical absolute real paths of extra
 	// read-only directories added with --add-dir / the /add-dir REPL
 	// command. The session record is the source of truth: paths are

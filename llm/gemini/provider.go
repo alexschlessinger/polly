@@ -28,15 +28,39 @@ func NewProvider(apiKey, baseURL string, opts ...ClientOption) (*Provider, error
 	return &Provider{client: NewClient(apiKey, baseURL, opts...)}, nil
 }
 
+// legacyThinkingPrefixes enumerates the closed set of Gemini model families
+// that use an integer ThinkingBudget rather than the ThinkingLevel enum.
+// Gemini 3.x and future families use ThinkingLevel, so unknown models default
+// forward to ThinkingLevel.
+var legacyThinkingPrefixes = [...]string{
+	"gemini-1",
+	"gemini-2",
+	"gemini-exp",
+	"gemini-pro",
+	"gemini-flash",
+	"gemini-ultra",
+}
+
+func usesLegacyThinkingBudget(model string) bool {
+	name := strings.TrimPrefix(model, "models/")
+	for _, p := range legacyThinkingPrefixes {
+		if strings.HasPrefix(name, p) {
+			return true
+		}
+	}
+	return false
+}
+
 // thinkingConfig builds Gemini's thinking configuration from a
-// provider-agnostic effort. Gemini 3.x uses a ThinkingLevel enum (no xhigh/max,
-// so those clamp to high); Gemini 2.5 uses an integer ThinkingBudget where -1
-// means dynamic. Callers must guard with ThinkingEffort.IsEnabled().
+// provider-agnostic effort. Gemini 3.x and newer use a ThinkingLevel enum (no
+// xhigh/max, so those clamp to high); legacy Gemini 2.5 and older use an
+// integer ThinkingBudget where -1 means dynamic. Callers must guard with
+// ThinkingEffort.IsEnabled().
 func thinkingConfig(effort contract.ThinkingEffort, model string) *ThinkingConfig {
 	cfg := &ThinkingConfig{IncludeThoughts: true}
 
-	if strings.HasPrefix(model, "gemini-3") {
-		// 3.x: enum levels. Dynamic leaves the level unset (model default).
+	if !usesLegacyThinkingBudget(model) {
+		// 3.x and newer: enum levels. Dynamic leaves the level unset (model default).
 		if !effort.IsDynamic() {
 			switch effort.AsLevel(contract.LevelMedium) {
 			case contract.LevelMinimal:
@@ -335,14 +359,16 @@ func convertTool(toolSchema *schema.ToolSchema) *FunctionDeclaration {
 // content list.
 func messagesToContent(msgs []messages.ChatMessage, replay *contract.ReplayCache) ([]*Content, string) {
 	var history []*Content
-	var systemInstruction string
+	var systemParts []string
 	callIDToName := make(map[string]string)
 
 	for _, msg := range msgs {
 		msg.FlattenAssistantText()
 		switch msg.Role {
 		case messages.MessageRoleSystem:
-			systemInstruction = msg.Content
+			if content := strings.TrimSpace(msg.GetContent()); content != "" {
+				systemParts = append(systemParts, content)
+			}
 
 		case messages.MessageRoleUser:
 			// Handle multimodal content
@@ -405,7 +431,7 @@ func messagesToContent(msgs []messages.ChatMessage, replay *contract.ReplayCache
 				funcName = callIDToName[msg.ToolCallID]
 			}
 
-			result := NewRawFunctionResponse(streaming.NativeCallID(msg.ToolCallID), funcName, replay.GeminiResult(msg.Content))
+			result := NewRawFunctionResponse(streaming.NativeCallID(msg.ToolCallID), funcName, replay.GeminiResult(msg.GetContent()))
 			history = append(history, &Content{
 				Role: "user",
 				Parts: []*Part{{
@@ -415,5 +441,5 @@ func messagesToContent(msgs []messages.ChatMessage, replay *contract.ReplayCache
 		}
 	}
 
-	return history, systemInstruction
+	return history, strings.Join(systemParts, "\n\n")
 }

@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/panes"
 	"github.com/alexschlessinger/pollytool/rex"
 )
 
@@ -21,13 +22,13 @@ func saveTestSession(t *testing.T, r *managedREPL, name string) {
 }
 
 // choiceTitled finds the row a list shows under title.
-func choiceTitled(choices []paneChoice, title string) (paneChoice, bool) {
+func choiceTitled(choices []panes.Choice, title string) (panes.Choice, bool) {
 	for _, choice := range choices {
-		if choice.title == title {
+		if choice.Title == title {
 			return choice, true
 		}
 	}
-	return paneChoice{}, false
+	return panes.Choice{}, false
 }
 
 func notices(r *managedREPL) string {
@@ -39,9 +40,9 @@ func TestSessionsAreListedByTheHost(t *testing.T) {
 	r := newTabTestREPL(t, store, "root", "beside")
 	fake := hostPanes(t, r)
 	saveTestSession(t, r, "saved")
-	fake.setChoose(func(choices []paneChoice) (string, error) {
+	fake.setChoose(func(choices []panes.Choice) (string, error) {
 		saved, _ := choiceTitled(choices, "saved")
-		return saved.id, nil
+		return saved.ID, nil
 	})
 
 	r.model.mu.Lock()
@@ -59,11 +60,11 @@ func TestSessionsAreListedByTheHost(t *testing.T) {
 		t.Fatalf("the host listed %+v, want the two sessions not on screen", list)
 	}
 	saved, _ := choiceTitled(list, "saved")
-	if saved.id == "" || saved.icon != paneIconPast || !strings.Contains(saved.subtitle, "0 msgs") || saved.detail == "" {
+	if saved.ID == "" || saved.Icon != panes.IconPast || !strings.Contains(saved.Subtitle, "0 msgs") || saved.Detail == "" {
 		t.Fatalf("a saved session is listed as %+v", saved)
 	}
 	other := r.tabs[1-r.visibleTabIndex()].name
-	if here, ok := choiceTitled(list, other); !ok || here.icon != paneIconLive || !strings.Contains(here.subtitle, "open here") {
+	if here, ok := choiceTitled(list, other); !ok || here.Icon != panes.IconLive || !strings.Contains(here.Subtitle, "open here") {
 		t.Fatalf("a session open in this polly is listed as %+v", here)
 	}
 
@@ -71,14 +72,14 @@ func TestSessionsAreListedByTheHost(t *testing.T) {
 	if x := becomePane(t, fake); !slices.Equal(x.Argv[len(x.Argv)-2:], []string{"--context", "saved"}) {
 		t.Fatalf("the chosen session's tab runs %q", x.Argv)
 	}
-	if places := fake.getPlaces(); !slices.Equal(places, []panePlace{paneTab}) || len(r.tabs) != 2 || r.panes.asked != nil {
+	if places := fake.getPlaces(); !slices.Equal(places, []panes.Place{panes.PlaceTab}) || len(r.tabs) != 2 || r.panes.asked != nil {
 		t.Fatalf("the choice was placed at %v with %d tabs here", places, len(r.tabs))
 	}
 
 	// A session open here is shown, not launched.
-	fake.setChoose(func(choices []paneChoice) (string, error) {
+	fake.setChoose(func(choices []panes.Choice) (string, error) {
 		here, _ := choiceTitled(choices, other)
-		return here.id, nil
+		return here.ID, nil
 	})
 	r.model.mu.Lock()
 	r.openSessionsPicker()
@@ -95,7 +96,7 @@ func TestClosingTheHostsListChoosesNothing(t *testing.T) {
 	fake := hostPanes(t, r)
 	saveTestSession(t, r, "saved")
 	answer := make(chan string)
-	fake.setChoose(func([]paneChoice) (string, error) { return <-answer, nil })
+	fake.setChoose(func([]panes.Choice) (string, error) { return <-answer, nil })
 
 	r.model.mu.Lock()
 	r.openSessionsPicker()
@@ -127,39 +128,47 @@ func TestPollysOwnPickerTakesOverFromAHostThatCannotList(t *testing.T) {
 	open := func() {
 		t.Helper()
 		r.model.mu.Lock()
+		r.closeFloat(floatSessions)
 		r.closeModal()
 		r.openSessionsPicker()
 		r.model.mu.Unlock()
 	}
 
-	// A host that is only busy is asked again the next time.
+	// A host that is only busy opens Sessions in a floating dialog and is asked
+	// again the next time.
 	open()
-	pumpUI(t, r, func() bool { return r.model.modal != nil })
-	if r.model.modal.title != "Sessions" || r.panes.listless || strings.Contains(notices(r), "unavailable") {
-		t.Fatalf("a busy host left modal %q, listless %v:\n%s", r.model.modal.title, r.panes.listless, notices(r))
+	pumpUI(t, r, func() bool { return r.panes.floatOf(floatSessions) != nil })
+	if p := r.panes.floatOf(floatSessions); p.panel.modal.title != "Sessions" || r.panes.listless || strings.Contains(notices(r), "unavailable") {
+		t.Fatalf("a busy host left modal %q, listless %v:\n%s", p.panel.modal.title, r.panes.listless, notices(r))
 	}
-	fake.setChoose(func([]paneChoice) (string, error) { return "", errors.New("no app can show lists") })
+	fake.setChoose(func([]panes.Choice) (string, error) { return "", errors.New("no app can show lists") })
 	open()
-	pumpUI(t, r, func() bool { return r.model.modal != nil })
+	pumpUI(t, r, func() bool { return r.panes.floatOf(floatSessions) != nil })
 	if fake.listed() != 2 || !r.panes.listless || !strings.Contains(notices(r), "Rex could not ask, asking here from now on · no app can show lists") {
 		t.Fatalf("a host that cannot list was asked %d times:\n%s", fake.listed(), notices(r))
 	}
 
-	// After that the modal opens at once, and the host is left alone.
+	// After that the floating dialog opens at once, and the host's prompt is
+	// left alone; on a floatless host it falls back to polly's own screen.
 	open()
-	if r.model.modal == nil || fake.listed() != 2 {
+	if r.panes.floatOf(floatSessions) == nil || fake.listed() != 2 {
 		t.Fatalf("a host that cannot list was asked again (%d lists)", fake.listed())
+	}
+	r.panes.floatless = true
+	open()
+	if r.model.modal == nil || r.model.modal.title != "Sessions" || fake.listed() != 2 {
+		t.Fatalf("floatless fallback left modal=%v after %d lists", r.model.modal, fake.listed())
 	}
 }
 
 func TestChoosingAHeldSessionInTheHostsListBringsItsPollyForward(t *testing.T) {
 	asker, fake := peerPollys(t)
-	fake.setChoose(func(choices []paneChoice) (string, error) {
+	fake.setChoose(func(choices []panes.Choice) (string, error) {
 		held, ok := choiceTitled(choices, "held")
-		if !ok || held.icon != paneIconLive || !strings.Contains(held.subtitle, "open in another polly") {
+		if !ok || held.Icon != panes.IconLive || !strings.Contains(held.Subtitle, "open in another polly") {
 			t.Errorf("a session another polly holds is listed as %+v", held)
 		}
-		return held.id, nil
+		return held.ID, nil
 	})
 	asker.model.mu.Lock()
 	asker.openSessionsPicker()
@@ -184,7 +193,7 @@ func TestATabTheHostLeavesBehindIsPointedOut(t *testing.T) {
 	store := testOpenMemoryStore(t, nil)
 	r := newTabTestREPL(t, store, "root")
 	fake := hostPanes(t, r)
-	fake.setErr(&paneBehindError{cause: errors.New("turn on Remote Control")})
+	fake.setErr(&panes.BehindError{Cause: errors.New("turn on Remote Control")})
 
 	r.model.mu.Lock()
 	r.requestOpenLocked("saved")
@@ -216,7 +225,7 @@ func TestATabTheHostLeavesBehindIsPointedOut(t *testing.T) {
 
 func TestAHolderTheHostLeavesBehindIsStillFound(t *testing.T) {
 	asker, fake := peerPollys(t)
-	fake.setErr(&paneBehindError{cause: errors.New("turn on Remote Control")})
+	fake.setErr(&panes.BehindError{Cause: errors.New("turn on Remote Control")})
 	asker.model.mu.Lock()
 	asker.requestOpenLocked("held")
 	asker.model.mu.Unlock()
@@ -231,7 +240,7 @@ func TestAHolderTheHostLeavesBehindIsStillFound(t *testing.T) {
 
 func TestAWallTheHostLeavesBehindStaysUp(t *testing.T) {
 	r, fake, _ := paneTestREPL(t)
-	fake.setErr(&paneBehindError{cause: errors.New("turn on Remote Control")})
+	fake.setErr(&panes.BehindError{Cause: errors.New("turn on Remote Control")})
 	openTestWall(t, r, fake)
 	pumpUI(t, r, func() bool { return strings.Contains(notices(r), "behind this one") })
 	if wall := r.panes.wall; wall == nil || len(wall.panes) != 2 || r.panes.wallless || r.workspace().inspector.open {
@@ -244,14 +253,14 @@ func TestAWallTheHostLeavesBehindStaysUp(t *testing.T) {
 
 func TestTheHostsReasonIsReadWithoutItsWrapping(t *testing.T) {
 	refusal := &rex.APIError{Method: "client.perform", Message: `stream response "control-1" failed: Rex.app is not accepting actions. Turn on Remote Control. (status=403 code=refused)`}
-	if got, want := rexBehindError(refusal).Error(), "Rex.app is not accepting actions. Turn on Remote Control."; got != want {
+	if got, want := panes.RexBehindError(refusal).Error(), "Rex.app is not accepting actions. Turn on Remote Control."; got != want {
 		t.Fatalf("the reason reads %q, want %q", got, want)
 	}
-	if got := (&paneBehindError{cause: errors.New("plain")}).Error(); got != "plain" {
+	if got := (&panes.BehindError{Cause: errors.New("plain")}).Error(); got != "plain" {
 		t.Fatalf("a plain reason reads %q", got)
 	}
-	if !paneBehind(fmt.Errorf("wrapped: %w", rexBehindError(refusal))) || paneBehind(refusal) {
-		t.Fatal("paneBehind does not tell a tab left behind from a failure")
+	if !panes.IsBehind(fmt.Errorf("wrapped: %w", panes.RexBehindError(refusal))) || panes.IsBehind(refusal) {
+		t.Fatal("IsBehind does not tell a tab left behind from a failure")
 	}
 }
 
@@ -262,7 +271,7 @@ func TestTheDocsGiveTheActionRexNeeds(t *testing.T) {
 		t.Fatal(err)
 	}
 	var indented strings.Builder
-	for line := range strings.Lines(rex.AskActionLua(rexAskAction, rexAskTitle)) {
+	for line := range strings.Lines(rex.AskActionLua(panes.RexAskAction, panes.RexAskTitle)) {
 		indented.WriteString("  " + line)
 	}
 	if !strings.Contains(string(docs), indented.String()) {

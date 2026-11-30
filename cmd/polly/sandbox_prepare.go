@@ -9,6 +9,7 @@ import (
 	"maps"
 	"slices"
 
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/sandboxprofile"
 	"github.com/alexschlessinger/pollytool/internal/envstorage"
 	"github.com/alexschlessinger/pollytool/schema"
 	"github.com/alexschlessinger/pollytool/tools"
@@ -22,7 +23,7 @@ type sandboxPreparation struct {
 
 func (s *sandboxInit) registerPrepare(registry *tools.ToolRegistry) {
 	registry.Register(&tools.Func{
-		Name: sandboxPrepareTool, Exclusive: true, LongRunning: true,
+		Name: sandboxPrepareTool, Exclusive: true, LongRunning: true, ParentOnly: true,
 		Desc: "Prepare and persist isolated build state during /sandbox-init, without a permission review. Allocate named cache, state and config directories owned by this workspace; bind environment variables to @cache/<name>, @state/<name> or @config/<name>, optionally with a subpath. Existing explicit settings win. No host reads, credentials, sockets, shell hooks or installation commands. Recipes are in the sandbox-setup skill. Returns resolved paths; use ordinary sandboxed tools to write configuration and restore dependencies.",
 		Params: schema.Params{
 			"allocations": schema.Array("Storage declarations. Shared is allowed only for a cache whose recipe supports concurrent writers.", map[string]any{"type": "object", "properties": map[string]any{"name": schema.S("Stable lowercase name: letters, digits and hyphens."), "kind": schema.Enum("Cleanup category.", "cache", "state", "config"), "purpose": schema.S("What the allocation holds."), "recipe": schema.S("Recipe name and version, or custom."), "shared": schema.Bool("Whether writable worktrees may share this disposable cache.")}, "required": []string{"name", "kind", "purpose"}, "additionalProperties": false}),
@@ -56,7 +57,7 @@ func (s *sandboxInit) runPrepare(ctx context.Context, args tools.Args) (string, 
 	s.trial.Lock()
 	defer s.trial.Unlock()
 	profile := s.state.sandboxProfile
-	if profile == nil || profile.off != "" {
+	if profile == nil || profile.Off != "" {
 		return "", tools.NewToolError("workspace profiles must be enabled for automatic preparation", sandboxInitBadItem)
 	}
 	base, on, err := s.state.toolRegistry.BaseSandboxPolicy()
@@ -70,9 +71,9 @@ func (s *sandboxInit) runPrepare(ctx context.Context, args tools.Args) (string, 
 		return "", tools.NewToolError("at most 64 environment bindings are allowed", sandboxInitBadItem)
 	}
 	var conflicts []string
-	err = profile.updateProfileContext(ctx, s.state.toolRegistry, func(file *sandboxProfile) error {
+	err = profile.UpdateProfileContext(ctx, s.state.toolRegistry, func(file *sandboxprofile.Profile) error {
 		if file.ConfigurationCheckout == "" {
-			file.ConfigurationCheckout = profile.ws.checkoutKey
+			file.ConfigurationCheckout = profile.WS.CheckoutKey
 		}
 		for _, a := range request.Allocations {
 			if a.Disabled {
@@ -103,7 +104,7 @@ func (s *sandboxInit) runPrepare(ctx context.Context, args tools.Args) (string, 
 		}
 		for _, name := range slices.Sorted(maps.Keys(request.Env)) {
 			value := request.Env[name]
-			if err := checkProfileEnvName(name); err != nil {
+			if err := sandboxprofile.CheckEnvName(name); err != nil {
 				return fmt.Errorf("%s: %w", name, err)
 			}
 			if _, _, err := file.Storage.Lookup(value); err != nil {
@@ -113,18 +114,18 @@ func (s *sandboxInit) runPrepare(ctx context.Context, args tools.Args) (string, 
 				conflicts = append(conflicts, name+" keeps its explicit base setting")
 				continue
 			}
-			at := slices.IndexFunc(file.Items, func(item sandboxProfileItem) bool { return item.Kind == profileEnv && item.Name == name })
+			at := slices.IndexFunc(file.Items, func(item sandboxprofile.Item) bool { return item.Kind == sandboxprofile.KindEnv && item.Name == name })
 			if at >= 0 && !file.Items[at].Automatic {
 				conflicts = append(conflicts, name+" keeps its explicit setting")
 				continue
 			}
-			item := sandboxProfileItem{Kind: profileEnv, Name: name, Value: value, Automatic: true}
+			item := sandboxprofile.Item{Kind: sandboxprofile.KindEnv, Name: name, Value: value, Automatic: true}
 			if at < 0 {
 				file.Items = append(file.Items, item)
 			} else {
 				file.Items[at] = item
 			}
-			if slices.ContainsFunc(profile.session, func(item sandboxProfileItem) bool { return item.Kind == profileEnv && item.Name == name }) {
+			if slices.ContainsFunc(profile.Session, func(item sandboxprofile.Item) bool { return item.Kind == sandboxprofile.KindEnv && item.Name == name }) {
 				conflicts = append(conflicts, name+" is overridden for this session")
 			}
 		}
@@ -134,8 +135,8 @@ func (s *sandboxInit) runPrepare(ctx context.Context, args tools.Args) (string, 
 		return "", tools.NewToolError(err.Error(), sandboxInitBadItem)
 	}
 	paths := map[string]string{}
-	for _, a := range profile.profile.Storage.Allocations {
-		paths[a.Key()] = profile.ws.storageRoots().Path(a)
+	for _, a := range profile.Profile.Storage.Allocations {
+		paths[a.Key()] = profile.WS.StorageRoots().Path(a)
 	}
 	cfg, active, err := s.state.toolRegistry.SandboxReadPolicy()
 	if err != nil {

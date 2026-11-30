@@ -124,16 +124,6 @@ func TestOpenedReasoningKeepsMarkdownSpacing(t *testing.T) {
 	}
 }
 
-func TestLineReasoningDetailsKeepMarkdownSpacing(t *testing.T) {
-	line, _, status := activityTestUI(t, true, &Config{ActivityDetails: true})
-	line.ShowThinking("**bold**\n\n```text\n    indented\n```")
-	line.CompleteTurn(turnCompletion{})
-	got := lineTestScreen(status.String())
-	if !strings.Contains(got, "bold\n\n  ╭─ text\n  │     indented") || strings.Contains(got, "**bold**") || strings.Contains(got, "fg:") {
-		t.Fatalf("line details lost Markdown layout or leaked markup: %q", got)
-	}
-}
-
 func TestReasoningMarkdownUsesEmphasisNotBlanketItalics(t *testing.T) {
 	lines := reasoningTailLines("plain **bold** *italic* ~~gone~~", 80, 0)
 	cells := style.ParseCells(strings.Join(lines, "\n"), ui.StyleClear)

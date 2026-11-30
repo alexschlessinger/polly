@@ -199,11 +199,11 @@ func (r *Runtime) prepareRefreshWorkspace(ctx context.Context, mailID string) er
 	if c.Release == WorkspaceRetained {
 		return &workflow.Error{Code: "workspace_retained", Message: fmt.Sprintf("refresh preserves the retained workspace at %s: %s; preserve its edits, then use client /swarm cleanup %s once safe before a new refresh", c.Root, c.Reason, c.ID), Result: map[string]any{"context": c.ID, "root": c.Root, "reason": c.Reason}}
 	}
-	lock := r.contextMutex(c.ID)
-	if !lock.TryLock() {
+	unlock, ok := r.tryLockContext(c.ID)
+	if !ok {
 		return fail("context_busy", "worker's workspace is in use; retry after the operation finishes")
 	}
-	defer lock.Unlock()
+	defer unlock()
 	defer r.notifyRelease(c.ID)
 	tree, err := r.contextCleanupTree(ctx, s, c)
 	if err != nil {
@@ -219,16 +219,16 @@ func (r *Runtime) prepareRefreshWorkspace(ctx context.Context, mailID string) er
 		if err := r.refreshEligible(s, s.Members[f.Member], f, mailID, ""); err != nil {
 			return err
 		}
-		stored := s.ownContext(c.ID)
+		stored := ownContext(s, c.ID)
 		if stored == nil || stored.Owner != f.Member || s.Members[f.Member].Context != c.ID || stored.Release == WorkspaceRetained {
 			return fail("workspace_changed", "worker's workspace changed during refresh; retry")
 		}
 		stored.Release = WorkspaceReleasing
 		if held != "" {
-			s.ownFollowup(mailID).HeldScratch = held
+			ownFollowup(s, mailID).HeldScratch = held
 		}
 		if carry != "" {
-			s.ownFollowup(mailID).ScratchCarry = carry
+			ownFollowup(s, mailID).ScratchCarry = carry
 		}
 		return nil
 	})

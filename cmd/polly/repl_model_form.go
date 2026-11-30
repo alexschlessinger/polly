@@ -94,6 +94,11 @@ type modelForm struct {
 	// this launch (a one-off --baseurl or --sandbox) is not a default anyone
 	// chose. Without a file, Apply is the first setup and saves all it shows.
 	configured bool
+	// startupPending is set when startup --setup opened in-TUI while an async
+	// tmux/Zellij probe was still running; interacted prevents promoting the
+	// form once the user has started editing it.
+	startupPending bool
+	interacted     bool
 }
 
 const (
@@ -131,13 +136,21 @@ func (r *managedREPL) openSetupForm() { r.openSetupFormAt(formFieldProvider) }
 func (r *managedREPL) openKeyManager() { r.openSetupFormAt(formFieldKey) }
 
 func (r *managedREPL) openSetupFormAt(focus int) {
+	clamped := max(formFieldProvider, min(formFieldSandbox, focus))
+	if p := r.panes.floatOf(floatSetup); p != nil && p.panel != nil && p.panel.modal.modelForm != nil {
+		r.focusModelForm(p.panel.modal.modelForm, clamped)
+		if !p.popup && p.blockID != "" {
+			r.focusHostPane(p.blockID)
+		}
+		return
+	}
 	provider, name, _ := strings.Cut(r.currentModel(), "/")
 	if !slices.Contains(validModelProviders, provider) {
 		provider = validModelProviders[0]
 		name = ""
 	}
 	model, host := name, ""
-	if provider == "openrouter" && r.state != nil {
+	if llm.ProviderSupportsHostRouting(provider) && r.state != nil {
 		host = r.state.settings.ModelHost
 		if host != "" {
 			name += ":" + host
@@ -147,7 +160,7 @@ func (r *managedREPL) openSetupFormAt(focus int) {
 		provider:        provider,
 		initialProvider: provider,
 		initialModel:    name,
-		focus:           max(formFieldProvider, min(formFieldSandbox, focus)),
+		focus:           clamped,
 		selected:        -1,
 		infos:           map[string]llm.ModelInfo{},
 		requested:       map[string]bool{},
@@ -178,7 +191,9 @@ func (r *managedREPL) openSetupFormAt(focus int) {
 		},
 	}
 	r.modelFormKeySource(f)
-	r.openModal(f.modal)
+	if !r.openDialogPanel(floatSetup, f.modal, "polly setup", setupWant) {
+		r.openModal(f.modal)
+	}
 	r.fetchFormCatalog(f, false)
 }
 
@@ -398,7 +413,7 @@ func (f *modelForm) updateSuggestions() {
 		if textTools(base) || textTools(effective) || !textToolsRuledOut(base) && !textToolsRuledOut(effective) {
 			out = append(out, info.ID)
 		}
-		if f.provider == "openrouter" || f.provider == "huggingface" {
+		if llm.ProviderHasRoutedEndpoints(f.provider) {
 			for _, e := range info.Endpoints {
 				if liveModelHost(e) && textTools(info.EffectiveCapabilities(e.ID)) {
 					out = append(out, info.ID+":"+e.ID)
@@ -470,7 +485,7 @@ func (r *managedREPL) fetchFormCatalog(f *modelForm, force bool) {
 			r.postUI(ctx, func() {
 				r.model.mu.Lock()
 				defer r.model.mu.Unlock()
-				if ctx.Err() != nil || r.state != state || r.model.modal != f.modal || f.revision != revision || state.agent != agent || agent.ModelMetadataIdentity(target) != identity {
+				if ctx.Err() != nil || r.state != state || !r.modalActive(f.modal) || f.revision != revision || state.agent != agent || agent.ModelMetadataIdentity(target) != identity {
 					return
 				}
 				f.setCatalog(cat)
@@ -514,7 +529,7 @@ func (r *managedREPL) fetchFormDetails(f *modelForm, force bool) {
 		if f.requested[id] {
 			continue
 		}
-		if (query == strings.ToLower(id) && info.ContextWindow() == 0) || (f.provider == "ollama" && strings.Contains(strings.ToLower(id), query)) || (info.Routed && (query == strings.ToLower(id) || strings.HasPrefix(query, strings.ToLower(id)+":"))) {
+		if (query == strings.ToLower(id) && info.ContextWindow() == 0) || (llm.ProviderLazyCatalogDetails(f.provider) && strings.Contains(strings.ToLower(id), query)) || (info.Routed && (query == strings.ToLower(id) || strings.HasPrefix(query, strings.ToLower(id)+":"))) {
 			names = append(names, id)
 		}
 	}
@@ -537,7 +552,7 @@ func (r *managedREPL) fetchFormDetails(f *modelForm, force bool) {
 			r.postUI(ctx, func() {
 				r.model.mu.Lock()
 				defer r.model.mu.Unlock()
-				if ctx.Err() != nil || r.state != state || r.model.modal != f.modal || revision != f.revision || state.agent != agent || agent.ModelMetadataIdentity(target) != identity {
+				if ctx.Err() != nil || r.state != state || !r.modalActive(f.modal) || revision != f.revision || state.agent != agent || agent.ModelMetadataIdentity(target) != identity {
 					return
 				}
 				if err == nil && len(cat.Models) > 0 {
@@ -551,6 +566,10 @@ func (r *managedREPL) fetchFormDetails(f *modelForm, force bool) {
 }
 
 func (r *managedREPL) handleModelFormEvent(f *modelForm, e ui.Event) bool {
+	return r.handleModelFormEventFor(f, e, false)
+}
+
+func (r *managedREPL) handleModelFormEventFor(f *modelForm, e ui.Event, hosted bool) bool {
 	// gotui does not name legacy Backtab events; advanced terminals report Shift-Tab.
 	if key, ok := e.Payload.(*tcell.EventKey); ok && (key.Key() == tcell.KeyBacktab || key.Key() == tcell.KeyTab && key.Modifiers()&tcell.ModShift != 0) {
 		e.ID = "<S-Tab>"
@@ -558,6 +577,7 @@ func (r *managedREPL) handleModelFormEvent(f *modelForm, e ui.Event) bool {
 
 	if e.ID == pasteStartID {
 		f.pasting = true
+		f.interacted = true
 		return true
 	}
 	if e.ID == pasteEndID {
@@ -575,29 +595,32 @@ func (r *managedREPL) handleModelFormEvent(f *modelForm, e ui.Event) bool {
 		p := image.Pt(mouse.X, mouse.Y)
 		if !p.In(f.modal.bounds) {
 			// Like Escape, a click outside the painted form closes it.
-			if e.ID == "<MouseLeft>" && !f.modal.bounds.Empty() {
-				r.dismissModal()
+			if !hosted && e.ID == "<MouseLeft>" && !f.modal.bounds.Empty() {
+				r.dismissDialog(f.modal, false)
 			}
 			return true
 		}
-		// The docked form has no border: its cells start at its bounds.
+		// The docked/hosted form has no border: its cells start at its bounds.
 		local := p.Sub(f.modal.bounds.Min)
 		if e.ID == "<MouseLeft>" {
+			f.interacted = true
 			if hit, ok := f.hitAt(local); ok {
-				r.clickModelForm(f, hit)
+				r.clickModelForm(f, hit, hosted)
 			}
 		} else if e.ID == "<MouseWheelDown>" || e.ID == "<MouseWheelUp>" {
+			f.interacted = true
 			id := "<Down>"
 			if e.ID == "<MouseWheelUp>" {
 				id = "<Up>"
 			}
-			return r.handleModelFormEvent(f, ui.Event{Type: ui.KeyboardEvent, ID: id})
+			return r.handleModelFormEventFor(f, ui.Event{Type: ui.KeyboardEvent, ID: id}, hosted)
 		}
 		return true
 	}
+	f.interacted = true
 	switch e.ID {
 	case "<Escape>":
-		r.dismissModal()
+		r.dismissDialog(f.modal, hosted)
 	case "<Tab>", "<Backtab>", "<S-Tab>":
 		if f.focus == formFieldModel {
 			if !f.completing {
@@ -704,7 +727,7 @@ func (r *managedREPL) handleModelFormEvent(f *modelForm, e ui.Event) bool {
 }
 
 // clickModelForm acts on a click target from the last paint.
-func (r *managedREPL) clickModelForm(f *modelForm, hit formHit) {
+func (r *managedREPL) clickModelForm(f *modelForm, hit formHit, hosted bool) {
 	switch hit.kind {
 	case hitField:
 		r.focusModelForm(f, hit.n)
@@ -713,7 +736,7 @@ func (r *managedREPL) clickModelForm(f *modelForm, hit formHit) {
 		if hit.n > 0 {
 			key = "<Right>"
 		}
-		r.handleModelFormEvent(f, ui.Event{Type: ui.KeyboardEvent, ID: key})
+		r.handleModelFormEventFor(f, ui.Event{Type: ui.KeyboardEvent, ID: key}, hosted)
 	case hitApply:
 		r.applyModelForm(f)
 	}
@@ -759,7 +782,7 @@ func (f *modelForm) route() (string, string, error) {
 		return "", "", fmt.Errorf("Enter a model name without spaces")
 	}
 	host := ""
-	if f.provider == "openrouter" {
+	if llm.ProviderSupportsHostRouting(f.provider) {
 		for _, route := range []*modelFormRoute{f.initialRoute, f.selectedRoute} {
 			if route != nil && route.provider == f.provider && route.text == name {
 				return f.provider + "/" + route.model, route.host, nil
@@ -785,7 +808,7 @@ func (f *modelForm) route() (string, string, error) {
 			f.selectedRoute = &modelFormRoute{provider: f.provider, text: text, model: name, host: host}
 		}
 	}
-	if f.provider == "huggingface" && strings.HasSuffix(name, ":") {
+	if llm.ProviderSplitsHostSuffix(f.provider) && strings.HasSuffix(name, ":") {
 		return "", "", fmt.Errorf("Enter a host after the colon")
 	}
 	return f.provider + "/" + name, host, nil
@@ -899,7 +922,7 @@ func (r *managedREPL) applyModelForm(f *modelForm) {
 		r.model.appendNoticeLine(line)
 	}
 	r.saveSetupTheme(f)
-	r.closeModal()
+	r.closeDialog(f.modal, true)
 	r.prefetchSelectedModel(model, host)
 }
 

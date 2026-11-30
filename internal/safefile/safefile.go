@@ -54,6 +54,14 @@ func OpenDirectory(path string) (*os.File, error) {
 	return openDirectory(path)
 }
 
+// MkdirAllNoFollow creates the absolute directory path along with any missing
+// parents with perm, without following a symbolic link in any path component.
+// As for OpenRegular, a path that legitimately routes through a symlink must
+// be resolved and policy-checked by the caller first.
+func MkdirAllNoFollow(path string, perm os.FileMode) error {
+	return mkdirAllNoFollow(path, perm)
+}
+
 // OpenRegularFollow opens path read-only as os.Open would, following symbolic
 // links, and verifies that the opened object is a regular file without
 // blocking on a FIFO or device. It serves paths the user or Polly chose

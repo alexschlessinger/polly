@@ -1,11 +1,12 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"slices"
-	"strings"
 	"sync"
 
 	"github.com/alexschlessinger/pollytool/llm"
@@ -98,8 +99,8 @@ func classifyOutcome(resp *llm.AgentResponse, err error) (messages.StopReason, i
 	}
 }
 
-// metaFields is the flat run-outcome record emitted as the polly-meta trailer.
-type metaFields struct {
+// metadataFields is the run-outcome record emitted as JSON under --metadata.
+type metadataFields struct {
 	StopReason       messages.StopReason
 	Model            string
 	Iterations       int
@@ -111,15 +112,35 @@ type metaFields struct {
 	OutputTokens     int
 	CacheReadTokens  int
 	CacheWriteTokens int
-	Cost             turnCost // omitted from the trailer when unknown
+	Throughput       turnThroughput // omitted when unknown
+	Cost             turnCost       // omitted when unknown
 	DurationMS       int64
-	Err              string // single-line; present only on hard error
+	Err              string // present only on hard error
 }
 
-// buildMeta assembles the trailer record from a turn's final state. stopReason
-// must come from the same classifyOutcome call that produced the turn's exit
-// code, so the trailer and the exit code cannot diverge.
-func buildMeta(stopReason messages.StopReason, resp *llm.AgentResponse, err error, model string, stats *turnToolStats, inTokens, outTokens int, cost turnCost, durationMS int64) metaFields {
+type metadataJSON struct {
+	StopReason       messages.StopReason `json:"stop_reason"`
+	Model            string              `json:"model"`
+	Iterations       int                 `json:"iterations"`
+	ToolCalls        int                 `json:"tool_calls"`
+	ToolErrors       int                 `json:"tool_errors"`
+	LastTool         string              `json:"last_tool,omitempty"`
+	ToolFailures     []string            `json:"tool_failures,omitempty"`
+	InputTokens      int                 `json:"input_tokens"`
+	OutputTokens     int                 `json:"output_tokens"`
+	CacheReadTokens  int                 `json:"cache_read_tokens"`
+	CacheWriteTokens int                 `json:"cache_write_tokens"`
+	TokensPerSecond  *float64            `json:"tokens_per_second,omitempty"`
+	CostUSD          *float64            `json:"cost_usd,omitempty"`
+	CostEstimated    bool                `json:"cost_estimated,omitempty"`
+	DurationMS       int64               `json:"duration_ms"`
+	Error            string              `json:"error,omitempty"`
+}
+
+// buildMetadata assembles the metadata record from a turn's final state.
+// stopReason must come from the same classifyOutcome call that produced the
+// turn's exit code, so the metadata and exit code cannot diverge.
+func buildMetadata(stopReason messages.StopReason, resp *llm.AgentResponse, err error, model string, stats *turnToolStats, inTokens, outTokens int, cost turnCost, throughput turnThroughput, durationMS int64) metadataFields {
 	iterations := 0
 	cacheRead, cacheWrite := 0, 0
 	if resp != nil {
@@ -132,7 +153,7 @@ func buildMeta(stopReason messages.StopReason, resp *llm.AgentResponse, err erro
 		errStr = err.Error()
 	}
 	toolCalls, toolErrors, lastTool, toolFailures := stats.snapshot()
-	return metaFields{
+	return metadataFields{
 		StopReason:       stopReason,
 		Model:            model,
 		Iterations:       iterations,
@@ -144,51 +165,45 @@ func buildMeta(stopReason messages.StopReason, resp *llm.AgentResponse, err erro
 		OutputTokens:     outTokens,
 		CacheReadTokens:  cacheRead,
 		CacheWriteTokens: cacheWrite,
+		Throughput:       throughput,
 		Cost:             cost,
 		DurationMS:       durationMS,
 		Err:              errStr,
 	}
 }
 
-// oneLine collapses newlines so a value can't break the line-oriented format.
-func oneLine(s string) string {
-	return strings.ReplaceAll(strings.ReplaceAll(s, "\r", " "), "\n", " ")
-}
-
-// writeMetaTrailer emits the run outcome as prefixed key=value lines to w
-// (stderr in practice). The fixed "polly-meta " sentinel lets a caller extract
-// the record from captured stderr (`sed -n 's/^polly-meta //p'`) without it
-// colliding with free-form tool-progress chrome. stdout stays the pure answer.
-func writeMetaTrailer(w io.Writer, m metaFields) {
-	p := func(format string, args ...any) {
-		fmt.Fprintf(w, "polly-meta "+format+"\n", args...)
+// writeMetadata emits the run outcome as a single JSON object line to w
+// (stderr in practice), leaving stdout as the pure answer.
+func writeMetadata(w io.Writer, m metadataFields) {
+	failures := m.ToolFailures
+	if len(failures) > maxEnumeratedToolErrors {
+		failures = failures[:maxEnumeratedToolErrors]
 	}
-	p("stop_reason=%s", m.StopReason)
-	p("model=%s", m.Model)
-	p("iterations=%d", m.Iterations)
-	p("tool_calls=%d", m.ToolCalls)
-	p("tool_errors=%d", m.ToolErrors)
-	if m.LastTool != "" {
-		p("last_tool=%s", oneLine(m.LastTool))
+	rec := metadataJSON{
+		StopReason:       m.StopReason,
+		Model:            m.Model,
+		Iterations:       m.Iterations,
+		ToolCalls:        m.ToolCalls,
+		ToolErrors:       m.ToolErrors,
+		LastTool:         m.LastTool,
+		ToolFailures:     failures,
+		InputTokens:      m.InputTokens,
+		OutputTokens:     m.OutputTokens,
+		CacheReadTokens:  m.CacheReadTokens,
+		CacheWriteTokens: m.CacheWriteTokens,
+		DurationMS:       m.DurationMS,
+		Error:            m.Err,
 	}
-	for i, f := range m.ToolFailures {
-		if i >= maxEnumeratedToolErrors {
-			break
-		}
-		p("tool_error.%d=%s", i+1, oneLine(f))
+	if m.Throughput.known && m.Throughput.tokensPerSec > 0 {
+		tps := math.Round(m.Throughput.tokensPerSec*10) / 10
+		rec.TokensPerSecond = &tps
 	}
-	p("input_tokens=%d", m.InputTokens)
-	p("output_tokens=%d", m.OutputTokens)
-	p("cache_read_tokens=%d", m.CacheReadTokens)
-	p("cache_write_tokens=%d", m.CacheWriteTokens)
 	if m.Cost.known {
-		p("cost_usd=%s", formatCostAmount(m.Cost.usd))
-		if m.Cost.estimated {
-			p("cost_estimated=true")
-		}
+		usd := math.Round(m.Cost.usd*1e6) / 1e6
+		rec.CostUSD = &usd
+		rec.CostEstimated = m.Cost.estimated
 	}
-	p("duration_ms=%d", m.DurationMS)
-	if m.Err != "" {
-		p("error=%s", oneLine(m.Err))
-	}
+	enc := json.NewEncoder(w)
+	enc.SetEscapeHTML(false)
+	_ = enc.Encode(rec)
 }

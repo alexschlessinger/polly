@@ -4,21 +4,23 @@ import (
 	"bytes"
 	"cmp"
 	"crypto/sha256"
-	"encoding"
 	"encoding/hex"
 	"encoding/json"
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 
-	"github.com/alexschlessinger/pollytool/llm/openrouter"
 	"github.com/alexschlessinger/pollytool/messages"
+	"github.com/alexschlessinger/pollytool/schema"
 	"github.com/alexschlessinger/pollytool/tools"
 )
 
 // A run owns this cache. Tool schemas remain publicly mutable, so pointer or
-// registry identity is insufficient: compare each current JSON tree against an
-// owned snapshot, then serialize and estimate only changed trees.
+// registry identity is insufficient for arbitrary user tools: known immutable
+// builtin schema singletons fast-path by pointer identity, while all other
+// schemas compare each current JSON tree against an owned snapshot and
+// serialize/estimate only changed trees.
 type requestShapeCache struct {
 	systems       []string
 	tools         []*cachedRequestSchema
@@ -32,15 +34,72 @@ type requestShapeCache struct {
 }
 
 type cachedRequestSchema struct {
-	present   bool
-	strict    bool
-	name      string
-	snapshot  map[string]any
-	cacheable bool
-	raw       json.RawMessage
-	err       error
-	tokens    int
-	toolJSON  []byte
+	present         bool
+	strict          bool
+	name            string
+	immutableSchema *schema.ToolSchema // non-nil only for known immutable builtin singletons
+	snapshot        map[string]any
+	cacheable       bool
+	raw             json.RawMessage
+	err             error
+	tokens          int
+	toolJSON        []byte
+}
+
+var (
+	staticBuiltinSchemasOnce sync.Once
+	staticBuiltinSchemas     map[*schema.ToolSchema]*cachedRequestSchema
+	bashBuiltinSchemas       sync.Map // map[*schema.ToolSchema]*cachedRequestSchema
+)
+
+func initStaticBuiltinSchemas() {
+	candidates := []*schema.ToolSchema{
+		readTranscriptSchema,
+		readArtifactSchemaLocal,
+		readArtifactSchemaShared,
+		listArtifactsSchema,
+		restoreArtifactSchema,
+		tools.NewReadFileTool(nil).GetSchema(),
+		tools.NewListDirTool(nil).GetSchema(),
+		tools.NewWriteFileTool(nil).GetSchema(),
+		tools.NewEditFileTool(nil).GetSchema(),
+		tools.NewViewImageTool(nil).GetSchema(),
+		(&tools.SkillActivateTool{}).GetSchema(),
+		(&tools.SkillReadFileTool{}).GetSchema(),
+	}
+	m := make(map[*schema.ToolSchema]*cachedRequestSchema, len(candidates))
+	for _, ts := range candidates {
+		if ts == nil {
+			continue
+		}
+		m[ts] = buildImmutableRequestSchema(ts)
+	}
+	staticBuiltinSchemas = m
+}
+
+func buildImmutableRequestSchema(ts *schema.ToolSchema) *cachedRequestSchema {
+	entry := updateRequestSchema(nil, true, ts.Strict, ts.Title(), ts.Raw)
+	entry.immutableSchema = ts
+	return entry
+}
+
+// lookupImmutableBuiltinSchema returns a shared, pre-computed cache entry for
+// polly's known immutable builtin tool schemas, or nil for custom, wrapped, or
+// mutable tools.
+func lookupImmutableBuiltinSchema(tool tools.Tool, ts *schema.ToolSchema) *cachedRequestSchema {
+	if ts == nil || tool.GetType() != "native" || tool.GetSource() != "builtin" {
+		return nil
+	}
+	if _, isBash := tool.(*tools.BashTool); isBash {
+		if v, ok := bashBuiltinSchemas.Load(ts); ok {
+			return v.(*cachedRequestSchema)
+		}
+		entry := buildImmutableRequestSchema(ts)
+		actual, _ := bashBuiltinSchemas.LoadOrStore(ts, entry)
+		return actual.(*cachedRequestSchema)
+	}
+	staticBuiltinSchemasOnce.Do(initStaticBuiltinSchemas)
+	return staticBuiltinSchemas[ts]
 }
 
 func newRequestShapeCache(history []messages.ChatMessage) *requestShapeCache {
@@ -52,14 +111,33 @@ func newRequestShapeCache(history []messages.ChatMessage) *requestShapeCache {
 // reseed replaces the system prompts the key covers with those in history,
 // invalidating the key only when they changed.
 func (c *requestShapeCache) reseed(history []messages.ChatMessage) {
-	var systems []string
-	for _, msg := range history {
-		if msg.Role == messages.MessageRoleSystem {
-			systems = append(systems, msg.GetContent())
+	matched := 0
+	for i := range history {
+		if history[i].Role != messages.MessageRoleSystem {
+			continue
 		}
+		content := history[i].GetContent()
+		if matched >= len(c.systems) || c.systems[matched] != content {
+			systems := make([]string, 0, matched+1)
+			systems = append(systems, c.systems[:matched]...)
+			systems = append(systems, content)
+			for j := i + 1; j < len(history); j++ {
+				if history[j].Role == messages.MessageRoleSystem {
+					systems = append(systems, history[j].GetContent())
+				}
+			}
+			c.systems = systems
+			c.keyValid = false
+			return
+		}
+		matched++
 	}
-	if !slices.Equal(systems, c.systems) {
-		c.systems = systems
+	if matched != len(c.systems) {
+		if matched == 0 {
+			c.systems = nil
+		} else {
+			c.systems = slices.Clone(c.systems[:matched])
+		}
 		c.keyValid = false
 	}
 }
@@ -77,10 +155,14 @@ func (c *requestShapeCache) prepareTools(list []tools.Tool) {
 			prior = old[i]
 		}
 		var entry *cachedRequestSchema
-		if schema := tool.GetSchema(); schema == nil {
+		if ts := tool.GetSchema(); ts == nil {
 			entry = updateRequestSchema(prior, false, false, "", nil)
+		} else if prior != nil && prior.immutableSchema == ts {
+			entry = prior
+		} else if shared := lookupImmutableBuiltinSchema(tool, ts); shared != nil {
+			entry = shared
 		} else {
-			entry = updateRequestSchema(prior, true, schema.Strict, schema.Title(), schema.Raw)
+			entry = updateRequestSchema(prior, true, ts.Strict, ts.Title(), ts.Raw)
 		}
 		if entry != prior {
 			c.keyValid = false
@@ -101,14 +183,14 @@ func estimateRequestToolSchemaTokens(req *CompletionRequest, cache *requestShape
 }
 
 func updateRequestSchema(old *cachedRequestSchema, present, strict bool, name string, raw map[string]any) *cachedRequestSchema {
-	if old != nil && old.cacheable && old.present == present && old.strict == strict && old.name == name && reflect.DeepEqual(old.snapshot, raw) {
+	if old != nil && old.cacheable && old.present == present && old.strict == strict && old.name == name && schemaMapEqual(old.snapshot, raw) {
 		return old
 	}
 	entry := &cachedRequestSchema{present: present, strict: strict, name: name}
 	entry.raw, entry.err = json.Marshal(raw)
 	if entry.err == nil {
-		if snapshot, ok := snapshotSchemaValue(reflect.ValueOf(raw)); ok {
-			entry.snapshot = snapshot.Interface().(map[string]any)
+		if snapshot, ok := schema.SnapshotMap(raw); ok {
+			entry.snapshot = snapshot
 			entry.cacheable = true
 		}
 	}
@@ -122,12 +204,80 @@ func updateRequestSchema(old *cachedRequestSchema, present, strict bool, name st
 	return entry
 }
 
+// schemaMapEqual compares an acyclic snapshot map against a live schema map
+// without reflection allocations for standard JSON-schema container and scalar
+// types, matching reflect.DeepEqual semantics (including nil vs empty).
+func schemaMapEqual(a, b map[string]any) bool {
+	if (a == nil) != (b == nil) || len(a) != len(b) {
+		return false
+	}
+	for k, va := range a {
+		vb, ok := b[k]
+		if !ok || !schemaValueEqual(va, vb) {
+			return false
+		}
+	}
+	return true
+}
+
+func schemaValueEqual(a, b any) bool {
+	switch va := a.(type) {
+	case nil:
+		return b == nil
+	case string:
+		vb, ok := b.(string)
+		return ok && va == vb
+	case bool:
+		vb, ok := b.(bool)
+		return ok && va == vb
+	case int:
+		vb, ok := b.(int)
+		return ok && va == vb
+	case float64:
+		vb, ok := b.(float64)
+		return ok && va == vb
+	case map[string]any:
+		vb, ok := b.(map[string]any)
+		return ok && schemaMapEqual(va, vb)
+	case []any:
+		vb, ok := b.([]any)
+		if !ok || (va == nil) != (vb == nil) || len(va) != len(vb) {
+			return false
+		}
+		for i := range va {
+			if !schemaValueEqual(va[i], vb[i]) {
+				return false
+			}
+		}
+		return true
+	case []string:
+		vb, ok := b.([]string)
+		if !ok || (va == nil) != (vb == nil) || len(va) != len(vb) {
+			return false
+		}
+		for i := range va {
+			if va[i] != vb[i] {
+				return false
+			}
+		}
+		return true
+	default:
+		return reflect.DeepEqual(a, b)
+	}
+}
+
+func equalFloat32Ptr(a, b *float32) bool {
+	if a == b {
+		return true
+	}
+	return a != nil && b != nil && *a == *b
+}
+
 func (c *requestShapeCache) promptCacheKey(req *CompletionRequest) (string, error) {
-	var reasoning *OpenRouterReasoning
-	replay := ""
-	if req.IsOpenRouter() {
-		reasoning = ResolveOpenRouterRequestThinking(req.ThinkingEffort, req.KnownCapabilities()).Request
-		replay = openRouterReplayFingerprint(req)
+	var providerFingerprint string
+	target := targetForRequest(req)
+	if fingerprint := providerFor(target.Provider).promptCacheFingerprint; fingerprint != nil {
+		providerFingerprint = fingerprint(req, target)
 	}
 	prior := c.response
 	if req.ResponseSchema == nil {
@@ -139,14 +289,14 @@ func (c *requestShapeCache) promptCacheKey(req *CompletionRequest) (string, erro
 		c.keyValid = false
 	}
 	if c.keyValid && c.shape.Model == req.Model && c.shape.MaxTokens == req.MaxTokens &&
-		c.shape.ThinkingEffort == req.ThinkingEffort.String() && reflect.DeepEqual(c.shape.Temperature, req.Temperature) && c.sampling == req.Sampling &&
-		reflect.DeepEqual(c.shape.OpenRouterThinking, reasoning) && c.shape.OpenRouterReplay == replay {
+		c.shape.ThinkingEffort == req.ThinkingEffort.String() && equalFloat32Ptr(c.shape.Temperature, req.Temperature) && c.sampling == req.Sampling &&
+		c.shape.ProviderFingerprint == providerFingerprint {
 		return c.key, nil
 	}
 	shape := promptCacheShape{
 		Version: promptCacheKeyVersion, Model: req.Model, System: c.systems,
 		MaxTokens: req.MaxTokens, ThinkingEffort: req.ThinkingEffort.String(),
-		OpenRouterThinking: reasoning, OpenRouterReplay: replay,
+		ProviderFingerprint: providerFingerprint,
 	}
 	if req.Temperature != nil {
 		v := *req.Temperature
@@ -180,96 +330,4 @@ func (c *requestShapeCache) promptCacheKey(req *CompletionRequest) (string, erro
 	digest := sha256.Sum256(encoded)
 	c.shape, c.key, c.keyValid = shape, hex.EncodeToString(digest[:]), true
 	return c.key, nil
-}
-
-// OpenRouter's selected reasoning is part of its request identity, including
-// explicit empty details. Display duplicates and upstream attribution are not.
-func openRouterReplayFingerprint(req *CompletionRequest) string {
-	h := sha256.New()
-	enc := json.NewEncoder(h)
-	target := targetForRequest(req)
-	endpoint := openrouter.Endpoint(req.BaseURL)
-	_ = enc.Encode(endpoint)
-	for i, msg := range req.Messages {
-		plain, details := openrouter.Replay(msg, endpoint, target.Model)
-		if plain == "" && details == nil {
-			continue
-		}
-		_ = enc.Encode(struct {
-			Index   int
-			Plain   string
-			Details json.RawMessage
-		}{i, plain, details})
-	}
-	return hex.EncodeToString(h.Sum(nil))
-}
-
-// Preserve concrete JSON-tree types so equality works for both []string and
-// decoded []any schemas. Custom marshalers and non-JSON nodes are deliberately
-// uncached: their output need not be determined by a structural snapshot.
-func snapshotSchemaValue(v reflect.Value) (reflect.Value, bool) {
-	if !v.IsValid() {
-		return v, true
-	}
-	if v.CanInterface() {
-		if _, custom := v.Interface().(json.Marshaler); custom {
-			return reflect.Value{}, false
-		}
-		if _, custom := v.Interface().(encoding.TextMarshaler); custom {
-			return reflect.Value{}, false
-		}
-	}
-	switch v.Kind() {
-	case reflect.Interface:
-		if v.IsNil() {
-			return reflect.Zero(v.Type()), true
-		}
-		inner, ok := snapshotSchemaValue(v.Elem())
-		if !ok {
-			return reflect.Value{}, false
-		}
-		out := reflect.New(v.Type()).Elem()
-		out.Set(inner)
-		return out, true
-	case reflect.Map:
-		if v.IsNil() {
-			return reflect.Zero(v.Type()), true
-		}
-		if v.Type().Key().Kind() != reflect.String {
-			return reflect.Value{}, false
-		}
-		out := reflect.MakeMapWithSize(v.Type(), v.Len())
-		iter := v.MapRange()
-		for iter.Next() {
-			value, ok := snapshotSchemaValue(iter.Value())
-			if !ok {
-				return reflect.Value{}, false
-			}
-			out.SetMapIndex(iter.Key(), value)
-		}
-		return out, true
-	case reflect.Slice, reflect.Array:
-		if v.Kind() == reflect.Slice && v.IsNil() {
-			return reflect.Zero(v.Type()), true
-		}
-		var out reflect.Value
-		if v.Kind() == reflect.Slice {
-			out = reflect.MakeSlice(v.Type(), v.Len(), v.Len())
-		} else {
-			out = reflect.New(v.Type()).Elem()
-		}
-		for i := 0; i < v.Len(); i++ {
-			value, ok := snapshotSchemaValue(v.Index(i))
-			if !ok {
-				return reflect.Value{}, false
-			}
-			out.Index(i).Set(value)
-		}
-		return out, true
-	case reflect.Bool, reflect.String, reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
-		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Float32, reflect.Float64:
-		return v, true
-	default:
-		return reflect.Value{}, false
-	}
 }

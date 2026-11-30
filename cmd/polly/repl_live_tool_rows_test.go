@@ -56,6 +56,7 @@ func TestLiveToolsJoinTheActivityLine(t *testing.T) {
 	call := messages.ChatMessageToolCall{ID: "call", DisplayID: "host-call", Name: "bash", Arguments: `{"command":"go test ./llm/..."}`}
 	root.swarmActivities = map[string]swarm.LiveActivity{id: {Execution: "execution", Generation: 2, Phase: "tools", Tools: []swarm.LiveToolActivity{{Call: call, Started: time.Now().Add(-3 * time.Second)}}}}
 	r.inspect(viewTarget{session: sessions.ViewTarget{ID: id}})
+	r.workspace().viewState(r.workspace().inspector.target).depth = depthExpanded
 	v := waitInspector(t, r, 140)
 	text := inspectorRowsText(v, 100)
 	if !strings.Contains(text, "go test ./llm/...") || !strings.Contains(text, "Run the suite") {

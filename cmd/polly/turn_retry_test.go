@@ -138,10 +138,10 @@ func TestTUIRetryPreservesFailedReasoningFenceContext(t *testing.T) {
 	}
 }
 
-func TestLineRetryCommitsBoundaryOnceAndResetsDetails(t *testing.T) {
+func TestLineRetryCommitsBoundaryOnce(t *testing.T) {
 	var out, status bytes.Buffer
 	ui := &lineTurnUI{config: &Config{}, interactive: true, stdoutTTY: true, writer: &out, errWriter: &status,
-		activity: &lineActivity{details: &lineActivityDetails{}}}
+		activity: &lineActivity{}}
 	ui.ShowThinking("earlier accepted thought")
 	ui.ModelAttemptStarted(1, 0)
 	ui.ShowThinking("failed thought")
@@ -154,9 +154,6 @@ func TestLineRetryCommitsBoundaryOnceAndResetsDetails(t *testing.T) {
 	}
 	if strings.Count(status.String(), "discarded attempt 1 · not saved") != 1 {
 		t.Fatalf("missing/duplicate boundary: %q", status.String())
-	}
-	if got := string(ui.activity.details.thought.tail); got != "earlier accepted thought" {
-		t.Fatalf("failed reasoning entered settled details: %q", got)
 	}
 }
 

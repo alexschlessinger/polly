@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/panes"
 	"github.com/alexschlessinger/pollytool/llm"
 	"github.com/alexschlessinger/pollytool/messages"
 	"github.com/alexschlessinger/pollytool/sessions"
@@ -25,7 +26,7 @@ func hostCommand(t *testing.T, r *managedREPL, line string) {
 func answering(fake *fakePanes, id string) {
 	fake.mu.Lock()
 	defer fake.mu.Unlock()
-	fake.choose = func([]paneChoice) (string, error) { return id, nil }
+	fake.choose = func([]panes.Choice) (string, error) { return id, nil }
 }
 
 func TestHelpListsTheCommandsInTheHost(t *testing.T) {
@@ -40,13 +41,13 @@ func TestHelpListsTheCommandsInTheHost(t *testing.T) {
 	}
 	list := fake.getLists()[0]
 	spawn, ok := choiceTitled(list, "/spawn [--read-only] [--review] <brief>")
-	if !ok || spawn.id != "/spawn" || spawn.icon != paneIconCommand || spawn.subtitle == "" {
+	if !ok || spawn.ID != "/spawn" || spawn.Icon != panes.IconCommand || spawn.Subtitle == "" {
 		t.Fatalf("the host listed /spawn as %+v", spawn)
 	}
-	if _, hidden := choiceTitled(list, "/model"); hidden || list[len(list)-1].id != pickHelpPage {
+	if _, hidden := choiceTitled(list, "/model"); hidden || list[len(list)-1].ID != pickHelpPage {
 		t.Fatalf("the host listed a hidden command, or no way to the full help: %+v", list[len(list)-1])
 	}
-	if sessions, _ := choiceTitled(list, "/sessions"); sessions.detail != "/resume" {
+	if sessions, _ := choiceTitled(list, "/sessions"); sessions.Detail != "/resume" {
 		t.Fatalf("a command's other name is not on its row: %+v", sessions)
 	}
 
@@ -65,42 +66,46 @@ func TestHelpListsTheCommandsInTheHost(t *testing.T) {
 		t.Fatalf("running /new from the list left the draft at %q", r.model.ed.text())
 	}
 
-	// The last row leads to polly's help page, and a host that cannot ask
-	// leaves the list to polly's own screen.
+	// The last row leads to polly's help page (hosted in a floating dialog on a
+	// WindowHost), and a host that cannot ask opens the command list in a
+	// floating dialog too (falling back to polly's own screen when floatless).
 	answering(fake, pickHelpPage)
 	hostCommand(t, r, "/help")
-	if m := r.model.modal; m == nil || m.title != "Help" {
+	if p := r.panes.floatOf(floatHelp); p == nil || p.panel.modal.title != "Help" {
 		t.Fatal("the full help did not open from the list")
 	}
 	r.model.mu.Lock()
-	r.closeModal()
+	r.closeFloat(floatHelp)
 	r.model.mu.Unlock()
 	fake.setChoose(nil)
 	hostCommand(t, r, "/help")
-	if m := r.model.modal; m == nil || m.title != "Polly commands" || !strings.Contains(listLabels(m), "/new") || r.panes.listless {
-		t.Fatal("a busy host did not leave the list to polly's own screen")
+	if p := r.panes.floatOf(floatAsk); p == nil || p.panel.modal.title != "Polly commands" || !strings.Contains(listLabels(p.panel.modal), "/new") || r.panes.listless {
+		t.Fatal("a busy host did not open the command list in a floating dialog")
 	}
 
 	// Help for one command is a page to read, not a list.
 	asked := fake.listed()
 	r.model.mu.Lock()
-	r.closeModal()
+	r.closeFloat(floatAsk)
 	r.runCommand("/help /spawn")
-	modal := r.model.modal
+	helpPane := r.panes.floatOf(floatHelp)
 	r.model.mu.Unlock()
-	if modal == nil || fake.listed() != asked {
+	if helpPane == nil || fake.listed() != asked {
 		t.Fatal("help for one command went to the host")
 	}
+	r.model.mu.Lock()
+	r.closeFloat(floatHelp)
+	r.model.mu.Unlock()
 }
 
 func TestTitleIsAskedForInTheHost(t *testing.T) {
 	r := newTabTestREPL(t, testOpenMemoryStore(t, nil), "root")
 	fake := hostPanes(t, r)
-	fake.setAnswer(func(context.Context, paneQuestion) (paneAnswer, error) {
-		return paneAnswer{given: true, text: "Ranking fixes"}, nil
+	fake.setAnswer(func(context.Context, panes.Question) (panes.Answer, error) {
+		return panes.Answer{Given: true, Text: "Ranking fixes"}, nil
 	})
 	hostCommand(t, r, "/title")
-	if q := fake.asked(); !q.text || q.title != "Session title" || len(q.choices) != 0 {
+	if q := fake.asked(); !q.Text || q.Title != "Session title" || len(q.Choices) != 0 {
 		t.Fatalf("the host was asked %+v", q)
 	}
 	md, err := r.state.session.GetMetadata(context.Background())
@@ -110,22 +115,25 @@ func TestTitleIsAskedForInTheHost(t *testing.T) {
 
 	// The next question starts from the title there is, and one closed
 	// changes nothing.
-	fake.setAnswer(func(context.Context, paneQuestion) (paneAnswer, error) { return paneAnswer{}, nil })
+	fake.setAnswer(func(context.Context, panes.Question) (panes.Answer, error) { return panes.Answer{}, nil })
 	hostCommand(t, r, "/title")
-	if fake.asked().value != "Ranking fixes" || r.model.status.title != "Ranking fixes" || r.model.modal != nil {
+	if fake.asked().Value != "Ranking fixes" || r.model.status.title != "Ranking fixes" || r.model.modal != nil {
 		t.Fatalf("a closed question left title %q", r.model.status.title)
 	}
 
-	// A host that cannot ask leaves it to polly's own field.
+	// A host that cannot ask opens the title field in a floating dialog (and on
+	// polly's own screen when floatless).
 	fake.setAnswer(nil)
 	hostCommand(t, r, "/title")
-	m := r.model.modal
-	if m == nil || !m.inputMode || m.input.text() != "Ranking fixes" {
-		t.Fatal("polly's own title field did not open")
+	p := r.panes.floatOf(floatAsk)
+	if p == nil || !p.panel.modal.inputMode || p.panel.modal.input.text() != "Ranking fixes" {
+		t.Fatal("floating title field did not open")
 	}
+	m := p.panel.modal
 	m.input.setText("Typed here")
 	r.model.mu.Lock()
 	m.onSubmit(m.input.text())
+	r.closeFloat(floatAsk)
 	r.model.mu.Unlock()
 	if r.model.status.title != "Typed here" {
 		t.Fatalf("the field saved %q", r.model.status.title)
@@ -139,10 +147,10 @@ func TestModelsAreListedUnderTheNameSetTakes(t *testing.T) {
 		{ID: "alpha", Name: "alpha", ModelCapabilities: text},
 	}}
 	choices := modelChoices("acme", "acme/zeta", catalog)
-	if len(choices) != 2 || choices[0].id != "acme/alpha" || choices[0].title != "alpha" || choices[0].subtitle != "" {
+	if len(choices) != 2 || choices[0].ID != "acme/alpha" || choices[0].Title != "alpha" || choices[0].Subtitle != "" {
 		t.Fatalf("models listed as %+v", choices)
 	}
-	if choices[1].id != "acme/zeta" || choices[1].subtitle != "Zeta Large" || choices[1].detail != "current" {
+	if choices[1].ID != "acme/zeta" || choices[1].Subtitle != "Zeta Large" || choices[1].Detail != "current" {
 		t.Fatalf("the session's model is listed as %+v", choices[1])
 	}
 }
@@ -193,11 +201,11 @@ func TestAnApprovalNobodyAnswersIsAskedInTheHost(t *testing.T) {
 	r.syncHostAsks()
 	pumpUI(t, r, func() bool { return r.panes.asked == nil })
 	q := fake.asked()
-	if !strings.Contains(q.title, "Allow bash") || !strings.Contains(q.title, "go test") || q.typed || q.text {
+	if !strings.Contains(q.Title, "Allow bash") || !strings.Contains(q.Title, "go test") || q.Typed || q.Text {
 		t.Fatalf("the host was asked %+v", q)
 	}
-	if len(q.choices) != 4 || q.choices[0].id != askLater || q.choices[1].id != approveYes || !strings.Contains(q.choices[1].subtitle, "go test ./...") || q.choices[3].id != approveRest {
-		t.Fatalf("the host offered %+v", q.choices)
+	if len(q.Choices) != 4 || q.Choices[0].ID != askLater || q.Choices[1].ID != approveYes || !strings.Contains(q.Choices[1].Subtitle, "go test ./...") || q.Choices[3].ID != approveRest {
+		t.Fatalf("the host offered %+v", q.Choices)
 	}
 	if a.index != 1 || !a.out[0] || r.model.approval != a {
 		t.Fatalf("Allow in the host left the batch at call %d, %v", a.index, a.out)
@@ -208,9 +216,9 @@ func TestAnApprovalNobodyAnswersIsAskedInTheHost(t *testing.T) {
 	focus(r, false)
 	fake.mu.Lock()
 	fake.choose = nil
-	fake.answer = func(ctx context.Context, _ paneQuestion) (paneAnswer, error) {
+	fake.answer = func(ctx context.Context, _ panes.Question) (panes.Answer, error) {
 		<-ctx.Done()
-		return paneAnswer{given: true, id: approveYes}, nil
+		return panes.Answer{Given: true, ID: approveYes}, nil
 	}
 	fake.mu.Unlock()
 	r.syncHostAsks()
@@ -250,8 +258,8 @@ func TestTheFirstRowOfAnApprovalDecidesNothing(t *testing.T) {
 			t.Fatalf("answer %q settled the approval", id)
 		}
 	}
-	if len(fake.asked().choices) != 3 {
-		t.Fatalf("a single call was offered %+v", fake.asked().choices)
+	if len(fake.asked().Choices) != 3 {
+		t.Fatalf("a single call was offered %+v", fake.asked().Choices)
 	}
 	// Deny is an answer.
 	r.model.mu.Lock()
@@ -269,7 +277,7 @@ func TestAQuestionFromTheModelIsAskedInTheHost(t *testing.T) {
 	r := newTabTestREPL(t, testOpenMemoryStore(t, nil), "root")
 	fake := hostPanes(t, r)
 	focus(r, false)
-	ask := func(answer paneAnswer) askAnswer {
+	ask := func(answer panes.Answer) askAnswer {
 		t.Helper()
 		reply := make(chan askAnswer, 1)
 		d := newAskDialog(askRequest{
@@ -281,7 +289,7 @@ func TestAQuestionFromTheModelIsAskedInTheHost(t *testing.T) {
 		r.model.modal, d.shown = d.modal, time.Now()
 		r.model.mu.Unlock()
 		fake.mu.Lock()
-		fake.answer = func(context.Context, paneQuestion) (paneAnswer, error) { return answer, nil }
+		fake.answer = func(context.Context, panes.Question) (panes.Answer, error) { return answer, nil }
 		fake.mu.Unlock()
 		r.syncHostAsks()
 		pumpUI(t, r, func() bool { return r.panes.asked == nil })
@@ -302,21 +310,21 @@ func TestAQuestionFromTheModelIsAskedInTheHost(t *testing.T) {
 		}
 	}
 
-	if got := ask(paneAnswer{given: true, id: "1"}); got.Outcome != askOutcomeAnswered || got.Index != 1 || got.Choice != "SQLite" {
+	if got := ask(panes.Answer{Given: true, ID: "1"}); got.Outcome != askOutcomeAnswered || got.Index != 1 || got.Choice != "SQLite" {
 		t.Fatalf("choosing a row answered %+v", got)
 	}
 	q := fake.asked()
-	if q.title != "Which database should the cache use?" || !q.typed || len(q.choices) != 3 || q.choices[0].id != askLater {
+	if q.Title != "Which database should the cache use?" || !q.Typed || len(q.Choices) != 3 || q.Choices[0].ID != askLater {
 		t.Fatalf("the host was asked %+v", q)
 	}
-	if q.choices[1].title != "Postgres" || q.choices[1].subtitle != "one more service" {
-		t.Fatalf("an option is listed as %+v", q.choices[1])
+	if q.Choices[1].Title != "Postgres" || q.Choices[1].Subtitle != "one more service" {
+		t.Fatalf("an option is listed as %+v", q.Choices[1])
 	}
-	if got := ask(paneAnswer{given: true, text: " DuckDB "}); got.Outcome != askOutcomeAnswered || got.Index != 2 || got.Text != "DuckDB" {
+	if got := ask(panes.Answer{Given: true, Text: " DuckDB "}); got.Outcome != askOutcomeAnswered || got.Index != 2 || got.Text != "DuckDB" {
 		t.Fatalf("typing an answer gave %+v", got)
 	}
 	// The first row and a closed list leave the question to polly.
-	for _, answer := range []paneAnswer{{given: true, id: askLater}, {}} {
+	for _, answer := range []panes.Answer{{Given: true, ID: askLater}, {}} {
 		if got := ask(answer); got.Outcome != askOutcomeDismissed {
 			t.Fatalf("host answer %+v gave the model %+v", answer, got)
 		}
@@ -329,11 +337,13 @@ func TestAQuestionFromTheModelIsAskedInTheHost(t *testing.T) {
 func TestAHostNotSetUpToAskIsLeftAloneForAWhile(t *testing.T) {
 	r := newTabTestREPL(t, testOpenMemoryStore(t, nil), "root")
 	fake := hostPanes(t, r)
-	fake.setAnswer(func(context.Context, paneQuestion) (paneAnswer, error) { return paneAnswer{}, errAskUnconfigured })
+	fake.setAnswer(func(context.Context, panes.Question) (panes.Answer, error) {
+		return panes.Answer{}, panes.ErrAskUnconfigured
+	})
 	ask := func() (started, asked bool) {
 		t.Helper()
 		done := false
-		started = r.askHost(paneQuestion{title: "Which?"}, "which", func(_ paneAnswer, ok bool) { asked, done = ok, true })
+		started = r.askHost(panes.Question{Title: "Which?"}, "which", func(_ panes.Answer, ok bool) { asked, done = ok, true })
 		if started {
 			pumpUI(t, r, func() bool { return done })
 		}
@@ -348,12 +358,15 @@ func TestAHostNotSetUpToAskIsLeftAloneForAWhile(t *testing.T) {
 	if started, _ := ask(); started || fake.listed() != 1 {
 		t.Fatalf("a host not set up was asked again at once (%d questions)", fake.listed())
 	}
-	// Meanwhile a command's list opens on polly's own screen without a wait,
-	// and an approval is not marked as taken to the host.
+	// Meanwhile a command's list opens without a wait (in a floating dialog on
+	// a WindowHost), and an approval is not marked as taken to the host.
 	r.model.mu.Lock()
 	r.runCommand("/help")
-	list := r.model.modal
-	r.closeModal()
+	var list *replModal
+	if p := r.panes.floatOf(floatAsk); p != nil {
+		list = p.panel.modal
+	}
+	r.closeFloat(floatAsk)
 	r.model.mu.Unlock()
 	if list == nil || list.title != "Polly commands" || fake.listed() != 1 {
 		t.Fatalf("/help did not list the commands here: %v after %d questions", list, fake.listed())
@@ -406,18 +419,20 @@ func TestWorkingInAPaneIsBeingHere(t *testing.T) {
 }
 
 func TestSyncHostAsksRetriesAfterRetryableFailureAndArmsBackoffWakeup(t *testing.T) {
-	wasBackoff := askUnconfiguredBackoff
-	askUnconfiguredBackoff = 30 * time.Millisecond
-	t.Cleanup(func() { askUnconfiguredBackoff = wasBackoff })
+	wasBackoff := panes.AskUnconfiguredBackoff
+	panes.AskUnconfiguredBackoff = 30 * time.Millisecond
+	t.Cleanup(func() { panes.AskUnconfiguredBackoff = wasBackoff })
 
 	r := newTabTestREPL(t, testOpenMemoryStore(t, nil), "root")
 	fake := hostPanes(t, r)
 	a := awaitingApproval(r, "go test ./...")
 	focus(r, false)
 
-	// First attempt returns errAskUnconfigured: approval must NOT be dropped,
+	// First attempt returns panes.ErrAskUnconfigured: approval must NOT be dropped,
 	// and syncHostAsks during backoff must arm h.waking so an idle REPL wakes up.
-	fake.setAnswer(func(context.Context, paneQuestion) (paneAnswer, error) { return paneAnswer{}, errAskUnconfigured })
+	fake.setAnswer(func(context.Context, panes.Question) (panes.Answer, error) {
+		return panes.Answer{}, panes.ErrAskUnconfigured
+	})
 	r.syncHostAsks()
 	pumpUI(t, r, func() bool { return r.panes.asked == nil })
 	r.model.mu.Lock()

@@ -493,14 +493,7 @@ func (s *SQLiteStore) recoverLogs(ctx context.Context, holdingCache bool) error 
 		recovered = recovered || wrote
 	}
 	if recovered {
-		cache := s.coordination
-		if !holdingCache {
-			if err := cache.hold(ctx); err != nil {
-				return err
-			}
-			defer cache.release()
-		}
-		cache.clear()
+		s.coordination.clearUndriven(s.drives)
 	}
 	return nil
 }

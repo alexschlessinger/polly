@@ -124,3 +124,78 @@ func TestRexPresetResolvesLiveSocketAndIgnoresRegularFile(t *testing.T) {
 		t.Fatalf("child rex preset escalated past parent: sockets=%v passEnv=%v", restricted.AllowUnixSockets, restricted.PassEnv)
 	}
 }
+
+func TestUnixSocketAllowed(t *testing.T) {
+	dir, err := os.MkdirTemp("/tmp", "polly-unix-policy-*")
+	if err != nil {
+		t.Fatalf("MkdirTemp: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+
+	grantedSock := filepath.Join(dir, "granted.sock")
+	otherSock := filepath.Join(dir, "other.sock")
+	ln1, err := net.Listen("unix", grantedSock)
+	if err != nil {
+		t.Fatalf("listen granted: %v", err)
+	}
+	defer ln1.Close()
+	ln2, err := net.Listen("unix", otherSock)
+	if err != nil {
+		t.Fatalf("listen other: %v", err)
+	}
+	defer ln2.Close()
+
+	linkToGranted := filepath.Join(dir, "link.sock")
+	if err := os.Symlink(grantedSock, linkToGranted); err != nil {
+		t.Fatalf("symlink: %v", err)
+	}
+	regFile := filepath.Join(dir, "regular.sock")
+	if err := os.WriteFile(regFile, []byte("nope"), 0600); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+
+	// Empty policy denies every Unix socket.
+	if err := UnixSocketAllowed(Config{}, grantedSock); err == nil {
+		t.Fatalf("empty config unexpectedly allowed %q", grantedSock)
+	}
+
+	cfg, err := PrepareConfig(Config{AllowUnixSockets: []string{grantedSock}})
+	if err != nil {
+		t.Fatalf("PrepareConfig: %v", err)
+	}
+
+	if err := UnixSocketAllowed(cfg, grantedSock); err != nil {
+		t.Fatalf("granted socket denied: %v", err)
+	}
+	if err := UnixSocketAllowed(cfg, linkToGranted); err != nil {
+		t.Fatalf("symlink to granted socket denied: %v", err)
+	}
+	if err := UnixSocketAllowed(cfg, otherSock); err == nil {
+		t.Fatalf("ungranted socket %q unexpectedly allowed", otherSock)
+	}
+	if err := UnixSocketAllowed(cfg, regFile); err == nil {
+		t.Fatalf("regular file %q unexpectedly allowed", regFile)
+	}
+	if err := UnixSocketAllowed(cfg, "relative.sock"); err == nil {
+		t.Fatalf("relative path unexpectedly allowed")
+	}
+
+	// Replacing a granted path with a regular file must fail closed.
+	_ = ln1.Close()
+	_ = os.Remove(grantedSock)
+	if err := os.WriteFile(grantedSock, []byte("replaced"), 0600); err != nil {
+		t.Fatalf("replace with file: %v", err)
+	}
+	if err := UnixSocketAllowed(cfg, grantedSock); err == nil {
+		t.Fatalf("replaced regular file at granted path unexpectedly allowed")
+	}
+
+	// Restricting against a parent without the grant revokes it.
+	restricted, err := RestrictPreset(Config{}, cfg)
+	if err != nil {
+		t.Fatalf("RestrictPreset: %v", err)
+	}
+	if err := UnixSocketAllowed(restricted, otherSock); err == nil {
+		t.Fatalf("restricted policy unexpectedly allowed socket")
+	}
+}

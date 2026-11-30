@@ -79,8 +79,7 @@ Markdown.
 |---|---|
 | `--stream` | Print text as it arrives |
 | `--quiet` | Hide activity |
-| `--activity-details` | Include thought, tool, agent, and image summaries |
-| `--meta` | Emit a `polly-meta` record |
+| `--metadata` | Emit a JSON run-outcome object to stderr |
 
 ### Structured output
 

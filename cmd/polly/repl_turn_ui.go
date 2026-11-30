@@ -325,6 +325,14 @@ func (t *gotuiTurnUI) AppendNotice(text string) {
 	t.model.mu.Unlock()
 }
 
+func (t *gotuiTurnUI) SetTurnAggregate(agg *turnAggregate) {
+	t.model.mu.Lock()
+	if t.acceptingLocked() {
+		t.model.turnAgg = agg
+	}
+	t.model.mu.Unlock()
+}
+
 func (t *gotuiTurnUI) RecordTurnTokens(in, out int, estimated bool) {
 	t.model.mu.Lock()
 	if !t.acceptingLocked() {

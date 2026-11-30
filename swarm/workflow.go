@@ -12,6 +12,7 @@ import (
 	"github.com/alexschlessinger/pollytool/llm"
 	"github.com/alexschlessinger/pollytool/messages"
 	"github.com/alexschlessinger/pollytool/subagent"
+	swarmstate "github.com/alexschlessinger/pollytool/swarm/internal/state"
 	"github.com/alexschlessinger/pollytool/tools"
 	"github.com/alexschlessinger/pollytool/workflow"
 )
@@ -89,6 +90,10 @@ func (h *workflowHost) close() {
 
 func (h *workflowHost) SaveWorkflow(ctx context.Context, report workflow.Report) error {
 	return h.runtime.SaveWorkflow(ctx, report)
+}
+
+func (h *workflowHost) SaveWorkflowDelta(ctx context.Context, report workflow.Report, changedSteps []int) error {
+	return h.runtime.SaveWorkflowDelta(ctx, report, changedSteps)
 }
 func workflowAgentOutcome(result AgentResult, err error) (any, error) {
 	if err == nil {
@@ -180,7 +185,7 @@ func (h *workflowHost) Call(ctx context.Context, op workflow.Operation) (value a
 		if err != nil {
 			return nil, err
 		}
-		req.disposable = disposable
+		swarmstate.SetDisposable(&req, disposable)
 		if req.Context != "" {
 			unlock := r.lockContext(req.Context)
 			defer unlock()
@@ -192,7 +197,7 @@ func (h *workflowHost) Call(ctx context.Context, op workflow.Operation) (value a
 		if err != nil {
 			return nil, err
 		}
-		err = r.edit(ctx, func(s *State) error { s.ownContext(c.ID).Owner = h.controller; return nil })
+		err = r.edit(ctx, func(s *State) error { ownContext(s, c.ID).Owner = h.controller; return nil })
 		return c.ID, err
 	case "snapshot":
 		c, err := h.context(ctx, a.String("context"))

@@ -8,6 +8,12 @@ package main
 // It runs where /theme does — on the event loop with the model lock held — so
 // the preview may apply directly and rides the frame the key already paints.
 func (r *managedREPL) openThemePicker() {
+	if p := r.panes.floatOf(floatTheme); p != nil && !p.own {
+		if !p.popup && p.blockID != "" {
+			r.focusHostPane(p.blockID)
+		}
+		return
+	}
 	active := r.activeThemeName()
 	names := allThemeNames()
 	items := make([]replModalItem, 0, len(names))
@@ -20,7 +26,7 @@ func (r *managedREPL) openThemePicker() {
 		}
 		items = append(items, item)
 	}
-	r.openModal(&replModal{
+	m := &replModal{
 		title:    "Theme · UI + launch default",
 		width:    64,
 		hideHelp: true,
@@ -47,7 +53,10 @@ func (r *managedREPL) openThemePicker() {
 			}
 		},
 		onCancel: r.restoreActiveTheme,
-	})
+	}
+	if !r.openDialogPanel(floatTheme, m, "polly theme", themeWant) {
+		r.openModal(m)
+	}
 }
 
 // switchTheme is a deliberate choice of theme — "/theme name" or Enter in the

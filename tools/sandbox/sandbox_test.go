@@ -1528,3 +1528,70 @@ func TestMergeCopiesGrantSymlinks(t *testing.T) {
 		t.Fatal("Merge aliased the base grantSymlinks backing array")
 	}
 }
+
+func TestPrepareConfigRejectsPollyConfigWriteGrant(t *testing.T) {
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	pollyDir := filepath.Join(home, ".pollytool")
+	configPath := filepath.Join(pollyDir, "config")
+	worktreeDir := filepath.Join(pollyDir, "worktrees", "slot")
+	if err := os.MkdirAll(worktreeDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	// Refused even before ~/.pollytool/config exists.
+	for _, grant := range []string{pollyDir, configPath} {
+		if _, err := PrepareConfig(Config{WritablePaths: []string{grant}}); err == nil ||
+			!strings.Contains(err.Error(), "polly's configuration") ||
+			!strings.Contains(err.Error(), "--nosandbox") {
+			t.Fatalf("PrepareConfig(WritablePaths=[%q]) error = %v, want polly config refusal", grant, err)
+		}
+	}
+
+	// Refused when ~/.pollytool/config exists too.
+	if err := os.WriteFile(configPath, []byte("sandbox = true\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, grant := range []string{pollyDir, configPath} {
+		if _, err := PrepareConfig(Config{WritablePaths: []string{grant}}); err == nil ||
+			!strings.Contains(err.Error(), "polly's configuration") {
+			t.Fatalf("PrepareConfig(WritablePaths=[%q]) with existing config error = %v, want refusal", grant, err)
+		}
+	}
+
+	// Sibling subtrees such as worktrees remain allowed, and DenyWrite makes
+	// writable grants inert.
+	if _, err := PrepareConfig(Config{WritablePaths: []string{worktreeDir}}); err != nil {
+		t.Fatalf("PrepareConfig(WritablePaths=[worktreeDir]) error = %v", err)
+	}
+	if _, err := PrepareConfig(Config{DenyWrite: true, WritablePaths: []string{configPath}}); err != nil {
+		t.Fatalf("PrepareConfig(DenyWrite=true, WritablePaths=[configPath]) error = %v", err)
+	}
+}
+
+// AmbientEnvAllowed answers for one name what filterEnv does for a whole
+// environment: code enforcing the policy in process must not see a variable
+// the sandboxed process would be denied, nor miss one it would get.
+func TestAmbientEnvAllowedAgreesWithFilterEnv(t *testing.T) {
+	names := []string{"PATH", "HOME", "REX_SERVER", "REX_SESSION", "SSH_AUTH_SOCK", "XDG_RUNTIME_DIR", "SERVICE_TOKEN", "POLLYTOOL_OPENAIKEY"}
+	env := make([]string, len(names))
+	for i, name := range names {
+		env[i] = name + "=value"
+	}
+	for _, cfg := range []Config{
+		{},
+		{PassEnv: []string{"SSH_AUTH_SOCK", "SERVICE_TOKEN"}},
+		{AllowEnv: []string{"PATH", "REX_SERVER"}},
+		{AllowEnv: []string{"PATH", "SERVICE_TOKEN"}, PassEnv: []string{"SSH_AUTH_SOCK", "REX_SESSION"}},
+	} {
+		filtered, _ := filterEnv(env, cfg.AllowEnv, cfg.PassEnv)
+		for _, name := range names {
+			if got, want := cfg.AmbientEnvAllowed(name), slices.Contains(filtered, name+"=value"); got != want {
+				t.Errorf("allowEnv %v passEnv %v: AmbientEnvAllowed(%s) = %v, filterEnv passes it = %v", cfg.AllowEnv, cfg.PassEnv, name, got, want)
+			}
+		}
+	}
+}

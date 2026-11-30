@@ -6,6 +6,7 @@ import (
 
 	"github.com/alexschlessinger/pollytool/messages"
 	"github.com/alexschlessinger/pollytool/sessions"
+	swarmstate "github.com/alexschlessinger/pollytool/swarm/internal/state"
 )
 
 // Lifecycle is the one activity vocabulary shared by members and the parent.
@@ -22,11 +23,11 @@ const (
 
 // MemberControl is the host's standing instruction for a member. It is the
 // only member activity that persists; execution status carries the rest.
-type MemberControl string
+type MemberControl = swarmstate.MemberControl
 
 const (
-	MemberControlEnabled MemberControl = ""
-	MemberControlStopped MemberControl = "stopped"
+	MemberControlEnabled MemberControl = swarmstate.MemberControlEnabled
+	MemberControlStopped MemberControl = swarmstate.MemberControlStopped
 )
 
 // AgentPresentation is what a view knows about an agent. Consumers decide on
@@ -70,16 +71,6 @@ func DisplayLabel(lifecycle Lifecycle, detail string, deferred bool) string {
 // runtime, repairing records, claiming a lease or reading private transcripts.
 func ReadStateView(ctx context.Context, store sessions.CoordinationViewStore, rootID string) (*State, error) {
 	return new(StateCache).ReadView(ctx, store, rootID)
-}
-
-// ReadView is ReadStateView for a display that polls: an unchanged root
-// returns the previous decode, which the caller must treat as read-only.
-func (c *StateCache) ReadView(ctx context.Context, store sessions.CoordinationViewStore, rootID string) (*State, error) {
-	raw, err := store.ReadCoordinationView(ctx, rootID)
-	if err != nil {
-		return nil, err
-	}
-	return c.decode(raw)
 }
 
 // ExecutionWorkflow also supports pre-binding records for display only.

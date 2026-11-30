@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -30,7 +31,7 @@ func (r *Runtime) contextCleanupTree(ctx context.Context, s *State, c *Execution
 		return "", nil
 	}
 	if c.Release == WorkspaceReleasing {
-		present, err := m.CheckoutPresent(*c.Checkout)
+		present, err := m.CheckoutPresent(ctx, *c.Checkout)
 		if err != nil {
 			return "", err
 		}
@@ -61,6 +62,32 @@ func (r *Runtime) contextCleanupTree(ctx context.Context, s *State, c *Execution
 	return "", &workflow.Error{Code: "unintegrated_changes", Message: "context contains unintegrated tree " + current.Tree + "; retained at " + c.Root, Result: map[string]any{"context": c.ID, "root": c.Root}}
 }
 
+type cleanupProofKey struct {
+	checkoutID string
+	baseTree   string
+	releasing  bool
+}
+
+type cleanupProofResult struct {
+	tree string
+	err  error
+}
+
+// contextCleanupTreeCached calls contextCleanupTree at most once per distinct
+// shared read-only checkout within a single cleanup or release pass.
+func (r *Runtime) contextCleanupTreeCached(ctx context.Context, s *State, c *ExecutionContext, memo map[cleanupProofKey]cleanupProofResult) (string, error) {
+	if memo == nil || c == nil || !c.ReadOnly || c.Disposable || c.Checkout == nil || c.Checkout.ID == "" {
+		return r.contextCleanupTree(ctx, s, c)
+	}
+	key := cleanupProofKey{checkoutID: c.Checkout.ID, baseTree: c.Checkout.Base.Tree, releasing: c.Release == WorkspaceReleasing}
+	if cached, ok := memo[key]; ok {
+		return cached.tree, cached.err
+	}
+	tree, err := r.contextCleanupTree(ctx, s, c)
+	memo[key] = cleanupProofResult{tree: tree, err: err}
+	return tree, err
+}
+
 // markReleasing records provenance and release for every context in one
 // transaction, before any file changes, together with a discard the user
 // asked for. Callers hold launchMu and parentTools and exclude active
@@ -68,7 +95,7 @@ func (r *Runtime) contextCleanupTree(ctx context.Context, s *State, c *Execution
 func (r *Runtime) markReleasing(ctx context.Context, contexts []*ExecutionContext) error {
 	return r.edit(ctx, func(s *State) error {
 		for _, c := range contexts {
-			stored := s.ownContext(c.ID)
+			stored := ownContext(s, c.ID)
 			if stored == nil {
 				return errors.New("unknown execution context")
 			}
@@ -102,20 +129,125 @@ func (r *Runtime) finishRelease(ctx context.Context, contexts []*ExecutionContex
 	if err := r.syncStore(finishCtx); err != nil {
 		return nil, err
 	}
+	dir, dirErr := r.runtimeDirectory()
+	var roSuffix string
+	if dirErr == nil {
+		roSuffix = runtimeScratchSuffix(dir)
+	}
 	var errs []error
-	var wake []string
+	type checkoutGroup struct {
+		checkoutID string
+		contexts   []*ExecutionContext
+	}
+	sharedByID := map[string]*checkoutGroup{}
+	var sharedOrder []string
+	var direct []*ExecutionContext
 	for _, c := range contexts {
 		// Bound tools and MCP servers hold grants on the directory; they go
 		// before the directory can be reused by the next checkout, and so
 		// do the processes the member's commands left running in it.
 		r.unbindContext(c.ID)
 		r.reapContextProcesses(c)
+		if c.Checkout != nil && dirErr == nil && r.isSharedCheckoutContext(roSuffix, c) {
+			g := sharedByID[c.Checkout.ID]
+			if g == nil {
+				g = &checkoutGroup{checkoutID: c.Checkout.ID}
+				sharedByID[c.Checkout.ID] = g
+				sharedOrder = append(sharedOrder, c.Checkout.ID)
+			}
+			g.contexts = append(g.contexts, c)
+		} else {
+			direct = append(direct, c)
+		}
+	}
+	for _, c := range direct {
 		if e := r.removeContextFiles(finishCtx, c, trees[c.ID]); e != nil {
 			errs = append(errs, fmt.Errorf("context %s: %w", c.ID, e))
 			continue
 		}
 		removed = append(removed, c.ID)
 	}
+	sort.Strings(sharedOrder)
+	var checkoutUnlocks []func()
+	unlockCheckouts := func() {
+		for i := len(checkoutUnlocks) - 1; i >= 0; i-- {
+			checkoutUnlocks[i]()
+		}
+		checkoutUnlocks = nil
+	}
+	defer unlockCheckouts()
+	for _, checkoutID := range sharedOrder {
+		g := sharedByID[checkoutID]
+		var ready []*ExecutionContext
+		readySet := make(map[string]bool, len(g.contexts))
+		for _, c := range g.contexts {
+			if e := r.releaseReadOnlyScratch(dir, roSuffix, c); e != nil {
+				errs = append(errs, fmt.Errorf("context %s: %w", c.ID, e))
+				continue
+			}
+			ready = append(ready, c)
+			readySet[c.ID] = true
+		}
+		if len(ready) == 0 {
+			continue
+		}
+		// Hold the per-checkout lock until after the single batched r.edit
+		// drops these context records from s.Contexts, so concurrent releases
+		// sharing checkoutID strictly serialize their ref-count check and drop.
+		checkoutUnlocks = append(checkoutUnlocks, r.lockCheckout(checkoutID))
+		s, readErr := r.read(finishCtx)
+		if readErr != nil {
+			errs = append(errs, fmt.Errorf("checkout %s: %w", checkoutID, readErr))
+			continue
+		}
+		otherRefs := 0
+		for id, other := range s.Contexts {
+			if other != nil && other.Checkout != nil && other.Checkout.ID == checkoutID && !readySet[id] {
+				otherRefs++
+			}
+		}
+		if otherRefs > 0 {
+			for _, c := range ready {
+				removed = append(removed, c.ID)
+			}
+			continue
+		}
+		m, mErr := r.manager(finishCtx)
+		if mErr != nil {
+			for _, c := range ready {
+				errs = append(errs, fmt.Errorf("context %s: %w", c.ID, mErr))
+			}
+			continue
+		}
+		allDisposable := true
+		tree := ""
+		for _, c := range ready {
+			if !c.Disposable {
+				allDisposable = false
+				if t := trees[c.ID]; t != "" && tree == "" {
+					tree = t
+				}
+			}
+		}
+		checkout := *ready[0].Checkout
+		checkout.Scratch = "" // per-context scratch was already released above
+		var rmErr error
+		if allDisposable {
+			rmErr = m.FinishDiscard(finishCtx, checkout)
+		} else {
+			rmErr = m.FinishCleanup(finishCtx, checkout, tree)
+		}
+		if rmErr != nil {
+			for _, c := range ready {
+				errs = append(errs, fmt.Errorf("context %s: %w", c.ID, rmErr))
+			}
+			continue
+		}
+		for _, c := range ready {
+			removed = append(removed, c.ID)
+		}
+	}
+	var wake []string
 	if len(removed) > 0 {
 		if e := r.edit(finishCtx, func(s *State) error {
 			// One pass over the members, however many contexts went.
@@ -130,7 +262,7 @@ func (r *Runtime) finishRelease(ctx context.Context, contexts []*ExecutionContex
 			}
 			for _, id := range removed {
 				for _, key := range holders[id] {
-					member := s.ownMember(key)
+					member := ownMember(s, key)
 					if c := s.Contexts[id]; c != nil {
 						member.SandboxPresets = sandboxPresets(member.SandboxPresets, c.SandboxPresets...)
 					}
@@ -144,10 +276,31 @@ func (r *Runtime) finishRelease(ctx context.Context, contexts []*ExecutionContex
 			return nil, errors.Join(append(errs, e)...)
 		}
 	}
+	unlockCheckouts()
 	for _, id := range wake {
 		r.wake(id)
 	}
 	return removed, errors.Join(errs...)
+}
+
+func (r *Runtime) isSharedCheckoutContext(roSuffix string, c *ExecutionContext) bool {
+	if c == nil || c.Checkout == nil || c.Checkout.ID == "" {
+		return false
+	}
+	if c.Scratch == "" {
+		return c.ReadOnly
+	}
+	return isReadOnlyContextScratchWithSuffix(roSuffix, c)
+}
+
+func (r *Runtime) releaseReadOnlyScratch(dir, roSuffix string, c *ExecutionContext) error {
+	if c == nil || c.Scratch == "" {
+		return nil
+	}
+	if !isReadOnlyContextScratchWithSuffix(roSuffix, c) {
+		return fmt.Errorf("not a runtime-owned read-only scratch: %s", c.Scratch)
+	}
+	return scratch.ReleaseOwned(c.Scratch, readOnlyScratchSlot(dir, c.ID))
 }
 
 func (r *Runtime) removeContextFiles(ctx context.Context, c *ExecutionContext, tree string) error {

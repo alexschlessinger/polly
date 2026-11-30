@@ -46,17 +46,18 @@ func (t *listDirTool) BindExecutionContext(bound *ToolRegistry, _ ExecutionConte
 	return rebindNative(bound, t.GetName())
 }
 
+var listDirSchema = schema.Tool(
+	"list_dir",
+	"List a directory's entries (directories first, then files, with sizes). Not recursive.",
+	schema.Params{
+		"path":   schema.S("Filesystem path of the directory to list"),
+		"offset": schema.Int("1-based starting position in the listing (default 1)"),
+	},
+	"path",
+)
+
 func (t *listDirTool) GetSchema() *schema.ToolSchema {
-	description := "List a directory's entries (directories first, then files, with sizes). Not recursive."
-	return schema.Tool(
-		"list_dir",
-		description,
-		schema.Params{
-			"path":   schema.S("Filesystem path of the directory to list"),
-			"offset": schema.Int("1-based starting position in the listing (default 1)"),
-		},
-		"path",
-	)
+	return listDirSchema
 }
 
 func (t *listDirTool) Execute(ctx context.Context, raw map[string]any) (string, error) {

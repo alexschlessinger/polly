@@ -127,6 +127,10 @@ type ChatCompletionRequest struct {
 	Tools               []ChatTool      `json:"tools,omitempty"`
 	Stream              bool            `json:"stream,omitempty"`
 	StreamOptions       *StreamOptions  `json:"stream_options,omitempty"`
+
+	// replay links a request built via BuildChatCompletionRequest to the run's
+	// ReplayCache so Client.post can reuse encoded message and tool fragments.
+	replay *contract.ReplayCache
 }
 
 // ReasoningEffort is OpenAI's reasoning depth enum, shared by Chat

@@ -10,16 +10,12 @@ import (
 	"github.com/alexschlessinger/pollytool/messages"
 	"github.com/alexschlessinger/pollytool/sessions"
 	"github.com/alexschlessinger/pollytool/subagent"
+	swarmstate "github.com/alexschlessinger/pollytool/swarm/internal/state"
 )
 
 // RetryPause records exhausted transient recovery without authorizing another
 // request. NextRetryAt is an eligibility boundary, never a scheduler deadline.
-type RetryPause struct {
-	Reason      string    `json:"reason"`
-	Attempts    int       `json:"attempts"`
-	RetryCount  int       `json:"retryCount"`
-	NextRetryAt time.Time `json:"nextRetryAt,omitzero"`
-}
+type RetryPause = swarmstate.RetryPause
 
 // RetryPauseError is returned only after the session's accepted checkpoint and
 // pause receipt are confirmed. Execution is empty for a parent turn. The
@@ -32,7 +28,7 @@ type RetryPauseError struct {
 }
 
 func (e *RetryPauseError) Error() string {
-	return fmt.Sprintf("session %s paused: %s; saved work is retained", e.Session, e.Pause.description())
+	return fmt.Sprintf("session %s paused: %s; saved work is retained", e.Session, retryPauseDescription(&e.Pause))
 }
 func (e *RetryPauseError) Unwrap() error        { return e.Err }
 func (e *RetryPauseError) Is(target error) bool { return target == subagent.ErrRetryPaused }
@@ -96,7 +92,7 @@ func (r *Runtime) checkpointRetryPause(s *State, e *Execution, pause *RetryPause
 	task := s.Tasks[m.Task]
 	if task != nil && task.Owner == m.ID && task.Execution == e.ID {
 		if task.Status == "running" {
-			task = s.ownTask(task.ID)
+			task = ownTask(s, task.ID)
 			task.Status, task.Feedback = "blocked", e.Error
 			if result.Value != nil {
 				task.Result = result.Value
@@ -112,14 +108,14 @@ func (r *Runtime) checkpointRetryPause(s *State, e *Execution, pause *RetryPause
 	}
 }
 
-func (p *RetryPause) resumeError() error {
+func retryPauseResumeError(p *RetryPause) error {
 	if p == nil || !time.Now().Before(p.NextRetryAt) {
 		return nil
 	}
 	return fail("retry_not_ready", fmt.Sprintf("retry budget exhausted; explicit continuation is available at %s (no automatic retry)", p.NextRetryAt.UTC().Format(time.RFC3339Nano)))
 }
 
-func (p *RetryPause) description() string {
+func retryPauseDescription(p *RetryPause) string {
 	text := fmt.Sprintf("retry budget exhausted after %d attempts: %s", p.Attempts, p.Reason)
 	if !p.NextRetryAt.IsZero() {
 		text += "; eligible for explicit continuation at " + p.NextRetryAt.UTC().Format(time.RFC3339Nano)

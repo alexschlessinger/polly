@@ -2,11 +2,14 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"image"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/panes"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/style"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/termimg"
 	ui "github.com/metaspartan/gotui/v5"
@@ -177,6 +180,13 @@ func (r *managedREPL) dialogOpen() bool {
 	return r.model.modal != nil
 }
 
+// dialogBusy reports whether a dialog has the user's attention: one on
+// polly's own screen, or one in a window or popup the host shows over it. A
+// docked Sessions sidebar stays up beside the session and does not count.
+func (r *managedREPL) dialogBusy() bool {
+	return r.dialogOpen() || r.hasActiveHostedDialog()
+}
+
 // makeOwnWindow turns p into a window of polly's own screen. Caller holds the
 // visible model's lock.
 func (r *managedREPL) makeOwnWindow(p *satellitePane) {
@@ -225,6 +235,75 @@ func (r *managedREPL) yieldPanelKeys() {
 	}
 }
 
+// openOwnSessionsSidebar opens m as a persistent docked sidebar on polly's own
+// screen when the terminal is wide enough for a split column. Caller holds
+// r.model.mu.
+func (r *managedREPL) openOwnSessionsSidebar(m *replModal) bool {
+	h := &r.panes
+	// A sidebar already open takes the dialog whatever the terminal's size
+	// is now: the size only decides whether a new one may open.
+	if p := h.floatOf(floatSessions); p != nil && p.own {
+		if p.panel.modal != m {
+			p.panel.modal.wipe()
+			p.panel.modal = m
+			p.panel.owner = r.model
+		}
+		if m.sessions != nil {
+			m.width = sessionsDockWant.columns
+		}
+		r.giveKeys(p)
+		return true
+	}
+	width, height := ui.TerminalDimensions()
+	if width < splitThreshold || height < 2*ownWindowMinRows {
+		return false
+	}
+	var token [16]byte
+	_, _ = rand.Read(token[:])
+	p := newSatellitePane(hex.EncodeToString(token[:]))
+	p.panel = &floatPanel{kind: floatSessions, modal: m, owner: r.model, page: newModalParagraph(), dialog: true}
+	p.want = sessionsDockWant
+	p.own, p.docked = true, true
+	if m.sessions != nil {
+		m.width = sessionsDockWant.columns
+		m.sessions.external = false
+	}
+	h.floats = append(h.floats, p)
+	r.giveKeys(p)
+	return true
+}
+
+// reopenSessionsAfterDockToggle re-hosts the live sessions modal after Alt-P
+// or a pin click flips h.docks[floatSessions], preserving its state. Caller
+// holds r.model.mu.
+func (r *managedREPL) reopenSessionsAfterDockToggle(m *replModal) {
+	if r.panes.docks[floatSessions] {
+		if m.sessions != nil {
+			m.width = sessionsDockWant.columns
+		}
+		if r.openDialogPanel(floatSessions, m, panelSpecs[floatSessions].label, sessionsDockWant) {
+			return
+		}
+		if r.openOwnSessionsSidebar(m) {
+			return
+		}
+		if m.sessions != nil {
+			m.width = sessionsPickerModalWidth
+		}
+		r.openModal(m)
+		return
+	}
+	want := dynamicSessionsWant(len(m.items))
+	if m.sessions != nil {
+		m.width = sessionsPickerModalWidth
+		m.titleNotice, m.titleNoticeRole = "", ""
+	}
+	if r.openDialogPanel(floatSessions, m, panelSpecs[floatSessions].label, want) {
+		return
+	}
+	r.openModal(m)
+}
+
 // syncPanels keeps every panel about the session on screen and on the right
 // host: every render starts here, rebuilding any panel whose session left the
 // screen, and migrating an own-screen panel onto an external host when the
@@ -234,6 +313,35 @@ func (r *managedREPL) syncPanels() {
 	h := &r.panes
 	for _, p := range slices.Clone(h.floats) {
 		panel := p.panel
+		if panel.dialog {
+			if panel.kind == floatSessions {
+				if panel.owner != r.model {
+					panel.owner = r.model
+					if panel.modal.sessions != nil {
+						panel.modal.sessions.current = r.visibleTab().viewID()
+					}
+				}
+				if p.own && h.docks[floatSessions] && h.hosts(floatSessions) {
+					r.model.mu.Lock()
+					m := panel.modal
+					r.endFloat(p, false)
+					if !r.openDialogPanel(floatSessions, m, panelSpecs[floatSessions].label, sessionsDockWant) {
+						if !r.openOwnSessionsSidebar(m) {
+							r.openModal(m)
+						}
+					}
+					r.model.mu.Unlock()
+				}
+				continue
+			}
+			if panel.owner != r.model {
+				owner := panel.owner
+				owner.mu.Lock()
+				r.dismissDialog(panel.modal, false)
+				owner.mu.Unlock()
+			}
+			continue
+		}
 		if panel.owner != r.model {
 			if h.focused == p {
 				r.yieldPanelKeys()
@@ -279,6 +387,16 @@ func panelRows(m *replModal, width int) int {
 			// The breakdown keeps the overview's height, and scrolls in it.
 			return m.context.overviewRows
 		}
+	case m.sessions != nil:
+		m.sessions.width = width
+		if m.refresh != nil {
+			m.refresh()
+		}
+		rows := len(m.filteredItems())
+		if m.input.text() != "" {
+			rows++
+		}
+		return max(1, rows)
 	}
 	return len(m.items)
 }
@@ -510,7 +628,20 @@ func (r *managedREPL) frameOwnWindows(cellWidth, cellHeight int) (layers []ui.Dr
 			m.bounds, m.listBounds = image.Rectangle{}, image.Rectangle{}
 			continue
 		}
-		text := m.text(rect.Dy()-2, rect.Dx())
+		textRows := rect.Dy() - 2
+		if m.sessions != nil {
+			m.sessions.width = rect.Dx()
+			if m.refresh != nil {
+				m.refresh()
+			}
+			if docked {
+				m.titleNotice, m.titleNoticeRole = "filter · F2 rename · Tab back", "muted"
+			}
+			if m.input.text() != "" {
+				textRows = max(1, textRows-1)
+			}
+		}
+		text := m.text(textRows, rect.Dx())
 		// A floating dialog shorter than its place keeps to the edge it hangs
 		// from; a docked one is a pane, as tall as its place.
 		if spare := rect.Dy() - (strings.Count(text, "\n") + 3); spare > 0 && !docked {
@@ -592,6 +723,8 @@ func (r *managedREPL) panelStop(kind floatKind) (own bool, host *satellitePane, 
 	switch {
 	case p == nil || p.panel.owner != r.model:
 		return false, nil, false
+	case kind == floatSessions && !p.docked:
+		return false, nil, false
 	case p.own:
 		return true, nil, true
 	}
@@ -666,19 +799,19 @@ func (r *managedREPL) focusHostPane(id string) {
 	if opener == nil || id == "" || r.work == nil {
 		return
 	}
-	name := opener.words().name
+	name := opener.Words().Name
 	r.background(func() {
-		ctx, cancel := context.WithTimeout(r.work.ctx, paneOpenTimeout)
+		ctx, cancel := context.WithTimeout(r.work.ctx, panes.OpenTimeout)
 		defer cancel()
-		err := opener.focus(ctx, id)
+		err := opener.Focus(ctx, id)
 		if err == nil {
 			return
 		}
 		r.postUI(r.work.ctx, func() {
 			r.model.mu.Lock()
 			defer r.model.mu.Unlock()
-			if paneBehind(err) {
-				r.noteBehindLocked("The panel is in another "+name+" "+opener.words().tab, err)
+			if panes.IsBehind(err) {
+				r.noteBehindLocked("The panel is in another "+name+" "+opener.Words().Tab, err)
 				return
 			}
 			r.model.appendNoticeLine(name + " did not move the keys to the panel · " + err.Error())
@@ -696,7 +829,7 @@ func (r *managedREPL) redockHostPanel(p *satellitePane) {
 	h := &r.panes
 	kind := h.kindOf(p)
 	r.toggleDock(kind)
-	h.keysFor, h.keysUntil = kind, time.Now().Add(paneOpenTimeout)
+	h.keysFor, h.keysUntil = kind, time.Now().Add(panes.OpenTimeout)
 	if kind == floatView {
 		// The next frame opens the view's pane again (see syncViewPane).
 		r.closePane()
@@ -707,6 +840,10 @@ func (r *managedREPL) redockHostPanel(p *satellitePane) {
 		want = r.checklistWantLocked()
 	}
 	r.endFloat(p, false)
+	if kind == floatSessions {
+		r.reopenSessionsAfterDockToggle(modal)
+		return
+	}
 	r.floatModal(kind, modal, panelSpecs[kind].label, want)
 }
 
@@ -744,6 +881,31 @@ func (r *managedREPL) ownWindowEvent(e ui.Event) bool {
 		if e.ID == "<Escape>" && (r.model.hist.searching || r.model.approval != nil) {
 			r.yieldPanelKeys()
 			return false
+		}
+		if held.panel.dialog {
+			if e.ID == "<M-p>" && held.panel.kind == floatSessions && !held.panel.modal.inputMode {
+				if r.panes.own.pins {
+					modal := held.panel.modal
+					r.toggleDock(floatSessions)
+					r.endFloat(held, false)
+					r.reopenSessionsAfterDockToggle(modal)
+				}
+				return true
+			}
+			if e.ID == "<Tab>" && held.panel.kind == floatSessions && !held.panel.modal.inputMode {
+				if r.hasOtherPanelStop(floatSessions) {
+					r.tabToNextPanel(floatSessions, false)
+				} else {
+					r.yieldPanelKeys()
+				}
+				return true
+			}
+			if e.ID == "<C-z>" {
+				r.requestSuspend()
+				return true
+			}
+			r.handleModalEventFor(held.panel.modal, e, true)
+			return true
 		}
 		if e.ID == "<M-p>" {
 			if r.panes.own.pins {
@@ -783,6 +945,13 @@ func (r *managedREPL) ownWindowEvent(e ui.Event) bool {
 			r.yieldPanelKeys()
 			return false
 		case e.ID == "<MouseLeft>" && point.In(over.pinAt):
+			if over.panel.kind == floatSessions && over.panel.dialog {
+				modal := over.panel.modal
+				r.toggleDock(floatSessions)
+				r.endFloat(over, false)
+				r.reopenSessionsAfterDockToggle(modal)
+				return true
+			}
 			r.toggleDock(over.panel.kind)
 			return true
 		case e.ID == "<MouseLeft>" && point.In(over.closeAt):
@@ -793,6 +962,10 @@ func (r *managedREPL) ownWindowEvent(e ui.Event) bool {
 			r.giveKeys(over)
 		}
 		if r.handleScrollbarFor(e, "panel") {
+			return true
+		}
+		if over.panel.dialog {
+			r.handleModalEventFor(over.panel.modal, e, true)
 			return true
 		}
 		r.handlePanelModalEvent(over, e)

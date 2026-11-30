@@ -22,6 +22,13 @@ func (m ChatMessage) ReportsUsage() bool {
 	return m.Role == MessageRoleAssistant || m.IsUsageRecord()
 }
 
+// IsCompactionUsage reports whether this usage record accounts for a
+// compaction summary, not for output the model generated for the turn.
+func (m ChatMessage) IsCompactionUsage() bool {
+	summary, _ := m.Metadata[MetadataKeyUsageCompaction].(bool)
+	return m.IsUsageRecord() && summary
+}
+
 // IsUsageRecord reports whether this internal message accounts for a model
 // response whose content is not retained in the conversation.
 func (m ChatMessage) IsUsageRecord() bool {

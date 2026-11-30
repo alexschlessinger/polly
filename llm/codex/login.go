@@ -2,7 +2,6 @@ package codex
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
 	"sync"
@@ -28,7 +27,7 @@ type Login struct {
 }
 
 // ErrLoginClosed reports a sign-in closed before it finished.
-var ErrLoginClosed = errors.New("codex: the sign-in was closed")
+var ErrLoginClosed = fmt.Errorf("codex: %w", contract.ErrLoginClosed)
 
 // StartLogin begins a browser sign-in into s. The callback binds one of
 // the authority's loopback ports; when none is free, the sign-in still

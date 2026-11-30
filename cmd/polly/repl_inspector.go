@@ -27,9 +27,6 @@ func (r *managedREPL) inspect(target viewTarget) {
 			target.session = resolved
 		}
 	}
-	if target.kind == conversationViewKind && (!i.open || (viewTarget{session: i.target.session}).key() != (viewTarget{session: target.session}).key()) {
-		w.viewState(target).agentsParent = nil
-	}
 	// A store-resolved target aliases its name-keyed state under the ID key,
 	// so a second click through the original link is the same selection.
 	same := i.target.key() == target.key() || w.states[target.key()] != nil && w.states[target.key()] == w.states[i.target.key()]
@@ -50,9 +47,6 @@ func (r *managedREPL) inspect(target viewTarget) {
 
 func (r *managedREPL) retireInspector(w *sessionWorkspace) {
 	i := &w.inspector
-	if i.target.kind == agentsViewKind {
-		r.retireAgentProgress(w.viewState(i.target).agents)
-	}
 	v := i.current
 	if v != nil && v.model != nil {
 		rememberViewPosition(v.model, w.viewState(i.target))
@@ -158,6 +152,7 @@ func (r *managedREPL) refreshInspector(width int) {
 		liveTools = r.inspectedLiveTools()
 	}
 	liveKey := liveToolsKey(liveTools)
+	noticeText, noticeErr := r.inspectedExecutionNotice(i.target)
 	if i.target.kind == conversationViewKind {
 		v.view = conversationView{}
 	}
@@ -288,6 +283,9 @@ func (r *managedREPL) refreshInspector(width int) {
 					if liveKey != "" {
 						source.revision += "|live:" + liveKey
 					}
+					if noticeText != "" {
+						source.revision += fmt.Sprintf("|notice:%v:%s", noticeErr, noticeText)
+					}
 					if !sameLayout || source.revision != previousRevision {
 						if liveStatus.active {
 							source.model = prepareLiveDisplay(saved, transcript.Messages)
@@ -295,6 +293,13 @@ func (r *managedREPL) refreshInspector(width int) {
 							source.model = childDisplayCopy(saved)
 						}
 						source.model.artifactStore = source.info.Artifacts
+						if noticeText != "" {
+							if noticeErr {
+								source.model.appendErrorLine(noticeText)
+							} else {
+								source.model.appendNoticeLine("Paused: " + noticeText)
+							}
+						}
 					}
 				}
 			}
@@ -394,4 +399,26 @@ func (r *managedREPL) refreshInspector(width int) {
 	}) {
 		v.loading = false
 	}
+}
+
+// inspectedExecutionNotice returns the swarm execution's recorded failure or
+// pause reason for a stopped/failed member so it can appear at the bottom of
+// the projected transcript while keeping the header strictly one line.
+func (r *managedREPL) inspectedExecutionNotice(target viewTarget) (text string, isError bool) {
+	if target.kind != conversationViewKind || r.targetsVisibleTab(target) {
+		return "", false
+	}
+	owner := r.rootTab(r.visibleTab())
+	if owner == nil || owner.swarmSnapshot == nil {
+		return "", false
+	}
+	member := owner.swarmSnapshot.Members[target.session.ID]
+	if member == nil || member.Control == swarm.MemberControlStopped {
+		return "", false
+	}
+	e := owner.swarmSnapshot.Executions[member.Execution]
+	if e == nil || (e.Status != "paused" && e.Status != "failed") || e.Error == "" {
+		return "", false
+	}
+	return style.SanitizeImageText(e.Error), e.Status == "failed"
 }

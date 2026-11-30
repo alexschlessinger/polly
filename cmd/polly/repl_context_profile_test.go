@@ -8,6 +8,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/sandboxprofile"
 	"github.com/alexschlessinger/pollytool/messages"
 )
 
@@ -15,14 +16,14 @@ func TestContextProfileConcurrentUpdates(t *testing.T) {
 	home, state := sandboxTryState(t)
 	profile := state.sandboxProfile
 	mkdirs(t, filepath.Join(home, "reference"), filepath.Join(home, "build"), filepath.Join(home, "output"))
-	variants := [][]sandboxProfileItem{
+	variants := [][]sandboxprofile.Item{
 		nil,
-		{{Kind: profileRead, Path: "~/reference"}},
-		{{Kind: profileWrite, Path: "~/build"}, {Kind: profileWrite, Path: "~/output"}},
+		{{Kind: sandboxprofile.KindRead, Path: "~/reference"}},
+		{{Kind: sandboxprofile.KindWrite, Path: "~/build"}, {Kind: sandboxprofile.KindWrite, Path: "~/output"}},
 	}
 	wantReads, wantWrites := []string{"~/reference"}, []string{"~/build", "~/output"}
 	readGrants := func() error {
-		reads, writes := profile.grantedPaths()
+		reads, writes := profile.GrantedPaths()
 		if len(reads) == 0 && len(writes) == 0 ||
 			slices.Equal(reads, wantReads) && len(writes) == 0 ||
 			len(reads) == 0 && slices.Equal(writes, wantWrites) {
@@ -85,7 +86,7 @@ func TestContextProfileConcurrentUpdates(t *testing.T) {
 		items := variants[i%len(variants)]
 		// A nil file edit keeps the test session-only while going through the
 		// same updateProfileContext publication used by sandbox_prepare.
-		if err := profile.update(state.toolRegistry, nil, func([]sandboxProfileItem) []sandboxProfileItem {
+		if err := profile.Update(state.toolRegistry, nil, func([]sandboxprofile.Item) []sandboxprofile.Item {
 			return slices.Clone(items)
 		}); err != nil {
 			t.Fatal(err)
@@ -93,7 +94,7 @@ func TestContextProfileConcurrentUpdates(t *testing.T) {
 		if err := readGrants(); err != nil {
 			t.Fatal(err)
 		}
-		reads, writes := profile.grantedPaths()
+		reads, writes := profile.GrantedPaths()
 		switch i % len(variants) {
 		case 0:
 			if len(reads) != 0 || len(writes) != 0 {
@@ -109,7 +110,7 @@ func TestContextProfileConcurrentUpdates(t *testing.T) {
 			}
 		}
 	}
-	if saved, err := readSandboxProfile(profile.ws.profile); err != nil || len(saved.Items) != 0 {
+	if saved, err := sandboxprofile.Read(profile.WS.Profile); err != nil || len(saved.Items) != 0 {
 		t.Fatalf("session updates changed the profile file: %+v, %v", saved, err)
 	}
 	if got := testSessionHistory(t, state.session); len(got) != 0 {
@@ -118,8 +119,8 @@ func TestContextProfileConcurrentUpdates(t *testing.T) {
 }
 
 func TestContextProfileNilGrants(t *testing.T) {
-	var profile *sandboxProfileState
-	if reads, writes := profile.grantedPaths(); len(reads) != 0 || len(writes) != 0 {
+	var profile *sandboxprofile.State
+	if reads, writes := profile.GrantedPaths(); len(reads) != 0 || len(writes) != 0 {
 		t.Fatalf("nil profile grants reads=%v writes=%v", reads, writes)
 	}
 }

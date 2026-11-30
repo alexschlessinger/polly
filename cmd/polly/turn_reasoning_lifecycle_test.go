@@ -84,7 +84,7 @@ func TestTurnHiddenTextPausesThinking(t *testing.T) {
 
 func TestLineHiddenTextPausesThinking(t *testing.T) {
 	ui := &lineTurnUI{config: &Config{}, writer: io.Discard, errWriter: io.Discard,
-		activity: &lineActivity{details: &lineActivityDetails{}}}
+		activity: &lineActivity{}}
 	execution := &turnExecution{turnUI: ui, config: ui.config, state: &conversationState{}}
 	cb := execution.callbacks()
 	cb.OnReasoning("first thought")
@@ -100,45 +100,30 @@ func TestLineHiddenTextPausesThinking(t *testing.T) {
 	if !ui.activity.thinkingSince.IsZero() || ui.activity.thought < first+time.Second {
 		t.Fatalf("completed response left a running line clock: %+v", ui.activity)
 	}
-	if got := string(ui.activity.details.thought.tail); got != "first thoughtsecond thought" {
-		t.Fatalf("line reasoning intervals = %q", got)
-	}
 }
 
 func TestReasoningKeepsToolAndModelRoundSeparators(t *testing.T) {
-	for _, surface := range []string{"tui", "line"} {
-		for _, boundary := range []string{"tool", "next response"} {
-			t.Run(surface+"/"+boundary, func(t *testing.T) {
-				var ui TurnUI
-				var text func() string
-				if surface == "tui" {
-					m := newReplModel()
-					m.busy = true
-					ui = &gotuiTurnUI{model: m, config: &Config{}}
-					text = func() string { return string(m.currentReasoningRecord().tail) }
-				} else {
-					line := &lineTurnUI{config: &Config{}, writer: io.Discard, errWriter: io.Discard,
-						activity: &lineActivity{details: &lineActivityDetails{}}}
-					ui = line
-					text = func() string { return string(line.activity.details.thought.tail) }
-				}
-				ui.ShowThinking("first")
-				ui.ThinkingEnded() // completion may stop the clock before the boundary
-				if boundary == "tool" {
-					ui.AppendToolStart([]messages.ChatMessageToolCall{{ID: "probe", Name: "probe", Arguments: `{}`}})
-				} else {
-					ui.(attemptTurnUI).ModelAttemptStarted(1, 0)
-				}
-				ui.ThinkingEnded() // hidden text must not clear the pending separator
-				ui.ShowThinking("")
-				ui.ShowThinking("second")
-				ui.ThinkingEnded()
-				ui.ShowThinking("third")
-				if got := text(); got != "first\nsecondthird" {
-					t.Fatalf("reasoning across response boundary = %q", got)
-				}
-			})
-		}
+	for _, boundary := range []string{"tool", "next response"} {
+		t.Run("tui/"+boundary, func(t *testing.T) {
+			m := newReplModel()
+			m.busy = true
+			ui := &gotuiTurnUI{model: m, config: &Config{}}
+			ui.ShowThinking("first")
+			ui.ThinkingEnded() // completion may stop the clock before the boundary
+			if boundary == "tool" {
+				ui.AppendToolStart([]messages.ChatMessageToolCall{{ID: "probe", Name: "probe", Arguments: `{}`}})
+			} else {
+				ui.ModelAttemptStarted(1, 0)
+			}
+			ui.ThinkingEnded() // hidden text must not clear the pending separator
+			ui.ShowThinking("")
+			ui.ShowThinking("second")
+			ui.ThinkingEnded()
+			ui.ShowThinking("third")
+			if got := string(m.currentReasoningRecord().tail); got != "first\nsecondthird" {
+				t.Fatalf("reasoning across response boundary = %q", got)
+			}
+		})
 	}
 }
 
@@ -302,11 +287,11 @@ func commentaryReasoningStream() turnReasoningStream {
 	}
 }
 
-func TestLineReasoningTextMatchesStreamProcessor(t *testing.T) {
+func TestLineReasoningClockStopsOnCompletion(t *testing.T) {
 	agent := llm.NewAgent(commentaryReasoningStream(), nil, llm.AgentConfig{})
 	defer agent.Close()
 	ui := &lineTurnUI{config: &Config{}, writer: io.Discard, errWriter: io.Discard,
-		activity: &lineActivity{details: &lineActivityDetails{}}}
+		activity: &lineActivity{}}
 	execution := &turnExecution{turnUI: ui, config: ui.config, state: &conversationState{}}
 	cb := execution.callbacks()
 	cb.BeforeFirstRequest, cb.OnRequestProjection = nil, nil
@@ -314,8 +299,8 @@ func TestLineReasoningTextMatchesStreamProcessor(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := string(ui.activity.details.thought.tail); got != "firstsecond" || got != response.Message.Reasoning {
-		t.Fatalf("line reasoning = %q, stored reasoning = %q", got, response.Message.Reasoning)
+	if !ui.activity.reasoned || response.Message.Reasoning != "firstsecond" {
+		t.Fatalf("reasoned=%v stored reasoning=%q", ui.activity.reasoned, response.Message.Reasoning)
 	}
 	if !ui.activity.thinkingSince.IsZero() {
 		t.Fatal("completion left the line clock running")

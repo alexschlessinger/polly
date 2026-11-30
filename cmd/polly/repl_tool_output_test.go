@@ -298,6 +298,7 @@ func TestAgentInlineToolOutputSurvivesProjectionRefresh(t *testing.T) {
 		{Role: messages.MessageRoleTool, ToolCallID: call.ID, Content: "preview", Parts: []messages.ContentPart{{Type: "artifact", Artifact: &ref}}},
 	}, "agent")
 	watchTestAgent(r, agent)
+	r.workspace().viewState(r.workspace().inspector.target).depth = depthExpanded
 	v := waitInspector(t, r, 160)
 	screen.SetSize(160, 40)
 	r.render()

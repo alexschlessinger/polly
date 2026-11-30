@@ -415,7 +415,8 @@ but the same program fails as an MCP server.
 
 | Path | Enforcement |
 |---|---|
-| Built-in Bash, Rex, and shell tools | Native process sandbox |
+| Built-in Bash and shell tools | Native process sandbox |
+| Built-in Rex tools | In-process `AllowUnixSockets`, `AllowNetwork`/`DenyDNS`, and the same `allowEnv`/`passEnv` environment filter as a sandboxed process for direct API calls; native process sandbox for CLI fallbacks (`rex_lua`, `hosts_check`, remote `-S` hosts) |
 | Stdio MCP | The server process is sandboxed for its lifetime |
 | Remote HTTP/SSE MCP | The remote process is outside local containment |
 | Native file/image tools and automatic `AGENTS.md` reads | In-process path checks |
@@ -621,6 +622,11 @@ pairs remain available for child IPC; datagram pairs are blocked.
 `TMPDIR`, `TMP`, and `TEMP` normally become `/tmp`; policy `env` can set the final
 values. `denyHostTemp` withholds implicit **host** writes; it does not remove the
 private per-command tmpfs. `denyWrite` makes private writable mounts read-only too.
+Separately mounted private storage roots (such as `~/.pollytool` when home is
+readable and managed storage roots outside `/tmp`, `/run`, and `private-home`)
+are always remounted read-only regardless of `denyWrite`. Under `private-home`,
+home itself is a disposable tmpfs (including paths under `~/.pollytool`) and
+becomes read-only when `denyWrite` is set.
 
 ### macOS: Seatbelt (`sandbox-exec`)
 

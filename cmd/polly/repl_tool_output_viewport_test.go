@@ -76,8 +76,8 @@ func newViewportOutputFixture(t *testing.T, pane string, count int, dense, detai
 	if pane == "watch" {
 		watchTestAgent(r, m)
 		s := r.workspace().viewState(r.workspace().inspector.target)
+		s.depth = depthExpanded
 		if detailed {
-			s.depth = depthExpanded
 			openAllOutputs(m)
 			rememberViewSections(m, s)
 		}

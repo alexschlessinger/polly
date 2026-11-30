@@ -104,7 +104,7 @@ func TestWorkspaceChangesArtifactReload(t *testing.T) {
 	if restored == nil || !restored.tracked || len(restored.changes) != 1 || restored.changes[0].path != "new.txt" {
 		t.Fatalf("restored: %+v", restored)
 	}
-	copy := childDisplayCopy(&replModel{workspaceChanges: restored})
+	copy := childDisplayCopy(&replModel{replTranscriptState: replTranscriptState{workspaceChanges: restored}})
 	if copy.workspaceChanges != restored {
 		t.Fatal("display copy lost workspace report")
 	}

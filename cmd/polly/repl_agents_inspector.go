@@ -14,33 +14,23 @@ import (
 type agentsInspectorEntry struct {
 	target                     sessions.ViewTarget
 	label, status              string
+	glyph, glyphColor          string
 	attention, active, history bool
-	// warn colors a live status's clock (see agentRowStatus).
+	// warn colors a live status's trailing clock (see agentPanelStatus).
 	warn bool
-	// progress is the activity line under the row when the entry's own
-	// display supplies it; swarm members are projected (see agentProgress).
-	progress  []turnDockField
-	message   *agentMessagePreview
-	idleSince time.Time
 }
 
-const agentsFinishedAction = "agents-finished"
-
 type agentsInspectorState struct {
-	order            []string
-	entries          map[string]agentsInspectorEntry
-	selected         string // member ID, or agentsFinishedAction for the section heading
-	finishedExpanded bool
-	at               time.Time // time of the rendered list's visibility decisions
-	progress         map[string]*agentProgress
-	width            int // fences progress projections across pane resizes
+	order    []string
+	entries  map[string]agentsInspectorEntry
+	selected string
 }
 
 func (r *managedREPL) openAgentsInspector() {
 	target := tabViewTarget(r.rootTab(r.visibleTab()))
 	target.kind = agentsViewKind
 	w := r.workspace()
-	// Revisit the list without resetting its scroll or expansion state.
+	// Revisit the list without resetting its scroll or selection state.
 	saved := *w.viewState(target)
 	r.inspect(target)
 	*w.viewState(target) = saved
@@ -48,11 +38,28 @@ func (r *managedREPL) openAgentsInspector() {
 	w.inspector.searching = false
 }
 
+func (r *managedREPL) returnToAgents(selectedID string) {
+	target := tabViewTarget(r.rootTab(r.visibleTab()))
+	target.kind = agentsViewKind
+	w := r.workspace()
+	saved := *w.viewState(target)
+	r.inspect(target)
+	*w.viewState(target) = saved
+	state := w.viewState(target)
+	state.follow = false
+	w.inspector.searching = false
+	if selectedID != "" {
+		if state.agents == nil {
+			state.agents = &agentsInspectorState{}
+		}
+		state.agents.selected = selectedID
+	}
+}
+
 // Read only cached coordination and tab display state. The existing swarm
 // poller refreshes it without acquiring leases or starting child runtimes.
-func (r *managedREPL) agentsInspectorEntries(width int) map[string]agentsInspectorEntry {
+func (r *managedREPL) agentsInspectorEntries() map[string]agentsInspectorEntry {
 	root := r.rootTab(r.visibleTab())
-	r.refreshAgentIdle(root, time.Now())
 	entries := map[string]agentsInspectorEntry{}
 	root.model.mu.Lock()
 	approvals := map[string]bool{}
@@ -62,19 +69,58 @@ func (r *managedREPL) agentsInspectorEntries(width int) map[string]agentsInspect
 	for _, a := range root.model.approvalQueue {
 		approvals[a.requester] = true
 	}
+	type transcriptAgent struct {
+		id    string
+		entry agentsInspectorEntry
+	}
+	var transcriptAgents []transcriptAgent
+	for _, record := range root.model.toolDisclosures.all() {
+		for _, row := range record.rows {
+			if row.agent == nil || row.agent.session == "" {
+				continue
+			}
+			a := row.agent
+			id := a.viewID
+			if id == "" {
+				id = "name:" + a.session
+			}
+			glyph, glyphColor := agentPanelGlyph(a.state, a.approval)
+			status := agentShortPresentationStatus(a.state, a.approval)
+			attention := a.state.Attention || a.approval
+			active := a.state.Busy
+			transcriptAgents = append(transcriptAgents, transcriptAgent{
+				id: id,
+				entry: agentsInspectorEntry{
+					target:     sessions.ViewTarget{ID: a.viewID, Name: a.session, Parent: root.name, SpawnCallID: row.callID},
+					label:      a.label,
+					status:     status,
+					glyph:      glyph,
+					glyphColor: glyphColor,
+					attention:  attention,
+					active:     active,
+					history:    !attention && !active && !a.state.Delivering,
+				},
+			})
+		}
+	}
 	root.model.mu.Unlock()
+	now := time.Now()
 	if snapshot := root.swarmSnapshot; snapshot != nil {
-		messages := latestAgentMessages(snapshot, root.viewID())
 		for id, member := range snapshot.Members {
 			p := swarmMemberActivity(snapshot, member)
 			attention := p.Attention || approvals[id]
-			status, warn := agentListStatus(snapshot, member, p, root.swarmActivities[id], approvals[id], time.Now())
+			status, warn := agentPanelStatus(snapshot, member, p, root.swarmActivities[id], approvals[id], now)
+			glyph, glyphColor := agentPanelGlyph(p, approvals[id])
 			entries[id] = agentsInspectorEntry{
-				target: sessions.ViewTarget{ID: id, Name: member.Name},
-				label:  swarmMemberLabel(snapshot, member), status: status, warn: warn,
-				attention: attention, active: p.Busy,
-				history: !attention && !p.Busy && !p.Delivering, message: messages[id],
-				idleSince: root.agentIdle[id].since,
+				target:     sessions.ViewTarget{ID: id, Name: member.Name},
+				label:      swarmMemberLabel(snapshot, member),
+				status:     status,
+				glyph:      glyph,
+				glyphColor: glyphColor,
+				warn:       warn,
+				attention:  attention,
+				active:     p.Busy,
+				history:    !attention && !p.Busy && !p.Delivering,
 			}
 		}
 	}
@@ -97,18 +143,81 @@ func (r *managedREPL) agentsInspectorEntries(width int) map[string]agentsInspect
 			continue // Swarm state owns this member's status.
 		}
 		tab.model.mu.Lock()
-		status := modelTabActivity(tab.model)
+		rawStatus := modelTabActivity(tab.model)
 		label := tab.model.status.displayLabel()
-		progress := tab.model.agentProgressFields(width)
+		outcome := tab.model.lastOutcome
 		tab.model.mu.Unlock()
 		if label == "" {
 			label = tab.name
 		}
-		attention := status == "approval needed"
-		active := tabActivityBusy(status)
-		entries[id] = agentsInspectorEntry{target: tabViewTarget(tab).session, label: label, status: status, attention: attention, active: active, history: !attention && !active, progress: progress, idleSince: root.agentIdle[id].since}
+		attention := rawStatus == "approval needed"
+		active := tabActivityBusy(rawStatus)
+		glyph, glyphColor, status := legacyAgentPresentation(rawStatus, outcome, attention, active)
+		entries[id] = agentsInspectorEntry{
+			target:     tabViewTarget(tab).session,
+			label:      label,
+			status:     status,
+			glyph:      glyph,
+			glyphColor: glyphColor,
+			attention:  attention,
+			active:     active,
+			history:    !attention && !active,
+		}
+	}
+	// Saved/legacy agents linked in the root transcript when no swarm snapshot
+	// owns them.
+	for _, item := range transcriptAgents {
+		if _, ok := entries[item.id]; ok {
+			continue
+		}
+		if item.entry.target.Name != "" {
+			if _, ok := entries["name:"+item.entry.target.Name]; ok {
+				continue
+			}
+		}
+		entries[item.id] = item.entry
 	}
 	return entries
+}
+
+func legacyAgentPresentation(rawStatus string, outcome turnOutcome, attention, active bool) (glyph, glyphColor, status string) {
+	switch {
+	case attention:
+		return "!", "active", "approval"
+	case active:
+		return "●", "run", "running"
+	case outcome == turnOutcomeFailed || rawStatus == "failed":
+		return "✗", "err", "failed"
+	case outcome == turnOutcomeDone || rawStatus == "done":
+		return "✓", "ok", "done"
+	case outcome == turnOutcomeCanceled:
+		return "·", "muted", "canceled"
+	case rawStatus == "incomplete":
+		return "·", "muted", "paused"
+	case rawStatus != "":
+		return "·", "muted", rawStatus
+	default:
+		return "·", "muted", "idle"
+	}
+}
+
+// agentsHeaderCounts summarizes the Agents list for its 1-line header.
+func agentsHeaderCounts(entries map[string]agentsInspectorEntry) (approvals, running, failed, done, other int) {
+	for _, e := range entries {
+		switch {
+		case e.status == "approval":
+			approvals++
+		case e.active:
+			running++
+		case e.status == "failed" || e.glyph == "✗":
+			failed++
+		case e.status == "done" || e.glyph == "✓":
+			done++
+		default:
+			other++
+		}
+	}
+	return approvals, running, failed, done, other
 }
 
 func (r *managedREPL) refreshAgentsInspector(geometry viewGeometry) {
@@ -121,7 +230,7 @@ func (r *managedREPL) refreshAgentsInspector(geometry viewGeometry) {
 		state.agents = &agentsInspectorState{}
 	}
 	list := state.agents
-	entries := r.agentsInspectorEntries(width)
+	entries := r.agentsInspectorEntries()
 	order := make([]string, 0, len(entries))
 	seen := map[string]bool{}
 	for _, id := range list.order {
@@ -159,110 +268,33 @@ func (r *managedREPL) refreshAgentsInspector(geometry viewGeometry) {
 		return strings.Compare(a, b)
 	})
 	order = append(order, added...)
-	list.order, list.entries, list.at = order, entries, time.Now()
-	finished := 0
-	for _, e := range entries {
-		if e.finished(list.at) {
-			finished++
-		}
-	}
-	if e, exists := entries[list.selected]; exists {
-		if e.finished(list.at) && !list.finishedExpanded {
-			list.selected = agentsFinishedAction
-		}
-	} else if list.selected != agentsFinishedAction || finished == 0 {
+	list.order, list.entries = order, entries
+	if _, exists := entries[list.selected]; !exists {
 		list.selected = ""
 	}
-	r.refreshAgentProgress(list, width)
-	// Statuses share one left-aligned column as wide as the widest of them,
-	// so names keep their truncation while live clocks tick.
-	statusWidth, column := min(64, max(1, (width-5)/2)), 0
-	for id, e := range entries {
-		if list.visible(id) {
-			column = max(column, rw.StringWidth(rw.Truncate(e.status, statusWidth, "…")))
-		}
-	}
-	nameWidth := max(1, width-column-4)
 	var rows, actions []string
 	appendEntry := func(id string) {
-		if len(rows) > 0 {
-			rows = append(rows, "")
-			actions = append(actions, "")
-		}
 		e := entries[id]
-		status := rw.Truncate(e.status, statusWidth, "…")
-		label := rw.Truncate(strings.Join(strings.Fields(e.label), " "), nameWidth, "…")
-		color := "code"
-		if e.history {
-			color = "muted"
-		}
-		prefix := "  "
-		if list.selected == id {
-			prefix = style.Styled("› ", "accent", "")
-		}
-		statusColor := "muted"
-		if e.attention {
-			statusColor = "active"
-		}
-		rows = append(rows, prefix+style.Styled(style.Escape(label), color, "")+strings.Repeat(" ", max(2, nameWidth-rw.StringWidth(label)+2))+rowStatusMarkup(style.Escape(status), statusColor, e.warn && status == e.status))
+		rows = append(rows, formatAgentListRow(e, list.selected == id, width))
 		actions = append(actions, "agents-open:"+id)
-		// Activity and message previews sit under the agent's row; every
-		// row opens the same agent.
-		fields := e.progress
-		if p := list.progress[id]; p != nil && len(p.fields) > 0 {
-			fields = p.fields
-		}
-		for _, row := range agentProgressRows(fields, width) {
-			rows = append(rows, row)
-			actions = append(actions, "agents-open:"+id)
-		}
-		if row := e.message.row(width); row != "" {
-			rows = append(rows, row)
-			actions = append(actions, "agents-open:"+id)
-		}
 	}
 	for _, id := range order {
 		if !entries[id].history {
 			appendEntry(id)
 		}
 	}
-	// Recently idle agents stay listed; older ones live behind one heading.
 	for _, id := range order {
-		if entries[id].history && !entries[id].finished(list.at) {
+		if entries[id].history {
 			appendEntry(id)
-		}
-	}
-	if finished > 0 {
-		if len(rows) > 0 {
-			rows, actions = append(rows, ""), append(actions, "")
-		}
-		triangle, prefix := "▸", "  "
-		if list.finishedExpanded {
-			triangle = "▾"
-		}
-		if list.selected == agentsFinishedAction {
-			prefix = style.Styled("› ", "accent", "")
-		}
-		heading := rw.Truncate(fmt.Sprintf("%s Finished (%d)", triangle, finished), max(1, width-2), "…")
-		rows = append(rows, prefix+style.Styled(heading, "muted", ""))
-		actions = append(actions, agentsFinishedAction)
-		if list.finishedExpanded {
-			for _, id := range order {
-				if entries[id].finished(list.at) {
-					appendEntry(id)
-				}
-			}
 		}
 	}
 	if len(rows) == 0 {
 		text := "No agents yet"
 		root := r.rootTab(r.visibleTab())
-		if snapshot := root.swarmSnapshot; snapshot != nil && len(snapshot.Members) > 0 {
-			text = "No active agents"
-		} else if root.swarmLoading {
+		if root.swarmLoading {
 			text = "Loading agents…"
 		}
-		rows = append(rows, style.Styled(text, "muted", ""))
+		rows = append(rows, "  "+style.Styled(text, "muted", ""))
 		actions = append(actions, "")
 	}
 	body := strings.Join(rows, "\n")
@@ -277,6 +309,47 @@ func (r *managedREPL) refreshAgentsInspector(geometry viewGeometry) {
 	state.lastRows = len(rows)
 }
 
+func formatAgentListRow(e agentsInspectorEntry, selected bool, width int) string {
+	prefix := "  "
+	if selected {
+		prefix = style.Styled("› ", "accent", "")
+	}
+	glyph := e.glyph
+	if glyph == "" {
+		glyph = "·"
+	}
+	glyphColor := e.glyphColor
+	if glyphColor == "" {
+		glyphColor = "muted"
+	}
+	labelColor := "code"
+	if e.history {
+		labelColor = "muted"
+	}
+	statusColor := "muted"
+	if e.attention {
+		statusColor = "active"
+	}
+	cleanLabel := strings.Join(strings.Fields(e.label), " ")
+	avail := max(0, width-4)
+	if e.status == "" || avail < 6 {
+		label := rw.Truncate(cleanLabel, max(1, avail), "…")
+		return prefix + style.Styled(glyph, glyphColor, "") + " " + style.Styled(label, labelColor, "")
+	}
+	statusCap := min(28, max(1, (avail-2)/2))
+	status := rw.Truncate(e.status, statusCap, "…")
+	statusW := rw.StringWidth(status)
+	nameRoom := max(1, avail-statusW-2)
+	label := rw.Truncate(cleanLabel, nameRoom, "…")
+	labelW := rw.StringWidth(label)
+	gap := max(1, avail-labelW-statusW)
+	return prefix +
+		style.Styled(glyph, glyphColor, "") + " " +
+		style.Styled(label, labelColor, "") +
+		strings.Repeat(" ", gap) +
+		panelStatusMarkup(status, statusColor, e.warn && status == e.status)
+}
+
 func (r *managedREPL) agentsInspectorAction(action string) bool {
 	i := &r.workspace().inspector
 	if i.target.kind != agentsViewKind {
@@ -287,42 +360,23 @@ func (r *managedREPL) agentsInspectorAction(action string) bool {
 		return false
 	}
 	list := state.agents
-	if action == agentsFinishedAction {
-		list.finishedExpanded = !list.finishedExpanded
-		list.selected = agentsFinishedAction
-		return true
-	}
 	if !strings.HasPrefix(action, "agents-open:") {
 		return false
 	}
 	id := strings.TrimPrefix(action, "agents-open:")
-	entry := list.entries[id]
-	if !list.visible(id) {
+	entry, ok := list.entries[id]
+	if !ok {
 		return true
 	}
 	list.selected = id
-	parent := i.target
 	target := viewTarget{session: entry.target}
 	r.inspect(target)
-	r.workspace().viewState(target).agentsParent = &parent
 	return true
-}
-
-func (r *managedREPL) returnToAgents(parent viewTarget) {
-	w := r.workspace()
-	saved := *w.viewState(parent)
-	r.inspect(parent)
-	*w.viewState(parent) = saved
 }
 
 func (r *managedREPL) navigateAgentsInspector(key string) bool {
 	switch key {
 	case "<Left>":
-		i := &r.workspace().inspector
-		list := r.workspace().viewState(i.target).agents
-		if list != nil && list.selected == agentsFinishedAction && list.finishedExpanded {
-			return r.agentsInspectorAction(agentsFinishedAction)
-		}
 		r.inspectorAction("parent")
 		return true
 	case "<Up>", "<Down>", "<Home>", "<End>", "<PageUp>", "<PageDown>", "<Enter>", "<Right>":
@@ -340,10 +394,9 @@ func (r *managedREPL) navigateAgentsInspector(key string) bool {
 	if len(actions) == 0 {
 		return true
 	}
-	// An agent spans its status, activity and message rows; keys move by agent.
 	var starts []int
 	for n, action := range actions {
-		if action != "" && (n == 0 || action != actions[n-1]) {
+		if action != "" {
 			starts = append(starts, n)
 		}
 	}
@@ -351,9 +404,6 @@ func (r *managedREPL) navigateAgentsInspector(key string) bool {
 		return true
 	}
 	selectedAction := "agents-open:" + list.selected
-	if list.selected == agentsFinishedAction {
-		selectedAction = agentsFinishedAction
-	}
 	pos := slices.IndexFunc(starts, func(n int) bool { return actions[n] == selectedAction })
 	if pos < 0 {
 		pos = 0
@@ -376,27 +426,43 @@ func (r *managedREPL) navigateAgentsInspector(key string) bool {
 	case "<PageDown>":
 		pos += max(1, height/2)
 	case "<Enter>", "<Right>":
-		action := actions[starts[max(0, pos)]]
-		if key == "<Right>" && action == agentsFinishedAction && list.finishedExpanded {
-			return true
-		}
-		return r.agentsInspectorAction(action)
+		return r.agentsInspectorAction(actions[starts[max(0, pos)]])
 	default:
 		return false
 	}
 	pos = max(0, min(pos, len(starts)-1))
-	first := starts[pos]
-	last := first
-	for last+1 < len(actions) && actions[last+1] == actions[first] {
-		last++
-	}
-	list.selected = strings.TrimPrefix(actions[first], "agents-open:")
+	row := starts[pos]
+	list.selected = strings.TrimPrefix(actions[row], "agents-open:")
 	state.follow = false
-	if first < state.top {
-		state.top = first
+	if row < state.top {
+		state.top = row
 	}
-	if last >= state.top+height {
-		state.top = max(first, last-height+1)
+	if row >= state.top+height {
+		state.top = row - height + 1
 	}
 	return true
+}
+
+func agentsHeaderSummary(entries map[string]agentsInspectorEntry) (parts []struct{ text, color string }) {
+	approvals, running, failed, done, other := agentsHeaderCounts(entries)
+	if approvals > 0 {
+		label := "1 approval"
+		if approvals > 1 {
+			label = fmt.Sprintf("%d approvals", approvals)
+		}
+		parts = append(parts, struct{ text, color string }{label, "active"})
+	}
+	if running > 0 {
+		parts = append(parts, struct{ text, color string }{fmt.Sprintf("%d running", running), "muted"})
+	}
+	if failed > 0 {
+		parts = append(parts, struct{ text, color string }{fmt.Sprintf("%d failed", failed), "muted"})
+	}
+	if done > 0 {
+		parts = append(parts, struct{ text, color string }{fmt.Sprintf("%d done", done), "muted"})
+	}
+	if other > 0 && approvals == 0 && running == 0 && failed == 0 && done == 0 {
+		parts = append(parts, struct{ text, color string }{fmt.Sprintf("%d idle", other), "muted"})
+	}
+	return parts
 }

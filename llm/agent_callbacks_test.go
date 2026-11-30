@@ -4,9 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
+	"github.com/alexschlessinger/pollytool/artifacts"
 	"github.com/alexschlessinger/pollytool/messages"
 	"github.com/alexschlessinger/pollytool/tools"
 )
@@ -119,5 +123,134 @@ func TestJournalToolBatchLeavesOutBatchesThatOnlyRead(t *testing.T) {
 				t.Fatalf("err=%v journaled=%v, want %v, with %d tools run", err, journaled, tc.journaled, ran.Load())
 			}
 		})
+	}
+}
+
+func TestApproveToolCallsErrorSettlesStartedCallsWithOnToolEnd(t *testing.T) {
+	approvalErr := errors.New("approval modal closed")
+	registry := tools.NewToolRegistry([]tools.Tool{&tools.Func{
+		Name: "work",
+		Run:  func(context.Context, tools.Args) (string, error) { return "should not run", nil },
+	}})
+	defer registry.Close()
+
+	calls := []messages.ChatMessageToolCall{
+		{ID: "c1", Name: "work", Arguments: `{}`},
+		{ID: "c2", Name: "work", Arguments: `{}`},
+	}
+	model := &sequentialLLM{responses: []messages.ChatMessage{{
+		Role:       messages.MessageRoleAssistant,
+		StopReason: messages.StopReasonToolUse,
+		ToolCalls:  calls,
+	}}}
+	agent := NewAgent(model, registry, AgentConfig{MaxIterations: 2})
+	defer agent.Close()
+
+	var started int
+	var mu sync.Mutex
+	ended := map[string]error{}
+	_, err := agent.Run(context.Background(), &CompletionRequest{Messages: messages.User("go")}, &AgentCallbacks{
+		OnToolStart: func(batch []messages.ChatMessageToolCall) {
+			started = len(batch)
+		},
+		ApproveToolCalls: func(context.Context, []messages.ChatMessageToolCall) ([]bool, error) {
+			return nil, approvalErr
+		},
+		OnToolEnd: func(call messages.ChatMessageToolCall, _ string, _ time.Duration, err error) {
+			mu.Lock()
+			ended[call.ID] = err
+			mu.Unlock()
+		},
+	})
+	if !errors.Is(err, approvalErr) {
+		t.Fatalf("Run error = %v, want %v", err, approvalErr)
+	}
+	if started != 2 {
+		t.Fatalf("OnToolStart count = %d, want 2", started)
+	}
+	if len(ended) != 2 {
+		t.Fatalf("OnToolEnd settled %d calls, want 2: %+v", len(ended), ended)
+	}
+	for _, call := range calls {
+		if !errors.Is(ended[call.ID], approvalErr) {
+			t.Fatalf("OnToolEnd[%s] err = %v, want %v", call.ID, ended[call.ID], approvalErr)
+		}
+	}
+}
+
+func TestLateCancellationPreservesCompletedToolArtifactOutput(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	largeText := strings.Repeat("completed output line\n", 4_000)
+	registry := tools.NewToolRegistry([]tools.Tool{&tools.Func{
+		Name: "emit_large",
+		Run: func(context.Context, tools.Args) (string, error) {
+			// Cancel context right as the tool finishes returning real output.
+			cancel()
+			return largeText, nil
+		},
+	}})
+	defer registry.Close()
+
+	store := newTestArtifactStore()
+	model := &sequentialLLM{responses: []messages.ChatMessage{{
+		Role:       messages.MessageRoleAssistant,
+		StopReason: messages.StopReasonToolUse,
+		ToolCalls:  []messages.ChatMessageToolCall{{ID: "big-1", Name: "emit_large", Arguments: `{}`}},
+	}}}
+	agent := NewAgent(model, registry, AgentConfig{
+		MaxIterations:          3,
+		ArtifactStore:          store,
+		InlineToolResultTokens: 200,
+	})
+	defer agent.Close()
+
+	resp, err := agent.Run(ctx, &CompletionRequest{Messages: messages.User("run")}, nil)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("Run error = %v, want context.Canceled", err)
+	}
+	toolMsgs := messagesWithRole(resp.AllMessages, messages.MessageRoleTool)
+	if len(toolMsgs) != 1 {
+		t.Fatalf("tool messages = %d, want 1", len(toolMsgs))
+	}
+	if toolMsgs[0].Content == ToolInterruptedContent {
+		t.Fatalf("completed tool output was discarded as ToolInterruptedContent")
+	}
+	if len(toolMsgs[0].Parts) == 0 || toolMsgs[0].Parts[0].Artifact == nil || toolMsgs[0].Parts[0].Artifact.Kind != artifacts.KindText {
+		t.Fatalf("expected stored text artifact part, got %+v", toolMsgs[0].Parts)
+	}
+}
+
+type countingNoToolsMetadataLLM struct {
+	sequentialLLM
+	lookups atomic.Int32
+}
+
+func (m *countingNoToolsMetadataLLM) GetModelInfo(_ context.Context, _ ModelTarget) (*ModelInfo, error) {
+	m.lookups.Add(1)
+	no := false
+	return &ModelInfo{ID: "no-tools", ModelCapabilities: ModelCapabilities{Tools: &no}}, nil
+}
+
+func TestBuildDoesNotDoublePrepareForToolIncapableModel(t *testing.T) {
+	model := &countingNoToolsMetadataLLM{
+		sequentialLLM: sequentialLLM{
+			responses: []messages.ChatMessage{{Role: messages.MessageRoleAssistant, StopReason: messages.StopReasonEndTurn, Content: "done"}},
+		},
+	}
+	registry := tools.NewToolRegistry([]tools.Tool{&tools.Func{
+		Name: "work",
+		Run:  func(context.Context, tools.Args) (string, error) { return "ok", nil },
+	}})
+	defer registry.Close()
+
+	agent := NewAgent(model, registry, AgentConfig{MaxIterations: 2})
+	defer agent.Close()
+
+	_, err := agent.Run(context.Background(), &CompletionRequest{Model: "custom/no-tools", Messages: messages.User("hi")}, nil)
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if got := model.lookups.Load(); got != 1 {
+		t.Fatalf("GetModelInfo called %d times, want 1", got)
 	}
 }

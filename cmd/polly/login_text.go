@@ -1,56 +1,36 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"strings"
 
 	"github.com/alexschlessinger/pollytool/llm"
-	"github.com/alexschlessinger/pollytool/llm/codex"
 )
 
-// browserLogin is a browser sign-in in progress, as *codex.Login is.
-type browserLogin interface {
-	URL() string
-	Callback() string
-	Submit(pasted string) error
-	Wait(context.Context) (llm.Account, error)
-	Close()
-}
+// browserLogin is a browser sign-in in progress.
+type browserLogin = llm.BrowserLogin
 
-// deviceLogin is a device sign-in in progress, as *codex.DeviceLogin is.
-type deviceLogin interface {
-	UserCode() string
-	VerifyURL() string
-	Wait(context.Context) (llm.Account, error)
-}
+// deviceLogin is a device sign-in in progress.
+type deviceLogin = llm.DeviceLogin
 
 // loginFlow is what a sign-in command does with a provider's store: start
 // a sign-in either way, describe the current one, and forget it.
 type loginFlow struct {
+	label   string
 	browser func() (browserLogin, error)
 	device  func(context.Context) (deviceLogin, error)
 	account func() (llm.Account, bool)
 	signOut func() error
 }
 
-// codexLoginFlow is the flow on the codex sign-in store.
-func codexLoginFlow(store *codex.Store) loginFlow {
+// storeLoginFlow builds a loginFlow backed by a provider's persistent sign-in store.
+func storeLoginFlow(provider string, store llm.LoginStore) loginFlow {
 	return loginFlow{
-		browser: func() (browserLogin, error) {
-			l, err := store.StartLogin()
-			if err != nil {
-				return nil, err
-			}
-			return l, nil
-		},
-		device: func(ctx context.Context) (deviceLogin, error) {
-			d, err := store.StartDeviceLogin(ctx)
-			if err != nil {
-				return nil, err
-			}
-			return d, nil
-		},
+		label:   llm.LoginProviderLabel(provider),
+		browser: store.StartBrowserLogin,
+		device:  store.StartDeviceLogin,
 		account: store.Account,
 		signOut: store.Clear,
 	}
@@ -58,11 +38,11 @@ func codexLoginFlow(store *codex.Store) loginFlow {
 
 // newLoginFlow opens the flow for a provider; tests substitute one.
 var newLoginFlow = func(provider string) (loginFlow, error) {
-	store, err := openAuthStore()
+	store, err := openAuthStore(provider)
 	if err != nil {
 		return loginFlow{}, err
 	}
-	return codexLoginFlow(store), nil
+	return storeLoginFlow(provider, store), nil
 }
 
 // runTextLogin signs in from a plain terminal. A browser sign-in prints
@@ -86,7 +66,7 @@ func runTextLogin(ctx context.Context, flow loginFlow, device bool, readInput fu
 		return llm.Account{}, err
 	}
 	defer l.Close()
-	say("Sign in to ChatGPT at:")
+	say(fmt.Sprintf("Sign in to %s at:", cmp.Or(flow.label, "your account")))
 	say("  " + l.URL())
 	if open != nil && open(l.URL()) == nil {
 		say("The browser is opening that page.")
