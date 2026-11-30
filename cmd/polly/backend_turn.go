@@ -66,17 +66,19 @@ func runRemoteTurn(ctx context.Context, config *Config, state *conversationState
 		settled = !config.Stream && !line.interactive
 		line.settledOutput = settled
 	}
+	setTurnModel(turnUI, settings.Model, turnModelSpeed(config, state, &settings))
+	view := newRemoteTurnView(state, turnUI, settled, config.SchemaPath != "")
 	turnUI.Start()
 	defer turnUI.Stop()
 	state.setTurnUI(turnUI)
 	defer state.setTurnUI(nil)
 
 	started := time.Now()
-	view := newRemoteTurnView(state, turnUI, settled, config.SchemaPath != "")
 	completed := false
 	complete := func(reason messages.StopReason, err error) {
 		if !completed {
 			completed = true
+			view.agg.finish()
 			turnUI.CompleteTurn(turnCompletion{Reason: reason, Err: err, Elapsed: time.Since(started), ProgressSaved: true})
 		}
 	}

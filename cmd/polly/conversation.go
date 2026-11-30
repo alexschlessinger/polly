@@ -84,6 +84,7 @@ type conversationState struct {
 	uiMu     sync.Mutex
 	memberUI TurnUI
 	turnUI   TurnUI
+	turnAgg  *turnAggregate
 	// spend totals this session's cost since this process opened it,
 	// including its swarm members' model calls.
 	spend sessionSpend
@@ -110,6 +111,18 @@ func (s *conversationState) setTurnUI(ui TurnUI) {
 	s.uiMu.Lock()
 	defer s.uiMu.Unlock()
 	s.turnUI = ui
+}
+
+func (s *conversationState) setTurnAggregate(agg *turnAggregate) {
+	s.uiMu.Lock()
+	defer s.uiMu.Unlock()
+	s.turnAgg = agg
+}
+
+func (s *conversationState) hostTurnAggregate() *turnAggregate {
+	s.uiMu.Lock()
+	defer s.uiMu.Unlock()
+	return s.turnAgg
 }
 
 // hostTurnUI is the UI a swarm member without a parent turn reports to, or

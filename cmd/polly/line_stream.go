@@ -47,6 +47,49 @@ func (f *lineTerminalFrame) clear(w io.Writer, columns, height int) {
 	f.widths = nil
 }
 
+// replace updates the owned frame in a single write. For the common single-row
+// live status line it overwrites in place and erases to end-of-line (\x1b[K)
+// rather than clearing first, avoiding a blank frame between clear and draw.
+func (f *lineTerminalFrame) replace(w io.Writer, columns int, rows []string) {
+	oldRows := f.physicalRows(columns)
+	if oldRows <= 1 && len(rows) == 1 {
+		var b bytes.Buffer
+		b.WriteString("\r")
+		b.WriteString(rows[0])
+		b.WriteString("\x1b[K")
+		_, _ = w.Write(b.Bytes())
+		f.widths = []int{lineOutputWidth(rows[0])}
+		return
+	}
+	var b bytes.Buffer
+	syncWrap := oldRows > 1 || len(rows) > 1
+	if syncWrap {
+		b.WriteString("\x1b[?2026h")
+	}
+	for i := 0; i < oldRows; i++ {
+		if i > 0 {
+			b.WriteString("\x1b[1A")
+		}
+		b.WriteString("\r\x1b[2K")
+	}
+	f.widths = f.widths[:0]
+	for i, row := range rows {
+		if i > 0 {
+			b.WriteString("\r\n")
+		}
+		b.WriteString("\r")
+		b.WriteString(row)
+		b.WriteString("\x1b[K")
+		f.widths = append(f.widths, lineOutputWidth(row))
+	}
+	if syncWrap {
+		b.WriteString("\x1b[?2026l")
+	}
+	if b.Len() > 0 {
+		_, _ = w.Write(b.Bytes())
+	}
+}
+
 func (f *lineTerminalFrame) write(w io.Writer, rows []string) {
 	var b bytes.Buffer
 	for i, row := range rows {
@@ -106,7 +149,7 @@ func (ui *lineTurnUI) startRendererLocked() {
 	cancel, done := ui.renderCancel, ui.renderDone
 	go func() {
 		defer close(done)
-		ticker := time.NewTicker(200 * time.Millisecond)
+		ticker := time.NewTicker(100 * time.Millisecond)
 		defer ticker.Stop()
 		for {
 			select {
@@ -214,7 +257,12 @@ func (s *lineStream) draw(ui *lineTurnUI, force bool) {
 	// footer is styled so a skipped paint costs one size probe and nothing
 	// else. A resize or an explicit request still paints at once.
 	throttled := !force && columns == s.columns && height == s.height && len(s.frame.widths) > 0
-	if throttled && time.Since(s.lastPaint) < 200*time.Millisecond {
+	footerOnly := src == s.lastSource && len(s.frame.widths) <= 1 && s.committed == len(src)
+	minInterval := 200 * time.Millisecond
+	if footerOnly {
+		minInterval = 100 * time.Millisecond
+	}
+	if throttled && time.Since(s.lastPaint) < minInterval {
 		return
 	}
 	footer := s.footer(ui)
@@ -228,12 +276,27 @@ func (s *lineStream) draw(ui *lineTurnUI, force bool) {
 	}
 	doc := markdown.NewDocument(src[:visible], ui.imageBaseDir, true, &s.cache)
 	budget := max(1, height-len(footer))
+	complete := doc.CompletedEnd()
+	if complete <= s.committed && !ui.bufferSeparator && visible == s.committed && len(footer) == 1 && s.frame.physicalRows(columns) <= 1 {
+		s.frame.replace(ui.errWriter, columns, footer)
+		s.lastPaint, s.lastSource, s.lastFooter = time.Now(), src, footerText
+		s.columns, s.height = columns, height
+		return
+	}
+	syncW := ui.writer
+	if ui.sameTerminal {
+		syncW = ui.errWriter
+	}
+	needsSync := s.frame.physicalRows(columns) > 0 || len(footer) > 0 || visible > s.committed
+	if needsSync {
+		_, _ = io.WriteString(syncW, "\x1b[?2026h")
+	}
 	s.resync(ui, columns, height)
 	if ui.bufferSeparator && visible > s.committed {
 		fmt.Fprintln(ui.writer)
 		ui.bufferSeparator = false
 	}
-	if complete := doc.CompletedEnd(); complete > s.committed {
+	if complete > s.committed {
 		s.emit(ui, doc, s.committed, complete, width)
 		fmt.Fprintln(ui.writer)
 	}
@@ -256,6 +319,9 @@ func (s *lineStream) draw(ui *lineTurnUI, force bool) {
 			fmt.Fprint(ui.errWriter, "\r\n")
 		}
 		s.frame.write(ui.errWriter, footer)
+	}
+	if needsSync {
+		_, _ = io.WriteString(syncW, "\x1b[?2026l")
 	}
 	s.lastPaint, s.lastSource, s.lastFooter = time.Now(), src, footerText
 	s.columns, s.height = columns, height

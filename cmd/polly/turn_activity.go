@@ -3,7 +3,10 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
+	"math"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/alexschlessinger/pollytool/llm"
@@ -79,15 +82,39 @@ func turnOutcomeLabel(outcome turnOutcome) string {
 // These values describe parent-turn activity, independently of either UI's
 // disclosure records, terminal rows, or child runtime ownership.
 type turnActivitySummary struct {
-	Reasoned bool
-	Thought  time.Duration
-	Tools    int
-	Images   int
-	Agents   activityAgentCounts
-	Outcome  turnOutcome
-	Elapsed  time.Duration
-	In, Out  int
-	Cost     turnCost
+	Reasoned   bool
+	Thought    time.Duration
+	Tools      int
+	Images     int
+	Agents     activityAgentCounts
+	Outcome    turnOutcome
+	Elapsed    time.Duration
+	In, Out    int
+	Cost       turnCost
+	Throughput turnThroughput
+}
+
+// turnThroughput is the turn's aggregate active-generation output rate across
+// the parent and any concurrent swarm/workflow/remote agents.
+type turnThroughput struct {
+	tokensPerSec float64
+	known        bool
+	estimated    bool
+}
+
+func formatTokPerSec(t turnThroughput) string {
+	if !t.known || t.tokensPerSec <= 0 {
+		return ""
+	}
+	mark := estimateMark(t.estimated)
+	switch {
+	case t.tokensPerSec < 10:
+		return fmt.Sprintf("%s%.1f tok/s", mark, t.tokensPerSec)
+	case t.tokensPerSec < 1000:
+		return fmt.Sprintf("%s%.0f tok/s", mark, math.Round(t.tokensPerSec))
+	default:
+		return fmt.Sprintf("%s%.1fk tok/s", mark, t.tokensPerSec/1000)
+	}
 }
 
 type activityAgentCounts struct {
@@ -144,6 +171,7 @@ type turnUsage struct {
 	budget           contextBudgetDetails
 	peakIn, totalOut int
 	totalIn          int
+	compactionOut    int
 	// Price completed calls individually: a billed retry must not hide an
 	// earlier call whose tokens can only be estimated from rates.
 	completedCost turnCost
@@ -245,6 +273,7 @@ func (u *turnUsage) addCost(cost turnCost) {
 func (u *turnUsage) compacted(model string, usage llm.UsageUpdate) {
 	u.totalIn += usage.InputTokens
 	u.totalOut += usage.OutputTokens
+	u.compactionOut += usage.OutputTokens
 	rates := u.rates
 	if model != "" {
 		rates = u.compactRates
@@ -258,14 +287,18 @@ func (u *turnUsage) settle(response *llm.AgentResponse) {
 	usage := response.TokenUsage()
 	u.live = false
 	u.peakIn, u.totalOut, u.totalIn = usage.PeakInput, usage.TotalOutput, usage.TotalInput
+	u.compactionOut = 0
 	u.completedCost, u.unpricedCost = turnCost{}, false
 	for _, msg := range response.AllMessages {
 		if !msg.ReportsUsage() {
 			continue
 		}
 		rates := u.rates
-		if msg.IsUsageRecord() && msg.UsageModel() != "" {
-			rates = u.compactRates
+		if msg.IsUsageRecord() {
+			u.compactionOut += msg.GetOutputTokens()
+			if msg.UsageModel() != "" {
+				rates = u.compactRates
+			}
 		}
 		cost, reported := msg.GetReportedCost()
 		u.addCost(priceUsage(rates, cost, reported, msg.GetInputTokens(), msg.GetOutputTokens(), msg.GetCacheReadInputTokens(), msg.GetCacheWriteInputTokens()))
@@ -286,6 +319,24 @@ func (u *turnUsage) tokens() (in, out int, estimated bool) {
 		estimated = !u.liveInReported || u.liveOutGuess > u.liveOutReported
 	}
 	return in, out, estimated
+}
+
+// totalTokens returns the turn's cumulative input and output consumption across
+// all iterations (plus live in-flight estimates), separating non-compaction
+// generated output so tok/s measures model generation speed rather than summary
+// bookkeeping.
+func (u *turnUsage) totalTokens() (in, out, genOut int, inEstimated, outEstimated bool) {
+	in, out = u.totalIn, u.totalOut
+	genOut = max(0, u.totalOut-u.compactionOut)
+	if u.live {
+		in += u.liveIn
+		liveOut := u.liveOut()
+		out += liveOut
+		genOut += liveOut
+		inEstimated = !u.liveInReported
+		outEstimated = u.liveOutGuess > u.liveOutReported
+	}
+	return in, out, genOut, inEstimated, outEstimated
 }
 
 // cost returns the turn's cost: what its provider billed when it reported a
@@ -339,4 +390,349 @@ func (c *turnCacheUsage) add(msg messages.ChatMessage) {
 	}
 	c.reported = true
 	c.read += msg.GetCacheReadInputTokens()
+}
+
+// Gate tok/s until enough active generation has accumulated to avoid noisy
+// first-chunk spikes.
+const (
+	minThroughputDuration = 250 * time.Millisecond
+	minThroughputTokens   = 10
+)
+
+// turnAggregateSnapshot is a point-in-time view of a turn's combined
+// consumption (parent + every swarm/workflow/remote agent that ran in it) and
+// aggregate active-generation throughput.
+type turnAggregateSnapshot struct {
+	in, out    int
+	estimated  bool
+	cost       turnCost
+	throughput turnThroughput
+}
+
+type memberAggregate struct {
+	committedIn, committedOut, committedGenOut int
+	committedCost                              turnCost
+	missingCost                                bool
+
+	live            bool
+	liveIn          int
+	liveInReported  bool
+	liveOutReported int
+	liveOutGuess    int
+	liveCost        turnCost
+	liveCostMissing bool
+	generating      bool
+}
+
+// turnAggregate rolls up live and settled consumption across the parent turn
+// and every child agent running within it. Active generation time is tracked as
+// the union of active generator intervals so tool execution, approvals, and
+// retry waits never depress tok/s, while parallel workers naturally combine
+// into aggregate output throughput.
+type turnAggregate struct {
+	mu  sync.Mutex
+	now func() time.Time
+
+	parentIn, parentOut, parentGenOut int
+	parentInEst, parentOutEst         bool
+	parentCost                        turnCost
+	parentGenerating                  bool
+
+	members map[string]*memberAggregate
+
+	activeGenerators int
+	genStarted       time.Time
+	genElapsed       time.Duration
+	finished         bool
+}
+
+func newTurnAggregate() *turnAggregate {
+	return &turnAggregate{now: time.Now}
+}
+
+func (a *turnAggregate) clock() time.Time {
+	if a.now != nil {
+		return a.now()
+	}
+	return time.Now()
+}
+
+func (a *turnAggregate) memberLocked(id string) *memberAggregate {
+	if a.members == nil {
+		a.members = make(map[string]*memberAggregate)
+	}
+	m, ok := a.members[id]
+	if !ok {
+		m = &memberAggregate{}
+		a.members[id] = m
+	}
+	return m
+}
+
+func (a *turnAggregate) setGeneratingLocked(flag *bool, on bool) {
+	if a.finished || *flag == on {
+		return
+	}
+	t := a.clock()
+	if on {
+		*flag = true
+		if a.activeGenerators == 0 {
+			a.genStarted = t
+		}
+		a.activeGenerators++
+		return
+	}
+	*flag = false
+	if a.activeGenerators > 0 {
+		a.activeGenerators--
+		if a.activeGenerators == 0 && !a.genStarted.IsZero() {
+			if delta := t.Sub(a.genStarted); delta > 0 {
+				a.genElapsed += delta
+			}
+			a.genStarted = time.Time{}
+		}
+	}
+}
+
+func (a *turnAggregate) setParent(in, out, genOut int, inEst, outEst bool, cost turnCost) {
+	if a == nil {
+		return
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.parentIn, a.parentOut, a.parentGenOut = in, out, genOut
+	a.parentInEst, a.parentOutEst = inEst, outEst
+	a.parentCost = cost
+}
+
+func (a *turnAggregate) parentBeginAttempt() {
+	if a == nil {
+		return
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.setGeneratingLocked(&a.parentGenerating, false)
+}
+
+func (a *turnAggregate) parentGeneratingStart() {
+	if a == nil {
+		return
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.setGeneratingLocked(&a.parentGenerating, true)
+}
+
+func (a *turnAggregate) parentGeneratingPause() {
+	if a == nil {
+		return
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.setGeneratingLocked(&a.parentGenerating, false)
+}
+
+func (a *turnAggregate) memberBeginAttempt(id string) {
+	if a == nil || id == "" {
+		return
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	m := a.memberLocked(id)
+	a.setGeneratingLocked(&m.generating, false)
+	m.live = true
+	m.liveIn, m.liveInReported = 0, false
+	m.liveOutReported, m.liveOutGuess = 0, 0
+	m.liveCost, m.liveCostMissing = turnCost{}, false
+}
+
+func (a *turnAggregate) memberStreamed(id, text string) {
+	if a == nil || id == "" || text == "" {
+		return
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	m := a.memberLocked(id)
+	m.live = true
+	m.liveOutGuess += messages.EstimatedStringTokens(text)
+	a.setGeneratingLocked(&m.generating, true)
+}
+
+func (a *turnAggregate) memberProgress(id string, usage llm.UsageUpdate, cost turnCost) {
+	if a == nil || id == "" {
+		return
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	m := a.memberLocked(id)
+	m.live = true
+	if usage.InputTokens > 0 {
+		m.liveIn, m.liveInReported = usage.InputTokens, true
+	}
+	if usage.OutputTokens > m.liveOutReported {
+		m.liveOutReported = usage.OutputTokens
+	}
+	m.liveCost = cost
+	m.liveCostMissing = !cost.known && (usage.InputTokens > 0 || usage.OutputTokens > 0)
+}
+
+func (a *turnAggregate) memberPauseGen(id string) {
+	if a == nil || id == "" {
+		return
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if m := a.members[id]; m != nil {
+		a.setGeneratingLocked(&m.generating, false)
+	}
+}
+
+func (a *turnAggregate) memberIteration(id string, in, out int, cost turnCost) {
+	if a == nil || id == "" {
+		return
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	m := a.memberLocked(id)
+	a.setGeneratingLocked(&m.generating, false)
+	m.committedIn += in
+	m.committedOut += out
+	m.committedGenOut += out
+	if cost.known {
+		m.committedCost = m.committedCost.plus(cost)
+	} else if in > 0 || out > 0 {
+		m.missingCost = true
+	}
+	m.live = false
+	m.liveIn, m.liveInReported = 0, false
+	m.liveOutReported, m.liveOutGuess = 0, 0
+	m.liveCost, m.liveCostMissing = turnCost{}, false
+}
+
+func (a *turnAggregate) memberAbortAttempt(id string, in, out int, cost turnCost, missing bool) {
+	if a == nil || id == "" {
+		return
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	m := a.memberLocked(id)
+	a.setGeneratingLocked(&m.generating, false)
+	m.committedIn += in
+	m.committedOut += out
+	m.committedGenOut += out
+	if cost.known {
+		m.committedCost = m.committedCost.plus(cost)
+	} else if missing {
+		m.missingCost = true
+	}
+	m.live = false
+	m.liveIn, m.liveInReported = 0, false
+	m.liveOutReported, m.liveOutGuess = 0, 0
+	m.liveCost, m.liveCostMissing = turnCost{}, false
+}
+
+func (a *turnAggregate) memberCompaction(id string, in, out int, cost turnCost) {
+	if a == nil || id == "" {
+		return
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	m := a.memberLocked(id)
+	m.committedIn += in
+	m.committedOut += out
+	if cost.known {
+		m.committedCost = m.committedCost.plus(cost)
+	} else if in > 0 || out > 0 {
+		m.missingCost = true
+	}
+}
+
+func (a *turnAggregate) memberTokens(id string) (in, out int) {
+	if a == nil || id == "" {
+		return 0, 0
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	m := a.members[id]
+	if m == nil {
+		return 0, 0
+	}
+	in, out = m.committedIn, m.committedOut
+	if m.live {
+		in += m.liveIn
+		out += max(m.liveOutReported, m.liveOutGuess)
+	}
+	return in, out
+}
+
+func (a *turnAggregate) finish() {
+	if a == nil {
+		return
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.setGeneratingLocked(&a.parentGenerating, false)
+	for _, m := range a.members {
+		a.setGeneratingLocked(&m.generating, false)
+	}
+	a.finished = true
+}
+
+func (a *turnAggregate) snapshot() turnAggregateSnapshot {
+	if a == nil {
+		return turnAggregateSnapshot{}
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	in, out, genOut := a.parentIn, a.parentOut, a.parentGenOut
+	inEst, outEst := a.parentInEst, a.parentOutEst
+	cost := a.parentCost
+	missingCost := !a.parentCost.known && (a.parentIn > 0 || a.parentOut > 0)
+
+	for _, m := range a.members {
+		in += m.committedIn
+		out += m.committedOut
+		genOut += m.committedGenOut
+		cost = cost.plus(m.committedCost)
+		missingCost = missingCost || m.missingCost
+		if m.live {
+			liveOut := max(m.liveOutReported, m.liveOutGuess)
+			in += m.liveIn
+			out += liveOut
+			genOut += liveOut
+			if m.liveIn > 0 && !m.liveInReported {
+				inEst = true
+			}
+			if m.liveOutGuess > m.liveOutReported {
+				outEst = true
+			}
+			cost = cost.plus(m.liveCost)
+			missingCost = missingCost || m.liveCostMissing
+		}
+	}
+	if cost.known && missingCost {
+		cost.estimated = true
+	}
+
+	elapsed := a.genElapsed
+	if !a.finished && a.activeGenerators > 0 && !a.genStarted.IsZero() {
+		if delta := a.clock().Sub(a.genStarted); delta > 0 {
+			elapsed += delta
+		}
+	}
+	var tp turnThroughput
+	if elapsed >= minThroughputDuration && genOut >= minThroughputTokens {
+		tp = turnThroughput{
+			tokensPerSec: float64(genOut) / elapsed.Seconds(),
+			known:        true,
+			estimated:    outEst,
+		}
+	}
+	return turnAggregateSnapshot{
+		in:         in,
+		out:        out,
+		estimated:  inEst || outEst,
+		cost:       cost,
+		throughput: tp,
+	}
 }

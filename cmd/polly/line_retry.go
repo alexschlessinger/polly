@@ -2,7 +2,7 @@ package main
 
 import (
 	"fmt"
-	"slices"
+	"time"
 
 	"github.com/alexschlessinger/pollytool/llm"
 )
@@ -27,14 +27,8 @@ func (ui *lineTurnUI) ModelAttemptStarted(_, _ int) {
 		ui.endAnswerLocked()
 	}
 	ui.attemptOutput = false
-	ui.thinkingBreak = true
-	ui.attemptThought = reasoningRecord{}
 	if a := ui.activity; a != nil {
 		a.retry = modelRetryStatus{}
-		if a.details != nil {
-			ui.attemptThought = a.details.thought
-			ui.attemptThought.tail = slices.Clone(a.details.thought.tail)
-		}
 	}
 }
 
@@ -60,10 +54,7 @@ func (ui *lineTurnUI) ModelAttemptAborted(_, attempt int, _ error) {
 	if a := ui.activity; a != nil {
 		a.bankThinking()
 		a.state, a.toolName = turnStateWaiting, ""
-		if a.details != nil {
-			// Failed reasoning must not appear in the accepted turn's details.
-			a.details.thought = ui.attemptThought
-		}
+		a.heldLabel, a.heldUntil = "", time.Time{}
 	}
 	ui.attemptOutput = false
 	ui.renderActivityLocked()
@@ -79,6 +70,7 @@ func (ui *lineTurnUI) ModelRetry(event llm.RetryEvent) {
 	if event.Waiting {
 		ui.activity.bankThinking()
 		ui.activity.state, ui.activity.toolName = turnStateWaiting, ""
+		ui.activity.heldLabel, ui.activity.heldUntil = "", time.Time{}
 	}
 	ui.renderActivityLocked()
 }

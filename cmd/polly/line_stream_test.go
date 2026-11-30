@@ -38,7 +38,15 @@ func lineTestScreen(raw string) string {
 			case 'A':
 				y = max(0, y-max(1, arg))
 			case 'K':
-				lines[y] = map[int]rune{}
+				if arg == 2 {
+					lines[y] = map[int]rune{}
+				} else {
+					for col := range lines[y] {
+						if col >= x {
+							delete(lines[y], col)
+						}
+					}
+				}
 			}
 			raw = raw[end+1:]
 			continue
@@ -373,7 +381,7 @@ func TestLineStreamingApprovalDefersTextAndNotices(t *testing.T) {
 }
 
 func TestLineCompletionRejectsLateCallbacks(t *testing.T) {
-	ui, out, status := activityTestUI(t, true, &Config{ActivityDetails: true})
+	ui, out, status := activityTestUI(t, true, &Config{})
 	ui.AppendAssistantText("answer")
 	ui.FinishTextTurn()
 	ui.CompleteTurn(turnCompletion{})
@@ -389,8 +397,8 @@ func TestLineCompletionRejectsLateCallbacks(t *testing.T) {
 	}
 }
 
-func TestPrintedImageDetailsDoNotResendPreviews(t *testing.T) {
-	ui, out, status := activityTestUI(t, true, &Config{ActivityDetails: true})
+func TestPrintedImagePreviewsStayOffStdout(t *testing.T) {
+	ui, out, status := activityTestUI(t, true, &Config{})
 	path := t.TempDir() + "/image.png"
 	writeImageFixture(t, path, 8, 4)
 	ui.activity.imageCaps = outputCapabilities{surface: outputSurfaceLineANSI, imageProtocol: termimg.ProtocolKitty, columns: 80}
@@ -402,11 +410,11 @@ func TestPrintedImageDetailsDoNotResendPreviews(t *testing.T) {
 	ui.FinishTextTurn()
 	ui.CompleteTurn(turnCompletion{})
 	ui.Stop()
-	if strings.Count(status.String(), "\x1b_Ga=T") != 1 || strings.Count(status.String(), "  Images\n") != 1 {
-		t.Fatal("image details duplicated preview or group")
+	if strings.Count(status.String(), "\x1b_Ga=T") != 1 {
+		t.Fatal("image preview was duplicated")
 	}
 	if out.String() != "answer\n" {
-		t.Fatal("image details entered stdout")
+		t.Fatal("image preview entered stdout")
 	}
 }
 
@@ -440,7 +448,7 @@ func TestNarrowLiveAgentsShowAggregateStatus(t *testing.T) {
 	ui.toolMu.Lock()
 	rows := ui.activityRowsLocked(false)
 	ui.toolMu.Unlock()
-	if got := strings.Join(rows, "\n"); !strings.Contains(got, "waiting for agents") || strings.Contains(got, "thinking") || strings.Contains(got, "description") {
+	if got := strings.Join(rows, "\n"); len(rows) != 1 || lineOutputWidth(got) > 23 || !strings.Contains(got, "waiting for") || strings.Contains(got, "thinking") || strings.Contains(got, "description") {
 		t.Fatalf("unexpected agent status: %q", got)
 	}
 }

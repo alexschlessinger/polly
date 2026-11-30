@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/style"
+	"github.com/alexschlessinger/pollytool/llm"
 	"github.com/alexschlessinger/pollytool/messages"
 	"github.com/alexschlessinger/pollytool/swarm"
 )
@@ -19,6 +20,20 @@ func withParentTurnUI(ctx context.Context, turnUI TurnUI) context.Context {
 func parentTurnUIFrom(ctx context.Context) TurnUI {
 	turnUI, _ := ctx.Value(parentTurnUIKey{}).(TurnUI)
 	return turnUI
+}
+
+type turnAggregateKey struct{}
+
+func withTurnAggregate(ctx context.Context, agg *turnAggregate) context.Context {
+	if agg == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, turnAggregateKey{}, agg)
+}
+
+func turnAggregateFrom(ctx context.Context) *turnAggregate {
+	agg, _ := ctx.Value(turnAggregateKey{}).(*turnAggregate)
+	return agg
 }
 
 type askingMemberKey struct{}
@@ -64,6 +79,12 @@ type childTurnUI struct {
 func (u *childTurnUI) ModelAttemptAborted(_, _ int, _ error) {
 	if u.activity != nil {
 		u.activity.phase(turnStateWaiting)
+	}
+}
+
+func (u *childTurnUI) ModelRetry(event llm.RetryEvent) {
+	if u.activity != nil {
+		u.activity.retry(event)
 	}
 }
 

@@ -723,3 +723,24 @@ func TestRemoteFollowRecoversSubscriptionOverflowDuringInnerDrain(t *testing.T) 
 		t.Fatalf("recovered tool ends = %v, want [bash:ok:inner-out]", ui.ends)
 	}
 }
+
+// A child's text told twice counts once, as the root's does.
+func TestRemoteChildrenCountReplayedDeltasOnce(t *testing.T) {
+	c := newRemoteChildren()
+	child := control.ID("child-1")
+	for _, step := range []struct {
+		delta control.Delta
+		want  string
+	}{
+		{control.Delta{Kind: control.TextAnswer, At: 0, Text: "hello"}, "hello"},
+		{control.Delta{Kind: control.TextAnswer, At: 3, Text: "lo wor"}, " wor"},
+		{control.Delta{Kind: control.TextAnswer, At: 0, Text: "hel"}, ""},
+		{control.Delta{Kind: control.TextReasoning, At: 0, Text: "hm"}, "hm"},
+		{control.Delta{Last: true}, ""},
+		{control.Delta{Kind: control.TextAnswer, At: 0, Text: "next"}, "next"},
+	} {
+		if got := c.fresh(child, step.delta); got != step.want {
+			t.Fatalf("fresh(%+v) = %q, want %q", step.delta, got, step.want)
+		}
+	}
+}

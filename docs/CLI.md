@@ -121,24 +121,36 @@ Assistant commentary is retained in session history for provider replay and
 is hidden from the main chat and line output, which show only final or unphased
 answer text. The agent panel exposes interim commentary as progress updates.
 
-The settled answer goes to stdout. Live activity goes to stderr and clears
-itself when the turn ends. Redirected stdout gets raw Markdown, and activity is
-left out entirely when stderr is redirected or `TERM=dumb`.
+The settled answer goes to stdout. Live activity goes to stderr as a single
+overwritten line and settles at turn end into a dim summary trailer (model,
+thought time, tool/agent counts, elapsed time, total tokens, aggregate `tok/s`,
+cache hit rate, and total cost across parent and agents). Redirected stdout
+gets raw Markdown, and status output is left out entirely when stderr is
+redirected, `TERM=dumb`, or `--quiet` is set (and the human trailer is omitted
+when `--metadata` owns stderr).
 
-Activity is plain text and ignores the theme. The live line names what the
-turn is doing, counts tools and agents, and ticks its elapsed time once a
-second; when the terminal is narrow it drops fields rather than wrapping. The
-settled summary lists thought time, tool and agent counts, elapsed time,
-tokens, cache hits, and cost. Only failed tool calls, warnings, and a failed
-turn are marked with `✗`, and those are the only lines colored (red);
-`NO_COLOR` turns that off too.
+The status line ignores the theme: a Braille spinner and the current state
+(`thinking`, `writing` while buffering a settled answer, `streaming` under
+`--stream`, `running <tool>`, `waiting for agents`, or retry wait) sit on the
+left in the terminal's normal foreground while fixed-width metadata (tool/agent
+counts, bare model name, elapsed time, aggregate generation `tok/s`, and total
+run cost) right-aligns in ANSI dim so state and metric changes don't shift
+columns horizontally; alerts (warnings, `✗` notices, and retry waits) print
+red, and `NO_COLOR` turns off styling while keeping the spinner and cursor
+updates. When the terminal is narrow, optional metadata drops rather than
+wrapping.
+
+On a live TTY stderr without `--quiet`, one-shot runs also emit terminal
+signals matching the TUI: `OSC 7501` program status (including active workers
+and `--confirm` approval prompts) in Rex, `OSC 9;4` taskbar progress in Ghostty
+and Windows Terminal, and window title updates wrapped in `CSI 22/23` title
+push/pop — all cleared on exit.
 
 | Flag | Effect |
 |---|---|
 | `--stream` | Emit text as it arrives |
 | `--quiet` | Hide activity |
-| `--activity-details` | Print bounded thought, tool, agent, and image summaries at turn end |
-| `--meta` | Emit a `polly-meta` record |
+| `--metadata` | Emit a JSON run-outcome object to stderr |
 
 A turn that hits a token or iteration cap exits with an incomplete-turn status.
 
@@ -291,12 +303,16 @@ report for both `/context` and `/context text`.
 The Changes count, such as `+100 −20`, is informational. Open a tool row for its
 recorded diff; use Git to inspect the net workspace diff.
 
-A `~` anywhere means an estimate. The status bar totals what the session has
-spent since this Polly opened it, swarm members included. `/context text` reports
-the last turn on its own when available: its time, tokens in and out, cache rate,
-and cost, exact when the provider bills it (OpenRouter) and estimated from the
-model's advertised rates otherwise. `--meta` adds `cost_usd`, plus `cost_estimated=true`
-when the cost wasn't billed.
+A `~` anywhere means an estimate. While a turn is running, the status bar's
+left slot shows elapsed time beside live aggregate generation `tok/s` (parent
+and parallel agents combined) whenever horizontal room allows, while the right
+side totals what the session has spent since this Polly opened it, swarm
+members included. The Context popup and `/context text` also report the last
+turn's rollup when available: its time, total tokens in and out across parent
+and agents, aggregate `tok/s`, cache rate, and total turn cost, exact when the
+provider bills it (OpenRouter) and estimated from the model's advertised rates
+otherwise. `--metadata` emits a JSON object to stderr including `tokens_per_second`,
+`cost_usd`, and `cost_estimated` (when estimated rather than billed).
 
 A session open in another running Polly is unavailable in the picker. Inside
 [Rex, tmux, or Zellij](#terminal-multiplexers), picking it switches to that
@@ -866,8 +882,6 @@ earlier rounds of the same turn were saved.
 Reasoning uses the same Markdown layout as responses, including paragraphs,
 lists, code, links, and tables, with muted colors. An opened thought shows the
 retained tail of its step's text and notes when earlier text has been trimmed.
-The line frontend's `--activity-details` prints a short thought tail at
-settlement rather than streaming a live thought preview.
 
 ### Tools and changes
 

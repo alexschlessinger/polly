@@ -11,15 +11,16 @@ import (
 	"unicode"
 
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/style"
+	"github.com/alexschlessinger/pollytool/llm"
 	"github.com/alexschlessinger/pollytool/messages"
 	ui "github.com/metaspartan/gotui/v5"
 	"golang.org/x/term"
 )
 
 // Status capabilities belong to stderr, independently of the answer on stdout.
-// The status surface is plain text: it never reads the theme, and color means
-// only the alert red on failures and warnings. NO_COLOR turns that off without
-// disabling cursor updates.
+// The status surface ignores the theme: on a color TTY the live state uses
+// normal foreground, trailing metadata uses ANSI dim, and failures/warnings
+// use alert red. NO_COLOR turns those off without disabling cursor updates.
 type lineStatusCapabilities struct {
 	live    bool
 	color   bool
@@ -40,11 +41,16 @@ type lineActivityItem struct {
 	agent     bool
 	name      string
 	launch    *lineAgentProgress
-	detail    *lineToolDetail
 }
 
+const defaultWaitingHold = 300 * time.Millisecond
+
 type lineAgentProgress struct {
-	label, status string
+	callID        string
+	memberID      string
+	label         string
+	status        string
+	liveDetail    string
 	active        bool
 	tools, images int
 	thought       time.Duration
@@ -62,6 +68,11 @@ type lineActivity struct {
 	state         turnState
 	retry         modelRetryStatus
 	toolName      string
+	waitingHold   time.Duration
+	heldLabel     string
+	heldUntil     time.Time
+	lastTP        turnThroughput
+	lastTPUpdated time.Time
 	loggedLabel   string
 	notice        string
 	outcome       turnOutcome
@@ -73,12 +84,13 @@ type lineActivity struct {
 	scopes        map[string]*lineChildActivity
 	elapsed       time.Duration
 	completed     bool
-	details       *lineActivityDetails
 	// thought banks the parent's reasoning time by phase, the way the TUI
 	// banks it by segment; reasoned records that any reasoning arrived.
 	thought                  time.Duration
 	thinkingSince            time.Time
 	reasoned                 bool
+	model, modelSpeed        string
+	agg                      *turnAggregate
 	in, out                  int
 	estimated                bool
 	cost                     turnCost
@@ -105,13 +117,23 @@ func (ui *lineTurnUI) startActivityLocked() {
 	if width, _, err := term.GetSize(int(os.Stderr.Fd())); err == nil && width > 0 {
 		columns = width
 	}
-	ui.activity = &lineActivity{
-		caps:    resolveLineStatusCapabilities(ui.stderrTTY, columns, os.Getenv),
-		started: time.Now(), state: turnStateWaiting,
-		imageCaps: resolveOutputCapabilities(conversationModeOneShot, false, ui.stderrTTY, columns, os.Getenv),
+	caps := resolveLineStatusCapabilities(ui.stderrTTY, columns, os.Getenv)
+	var waitingHold time.Duration
+	if caps.live {
+		waitingHold = defaultWaitingHold
 	}
-	if ui.config.ActivityDetails {
-		ui.activity.details = &lineActivityDetails{}
+	ui.activity = &lineActivity{
+		caps:        caps,
+		started:     time.Now(),
+		state:       turnStateWaiting,
+		waitingHold: waitingHold,
+		model:       ui.model,
+		modelSpeed:  ui.modelSpeed,
+		agg:         ui.agg,
+		imageCaps:   resolveOutputCapabilities(conversationModeOneShot, false, ui.stderrTTY, columns, os.Getenv),
+	}
+	if !ui.interactive && ui.activity.caps.live {
+		ui.fx = newLineTerminalFX(ui.errWriter, os.Getenv)
 	}
 	ui.renderActivityLocked()
 	if !ui.activity.caps.live {
@@ -134,6 +156,9 @@ func (ui *lineTurnUI) renderActivityLocked() {
 	if ui.completed || ui.prompting {
 		return
 	}
+	if a := ui.activity; a != nil && !a.stopped && !a.paused && a.caps.live {
+		ui.fx.sync(a, false, "")
+	}
 	if ui.stream != nil {
 		ui.stream.draw(ui, false)
 		if ui.sameTerminal {
@@ -155,22 +180,9 @@ func (ui *lineTurnUI) renderActivityLocked() {
 	if a.visible && text == a.lastText {
 		return
 	}
-	ui.statusFrame.clear(ui.errWriter, columns, 0)
-	ui.statusFrame.write(ui.errWriter, rows)
-	a.visible = true
+	ui.statusFrame.replace(ui.errWriter, columns, rows)
+	a.visible = len(rows) > 0
 	a.lastText = text
-}
-
-// liveFields is the live row's activity: the busy label and the counts. The
-// thought timer waits for the trailer; "thinking" already says what is going
-// on, and a second ticking number would only add motion.
-func (a *lineActivity) liveFields() []turnDockField {
-	label := a.busyLabel()
-	if a.notice != "" {
-		label += " · " + a.notice
-	}
-	fields := []turnDockField{{raw: label, rendered: style.Styled(label, "muted", "")}}
-	return append(fields, a.countFields()...)
 }
 
 // liveElapsed is the live row's elapsed time in whole seconds, so the row
@@ -183,10 +195,14 @@ func liveElapsed(d time.Duration) string {
 }
 
 func (a *lineActivity) busyLabel() string {
+	return a.busyLabelAt(time.Now())
+}
+
+func (a *lineActivity) busyLabelAt(now time.Time) string {
 	if a.retry.waiting {
-		return a.retry.label(time.Now())
+		return a.retry.label(now)
 	}
-	if a.state != turnStateThinking && a.state != turnStateStreaming {
+	if a.state != turnStateThinking && a.state != turnStateStreaming && a.state != turnStateWriting {
 		for _, item := range a.active {
 			if item.scope == "" && !item.agent {
 				return turnBusyLabel(turnStateTool, item.name, false)
@@ -198,7 +214,25 @@ func (a *lineActivity) busyLabel() string {
 			}
 		}
 	}
+	if a.state == turnStateWaiting && a.heldLabel != "" && now.Before(a.heldUntil) {
+		return a.heldLabel
+	}
 	return turnBusyLabel(a.state, a.toolName, false)
+}
+
+// liveThroughput quantizes live tok/s updates to a 1s cadence (matching
+// liveElapsed) after the metric first becomes known, so 200ms ticks don't make
+// the number flutter.
+func (a *lineActivity) liveThroughput(now time.Time) turnThroughput {
+	_, _, _, _, tp := a.effectiveUsage()
+	if !tp.known {
+		return turnThroughput{}
+	}
+	if !a.lastTP.known || now.Sub(a.lastTPUpdated) >= time.Second {
+		a.lastTP = tp
+		a.lastTPUpdated = now
+	}
+	return a.lastTP
 }
 
 func (a *lineActivity) thoughtDuration() time.Duration {
@@ -209,8 +243,30 @@ func (a *lineActivity) thoughtDuration() time.Duration {
 	return elapsed
 }
 
+func (a *lineActivity) effectiveUsage() (in, out int, estimated bool, cost turnCost, throughput turnThroughput) {
+	if a.agg != nil {
+		snap := a.agg.snapshot()
+		if snap.in > 0 || snap.out > 0 || snap.cost.known || snap.throughput.known {
+			return snap.in, snap.out, snap.estimated, snap.cost, snap.throughput
+		}
+	}
+	return a.in, a.out, a.estimated, a.cost, turnThroughput{}
+}
+
 func (a *lineActivity) summary() turnActivitySummary {
-	s := turnActivitySummary{Reasoned: a.reasoned, Thought: a.thoughtDuration(), Tools: a.tools, Images: a.images, Outcome: a.outcome, Elapsed: a.elapsed, In: a.in, Out: a.out, Cost: a.cost}
+	in, out, _, cost, tp := a.effectiveUsage()
+	s := turnActivitySummary{
+		Reasoned:   a.reasoned,
+		Thought:    a.thoughtDuration(),
+		Tools:      a.tools,
+		Images:     a.images,
+		Outcome:    a.outcome,
+		Elapsed:    a.elapsed,
+		In:         in,
+		Out:        out,
+		Cost:       cost,
+		Throughput: tp,
+	}
 	for _, launch := range a.launches {
 		s.Agents.addOutcome(launch.status, launch.active)
 	}
@@ -267,7 +323,7 @@ func alertStatusLine(text string) string {
 
 // plainStatusText flattens gotui style markup to its text. Status rows are
 // composed with the TUI's field builders and share their fitting rules, but
-// stderr prints the words alone.
+// stderr ignores the theme.
 func plainStatusText(markup string) string {
 	var out bytes.Buffer
 	for _, cell := range style.ParseCells(markup, ui.StyleClear) {
@@ -343,10 +399,20 @@ func (ui *lineTurnUI) activityStateLocked(state turnState, toolName string) {
 	if a == nil || a.stopped || (a.state == state && a.toolName == toolName) {
 		return
 	}
-	ui.clearActivityLocked()
+	prevLabel := ""
+	if state == turnStateWaiting && a.state != turnStateWaiting && a.state != turnStateIdle {
+		prevLabel = turnBusyLabel(a.state, a.toolName, false)
+	}
 	a.bankThinking()
 	a.state, a.toolName = state, toolName
 	a.notice = ""
+	if state == turnStateWaiting && prevLabel != "" && a.waitingHold > 0 {
+		a.heldLabel = prevLabel
+		a.heldUntil = time.Now().Add(a.waitingHold)
+	} else if state != turnStateWaiting {
+		a.heldLabel = ""
+		a.heldUntil = time.Time{}
+	}
 	if state == turnStateThinking {
 		a.reasoned = true
 		a.thinkingSince = time.Now()
@@ -390,17 +456,20 @@ func (ui *lineTurnUI) activityToolsLocked(scope string, calls []messages.ChatMes
 		item := lineActivityItem{scope: scope, id: call.ID, agent: agent, name: call.Name}
 		if scope == "" {
 			if agent {
-				item.launch = &lineAgentProgress{label: lineAgentName(call, fmt.Sprintf("agent %d", len(a.launches)+1)), status: "starting", active: true}
+				item.launch = &lineAgentProgress{
+					callID: call.ID,
+					label:  lineAgentName(call, fmt.Sprintf("agent %d", len(a.launches)+1)),
+					status: "starting",
+					active: true,
+				}
 				a.launches = append(a.launches, item.launch)
 			} else {
 				a.tools++
-				if a.details != nil {
-					item.detail = a.details.startTool(call)
-				}
 			}
 		} else if child := a.scopes[scope]; child != nil {
 			if !agent {
 				child.launch.tools++
+				child.launch.liveDetail = "running " + toolDisplayName(call.Name)
 			}
 		}
 		a.active = append(a.active, item)
@@ -413,13 +482,46 @@ func (ui *lineTurnUI) activityToolEndLocked(scope, prefix string, call messages.
 		for i, item := range a.active {
 			if item.scope == scope && item.id == call.ID {
 				if item.launch != nil {
+					if err == nil && !toolWasDenied(result) {
+						if memberID := spawnedMemberID(result); memberID != "" {
+							// Async spawn_agent returns once the worker is
+							// launched. Bind its memberID and keep it running
+							// until finishMember settles it (or merge if
+							// memberActivity already created the live entry).
+							merged := false
+							for _, existing := range a.launches {
+								if existing != item.launch && existing.memberID == memberID {
+									if existing.callID == "" {
+										existing.callID = item.launch.callID
+									}
+									merged = true
+									break
+								}
+							}
+							if merged {
+								for j, candidate := range a.launches {
+									if candidate == item.launch {
+										a.launches = append(a.launches[:j], a.launches[j+1:]...)
+										break
+									}
+								}
+							} else if item.launch.memberID != memberID || item.launch.active {
+								item.launch.memberID = memberID
+								item.launch.active = true
+								item.launch.status = "running"
+							}
+							// Otherwise the member was bound to this launch and
+							// finishMember has settled it already: a worker that
+							// ends before its spawn reports back stays ended.
+							a.active = append(a.active[:i], a.active[i+1:]...)
+							break
+						}
+					}
 					item.launch.active = false
+					item.launch.liveDetail = ""
 					if item.launch.status == "starting" || err != nil || toolWasDenied(result) {
 						item.launch.status = toolActivityOutcome(toolWasDenied(result), err)
 					}
-				}
-				if item.detail != nil {
-					item.detail.finish(pres)
 				}
 				a.active = append(a.active[:i], a.active[i+1:]...)
 				break
@@ -438,21 +540,47 @@ func (ui *lineTurnUI) activityToolEndLocked(scope, prefix string, call messages.
 					}
 				}
 			}
+		} else if child := a.scopes[scope]; child != nil {
+			child.launch.liveDetail = ""
+			for _, item := range a.active {
+				if item.scope == scope && !item.agent {
+					child.launch.liveDetail = "running " + toolDisplayName(item.name)
+					break
+				}
+			}
 		}
 	}
-	// Successful work only updates counts. Never leave a per-call transcript
-	// (including child calls or result-line metadata) in normal scrollback/logs.
-	if pres.outcome != toolOutcomeOK {
+	// Successful work only updates counts. In one-shot mode, keep transient
+	// child tool errors off the parent's live notice too: workers routinely
+	// probe or retry internally and finish cleanly, while real worker failures
+	// surface in the agent summary.
+	if pres.outcome != toolOutcomeOK && (ui.interactive || scope == "") {
 		ui.activityLineLocked("  ✗ " + prefix + toolDisplayName(call.Name) + " · " + pres.meta())
 	}
 }
 
+func spawnedMemberID(result string) string {
+	var out struct {
+		Member string `json:"member"`
+	}
+	if json.Unmarshal([]byte(result), &out) == nil {
+		return strings.TrimSpace(out.Member)
+	}
+	return ""
+}
+
 func lineAgentName(call messages.ChatMessageToolCall, fallback string) string {
 	var args struct {
-		Label string `json:"label"`
+		Label    string `json:"label"`
+		TaskName string `json:"task_name"`
 	}
-	if json.Unmarshal([]byte(call.Arguments), &args) == nil && strings.TrimSpace(args.Label) != "" {
-		return style.Truncate(cleanActivityText(args.Label), 40)
+	if json.Unmarshal([]byte(call.Arguments), &args) == nil {
+		if label := strings.TrimSpace(args.Label); label != "" {
+			return style.Truncate(cleanActivityText(label), 40)
+		}
+		if taskName := strings.TrimSpace(args.TaskName); taskName != "" {
+			return style.Truncate(cleanActivityText(strings.ReplaceAll(taskName, "_", " ")), 40)
+		}
 	}
 	return fallback
 }
@@ -483,7 +611,6 @@ func (ui *lineTurnUI) CompleteTurn(completion turnCompletion) {
 		if a.elapsed == 0 {
 			a.elapsed = time.Since(a.started)
 		}
-		ui.finishDetailsLocked(completion)
 		ui.finishActivityLocked()
 	}
 }
@@ -506,8 +633,144 @@ type lineChildActivityHost interface {
 	childActivity(messages.ChatMessageToolCall) *lineChildActivity
 }
 
+type lineMemberActivityHost interface {
+	memberActivity(call messages.ChatMessageToolCall, memberID, label string) *lineChildActivity
+	finishMember(memberID, status string)
+}
+
 func (ui *lineTurnUI) childActivity(call messages.ChatMessageToolCall) *lineChildActivity {
 	return ui.newChildActivity("", call)
+}
+
+func (ui *lineTurnUI) memberActivity(call messages.ChatMessageToolCall, memberID, label string) *lineChildActivity {
+	ui.toolMu.Lock()
+	defer ui.toolMu.Unlock()
+	a := ui.activity
+	if a == nil || a.stopped {
+		return nil
+	}
+	var launch *lineAgentProgress
+	if call.ID != "" && call.Name == "spawn_agent" {
+		for _, item := range a.active {
+			if item.scope == "" && item.id == call.ID && item.launch != nil {
+				launch = item.launch
+				break
+			}
+		}
+	}
+	if launch == nil && memberID != "" {
+		for _, existing := range a.launches {
+			if existing.memberID == memberID {
+				launch = existing
+				break
+			}
+		}
+	}
+	if launch == nil && call.ID != "" && call.Name == "spawn_agent" {
+		for _, existing := range a.launches {
+			if existing.callID == call.ID && (existing.memberID == "" || existing.memberID == memberID) {
+				launch = existing
+				break
+			}
+		}
+	}
+	cleanLabel := style.Truncate(cleanActivityText(strings.TrimSpace(label)), 40)
+	if launch == nil {
+		if cleanLabel == "" {
+			cleanLabel = fmt.Sprintf("agent %d", len(a.launches)+1)
+		}
+		launch = &lineAgentProgress{
+			callID:   call.ID,
+			memberID: memberID,
+			label:    cleanLabel,
+			status:   "running",
+			active:   true,
+		}
+		a.launches = append(a.launches, launch)
+	} else {
+		if memberID != "" {
+			launch.memberID = memberID
+		}
+		if cleanLabel != "" && strings.HasPrefix(launch.label, "agent ") {
+			launch.label = cleanLabel
+		}
+		launch.active = true
+		launch.status = "running"
+		launch.liveDetail = ""
+	}
+	a.nextScope++
+	c := &lineChildActivity{
+		ui:     ui,
+		scope:  fmt.Sprint(a.nextScope),
+		prefix: launch.label + ": ",
+		label:  launch.label,
+		launch: launch,
+		state:  turnStateWaiting,
+		direct: true,
+	}
+	if a.scopes == nil {
+		a.scopes = make(map[string]*lineChildActivity)
+	}
+	a.scopes[c.scope] = c
+	ui.renderActivityLocked()
+	return c
+}
+
+func (ui *lineTurnUI) finishMember(memberID, status string) {
+	ui.toolMu.Lock()
+	defer ui.toolMu.Unlock()
+	a := ui.activity
+	if a == nil || a.stopped || memberID == "" {
+		return
+	}
+	var launch *lineAgentProgress
+	for _, candidate := range a.launches {
+		if candidate.memberID == memberID {
+			launch = candidate
+			break
+		}
+	}
+	if launch == nil {
+		return
+	}
+	launch.active = false
+	launch.liveDetail = ""
+	if status != "" {
+		launch.status = status
+	} else if launch.status == "running" || launch.status == "starting" {
+		launch.status = "done"
+	}
+	for scope, child := range a.scopes {
+		if child.launch == launch {
+			child.stateLocked(turnStateIdle, "")
+			child.completed = true
+			delete(a.scopes, scope)
+		}
+	}
+	ui.renderActivityLocked()
+}
+
+// remoteAgentActivity implements remoteAgentLinker so --backend child updates
+// flow into OSC 7501 worker status and agent tracking.
+func (ui *lineTurnUI) remoteAgentActivity(callID, session, live string) {
+	ui.toolMu.Lock()
+	defer ui.toolMu.Unlock()
+	a := ui.activity
+	if a == nil || a.stopped || callID == "" {
+		return
+	}
+	for _, launch := range a.launches {
+		if launch.callID == callID {
+			if session != "" && launch.memberID == "" {
+				launch.memberID = session
+			}
+			if live != "" {
+				launch.liveDetail = cleanActivityText(live)
+			}
+			ui.renderActivityLocked()
+			return
+		}
+	}
 }
 
 func (ui *lineTurnUI) newChildActivity(parentScope string, call messages.ChatMessageToolCall) *lineChildActivity {
@@ -559,6 +822,18 @@ func (c *lineChildActivity) stateLocked(state turnState, name string) {
 		c.thinkingSince = time.Now()
 	}
 	c.state, c.toolName = state, name
+	switch state {
+	case turnStateThinking:
+		c.launch.liveDetail = "thinking"
+	case turnStateStreaming, turnStateWriting:
+		c.launch.liveDetail = "writing"
+	case turnStateWaiting:
+		if c.ui.activity.runningIn(c.scope) == 0 {
+			c.launch.liveDetail = ""
+		}
+	case turnStateIdle:
+		c.launch.liveDetail = ""
+	}
 }
 
 func (c *lineChildActivity) phase(state turnState) {
@@ -568,6 +843,21 @@ func (c *lineChildActivity) phase(state turnState) {
 		return
 	}
 	c.stateLocked(state, "")
+	c.ui.renderActivityLocked()
+}
+
+func (c *lineChildActivity) retry(event llm.RetryEvent) {
+	c.ui.toolMu.Lock()
+	defer c.ui.toolMu.Unlock()
+	if c.ui.activity.stopped || c.completed {
+		return
+	}
+	if event.Waiting {
+		c.stateLocked(turnStateWaiting, "")
+		c.launch.liveDetail = "retrying"
+	} else {
+		c.launch.liveDetail = ""
+	}
 	c.ui.renderActivityLocked()
 }
 
@@ -629,7 +919,6 @@ func (c *lineChildActivity) tools(calls []messages.ChatMessageToolCall) {
 	if c.ui.activity.stopped {
 		return
 	}
-	c.ui.clearActivityLocked()
 	if len(calls) > 0 {
 		c.stateLocked(turnStateTool, calls[0].Name)
 	}
@@ -663,9 +952,9 @@ func (c *lineChildActivity) media(images []style.Image) {
 	c.ui.renderActivityLocked()
 }
 
-// finishActivityLocked prints the settled summary: the TUI's turn trailer,
-// same fields in the same order, minus its click glyphs (nothing on stderr is
-// clickable).
+// finishActivityLocked prints the settled summary for fallback REPL turns and
+// live TTY one-shot runs. Redirected/dumb one-shot stderr and --metadata runs
+// stay silent so piped output and JSON metadata remain clean.
 func (ui *lineTurnUI) finishActivityLocked() {
 	a := ui.activity
 	if a == nil || a.stopped {
@@ -673,6 +962,8 @@ func (ui *lineTurnUI) finishActivityLocked() {
 	}
 	ui.clearActivityLocked()
 	a.stopped = true
+	ui.fx.shutdown()
+	ui.fx = nil
 	a.bankThinking()
 	if a.elapsed == 0 {
 		a.elapsed = time.Since(a.started)
@@ -680,11 +971,11 @@ func (ui *lineTurnUI) finishActivityLocked() {
 	for _, launch := range a.launches {
 		if launch.active {
 			launch.status, launch.active = "canceled", false
+			launch.liveDetail = ""
 		}
 	}
-	// A tool whose end never arrived may have half-changed the world. The
-	// trailer stays at parity with the TUI, so the fact goes to scrollback
-	// the way a failed or denied call does.
+	// A tool whose end never arrived may have half-changed the world. In
+	// interactive scrollback, record the unfinished call before the summary.
 	for _, item := range a.active {
 		if item.agent {
 			continue
@@ -701,7 +992,7 @@ func (ui *lineTurnUI) finishActivityLocked() {
 			a.outcome = turnOutcomeDone
 		}
 	}
-	if !ui.interactive {
+	if !ui.interactive && (!a.caps.live || ui.config.Metadata) {
 		return
 	}
 	for _, row := range ui.activityRowsLocked(true) {

@@ -132,6 +132,7 @@ func (b *remoteBackend) attachSession(ctx context.Context, config *Config, o *co
 	defer c.Close()
 	ui := newLineTurnUIWithCapabilities(config, nil, state.outputCapabilities)
 	ui.interactive = true
+	setTurnModel(ui, state.settings.Model, turnModelSpeed(config, state, &state.settings))
 	view := newRemoteTurnView(state, ui, false, false)
 	follow := &remoteFollow{client: c, id: id, view: view, detach: true, reach: func(ctx context.Context) (*control.Client, error) {
 		c, err := b.joinRunning(ctx, id)

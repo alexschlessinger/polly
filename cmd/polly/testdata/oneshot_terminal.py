@@ -110,12 +110,17 @@ def screen(data):
     """Interpret the renderer's owned-row operations for midpoint assertions."""
     text = data.decode(errors="replace")
     rows, x, y = [[]], 0, 0
-    for token in re.findall(r"\x1b\[[0-9;]*[A-Za-z]|[^\x1b]", text):
+    for token in re.findall(r"\x1b\][^\x1b\x07]*(?:\x1b\\|\x07)|\x1b\[[?0-9;]*[A-Za-z]|[^\x1b]", text):
+        if token.startswith("\x1b]"):
+            continue
         if token.startswith("\x1b["):
             if token.endswith("A"):
                 y = max(0, y-int(token[2:-1] or 1))
             elif token.endswith("K"):
-                rows[y] = []
+                if token[2:-1] == "2":
+                    rows[y] = []
+                else:
+                    rows[y] = rows[y][:x]
         elif token == "\r":
             x = 0
         elif token == "\n":
@@ -183,11 +188,14 @@ def run(name, terminal=False, destination="capture", flags=(), color=True, dumb=
             data[channels[fd]].extend(part)
         if terminal and not midpoint:
             current = screen(data["terminal"])
-            if "first" in current and ("--quiet" in flags or "streaming" in current) and proc.poll() is None:
+            if streaming:
+                if "first" in current and ("--quiet" in flags or "streaming" in current) and proc.poll() is None:
+                    midpoint = current
+                    if resize:
+                        fcntl.ioctl(master, termios.TIOCSWINSZ, struct.pack("HHHH", 16, 35, 0, 0))
+                        changed = True
+            elif ("running" in current or "thinking" in current or "writing" in current) and proc.poll() is None:
                 midpoint = current
-                if resize:
-                    fcntl.ioctl(master, termios.TIOCSWINSZ, struct.pack("HHHH", 16, 35, 0, 0))
-                    changed = True
         if interrupt and not sent and first in data["stdout"]:
             proc.send_signal(signal.SIGINT)
             sent = True
@@ -214,20 +222,35 @@ def run(name, terminal=False, destination="capture", flags=(), color=True, dumb=
             settled = screen(data["terminal"])
             assert settled.count("first answer.") == 1 and settled.count("Second paragraph.") == 1, (name, settled)
             assert "streaming" not in settled, (name, settled)
-            if "--activity-details" not in flags:
-                assert "✓" not in settled and "thought" not in settled, (name, settled)
+            assert "✓" not in settled, (name, settled)
+            if "--quiet" in flags or "--metadata" in flags:
+                assert "thought" not in settled, (name, settled)
+            else:
+                assert "fixture" in settled and "thought" in settled and "in /" in settled, (name, settled)
+            if prompt == "swarm coordination":
+                assert "3 agents" in settled, (name, settled)
+                assert b"failed" not in data["terminal"] and b"canceled" not in data["terminal"], (name, data["terminal"])
     elif prompt != "schema":
         expected = first if interrupt else answer
         if destination == ">>":
             expected = b"prefix\n"+expected
         assert data["stdout"] == expected, (name, data["stdout"], expected)
+    if terminal and "--quiet" not in flags:
+        assert b"\x1b[22;0t" in data["terminal"] and b"\x1b[23;0t" in data["terminal"], (name, "missing title push/pop", data["terminal"])
     if "--quiet" in flags:
         assert b"Thought" not in data["stderr"] and b"waiting" not in data["stderr"], name
-    if "--meta" in flags:
-        stderr = data["stderr"]
-        meta = stderr.index(b"polly-meta ")
-        assert b"\x1b" not in stderr[meta:]
-        assert all(line.startswith(b"polly-meta ") for line in stderr[meta:].splitlines()), (name, stderr)
+        assert b"\x1b[22;0t" not in data["terminal"], name
+    if "--metadata" in flags:
+        if terminal:
+            settled_lines = [line for line in screen(data["terminal"]).splitlines() if line.strip()]
+            record = json.loads(settled_lines[-1])
+        else:
+            stderr = data["stderr"]
+            assert b"\x1b" not in stderr, (name, stderr)
+            record = json.loads(stderr.decode())
+        assert record["stop_reason"] == ("max_tokens" if prompt == "cap" else "end_turn"), (name, record)
+        assert record["model"] == "ollama/fixture", (name, record)
+        assert record["input_tokens"] > 0 and record["output_tokens"] > 0, (name, record)
     if dumb or not terminal:
         assert b"\x1b" not in data["stderr"], (name, "redirected status escapes")
     if prompt == "swarm coordination":
@@ -247,6 +270,7 @@ def run(name, terminal=False, destination="capture", flags=(), color=True, dumb=
 cases = [
     ("default-settled", {"prompt": "settled", "streaming": False}),
     ("swarm-coordination", {"prompt": "swarm coordination", "streaming": False}),
+    ("swarm-coordination-live", {"prompt": "swarm coordination", "streaming": False, "terminal": True}),
     ("live", {"terminal": True}),
     ("no-color", {"terminal": True, "color": False}),
     ("quiet-live", {"terminal": True, "color": False, "flags": ["--quiet"]}),
@@ -255,18 +279,19 @@ cases = [
     ("append-live", {"terminal": True, "destination": ">>"}),
     ("pipe", {"destination": "pipe"}),
     ("separate-stderr", {}),
-    ("details-meta", {"flags": ["--activity-details", "--meta"]}),
-    ("quiet-details", {"flags": ["--quiet", "--activity-details"]}),
+    ("metadata", {"flags": ["--metadata"]}),
+    ("metadata-live", {"terminal": True, "flags": ["--metadata"]}),
+    ("quiet-metadata", {"flags": ["--quiet", "--metadata"]}),
     ("dumb", {"dumb": True}),
     ("interrupt", {"interrupt": True}),
     ("cap", {"prompt": "cap"}),
     ("schema", {"prompt": "schema", "flags": ["--schema", str(schema)]}),
-    ("schema-details", {"prompt": "schema", "flags": ["--schema", str(schema), "--activity-details", "--meta"]}),
+    ("schema-metadata", {"prompt": "schema", "flags": ["--schema", str(schema), "--metadata"]}),
 ]
 try:
     with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
         results = dict(pool.map(lambda case: run(case[0], **case[1]), cases))
-    assert results["schema"] == results["schema-details"]
+    assert results["schema"] == results["schema-metadata"]
     assert json.loads(results["schema"]) == {"value": "first"}
     print(f"{len(cases)} local-provider output and PTY cases passed")
 finally:

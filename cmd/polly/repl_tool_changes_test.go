@@ -375,30 +375,3 @@ func TestHistoryHydratorRestoresChanges(t *testing.T) {
 		t.Fatalf("hydration emitted extra entries: %q", m.flattenTranscript())
 	}
 }
-
-func TestLineActivityToolRowShowsChangeCounts(t *testing.T) {
-	line, _, status := activityTestUI(t, false, &Config{ActivityDetails: true})
-	call := messages.ChatMessageToolCall{ID: "e", Name: "edit_file", Arguments: `{"path":"main.go"}`}
-	line.AppendToolStart([]messages.ChatMessageToolCall{call})
-	line.AppendToolEnd(call, "Edited main.go", time.Second, nil)
-	line.AppendToolResult(call, toolDataResult(t, call, "Edited", editChanges("main.go")))
-	for _, id := range []string{"b1", "b2"} {
-		bash := messages.ChatMessageToolCall{ID: id, Name: "bash", Arguments: `{"command":"true"}`}
-		line.AppendToolStart([]messages.ChatMessageToolCall{bash})
-		line.AppendToolEnd(bash, "", time.Second, nil)
-		line.AppendToolResult(bash, toolDataResult(t, bash, "", tools.CommandResult{Changes: &tools.FileChanges{Reason: "not a git repository"}}))
-	}
-	line.AppendAssistantText("done")
-	line.CompleteTurn(turnCompletion{Elapsed: time.Second})
-	line.Stop()
-	got := status.String()
-	if !strings.Contains(got, "main.go +2 −1") {
-		t.Fatalf("counts missing: %s", got)
-	}
-	if strings.Contains(got, "+delta") || strings.Contains(got, "@@") {
-		t.Fatalf("line mode printed a diff body: %s", got)
-	}
-	if strings.Contains(got, "Command edits are not tracked here") {
-		t.Fatalf("notice count: %s", got)
-	}
-}

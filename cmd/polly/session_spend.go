@@ -89,6 +89,10 @@ type memberSpend struct {
 // compaction counts what a compaction summary on model, or on the member's
 // own ("") cost the member.
 func (m *memberSpend) compaction(model string, u llm.UsageUpdate) {
+	m.recordCompaction(model, u)
+}
+
+func (m *memberSpend) recordCompaction(model string, u llm.UsageUpdate) turnCost {
 	var rates turnRates
 	switch {
 	case model == "":
@@ -96,7 +100,9 @@ func (m *memberSpend) compaction(model string, u llm.UsageUpdate) {
 	case m.modelRates != nil:
 		rates = m.summaryRates(model)
 	}
-	m.spend.add(priceUsage(rates, u.ReportedCostUSD, u.CostReported, u.InputTokens, u.OutputTokens, u.CacheReadInputTokens, u.CacheWriteInputTokens))
+	cost := priceUsage(rates, u.ReportedCostUSD, u.CostReported, u.InputTokens, u.OutputTokens, u.CacheReadInputTokens, u.CacheWriteInputTokens)
+	m.spend.add(cost)
+	return cost
 }
 
 // summaryRates is the rates of a compaction model, looked up once.
@@ -117,34 +123,57 @@ func (m *memberSpend) beginAttempt() {
 }
 
 func (m *memberSpend) abortAttempt() {
+	_, _, _, _ = m.recordAbortAttempt()
+}
+
+func (m *memberSpend) recordAbortAttempt() (in, out int, cost turnCost, missing bool) {
 	// Only observed usage is chargeable. A failed attempt without usage is
 	// unknown, not a free model call.
 	if !m.last.CostReported && m.last.InputTokens == 0 && m.last.OutputTokens == 0 {
 		m.spend.add(turnCost{})
 		m.last = llm.UsageUpdate{}
-		return
+		return 0, 0, turnCost{}, true
 	}
-	m.iteration(0, m.last.InputTokens, m.last.OutputTokens)
+	in, out = m.last.InputTokens, m.last.OutputTokens
+	cost = m.recordIteration(0, in, out)
+	return in, out, cost, !cost.known
 }
 
 func (m *memberSpend) progress(u llm.UsageUpdate) {
-	m.last = u
+	_ = m.recordProgress(u)
 }
 
-func (m *memberSpend) iteration(_, in, out int) {
+func (m *memberSpend) recordProgress(u llm.UsageUpdate) turnCost {
+	m.last = u
+	if !u.CostReported && u.InputTokens <= 0 && u.OutputTokens <= 0 {
+		return turnCost{}
+	}
+	return priceUsage(m.memberRates(), u.ReportedCostUSD, u.CostReported, u.InputTokens, u.OutputTokens, u.CacheReadInputTokens, u.CacheWriteInputTokens)
+}
+
+func (m *memberSpend) iteration(iter, in, out int) {
+	_ = m.recordIteration(iter, in, out)
+}
+
+func (m *memberSpend) recordIteration(_, in, out int) turnCost {
 	last := m.last
 	m.last = llm.UsageUpdate{}
 	switch {
 	case last.CostReported:
-		m.spend.add(turnCost{usd: last.ReportedCostUSD, known: true})
+		cost := turnCost{usd: last.ReportedCostUSD, known: true}
+		m.spend.add(cost)
+		return cost
 	case in <= 0 && out <= 0:
+		return turnCost{}
 	default:
 		rates := m.memberRates()
 		if !rates.known {
 			m.spend.add(turnCost{})
-			return
+			return turnCost{}
 		}
-		m.spend.add(turnCost{usd: rates.cost(in, out, last.CacheReadInputTokens, last.CacheWriteInputTokens), known: true, estimated: true})
+		cost := turnCost{usd: rates.cost(in, out, last.CacheReadInputTokens, last.CacheWriteInputTokens), known: true, estimated: true}
+		m.spend.add(cost)
+		return cost
 	}
 }
 
