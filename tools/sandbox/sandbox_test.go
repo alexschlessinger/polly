@@ -1571,3 +1571,27 @@ func TestPrepareConfigRejectsPollyConfigWriteGrant(t *testing.T) {
 		t.Fatalf("PrepareConfig(DenyWrite=true, WritablePaths=[configPath]) error = %v", err)
 	}
 }
+
+// AmbientEnvAllowed answers for one name what filterEnv does for a whole
+// environment: code enforcing the policy in process must not see a variable
+// the sandboxed process would be denied, nor miss one it would get.
+func TestAmbientEnvAllowedAgreesWithFilterEnv(t *testing.T) {
+	names := []string{"PATH", "HOME", "REX_SERVER", "REX_SESSION", "SSH_AUTH_SOCK", "XDG_RUNTIME_DIR", "SERVICE_TOKEN", "POLLYTOOL_OPENAIKEY"}
+	env := make([]string, len(names))
+	for i, name := range names {
+		env[i] = name + "=value"
+	}
+	for _, cfg := range []Config{
+		{},
+		{PassEnv: []string{"SSH_AUTH_SOCK", "SERVICE_TOKEN"}},
+		{AllowEnv: []string{"PATH", "REX_SERVER"}},
+		{AllowEnv: []string{"PATH", "SERVICE_TOKEN"}, PassEnv: []string{"SSH_AUTH_SOCK", "REX_SESSION"}},
+	} {
+		filtered, _ := filterEnv(env, cfg.AllowEnv, cfg.PassEnv)
+		for _, name := range names {
+			if got, want := cfg.AmbientEnvAllowed(name), slices.Contains(filtered, name+"=value"); got != want {
+				t.Errorf("allowEnv %v passEnv %v: AmbientEnvAllowed(%s) = %v, filterEnv passes it = %v", cfg.AllowEnv, cfg.PassEnv, name, got, want)
+			}
+		}
+	}
+}

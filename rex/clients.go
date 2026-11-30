@@ -69,6 +69,13 @@ func (c *Client) InspectClient(ctx context.Context, clientID string) (*ClientDet
 	if cid == "" {
 		return nil, fmt.Errorf("rex client.inspect: client_id is required")
 	}
+	if ep, ok := c.useDirectAPI(); ok && !isCanonicalClientID(cid) {
+		resolved, err := c.resolveClientDirect(ctx, c.ensurePool(), ep, cid)
+		if err != nil {
+			return nil, err
+		}
+		cid = resolved
+	}
 	var out ClientDetails
 	if err := c.CallSession(ctx, "", "client.inspect", map[string]any{"client_id": cid}, &out); err != nil {
 		return nil, err
@@ -79,6 +86,26 @@ func (c *Client) InspectClient(ctx context.Context, clientID string) (*ClientDet
 // ListActions returns actions available on the server, or on clientID when
 // non-empty (or when WithClient is configured on the Client).
 func (c *Client) ListActions(ctx context.Context, clientID string) ([]ActionInfo, error) {
+	cid := clientID
+	if cid == "" {
+		cid = c.client
+	}
+	if _, ok := c.useDirectAPI(); ok {
+		if cid != "" {
+			details, err := c.InspectClient(ctx, cid)
+			if err != nil {
+				return nil, err
+			}
+			return details.Actions, nil
+		}
+		var out struct {
+			Actions []ActionInfo `json:"actions"`
+		}
+		if err := c.CallSession(ctx, "", "client.keymap", map[string]any{"server_actions": "all"}, &out); err != nil {
+			return nil, err
+		}
+		return out.Actions, nil
+	}
 	target := c
 	if clientID != "" {
 		target = c.ForClient(clientID)
@@ -131,6 +158,13 @@ func (c *Client) PerformClientAction(ctx context.Context, req PerformActionReque
 	}
 	if cid == "" {
 		return nil, fmt.Errorf("rex client.perform: client_id is required")
+	}
+	if ep, ok := c.useDirectAPI(); ok && !isCanonicalClientID(cid) {
+		resolved, err := c.resolveClientDirect(ctx, c.ensurePool(), ep, cid)
+		if err != nil {
+			return nil, err
+		}
+		cid = resolved
 	}
 	payload := req
 	payload.ClientID = cid

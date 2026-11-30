@@ -117,7 +117,8 @@ func (c *Client) Write(ctx context.Context, session, blockID, data string) (int,
 }
 
 // SendKey sends one or more named keys (for example "enter", "ctrl+c", "shift+g")
-// to a terminal block via "rex send-key".
+// to a terminal block via block.event (type "key") in direct API mode, or via
+// "rex send-key" in CLI mode.
 func (c *Client) SendKey(ctx context.Context, session, blockID string, keys ...string) error {
 	if len(keys) == 0 {
 		return fmt.Errorf("rex send-key: at least one key is required")
@@ -125,6 +126,37 @@ func (c *Client) SendKey(ctx context.Context, session, blockID string, keys ...s
 	bid := c.resolveBlock(blockID)
 	if bid == "" {
 		return fmt.Errorf("rex send-key: block_id is required")
+	}
+	if _, ok := c.useDirectAPI(); ok {
+		resolvedBID, err := c.resolveBlockForCall(ctx, session, bid)
+		if err != nil {
+			return err
+		}
+		events := make([]keyEvent, len(keys))
+		for i, k := range keys {
+			ev, err := parseKeyEvent(k)
+			if err != nil {
+				return &APIError{
+					Method:  "block.event",
+					Status:  400,
+					Code:    "bad_request",
+					Message: err.Error(),
+				}
+			}
+			events[i] = ev
+		}
+		for _, ev := range events {
+			if err := c.CallSession(ctx, session, "block.event", map[string]any{
+				"block_id": resolvedBID,
+				"event": map[string]any{
+					"type":    "key",
+					"payload": ev,
+				},
+			}, nil); err != nil {
+				return err
+			}
+		}
+		return nil
 	}
 	subArgs := []string{"send-key"}
 	if sid := c.resolveSession(session); sid != "" {

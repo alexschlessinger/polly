@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net"
+	"os"
 	"os/exec"
 	"strings"
 	"sync/atomic"
@@ -92,6 +94,13 @@ func (r *sandboxRexRunner) Start(context.Context, rex.CommandSpec) (rex.StreamPr
 	return nil, fmt.Errorf("streaming rex subprocesses are not supported by finite tool runner")
 }
 
+type rexSandboxDeniedError struct {
+	err error
+}
+
+func (e *rexSandboxDeniedError) Error() string { return e.err.Error() }
+func (e *rexSandboxDeniedError) Unwrap() error { return e.err }
+
 type rexToolBase struct {
 	name       string
 	workDir    string
@@ -100,6 +109,7 @@ type rexToolBase struct {
 	env        map[string]string
 	groups     *processGroups
 	runner     rex.CommandRunner
+	dialFn     rex.DialFunc // optional test override wrapped by policyDialContext
 }
 
 func newRexToolBase(registry *ToolRegistry, name string) (rexToolBase, error) {
@@ -157,19 +167,89 @@ func (b *rexToolBase) rebuildBase(r *ToolRegistry, policy sandbox.Config) (rexTo
 	return next, true, nil
 }
 
-func (b *rexToolBase) clientForArgs(args map[string]any) *rex.Client {
-	a := Args(args)
-	runner := b.runner
-	if runner == nil {
-		runner = &sandboxRexRunner{
-			workDir: b.workDir,
-			sb:      b.sandbox,
-			env:     b.env,
-			groups:  b.groups,
+func (b *rexToolBase) policyDialContext(ctx context.Context, network, addr string) (net.Conn, error) {
+	if b.sandbox != nil {
+		if b.sandboxCfg == nil {
+			return nil, &rexSandboxDeniedError{err: errors.New("rex connection blocked: sandbox policy unavailable")}
+		}
+		switch network {
+		case "unix":
+			if err := sandbox.UnixSocketAllowed(*b.sandboxCfg, addr); err != nil {
+				return nil, &rexSandboxDeniedError{err: err}
+			}
+		case "tcp", "tcp4", "tcp6":
+			host, _, err := net.SplitHostPort(addr)
+			if err != nil {
+				return nil, &rexSandboxDeniedError{err: fmt.Errorf("address %q is blocked: %w", addr, err)}
+			}
+			if err := sandbox.NetworkAllowed(*b.sandboxCfg, host); err != nil {
+				return nil, &rexSandboxDeniedError{err: err}
+			}
+		default:
+			return nil, &rexSandboxDeniedError{err: fmt.Errorf("network %q is blocked by sandbox policy", network)}
 		}
 	}
-	opts := []rex.Option{
-		rex.WithCommandRunner(runner),
+	if b.dialFn != nil {
+		return b.dialFn(ctx, network, addr)
+	}
+	var d net.Dialer
+	return d.DialContext(ctx, network, addr)
+}
+
+func (b *rexToolBase) policyEnvLookup(key string) string {
+	if b.sandbox != nil {
+		if b.sandboxCfg == nil {
+			return ""
+		}
+		if v, ok := b.sandboxCfg.Env[key]; ok {
+			return v
+		}
+		// What the sandboxed rex command would inherit, by the same rule:
+		// a strict AllowEnv alone decides when set, and otherwise all but
+		// the sensitive names pass, with PassEnv's exempted. REX_SERVER is
+		// no secret, so the server a launch selected reaches direct calls
+		// as it reached the command.
+		if b.sandboxCfg.AmbientEnvAllowed(key) {
+			return os.Getenv(key)
+		}
+		// Base directories are used only to locate candidate local socket paths;
+		// dialing any discovered socket is still gated by UnixSocketAllowed.
+		switch key {
+		case "HOME", "XDG_RUNTIME_DIR", "XDG_STATE_HOME":
+			return os.Getenv(key)
+		}
+		return ""
+	}
+	if v, ok := b.env[key]; ok {
+		return v
+	}
+	return os.Getenv(key)
+}
+
+func (b *rexToolBase) clientForArgs(args map[string]any) *rex.Client {
+	a := Args(args)
+	var opts []rex.Option
+	if b.runner != nil {
+		// Explicit runner override (for CLI-mode tests).
+		opts = append(opts, rex.WithCommandRunner(b.runner))
+	} else {
+		// Direct Rex API by default (enforcing sandbox policy in-process),
+		// with sandboxed CLI fallback for CLI-only operations such as rex_lua,
+		// hosts_check, and remote SSH/Tailscale -S targets.
+		// A rex command starts a missing local server; the direct API cannot,
+		// so asking for autostart sends that one case through the CLI.
+		opts = append(opts,
+			rex.WithAutoStart(true),
+			rex.WithDialContext(b.policyDialContext),
+			rex.WithEnvLookup(b.policyEnvLookup),
+			rex.WithClientInfo(rex.ClientInfo{Kind: "agent", Name: "polly"}),
+			rex.WithCommandRunner(&sandboxRexRunner{
+				workDir: b.workDir,
+				sb:      b.sandbox,
+				env:     b.env,
+				groups:  b.groups,
+			}),
+		)
 	}
 	if server := strings.TrimSpace(a.String("server")); server != "" {
 		opts = append(opts, rex.WithServer(server))
@@ -217,6 +297,10 @@ func wrapRexError(err error) error {
 	var te *ToolError
 	if errors.As(err, &te) {
 		return te
+	}
+	var denied *rexSandboxDeniedError
+	if errors.As(err, &denied) {
+		return NewToolError(denied.Error(), "sandbox_denied")
 	}
 	var apiErr *rex.APIError
 	if errors.As(err, &apiErr) {
@@ -317,6 +401,7 @@ func (t *rexInspectTool) ExecuteOutput(ctx context.Context, args map[string]any)
 	a := Args(args)
 	action := strings.TrimSpace(a.String("action"))
 	client := t.clientForArgs(args)
+	defer client.Close()
 
 	var (
 		res any
@@ -433,6 +518,7 @@ func (t *rexLayoutTool) ExecuteOutput(ctx context.Context, args map[string]any) 
 	a := Args(args)
 	action := strings.TrimSpace(a.String("action"))
 	client := t.clientForArgs(args)
+	defer client.Close()
 	sid := a.String("session")
 
 	var (
@@ -656,6 +742,7 @@ func (t *rexTerminalTool) ExecuteOutput(ctx context.Context, args map[string]any
 	a := Args(args)
 	action := strings.TrimSpace(a.String("action"))
 	client := t.clientForArgs(args)
+	defer client.Close()
 	sid := a.String("session")
 	bid := a.String("block")
 
@@ -774,7 +861,9 @@ func (t *rexLuaTool) ExecuteOutput(ctx context.Context, args map[string]any) (To
 	if secs := a.Int("for_seconds", 0); secs > 0 {
 		dur = time.Duration(secs) * time.Second
 	}
-	raw, err := t.clientForArgs(args).EvalLuaRaw(ctx, script, rex.LuaOptions{
+	client := t.clientForArgs(args)
+	defer client.Close()
+	raw, err := client.EvalLuaRaw(ctx, script, rex.LuaOptions{
 		SessionID: a.String("session"),
 		BlockID:   a.String("block"),
 		All:       a.Bool("all"),
@@ -803,7 +892,7 @@ func (t *rexAPITool) GetSchema() *schema.ToolSchema {
 	return t.cachedSchema(&rexAPISchemaCache, func(suffix string) *schema.ToolSchema {
 		return schema.Tool(
 			"rex_api",
-			"Call any Rex server or block RPC method directly via 'rex api call' with JSON stdin arguments (use rex_inspect action=api_list/api_describe to discover schemas)"+suffix,
+			"Call any Rex server or block RPC method directly via the Rex control API with JSON arguments (use rex_inspect action=api_list/api_describe to discover schemas)"+suffix,
 			schema.Params{
 				"method":  schema.S("Full RPC method name (e.g. session.view, session.resize_pane, com.superlogical.terminal.ports)"),
 				"args":    map[string]any{"type": "object", "description": "JSON argument object for the method"},
@@ -840,7 +929,9 @@ func (t *rexAPITool) ExecuteOutput(ctx context.Context, args map[string]any) (To
 	if err != nil {
 		return ToolOutput{}, NewToolError(fmt.Sprintf("encode args: %v", err), "invalid_args")
 	}
-	raw, err := t.clientForArgs(args).CallRaw(ctx, a.String("session"), method, encoded)
+	client := t.clientForArgs(args)
+	defer client.Close()
+	raw, err := client.CallRaw(ctx, a.String("session"), method, encoded)
 	if err != nil {
 		return ToolOutput{}, wrapRexError(err)
 	}
@@ -886,6 +977,7 @@ func (t *rexClientTool) ExecuteOutput(ctx context.Context, args map[string]any) 
 	a := Args(args)
 	action := strings.TrimSpace(a.String("action"))
 	client := t.clientForArgs(args)
+	defer client.Close()
 	var actionArgs map[string]any
 	if m, ok := args["args"].(map[string]any); ok {
 		actionArgs = m

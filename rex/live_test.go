@@ -105,3 +105,62 @@ func TestLiveRexIntegration(t *testing.T) {
 		t.Fatalf("EvalLua sum = %d, want 42", luaOut.Sum)
 	}
 }
+
+func TestLiveRexDirectAPI(t *testing.T) {
+	if os.Getenv("POLLYTOOL_REX_LIVE_TESTS") != "1" {
+		t.Skip("set POLLYTOOL_REX_LIVE_TESTS=1 to run live Rex integration tests")
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	client := NewClient(
+		WithTimeout(10*time.Second),
+		WithCLIFallback(false),
+		WithClientInfo(ClientInfo{Kind: "cli", Name: "polly-live-test"}),
+	)
+	defer client.Close()
+
+	whoami, err := client.Whoami(ctx)
+	if err != nil {
+		t.Fatalf("Whoami: %v", err)
+	}
+	if whoami.RexVersion == "" {
+		t.Fatalf("expected non-empty RexVersion: %+v", whoami)
+	}
+	if _, err := client.Version(ctx); err != nil {
+		t.Fatalf("Version: %v", err)
+	}
+	if _, err := client.Status(ctx); err != nil {
+		t.Fatalf("Status: %v", err)
+	}
+	apiList, err := client.ListMethods(ctx)
+	if err != nil || len(apiList.Methods) == 0 {
+		t.Fatalf("ListMethods = %+v, %v", apiList, err)
+	}
+	if doc, err := client.DescribeMethod(ctx, "session.new_split"); err != nil || doc.Name != "session.new_split" {
+		t.Fatalf("DescribeMethod = %+v, %v", doc, err)
+	}
+	if _, err := client.BlockTypes(ctx); err != nil {
+		t.Fatalf("BlockTypes: %v", err)
+	}
+	if _, err := client.ListSessions(ctx); err != nil {
+		t.Fatalf("ListSessions: %v", err)
+	}
+	if _, err := client.ListClients(ctx, ""); err != nil {
+		t.Fatalf("ListClients: %v", err)
+	}
+	if _, err := client.ListActions(ctx, ""); err != nil {
+		t.Fatalf("ListActions: %v", err)
+	}
+	if _, err := client.ListHosts(ctx); err != nil {
+		t.Fatalf("ListHosts: %v", err)
+	}
+	stream, err := client.Subscribe(ctx, SubscribeOptions{All: true})
+	if err != nil {
+		t.Fatalf("Subscribe(All): %v", err)
+	}
+	if err := stream.Close(); err != nil {
+		t.Fatalf("EventStream.Close: %v", err)
+	}
+}
