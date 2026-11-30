@@ -1160,6 +1160,13 @@ Six opt-in built-in tools let a model inspect and drive a Rex multiplexer server
 (remembering that `-t` replaces the default tool list, so include `bash`,
 `read_file`, etc. if you still want them).
 
+Local Rex operations—including all TUI pane, float, `/wall`, and command-palette
+features as well as `rex_inspect`, `rex_layout`, `rex_terminal`, `rex_api`, and
+`rex_client`—connect directly to the Rex server API (`/api/control` and
+`/api/help`) without requiring the `rex` binary on `PATH`. Ad-hoc Lua scripts
+(`rex_lua`), `hosts_check`, and remote SSH/Tailscale `-S` hosts still invoke
+the `rex` CLI.
+
 Under a sandbox policy, add the `rex` preset (for example
 `--sandbox default+rex`) to pass `REX_SESSION`, `REX_BLOCK`, and
 `REX_RUNTIME_DIR` through and expose the live local Rex server socket.

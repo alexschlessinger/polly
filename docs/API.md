@@ -1366,20 +1366,23 @@ for the capture/restore protocol and verification guidance.
 ## Rex
 
 Package `github.com/alexschlessinger/pollytool/rex` drives a local or remote
-Rex multiplexer server through Rex's official CLI JSON RPC (`rex api call`),
-Lua scripting (`rex do`), NDJSON event streaming (`rex events --json`), and
-managed port forwards (`rex forward`).
+Rex multiplexer server directly over Rex's control WebSocket (`/api/control`,
+subprotocol `rex.control.v1`) and HTTP help endpoint (`/api/help`), with
+automatic CLI fallback for CLI-only features (`rex do` ad-hoc Lua evaluation,
+`rex hosts check`, active `rex forward` tunnels, remote `ssh://`/Tailscale `-S`
+hosts, and explicit `WithAutoStart(true)` daemon startup).
 
 ```go
 client := rex.NewClient(
     rex.WithTimeout(10 * time.Second),
 )
+defer client.Close()
 view, err := client.InspectSession(ctx, "")
 ```
 
 | Surface | API |
 |---|---|
-| Client & scoping | `NewClient(opts...)`, `WithBinary`, `WithServer`, `WithClient`, `WithSession`, `WithBlock`, `WithTimeout`, `WithAutoStart`, `WithCommandRunner`, `WithEnvLookup`, `Clone`, `ForServer`, `ForSession`, `ForBlock`, `ForClient` |
+| Client & scoping | `NewClient(opts...)`, `Close`, `WithBinary`, `WithServer`, `WithClient`, `WithSession`, `WithBlock`, `WithTimeout`, `WithAutoStart`, `WithCommandRunner`, `WithDialContext`, `WithClientInfo`, `WithCLIFallback`, `WithEnvLookup`, `Clone`, `ForServer`, `ForSession`, `ForBlock`, `ForClient` |
 | Generic RPC & schemas | `ListMethods`, `DescribeMethod`, `Call`, `CallSession`, `CallRaw`, `CallBlock` |
 | Sessions, tabs & layouts | `Whoami`, `Version`, `Status`, `BlockTypes`, `ListSessions`, `CreateSession`, `InspectSession`, `RenameSession`, `DestroySession`, `NewWindow`, `RenameWindow`, `CloseWindow`, `FocusWindow`, `MoveWindow`, `BlockLayout`, `ShellLayout`, `HorizontalSplit`, `VerticalSplit`, `NewSplit`, `NewBlock`, `MoveBlock`, `SwapBlocks`, `ResizePane`, `ZoomBlock`, `FocusBlock`, `FocusDirection`, `SetBlockLabel`, `DetachBlock`, `CloseBlock`, `FloatBlock`, `NewLayer`, `ResizeLayer`, `SetLayerState`, `RaiseLayer`, `LowerLayer`, `CloseLayer` |
 | Terminals | `Capture` (with automatic `blob_read` pagination), `ReadBlob`, `Write`, `SendKey`, `Process`, `Modes`, `Ports`, `ProgramStatus`, `PWD`, `Title`, `Size`, `Resize`, `Clear`, `Reset`, `ClipboardRead` |
@@ -1390,16 +1393,23 @@ view, err := client.InspectSession(ctx, "")
 
 When `WithServer` or `ForServer` is set, ambient `REX_SESSION` and `REX_BLOCK`
 environment variables are ignored unless `WithSession` or `WithBlock` is passed
-explicitly. CLI and server errors decode into `*rex.APIError` and unwrap to
-typed sentinels (`ErrBinaryNotFound`, `ErrRemoteControlDisabled`,
-`ErrNotFound`, `ErrBadRequest`, `ErrConflict`, `ErrUnreachable`). Prompt
-failures decode into `*rex.PromptError` (`Dismissed()` distinguishes user
-cancellation or timeout from host errors), and missing ask actions return
-`ErrNoAskAction`.
+explicitly. Direct API clients share a persistent `/api/control` connection
+across `Clone`/`ForSession`/`ForBlock`/`ForClient`, call `target.resolve` for
+labels or block-ID-as-session targets, and close idle connections cleanly
+(call `Close()` on long-lived clients). Passing `WithCommandRunner` without
+`WithDialContext` keeps CLI-only execution; `WithCLIFallback(false)` guarantees
+the `rex` binary is never invoked. Server and CLI errors decode into
+`*rex.APIError` and unwrap to typed sentinels (`ErrBinaryNotFound`,
+`ErrRemoteControlDisabled`, `ErrNotFound`, `ErrBadRequest`, `ErrConflict`,
+`ErrUnreachable`). Prompt failures decode into `*rex.PromptError` (`Dismissed()`
+distinguishes user cancellation or timeout from host errors), and missing ask
+actions return `ErrNoAskAction`.
 
 For agent loops, `tools.WithNativeTools()` registers six opt-in native tools
 (`rex_inspect` as a `ReadOnlyTool`, `rex_layout`, `rex_terminal`, `rex_lua`,
-`rex_api`, and `rex_client`) routed through the registry's sandbox factory.
+`rex_api`, and `rex_client`) that enforce the registry's sandbox policy
+in-process for direct API calls (`AllowUnixSockets`, `AllowNetwork`/`DenyDNS`,
+and `PassEnv`) and route CLI-only fallbacks through the sandbox factory.
 
 ## Errors, concurrency, and ownership
 
