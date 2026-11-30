@@ -204,25 +204,61 @@ func (c *Client) ask(ctx context.Context, session, action string, ask map[string
 	if timeout > 0 {
 		ask["timeout"] = max(1, int(timeout.Seconds()))
 	}
-	encoded, err := json.Marshal(map[string]any{"ask": ask})
-	if err != nil {
-		return nil, nil, fmt.Errorf("rex prompt: encode: %w", err)
-	}
-	// The question goes in on stdin: a command line has no room for a long
-	// list. "rex do" waits for the action however long the person takes.
-	subArgs := []string{"do"}
-	if sid := c.resolveSession(session); sid != "" {
-		subArgs = append(subArgs, "-s", sid)
-	}
-	subArgs = append(subArgs, action, "--args", "-")
+
 	var out struct {
 		ID     *string `json:"id"`
 		Text   *string `json:"text"`
 		Why    string  `json:"why"`
 		Detail string  `json:"detail"`
 	}
-	if err := c.runJSON(ctx, subArgs, encoded, "do "+action, &out); err != nil {
-		return nil, nil, err
+	if ep, ok := c.useDirectAPI(); ok {
+		req := map[string]any{
+			"action": action,
+			"args":   map[string]any{"ask": ask},
+			"origin": "api",
+		}
+		encoded, err := json.Marshal(req)
+		if err != nil {
+			return nil, nil, fmt.Errorf("rex prompt: encode: %w", err)
+		}
+		sid := c.resolveSession(session)
+		// Do not apply c.timeout: prompts wait interactively until answered,
+		// dismissed, or ctx expires.
+		raw, err := c.callDirect(ctx, c.ensurePool(), ep, sid, "client.action", encoded, false)
+		if err != nil {
+			if errors.Is(err, ErrNotFound) {
+				return nil, nil, ErrNoAskAction
+			}
+			return nil, nil, err
+		}
+		var resp struct {
+			Result json.RawMessage `json:"result"`
+		}
+		if len(raw) > 0 {
+			if err := json.Unmarshal(raw, &resp); err != nil {
+				return nil, nil, fmt.Errorf("rex prompt: decode action response: %w", err)
+			}
+			if len(resp.Result) > 0 && string(resp.Result) != "null" {
+				if err := json.Unmarshal(resp.Result, &out); err != nil {
+					return nil, nil, fmt.Errorf("rex prompt: decode prompt result: %w", err)
+				}
+			}
+		}
+	} else {
+		encoded, err := json.Marshal(map[string]any{"ask": ask})
+		if err != nil {
+			return nil, nil, fmt.Errorf("rex prompt: encode: %w", err)
+		}
+		// The question goes in on stdin: a command line has no room for a long
+		// list. "rex do" waits for the action however long the person takes.
+		subArgs := []string{"do"}
+		if sid := c.resolveSession(session); sid != "" {
+			subArgs = append(subArgs, "-s", sid)
+		}
+		subArgs = append(subArgs, action, "--args", "-")
+		if err := c.runJSON(ctx, subArgs, encoded, "do "+action, &out); err != nil {
+			return nil, nil, err
+		}
 	}
 	if out.ID == nil && out.Text == nil {
 		reason := out.Why
