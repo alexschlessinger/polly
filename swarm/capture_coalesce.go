@@ -155,6 +155,10 @@ func (b *captureBatch) getOrCapture(ctx context.Context, key captureBatchKey, fn
 }
 
 func (r *Runtime) captureCoalesced(ctx context.Context, m *worktree.Manager, key, source string) (worktree.Snapshot, error) {
+	// A flight already under way began before this caller asked, and may have
+	// read files the caller has written since: the caller waits it out and
+	// shares only a flight that started after it arrived.
+	arrived := true
 	for {
 		if err := ctx.Err(); err != nil {
 			return worktree.Snapshot{}, err
@@ -189,8 +193,13 @@ func (r *Runtime) captureCoalesced(ctx context.Context, m *worktree.Manager, key
 		}
 		r.captureMu.Unlock()
 
+		late := arrived
+		arrived = false
 		select {
 		case <-flight.done:
+			if late {
+				continue
+			}
 			if flight.err != nil && ctx.Err() == nil && r.ctx.Err() == nil && (errors.Is(flight.err, context.Canceled) || errors.Is(flight.err, context.DeadlineExceeded)) {
 				continue
 			}

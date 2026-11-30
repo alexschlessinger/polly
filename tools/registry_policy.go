@@ -340,7 +340,9 @@ type cachedReadPolicy struct {
 // compiledReadPolicy returns the registry's compiled sandbox read policy,
 // cached per policy revision and host home/temp environment, or nil when
 // sandboxing is inactive. ReadPolicy.Allowed still re-verifies frozen
-// authority paths on every query so a replaced or rerouted grant fails closed.
+// authority paths on every query so a replaced or rerouted grant fails closed,
+// and a cached policy is handed out with its masks resolved again, so a
+// credential path created or replaced since compilation stays masked.
 func (r *ToolRegistry) compiledReadPolicy() (*sandbox.ReadPolicy, error) {
 	if r == nil || (r.executionPolicy == nil && r.sandboxFactory == nil) {
 		return nil, nil
@@ -351,7 +353,8 @@ func (r *ToolRegistry) compiledReadPolicy() (*sandbox.ReadPolicy, error) {
 	if homeErr == nil {
 		if cached := r.readPolicyCache.Load(); cached != nil &&
 			cached.revision == rev && cached.homeDir == home && cached.tempDir == temp {
-			return cached.policy, nil
+			fresh := cached.policy.RefreshMasks()
+			return &fresh, nil
 		}
 	}
 	cfg, snapRev, active, err := r.sandboxReadPolicyWithRevision()

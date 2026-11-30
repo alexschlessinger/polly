@@ -178,7 +178,7 @@ func (s *sqliteSession) holdFamily(ctx context.Context) ([]byte, func(), error) 
 func (s *sqliteSession) ReadCoordination(ctx context.Context) (*CoordinationState, error) {
 	s.usedCoord.Store(true)
 	if s.closed.Load() {
-		return nil, s.alive(ctx)
+		return nil, s.closedErr(ctx)
 	}
 	_, release, err := s.holdFamily(ctx)
 	if err != nil {
@@ -522,7 +522,7 @@ func (s *sqliteSession) updateCoordination(ctx context.Context, known *uint64, f
 	}
 	s.usedCoord.Store(true)
 	if s.closed.Load() {
-		return s.alive(ctx)
+		return s.closedErr(ctx)
 	}
 	cache := s.store.coordination
 	rootID, release, err := s.holdFamily(ctx)

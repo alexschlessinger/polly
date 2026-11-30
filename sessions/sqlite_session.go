@@ -105,6 +105,16 @@ func (s *sqliteSession) alive(ctx context.Context) error {
 	return nil
 }
 
+// closedErr is why an operation on a closed handle fails. close marks the
+// handle closed before it cancels the session context, so alive may still
+// find nothing wrong.
+func (s *sqliteSession) closedErr(ctx context.Context) error {
+	if err := s.alive(ctx); err != nil {
+		return err
+	}
+	return context.Canceled
+}
+
 // operationContext derives a context canceled by either the caller or the
 // session. A session or caller that is already done fails fast with its cause.
 func (s *sqliteSession) operationContext(ctx context.Context) (context.Context, func(), error) {
@@ -162,7 +172,7 @@ func (s *sqliteSession) leasedWrite(ctx context.Context, write, settle bool, fn 
 	if write {
 		s.usedCoord.Store(true)
 		if s.closed.Load() {
-			return s.alive(ctx)
+			return s.closedErr(ctx)
 		}
 		// A write may move the row a coordination update answers from
 		// memory. When this session belongs to a known family, serialize

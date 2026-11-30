@@ -126,6 +126,27 @@ func DrainTail(r io.Reader) {
 	_, _ = io.Copy(io.Discard, io.LimitReader(r, maxDrainTail))
 }
 
+// drainTailWait bounds DrainTailBounded: the terminating chunk of a finished
+// stream is already in flight or it is not coming.
+const drainTailWait = 100 * time.Millisecond
+
+// DrainTailBounded is DrainTail for a stream whose server may hold the
+// response open after its last event: it gives up after a moment, and the
+// caller's Close of the body then ends the read it left behind.
+func DrainTailBounded(r io.Reader) {
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		DrainTail(r)
+	}()
+	timer := time.NewTimer(drainTailWait)
+	defer timer.Stop()
+	select {
+	case <-done:
+	case <-timer.C:
+	}
+}
+
 // ReadError drains a non-2xx body and decodes the providers' shared error
 // envelope {"error": E}. When the envelope is present it is returned with ok
 // set; otherwise the raw body (empty when it could not be read) is returned

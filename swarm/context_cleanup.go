@@ -212,16 +212,12 @@ func (r *Runtime) finishRelease(ctx context.Context, contexts []*ExecutionContex
 			}
 			continue
 		}
-		m := r.worktrees
-		if m == nil {
-			var mErr error
-			m, mErr = r.manager(finishCtx)
-			if mErr != nil {
-				for _, c := range ready {
-					errs = append(errs, fmt.Errorf("context %s: %w", c.ID, mErr))
-				}
-				continue
+		m, mErr := r.manager(finishCtx)
+		if mErr != nil {
+			for _, c := range ready {
+				errs = append(errs, fmt.Errorf("context %s: %w", c.ID, mErr))
 			}
+			continue
 		}
 		allDisposable := true
 		tree := ""

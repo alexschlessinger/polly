@@ -333,7 +333,7 @@ func (c *Client) streamData(ctx context.Context, path string, body any) iter.Seq
 				return
 			}
 			if bytes.Equal(bytes.TrimSpace(data), doneSentinel) {
-				httpx.DrainTail(resp.Body)
+				httpx.DrainTailBounded(resp.Body)
 				return
 			}
 			if !yield(data, nil) {

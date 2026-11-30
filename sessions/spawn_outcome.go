@@ -38,7 +38,7 @@ func (s *sqliteSession) RecordSpawnOutcome(ctx context.Context, outcome ReportSt
 func (s *sqliteSession) queueSpawnOutcome(ctx context.Context, outcome ReportStatus, nowNS int64) (bool, error) {
 	s.usedCoord.Store(true)
 	if s.closed.Load() {
-		return false, s.alive(ctx)
+		return false, s.closedErr(ctx)
 	}
 	parent, release, err := s.holdFamily(ctx)
 	if err != nil {

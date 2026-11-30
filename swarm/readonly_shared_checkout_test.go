@@ -75,6 +75,7 @@ func TestSharedReadOnlyCheckoutAndPrivateScratchIsolation(t *testing.T) {
 	})
 
 	r := runtimeTest(t, model, workers+2, workers+2)
+	sandboxRuntime(t, r)
 	t.Cleanup(func() { once.Do(func() { close(release) }) })
 	suspendAutoRelease(t, r)
 	initSharedGitRepo(t, r.config.Root, map[string]string{"dirty.txt": "shared snapshot input\n"})
@@ -86,10 +87,13 @@ func TestSharedReadOnlyCheckoutAndPrivateScratchIsolation(t *testing.T) {
 	// share one immutable read-only Git checkout.
 	results := make([]subagent.Result, workers)
 	errs := make([]error, workers)
+	// One batch, as a parent's parallel spawn calls are: its spawns share a
+	// capture, where unrelated concurrent spawns may each take their own.
+	batch := withCaptureBatch(ctx, newCaptureBatch())
 	var wg sync.WaitGroup
 	for i := range workers {
 		wg.Go(func() {
-			results[i], errs[i] = r.Spawn(ctx, subagent.Request{
+			results[i], errs[i] = r.Spawn(batch, subagent.Request{
 				Label:      fmt.Sprintf("reader %d", i),
 				Task:       "inspect repository",
 				ReadOnly:   true,
@@ -240,10 +244,13 @@ func TestSharedReadOnlyCheckoutProcessSandboxIsolation(t *testing.T) {
 	// Launch 2 concurrent read-only workers and 1 exclusive editing worker.
 	children := make([]subagent.Result, 3)
 	errs := make([]error, 3)
+	// One batch, as a parent's parallel spawn calls are: its spawns share a
+	// capture, where unrelated concurrent spawns may each take their own.
+	batch := withCaptureBatch(ctx, newCaptureBatch())
 	var wg sync.WaitGroup
 	for i := range 2 {
 		wg.Go(func() {
-			children[i], errs[i] = r.Spawn(ctx, subagent.Request{Label: fmt.Sprintf("reader %d", i), Task: "inspect", ReadOnly: true, Background: true})
+			children[i], errs[i] = r.Spawn(batch, subagent.Request{Label: fmt.Sprintf("reader %d", i), Task: "inspect", ReadOnly: true, Background: true})
 		})
 	}
 	wg.Go(func() {
@@ -333,6 +340,7 @@ func TestSharedReadOnlyRefCountedReleaseAndConcurrentRelease(t *testing.T) {
 	skipIfWindows(t)
 
 	r := scratchRuntime(t, doneModel(), true)
+	sandboxRuntime(t, r)
 	suspendAutoRelease(t, r)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -448,6 +456,7 @@ func TestSharedReadOnlyRefreshPreservesSiblingCheckoutAndScratch(t *testing.T) {
 		c.MaxConcurrent = 4
 		c.MaxExecutions = 8
 	})
+	sandboxRuntime(t, r)
 	suspendAutoRelease(t, r)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -459,10 +468,13 @@ func TestSharedReadOnlyRefreshPreservesSiblingCheckoutAndScratch(t *testing.T) {
 	// Spawn 2 concurrent read-only workers sharing one checkout.
 	children := make([]subagent.Result, 2)
 	errs := make([]error, 2)
+	// One batch, as a parent's parallel spawn calls are: its spawns share a
+	// capture, where unrelated concurrent spawns may each take their own.
+	batch := withCaptureBatch(ctx, newCaptureBatch())
 	var wg sync.WaitGroup
 	for i := range 2 {
 		wg.Go(func() {
-			children[i], errs[i] = r.Spawn(ctx, subagent.Request{Label: fmt.Sprintf("reader %d", i), Task: "inspect", ReadOnly: true, Background: true})
+			children[i], errs[i] = r.Spawn(batch, subagent.Request{Label: fmt.Sprintf("reader %d", i), Task: "inspect", ReadOnly: true, Background: true})
 		})
 	}
 	wg.Wait()
@@ -562,6 +574,7 @@ func TestParentBatchCoalescesCaptureAndSequentialSpawnHasZeroStaleness(t *testin
 	})
 
 	r := runtimeTest(t, model, batchSize+2, batchSize+4)
+	sandboxRuntime(t, r)
 	suspendAutoRelease(t, r)
 	initSharedGitRepo(t, r.config.Root, map[string]string{"file.txt": "version-1\n"})
 	r.RegisterParentTools(r.config.Registry)
@@ -699,6 +712,7 @@ func TestEditingWorkersAlwaysGetExclusiveWorktrees(t *testing.T) {
 	skipIfWindows(t)
 
 	r := runtimeTest(t, doneModel(), 8, 8)
+	sandboxRuntime(t, r)
 	suspendAutoRelease(t, r)
 	initSharedGitRepo(t, r.config.Root, map[string]string{"file.txt": "initial\n"})
 
@@ -709,6 +723,9 @@ func TestEditingWorkersAlwaysGetExclusiveWorktrees(t *testing.T) {
 	const readers = 2
 	results := make([]subagent.Result, editors+readers)
 	errs := make([]error, editors+readers)
+	// One batch, as a parent's parallel spawn calls are: its spawns share a
+	// capture, where unrelated concurrent spawns may each take their own.
+	batch := withCaptureBatch(ctx, newCaptureBatch())
 	var wg sync.WaitGroup
 	for i := range editors {
 		wg.Go(func() {
@@ -717,7 +734,7 @@ func TestEditingWorkersAlwaysGetExclusiveWorktrees(t *testing.T) {
 	}
 	for i := range readers {
 		wg.Go(func() {
-			results[editors+i], errs[editors+i] = r.Spawn(ctx, subagent.Request{Label: fmt.Sprintf("reader %d", i), Task: "read", ReadOnly: true, Background: true})
+			results[editors+i], errs[editors+i] = r.Spawn(batch, subagent.Request{Label: fmt.Sprintf("reader %d", i), Task: "read", ReadOnly: true, Background: true})
 		})
 	}
 	wg.Wait()
@@ -769,6 +786,7 @@ func TestReadOnlyScratchScalesPast512AndPreservesExplicitCap(t *testing.T) {
 		skipIfWindows(t)
 		const count = 600
 		r := scratchRuntime(t, doneModel(), true)
+		sandboxRuntime(t, r)
 		suspendAutoRelease(t, r)
 		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 		defer cancel()
@@ -935,6 +953,7 @@ func TestSharedReadOnlyConcurrent64Spawns(t *testing.T) {
 
 	const workers = 64
 	r := runtimeTest(t, doneModel(), workers, workers)
+	sandboxRuntime(t, r)
 	suspendAutoRelease(t, r)
 	initSharedGitRepo(t, r.config.Root, map[string]string{"dirty.txt": "fleet snapshot\n"})
 
@@ -944,10 +963,13 @@ func TestSharedReadOnlyConcurrent64Spawns(t *testing.T) {
 	start := time.Now()
 	results := make([]subagent.Result, workers)
 	errs := make([]error, workers)
+	// One batch, as a parent's parallel spawn calls are: its spawns share a
+	// capture, where unrelated concurrent spawns may each take their own.
+	batch := withCaptureBatch(ctx, newCaptureBatch())
 	var wg sync.WaitGroup
 	for i := range workers {
 		wg.Go(func() {
-			results[i], errs[i] = r.Spawn(ctx, subagent.Request{
+			results[i], errs[i] = r.Spawn(batch, subagent.Request{
 				Label:      fmt.Sprintf("worker %d", i),
 				Task:       "inspect",
 				ReadOnly:   true,

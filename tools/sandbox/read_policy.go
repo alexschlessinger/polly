@@ -80,14 +80,28 @@ func DeniedBy(denyPaths []string, path string) bool {
 // queries. Route tables, route identities, the private roots and the frozen
 // authority identities are captured at compile time; each query then costs
 // one resolution of the queried path. Compile one at the start of a loop and
-// discard it afterwards: never cache a ReadPolicy across captures or configs,
-// since a route created or replaced after compilation is judged by its
-// compile-time identity. A frozen grant replaced after compilation still
-// fails every query closed. The zero value denies everything.
+// discard it afterwards: a route created or replaced after compilation is
+// judged by its compile-time identity, so a policy kept across loops must be
+// taken through RefreshMasks before each one. A frozen grant replaced after
+// compilation still fails every query closed. The zero value denies
+// everything.
 type ReadPolicy struct {
 	compiled             bool
 	authority            []authorityPathIdentity
 	roots, grants, masks compiledRoutes
+	// maskPaths are the denied paths masks was compiled from.
+	maskPaths []string
+}
+
+// RefreshMasks returns p with its mask routes resolved again, canonical
+// spelling and identity both, so a denied path created, replaced or rerouted
+// since compilation is masked as a fresh compile would mask it. Grants and
+// private roots keep their compile-time routes: a stale one only denies.
+func (p ReadPolicy) RefreshMasks() ReadPolicy {
+	if p.compiled {
+		p.masks = compileRoutes(policyRoutes(p.maskPaths...))
+	}
+	return p
 }
 
 // CompileReadPolicy compiles cfg's read policy, including the platform's
@@ -101,12 +115,14 @@ func compileReadPolicy(cfg Config, privateRoots []string) (ReadPolicy, error) {
 	if err := validateAuthorityPathIdentities(cfg.authorityPaths); err != nil {
 		return ReadPolicy{}, err
 	}
+	maskPaths := allDeniedPathStrings(cfg)
 	return ReadPolicy{
 		compiled:  true,
 		authority: cfg.authorityPaths,
 		roots:     compileRoutes(policyRoutes(privateRoots...)),
 		grants:    compileRoutes(readGrantRoutes(cfg, privateRoots)),
-		masks:     compileRoutes(maskRoutes(cfg)),
+		masks:     compileRoutes(policyRoutes(maskPaths...)),
+		maskPaths: maskPaths,
 	}, nil
 }
 

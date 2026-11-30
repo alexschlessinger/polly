@@ -139,22 +139,29 @@ func (p *pooledPayload) newBody() io.ReadCloser {
 	return r
 }
 
+// pooledBodyReader reads a pooled payload. A Transport may call Close from
+// another goroutine while a Read is in flight, so mu keeps a Read from
+// touching the buffer once Close has given up its reference. There is no
+// WriteTo: it would hold mu across a network write.
 type pooledBodyReader struct {
 	payload *pooledPayload
+	mu      sync.Mutex
 	reader  bytes.Reader
-	closed  atomic.Bool
+	closed  bool
 }
 
 func (r *pooledBodyReader) Read(p []byte) (int, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	return r.reader.Read(p)
 }
 
-func (r *pooledBodyReader) WriteTo(w io.Writer) (int64, error) {
-	return r.reader.WriteTo(w)
-}
-
 func (r *pooledBodyReader) Close() error {
-	if r.closed.CompareAndSwap(false, true) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !r.closed {
+		r.closed = true
+		r.reader.Reset(nil)
 		r.payload.release()
 	}
 	return nil

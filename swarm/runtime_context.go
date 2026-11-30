@@ -299,8 +299,10 @@ func (r *Runtime) prepareContext(ctx context.Context, actor string, req AgentReq
 	}
 
 	// Editing and disposable contexts always receive their own exclusive
-	// worktree checkout and slot-owned scratch directory.
-	if !req.ReadOnly || c.Disposable {
+	// worktree checkout and slot-owned scratch directory. So does a read-only
+	// context whose commands run without a process sandbox: nothing would keep
+	// them from writing into a tree its siblings read.
+	if !req.ReadOnly || c.Disposable || !r.rootWritesDenied(c) {
 		checkout, err := m.Create(ctx, snapshot)
 		if err != nil {
 			return nil, err
@@ -332,6 +334,13 @@ func (r *Runtime) prepareContext(ctx context.Context, actor string, req AgentReq
 		return nil, err
 	}
 	return prep, nil
+}
+
+// rootWritesDenied reports whether a process sandbox, the parent's or one the
+// context's own presets ask for, keeps a read-only context's commands from
+// writing its root.
+func (r *Runtime) rootWritesDenied(c *ExecutionContext) bool {
+	return len(c.SandboxPresets) != 0 || r.config.Registry != nil && r.config.Registry.HasSandbox()
 }
 
 // reprepareSharedCheckout binds p (a non-disposable read-only Git context) to

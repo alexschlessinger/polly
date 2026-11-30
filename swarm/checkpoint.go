@@ -233,8 +233,8 @@ func (r *Runtime) bindCheckpointFor(session sessions.CoordinationSession, inv *i
 					if fastErr == nil {
 						sequence = &next
 						persisted = len(checkpoint.Generated)
-						liveCounted = persisted
 						if checkpoint.Iterations > calls {
+							liveCounted = persisted
 							unflushedUsage = mergeUsage(unflushedUsage, deltaUsage)
 							liveIters = nextIters
 							liveUsage = nextUsage
@@ -384,7 +384,8 @@ func (r *Runtime) bindCheckpointFor(session sessions.CoordinationSession, inv *i
 						liveUsage = committedUsage
 						r.clearLiveCounts(inv)
 					} else {
-						liveCounted = persisted
+						// Nothing was merged: what follows liveCounted, such as a
+						// compaction's usage record, waits for the next recorded write.
 						if unflushedUsage.Samples == 0 {
 							liveIters = committedIters
 							liveUsage = committedUsage

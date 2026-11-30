@@ -883,14 +883,18 @@ func (r *agentRun) stampMaxIterations() *messages.ChatMessage {
 	if last == nil {
 		return nil
 	}
-	for i := len(r.generatedSnapshots) - 1; i >= 0; i-- {
-		if r.generatedSnapshots[i].Role == messages.MessageRoleAssistant {
+	// The snapshots trail generated: stamp the same message, if they hold it.
+	for i := len(r.generated) - 1; i >= 0; i-- {
+		if &r.generated[i] != last {
+			continue
+		}
+		if i < len(r.generatedSnapshots) {
 			// Copy-on-write so any slice already retained by a prior
 			// checkpoint callback keeps its pre-stamp value.
 			r.generatedSnapshots = slices.Clone(r.generatedSnapshots)
 			r.generatedSnapshots[i].StopReason = messages.StopReasonMaxIterations
-			break
 		}
+		break
 	}
 	return last
 }

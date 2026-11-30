@@ -320,6 +320,7 @@ func TestConcurrentBatchSpawnStressAndInvariants(t *testing.T) {
 			return answer("ok")
 		})
 		r := runtimeTestOn(t, sessions.StoreConfig{Mode: sessions.ModeDisk, Path: filepath.Join(t.TempDir(), "polly.db")}, model, workers, workers, nil)
+		sandboxRuntime(t, r)
 		suspendAutoRelease(t, r)
 		localCommitGit(t, r.config.Root, "init", "-q")
 		if err := os.WriteFile(filepath.Join(r.config.Root, "f.txt"), []byte("v1\n"), 0600); err != nil {
@@ -330,12 +331,15 @@ func TestConcurrentBatchSpawnStressAndInvariants(t *testing.T) {
 
 		done := make([]<-chan struct{}, workers)
 		errs := make([]error, workers)
+		// One batch, as a parent's parallel spawn calls are: its spawns share a
+		// capture, where unrelated concurrent spawns may each take their own.
+		batch := withCaptureBatch(ctx, newCaptureBatch())
 		var wg sync.WaitGroup
 		for i := range workers {
 			wg.Add(1)
 			go func(idx int) {
 				defer wg.Done()
-				res, err := r.Spawn(ctx, subagent.Request{
+				res, err := r.Spawn(batch, subagent.Request{
 					Label:      fmt.Sprintf("w-%d", idx),
 					Task:       "inspect",
 					ReadOnly:   true,

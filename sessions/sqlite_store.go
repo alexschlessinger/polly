@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 )
@@ -416,7 +417,22 @@ func (s *SQLiteStore) tryCreateMemberBatched(ctx context.Context, name string, o
 		item.turn = make(chan bool, 1)
 		s.createWaiting = append(s.createWaiting, item)
 		s.createMu.Unlock()
-		if <-item.turn {
+		var done bool
+		select {
+		case done = <-item.turn:
+		case <-ctx.Done():
+			// Still waiting: step out of the line. An item a leader already
+			// took, or one named the next leader, has to see its turn through.
+			s.createMu.Lock()
+			if at := slices.Index(s.createWaiting, item); at >= 0 {
+				s.createWaiting = slices.Delete(s.createWaiting, at, at+1)
+				s.createMu.Unlock()
+				return nil, nil, 0, context.Cause(ctx)
+			}
+			s.createMu.Unlock()
+			done = <-item.turn
+		}
+		if done {
 			return item.id, item.created, item.expiry, item.err
 		}
 	} else {
@@ -518,7 +534,10 @@ func (s *SQLiteStore) runCreateMemberBatch(batch []*createBatchItem) {
 	if len(prepared) == 0 {
 		return
 	}
-	txCtx := s.ctx
+	// A shared transaction is no single caller's to cancel, but it is held to
+	// the time any one of them would have waited for a lease.
+	txCtx, cancelTx := context.WithTimeout(s.ctx, leaseAcquireTimeout)
+	defer cancelTx()
 	if len(prepared) == 1 {
 		txCtx = prepared[0].item.ctx
 	}
