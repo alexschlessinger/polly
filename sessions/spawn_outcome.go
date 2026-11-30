@@ -36,6 +36,10 @@ func (s *sqliteSession) RecordSpawnOutcome(ctx context.Context, outcome ReportSt
 // the update log by the time a later update of the family is, and in the
 // database at the next checkpoint.
 func (s *sqliteSession) queueSpawnOutcome(ctx context.Context, outcome ReportStatus, nowNS int64) (bool, error) {
+	s.usedCoord.Store(true)
+	if s.closed.Load() {
+		return false, s.alive(ctx)
+	}
 	parent, release, err := s.holdFamily(ctx)
 	if err != nil {
 		return false, err

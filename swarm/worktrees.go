@@ -26,6 +26,9 @@ func needsWorktrees(s *State) bool {
 }
 
 func (r *Runtime) manager(ctx context.Context) (*worktree.Manager, error) {
+	if m := r.worktreesReady.Load(); m != nil {
+		return m, nil
+	}
 	r.worktreeMu.Lock()
 	defer r.worktreeMu.Unlock()
 	if r.worktrees != nil {
@@ -47,5 +50,6 @@ func (r *Runtime) manager(ctx context.Context) (*worktree.Manager, error) {
 		return nil, errors.New("OpenWorktrees returned a nil manager")
 	}
 	r.worktrees = m
+	r.worktreesReady.Store(m)
 	return m, nil
 }

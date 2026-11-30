@@ -36,8 +36,8 @@ func (s *SQLiteStore) untrack(session *sqliteSession) {
 
 // handle returns this store's open handle on the session id, if it has one.
 func (s *SQLiteStore) handle(id string) *sqliteSession {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	return s.byID[id]
 }
 
@@ -107,9 +107,18 @@ func (s *SQLiteStore) Acquire(ctx context.Context, name string, options AcquireO
 		return fmt.Errorf("%w: %s", ErrSessionInUse, name)
 	}
 	for {
-		// Taken before the lease is, so it never outlasts the stored one.
-		_, expiry := leaseWindow()
-		id, created, busy, err := s.tryAcquire(waitCtx, name, options, owner, recovered)
+		var id []byte
+		var created *createdSession
+		var busy bool
+		var expiry int64
+		var err error
+		if options.create && options.Member {
+			id, created, expiry, err = s.tryCreateMemberBatched(waitCtx, name, options, owner)
+		} else {
+			// Taken before the lease is, so it never outlasts the stored one.
+			_, expiry = leaseWindow()
+			id, created, busy, err = s.tryAcquire(waitCtx, name, options, owner, recovered)
+		}
 		if errors.Is(err, errRecoverLogs) {
 			recovered = true
 			if err = s.recoverLogs(waitCtx, false); err == nil {
@@ -123,6 +132,17 @@ func (s *SQLiteStore) Acquire(ctx context.Context, name string, options AcquireO
 		}
 		if err == nil && !busy {
 			session := s.newSession(id, owner, name, expiry)
+			if created != nil && options.Member {
+				// A brand-new member's handle knows the row just written for
+				// it, has never rooted a cached family, and starts with an
+				// empty history when no system prompt was seeded.
+				session.remember(created.root, created.sequence)
+				if created.sequence == 0 {
+					session.coordMu.Lock()
+					session.coord.hist = historyCache{valid: true, seq: 0}
+					session.coordMu.Unlock()
+				}
+			}
 			if !s.track(session) {
 				// The store closed while the lease was taken. A session
 				// created for this handle is nobody's: it goes with the
@@ -135,18 +155,14 @@ func (s *SQLiteStore) Acquire(ctx context.Context, name string, options AcquireO
 				}
 				return nil, ErrStoreClosed
 			}
-			// What this store remembers of a family the session roots was
-			// read while anyone could change it. From here on the store
-			// drives the family, and reads it once more to start from.
-			release := s.coordination.holdFamilyUninterruptible(string(id))
-			s.coordination.forget(id)
-			if created != nil && options.Member {
-				// A member's handle knows the row just written for it, so
-				// its first update of the family asks the database for
-				// nothing, and the store can keep its lease when it closes.
-				session.remember(created.root, created.sequence)
+			if created == nil || !options.Member {
+				// What this store remembers of a family the session roots was
+				// read while anyone could change it. From here on the store
+				// drives the family, and reads it once more to start from.
+				release := s.coordination.holdFamilyUninterruptible(string(id))
+				s.coordination.forget(id)
+				release()
 			}
-			release()
 			return session, nil
 		}
 		if err != nil && !isSQLiteBusy(err) {
@@ -373,25 +389,266 @@ func (s *SQLiteStore) createSession(ctx context.Context, conn *sql.Conn, name st
 	return created, nil
 }
 
+// createBatchLimit bounds how many concurrent member creations share one
+// SQLite transaction.
+const createBatchLimit = 64
+
+type createBatchItem struct {
+	ctx     context.Context
+	name    string
+	options AcquireOptions
+	owner   []byte
+
+	id      []byte
+	created *createdSession
+	expiry  int64
+	err     error
+	turn    chan bool
+}
+
+// tryCreateMemberBatched batches concurrent member session creations into one
+// BEGIN IMMEDIATE transaction with leader handoff, so each caller returns once
+// its own batch commits rather than waiting behind later waves.
+func (s *SQLiteStore) tryCreateMemberBatched(ctx context.Context, name string, options AcquireOptions, owner []byte) ([]byte, *createdSession, int64, error) {
+	item := &createBatchItem{ctx: ctx, name: name, options: options, owner: owner}
+	s.createMu.Lock()
+	if s.createLed {
+		item.turn = make(chan bool, 1)
+		s.createWaiting = append(s.createWaiting, item)
+		s.createMu.Unlock()
+		if <-item.turn {
+			return item.id, item.created, item.expiry, item.err
+		}
+	} else {
+		s.createLed = true
+		s.createMu.Unlock()
+	}
+
+	batch := make([]*createBatchItem, 1, createBatchLimit)
+	batch[0] = item
+	s.createMu.Lock()
+	if take := min(len(s.createWaiting), createBatchLimit-1); take > 0 {
+		batch = append(batch, s.createWaiting[:take]...)
+		if s.createWaiting = s.createWaiting[take:]; len(s.createWaiting) == 0 {
+			s.createWaiting = nil
+		}
+	}
+	s.createMu.Unlock()
+
+	defer func() {
+		s.createMu.Lock()
+		if len(s.createWaiting) == 0 {
+			s.createLed = false
+			s.createMu.Unlock()
+			return
+		}
+		heir := s.createWaiting[0]
+		if s.createWaiting = s.createWaiting[1:]; len(s.createWaiting) == 0 {
+			s.createWaiting = nil
+		}
+		s.createMu.Unlock()
+		heir.turn <- false
+	}()
+
+	s.runCreateMemberBatch(batch)
+	for _, follower := range batch[1:] {
+		follower.turn <- true
+	}
+	return item.id, item.created, item.expiry, item.err
+}
+
+type preparedMemberRow struct {
+	item         *createBatchItem
+	id           []byte
+	retention    string
+	ttlNS        int64
+	ttlExplicit  int
+	settings     []byte
+	systemPrompt string
+}
+
+func (s *SQLiteStore) runCreateMemberBatch(batch []*createBatchItem) {
+	now, expiresNS := leaseWindow()
+	nowNS := now.UnixNano()
+	prepared := make([]preparedMemberRow, 0, len(batch))
+	for _, it := range batch {
+		if err := it.ctx.Err(); err != nil {
+			it.err = context.Cause(it.ctx)
+			continue
+		}
+		id, err := randomBytes(16)
+		if err != nil {
+			it.err = err
+			continue
+		}
+		metadata := cloneMetadata(s.defaults)
+		if err := configureNew(metadata, it.options.configure); err != nil {
+			it.err = err
+			continue
+		}
+		metadata.Name = it.name
+		metadata.Created = now
+		metadata.LastUsed = now
+		retention := retentionNamed
+		if it.options.Auto {
+			retention = retentionAuto
+		}
+		ttlExplicit := 0
+		if metadata.TTL > 0 {
+			ttlExplicit = 1
+		} else if it.options.Auto {
+			metadata.TTL = s.autoTTL
+		}
+		metadata.Parent = it.options.Parent
+		settings, err := json.Marshal(metadata)
+		if err != nil {
+			it.err = fmt.Errorf("encode default session metadata: %w", err)
+			continue
+		}
+		prepared = append(prepared, preparedMemberRow{
+			item:         it,
+			id:           id,
+			retention:    retention,
+			ttlNS:        int64(metadata.TTL),
+			ttlExplicit:  ttlExplicit,
+			settings:     settings,
+			systemPrompt: metadata.SystemPrompt,
+		})
+	}
+	if len(prepared) == 0 {
+		return
+	}
+	txCtx := s.ctx
+	if len(prepared) == 1 {
+		txCtx = prepared[0].item.ctx
+	}
+	type parentVerification struct {
+		id  []byte
+		err error
+	}
+	txErr := s.withTransactionNow(txCtx, "BEGIN IMMEDIATE", func(conn *sql.Conn) error {
+		parents := make(map[string]parentVerification, 1)
+		for i := range prepared {
+			row := &prepared[i]
+			it := row.item
+			if err := it.ctx.Err(); err != nil {
+				it.err = context.Cause(it.ctx)
+				continue
+			}
+			var storedID []byte
+			var updatedNS, ttlNS int64
+			err := conn.QueryRowContext(txCtx,
+				"SELECT id, updated_ns, ttl_ns FROM sessions WHERE name = ?", it.name).Scan(&storedID, &updatedNS, &ttlNS)
+			if err == nil && expiredAt(updatedNS, ttlNS, nowNS) {
+				retired, deleteErr := deleteSessions(txCtx, conn, "id = ? AND NOT "+retainedSQL, storedID, nowNS)
+				if deleteErr != nil {
+					return deleteErr
+				}
+				if retired {
+					err = sql.ErrNoRows
+				}
+			}
+			if err == nil {
+				it.err = fmt.Errorf("%w: %s", ErrSessionExists, it.name)
+				continue
+			}
+			if !errors.Is(err, sql.ErrNoRows) {
+				return err
+			}
+			parentName := it.options.Parent
+			pv, cached := parents[parentName]
+			if !cached {
+				parentID, pErr := sessionIDByName(txCtx, conn, parentName)
+				if pErr != nil {
+					if errors.Is(pErr, ErrSessionNotFound) {
+						pv = parentVerification{err: fmt.Errorf("parent %q: %w", parentName, pErr)}
+					} else {
+						return fmt.Errorf("parent %q: %w", parentName, pErr)
+					}
+				} else if vErr, fatal := s.verifyMemberParent(txCtx, conn, parentID); fatal {
+					return fmt.Errorf("parent %q: %w", parentName, vErr)
+				} else if vErr != nil {
+					pv = parentVerification{err: fmt.Errorf("parent %q: %w", parentName, vErr)}
+				} else {
+					pv = parentVerification{id: parentID}
+				}
+				parents[parentName] = pv
+			}
+			if pv.err != nil {
+				it.err = pv.err
+				continue
+			}
+			if _, err := conn.ExecContext(txCtx, `
+				INSERT INTO sessions
+				(id,name,retention,created_ns,updated_ns,ttl_ns,ttl_explicit,settings_json,next_sequence,parent_id)
+				VALUES(?,?,?,?,?,?,?,?,0,?)`,
+				row.id, it.name, row.retention, nowNS, nowNS, row.ttlNS, row.ttlExplicit, row.settings, pv.id); err != nil {
+				return err
+			}
+			next, err := seedSystemPrompt(txCtx, conn, row.id, row.systemPrompt)
+			if err != nil {
+				return err
+			}
+			if next > 0 {
+				if _, err := conn.ExecContext(txCtx, "UPDATE sessions SET next_sequence = ? WHERE id = ?", next, row.id); err != nil {
+					return err
+				}
+			}
+			if _, err := conn.ExecContext(txCtx, `INSERT INTO swarm_members VALUES(?,?)`, pv.id, row.id); err != nil {
+				return err
+			}
+			if _, err := conn.ExecContext(txCtx, `
+				INSERT INTO session_leases(session_id,owner_token,heartbeat_ns,expires_ns)
+				VALUES(?,?,?,?)`, row.id, it.owner, nowNS, expiresNS); err != nil {
+				return err
+			}
+			it.id = row.id
+			it.created = &createdSession{id: row.id, root: pv.id, sequence: next}
+			it.expiry = expiresNS
+		}
+		return nil
+	})
+	if txErr != nil {
+		for i := range prepared {
+			it := prepared[i].item
+			if it.err == nil {
+				it.id = nil
+				it.created = nil
+				it.err = txErr
+			}
+		}
+	}
+}
+
+// verifyMemberParent validates that parent is a root session leased by this
+// store. fatal distinguishes database errors (which abort the batch
+// transaction) from application rejections (which fail only matching items).
+func (s *SQLiteStore) verifyMemberParent(ctx context.Context, conn *sql.Conn, parent []byte) (err error, fatal bool) {
+	root := s.handle(string(parent))
+	if root == nil {
+		return errors.New("a member's parent must be open in the store that creates it"), false
+	}
+	if _, held, err := leasedSequence(ctx, conn, parent, root.ownerToken); err != nil {
+		return err, true
+	} else if !held {
+		return ErrSessionLeaseLost, false
+	}
+	var nested bool
+	if err := conn.QueryRowContext(ctx, `SELECT parent_id IS NOT NULL FROM sessions WHERE id = ?`, parent).Scan(&nested); err != nil {
+		return err, true
+	}
+	if nested {
+		return errors.New("only the root of a family has members"), false
+	}
+	return nil, false
+}
+
 // registerCreated makes the session a transaction is creating a member of
 // the family its parent roots. A family's members are its root's to name, so
 // the parent must be a root, and this store must hold its lease.
 func (s *SQLiteStore) registerCreated(ctx context.Context, conn *sql.Conn, parent, member []byte) error {
-	root := s.handle(string(parent))
-	if root == nil {
-		return errors.New("a member's parent must be open in the store that creates it")
-	}
-	if _, held, err := leasedSequence(ctx, conn, parent, root.ownerToken); err != nil {
+	if err, _ := s.verifyMemberParent(ctx, conn, parent); err != nil {
 		return err
-	} else if !held {
-		return ErrSessionLeaseLost
-	}
-	var nested bool
-	if err := conn.QueryRowContext(ctx, `SELECT parent_id IS NOT NULL FROM sessions WHERE id = ?`, parent).Scan(&nested); err != nil {
-		return err
-	}
-	if nested {
-		return errors.New("only the root of a family has members")
 	}
 	_, err := conn.ExecContext(ctx, `INSERT INTO swarm_members VALUES(?,?)`, parent, member)
 	return err

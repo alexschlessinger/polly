@@ -29,6 +29,9 @@ var adoptScratch = scratch.Adopt
 // reaps them at release. Background jobs so serve a member's later turns.
 func (r *Runtime) adoptProcessGroups(contextID string, registry *tools.ToolRegistry) {
 	pgids := registry.DetachProcessGroups()
+	if len(pgids) == 0 && !r.hasContextProcesses.Load() {
+		return
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.pruneProcessGroupsLocked()
@@ -45,6 +48,7 @@ func (r *Runtime) adoptProcessGroups(contextID string, registry *tools.ToolRegis
 		}
 	}
 	r.contextProcesses[contextID] = known
+	r.hasContextProcesses.Store(true)
 }
 
 // pruneProcessGroups forgets every adopted group already gone. A group ID
@@ -52,6 +56,9 @@ func (r *Runtime) adoptProcessGroups(contextID string, registry *tools.ToolRegis
 // the first to find out, so every slice boundary checks instead; the window
 // left is an idle swarm, in which no member command can be given the ID.
 func (r *Runtime) pruneProcessGroups() {
+	if !r.hasContextProcesses.Load() {
+		return
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.pruneProcessGroupsLocked()
@@ -66,14 +73,23 @@ func (r *Runtime) pruneProcessGroupsLocked() {
 		}
 		r.contextProcesses[id] = alive
 	}
+	if len(r.contextProcesses) == 0 {
+		r.hasContextProcesses.Store(false)
+	}
 }
 
 // reapContextProcesses kills what the workspace's commands left running and
 // reports it, so a server a member forgot does not outlive its workspace.
 func (r *Runtime) reapContextProcesses(c *ExecutionContext) {
+	if !r.hasContextProcesses.Load() {
+		return
+	}
 	r.mu.Lock()
 	pgids := r.contextProcesses[c.ID]
 	delete(r.contextProcesses, c.ID)
+	if len(r.contextProcesses) == 0 {
+		r.hasContextProcesses.Store(false)
+	}
 	r.mu.Unlock()
 	if killed := tools.KillProcessGroups(pgids); len(killed) > 0 {
 		r.event("processes_killed", c.Owner, fmt.Sprintf("killed %d process group(s) left running by workspace %s: %v", len(killed), c.ID, killed))
@@ -87,6 +103,77 @@ type contextOptions struct {
 
 var errSharedCheckoutGone = errors.New("shared read-only checkout is releasing")
 
+type preparedContext struct {
+	c               *ExecutionContext
+	manager         *worktree.Manager
+	snapshot        worktree.Snapshot
+	createdCheckout *worktree.Checkout
+	reusedCheckout  bool
+	sharedReadOnly  bool
+	dir             string
+	roKey           roCheckoutKey
+	flight          *roCheckoutFlight
+}
+
+func (p *preparedContext) finishFlight(r *Runtime, err error) {
+	if p != nil && p.flight != nil {
+		r.leaveROCheckoutFlight(p.roKey, p.flight, err)
+		p.flight = nil
+	}
+}
+
+func (p *preparedContext) cleanupScratch() error {
+	if p == nil || p.c == nil || p.c.Scratch == "" {
+		return nil
+	}
+	err := scratch.Release(p.c.Scratch)
+	p.c.Scratch = ""
+	return err
+}
+
+func (p *preparedContext) cleanupUncommitted(r *Runtime) error {
+	if p == nil || p.c == nil {
+		return nil
+	}
+	if p.sharedReadOnly {
+		err := p.cleanupScratch()
+		if p.createdCheckout != nil && p.manager != nil {
+			cleanupCtx, cancel := context.WithTimeout(r.config.Parent.Context(), 2*time.Minute)
+			cleanupCheckout := *p.createdCheckout
+			cleanupCheckout.Scratch = ""
+			err = errors.Join(err, p.manager.Cleanup(cleanupCtx, cleanupCheckout, cleanupCheckout.Base.Tree))
+			cancel()
+			p.createdCheckout = nil
+		}
+		return err
+	}
+	if p.createdCheckout != nil && p.manager != nil {
+		cleanupCtx, cancel := context.WithTimeout(r.config.Parent.Context(), 2*time.Minute)
+		err := p.manager.Cleanup(cleanupCtx, *p.createdCheckout, p.createdCheckout.Base.Tree)
+		cancel()
+		p.createdCheckout = nil
+		return err
+	}
+	return p.cleanupScratch()
+}
+
+func (p *preparedContext) rollbackAfterEditError(r *Runtime, err error) error {
+	cleanupCtx, cancel := context.WithTimeout(r.config.Parent.Context(), 2*time.Minute)
+	defer cancel()
+	current, readErr := r.read(cleanupCtx)
+	// Treat a failed confirmation read as potentially committed so an ambiguous
+	// commit paired with a storage outage never eagerly removes a live checkout.
+	committed := readErr != nil || current.Contexts[p.c.ID] != nil
+	if !committed {
+		err = errors.Join(err, p.cleanupUncommitted(r))
+	}
+	p.finishFlight(r, nil)
+	// A storage error can be an ambiguous commit reply. If the record
+	// exists, retain a release obligation for recovery of its receipt.
+	r.rollbackWorkspace(p.c)
+	return err
+}
+
 func (r *Runtime) makeContext(ctx context.Context, actor string, req AgentRequest) (*ExecutionContext, error) {
 	return r.makeContextWith(ctx, actor, req, contextOptions{})
 }
@@ -98,34 +185,89 @@ func (r *Runtime) makeContextFromSource(ctx context.Context, actor string, req A
 }
 
 func (r *Runtime) makeContextWith(ctx context.Context, actor string, req AgentRequest, opts contextOptions) (*ExecutionContext, error) {
+	prep, err := r.prepareContext(ctx, actor, req, opts)
+	if err != nil {
+		return nil, err
+	}
+	for {
+		err = r.edit(ctx, func(s *State) error {
+			if req.Snapshot != "" && (prep.c.Checkout == nil || !sameCapturedCommit(s.Snapshots[req.Snapshot], &prep.c.Checkout.Base)) {
+				return unavailableWorkspace()
+			}
+			if prep.reusedCheckout && !hasActiveCheckoutHolder(s, prep.dir, prep.c.Checkout.ID, prep.c.Checkout.Path) {
+				return errSharedCheckoutGone
+			}
+			put(s, "context", &s.Contexts, prep.c.ID, prep.c)
+			if prep.c.Checkout != nil {
+				snap := prep.c.Checkout.Base
+				put(s, "snapshot", &s.Snapshots, snap.ID, &snap)
+			}
+			return nil
+		})
+		if errors.Is(err, errSharedCheckoutGone) {
+			prep.finishFlight(r, nil)
+			if err = prep.reprepareSharedCheckout(ctx, r); err != nil {
+				return nil, err
+			}
+			continue
+		}
+		if err != nil {
+			return nil, prep.rollbackAfterEditError(r, err)
+		}
+		prep.finishFlight(r, nil)
+		return prep.c, nil
+	}
+}
+
+func (r *Runtime) prepareContext(ctx context.Context, actor string, req AgentRequest, opts contextOptions) (*preparedContext, error) {
 	// Preparation prunes unreferenced live scratches; it must run before this
 	// context's scratch exists on disk and before its record is committed.
 	if err := r.prepare(ctx); err != nil {
-		return nil, err
-	}
-	s, err := r.read(ctx)
-	if err != nil {
 		return nil, err
 	}
 	source := req.Source
 	if source == "" {
 		source = r.config.Root
 	}
-	if req.Context != "" {
-		c := s.Contexts[req.Context]
-		if c == nil || c.Release != "" || c.Owner != actor && actor != r.ID {
-			return nil, errors.New("unknown execution context")
+	var snapshot worktree.Snapshot
+	haveSnapshot := false
+	if req.Context != "" || req.Snapshot != "" {
+		var lookErr error
+		if err := r.look(ctx, func(s *State) {
+			if req.Context != "" {
+				c := s.Contexts[req.Context]
+				if c == nil || c.Release != "" || c.Owner != actor && actor != r.ID {
+					lookErr = errors.New("unknown execution context")
+					return
+				}
+				// Seeding would carry a disposable copy's contents into work.
+				if c.Disposable {
+					lookErr = fail("invalid_args", "a disposable context cannot seed an agent or another context")
+					return
+				}
+				source = c.Root
+			}
+			if req.Snapshot != "" {
+				known := s.Snapshots[req.Snapshot]
+				if known == nil {
+					lookErr = unavailableWorkspace()
+					return
+				}
+				snapshot = *known
+				haveSnapshot = true
+			}
+		}); err != nil {
+			return nil, err
 		}
-		// Seeding would carry a disposable copy's contents into work.
-		if c.Disposable {
-			return nil, fail("invalid_args", "a disposable context cannot seed an agent or another context")
+		if lookErr != nil {
+			return nil, lookErr
 		}
-		source = c.Root
 	}
 	c := &ExecutionContext{ID: ids.New(), Owner: actor, Root: source, ReadOnly: req.ReadOnly, Disposable: swarmstate.IsDisposable(req), SandboxPresets: sandboxPresets(swarmstate.SandboxPresets(req), req.Sandbox)}
 	// Research outside Git uses a live read-only tree. Editing requires an
 	// isolated checkout even when a caller supplies an existing worktree.
 	var m *worktree.Manager
+	var err error
 	if opts.savedLive {
 		err = worktree.ErrNotRepository
 	} else {
@@ -142,33 +284,17 @@ func (r *Runtime) makeContextWith(ctx context.Context, actor string, req AgentRe
 		if c.Scratch, err = r.liveScratch(c.Root, c.ID); err != nil {
 			return nil, err
 		}
-		err = r.edit(ctx, func(s *State) error {
-			put(s, "context", &s.Contexts, c.ID, c)
-			return nil
-		})
-		if err != nil {
-			if c.Scratch != "" {
-				err = errors.Join(err, scratch.Release(c.Scratch))
-			}
-			r.rollbackWorkspace(c)
-			return nil, err
-		}
-		return c, nil
+		return &preparedContext{c: c}, nil
 	}
 
-	var snapshot worktree.Snapshot
-	if req.Snapshot != "" {
-		known := s.Snapshots[req.Snapshot]
-		if known == nil {
-			return nil, unavailableWorkspace()
-		}
-		snapshot = *known
-	} else if opts.preCaptured != nil {
-		snapshot = *opts.preCaptured
-	} else {
-		snapshot, err = r.captureSource(ctx, m, source)
-		if err != nil {
-			return nil, err
+	if !haveSnapshot {
+		if opts.preCaptured != nil {
+			snapshot = *opts.preCaptured
+		} else {
+			snapshot, err = r.captureSource(ctx, m, source)
+			if err != nil {
+				return nil, err
+			}
 		}
 	}
 
@@ -182,154 +308,105 @@ func (r *Runtime) makeContextWith(ctx context.Context, actor string, req AgentRe
 		c.Root = checkout.Path
 		c.Checkout = &checkout
 		c.Scratch = c.Checkout.ScratchDir()
-		err = r.edit(ctx, func(s *State) error {
-			if req.Snapshot != "" && (c.Checkout == nil || !sameCapturedCommit(s.Snapshots[req.Snapshot], &c.Checkout.Base)) {
-				return unavailableWorkspace()
-			}
-			put(s, "context", &s.Contexts, c.ID, c)
-			snap := c.Checkout.Base
-			put(s, "snapshot", &s.Snapshots, snap.ID, &snap)
-			return nil
-		})
-		if err != nil {
-			cleanupCtx, cancel := context.WithTimeout(r.config.Parent.Context(), 2*time.Minute)
-			defer cancel()
-			err = errors.Join(err, m.Cleanup(cleanupCtx, *c.Checkout, c.Checkout.Base.Tree))
-			// A storage error can be an ambiguous commit reply. If the record
-			// exists, retain a release obligation for recovery of its receipt.
-			r.rollbackWorkspace(c)
-			return nil, err
-		}
-		return c, nil
+		return &preparedContext{
+			c:               c,
+			manager:         m,
+			snapshot:        snapshot,
+			createdCheckout: &checkout,
+		}, nil
 	}
 
-	return r.makeSharedReadOnlyContext(ctx, s, m, c, req, snapshot)
-}
-
-// makeSharedReadOnlyContext binds a non-disposable read-only Git context to a
-// shared immutable snapshot checkout while allocating its own private scratch
-// directory. Concurrent creators for the same (source, commit, tree) coalesce
-// onto one CreateReadOnly call.
-func (r *Runtime) makeSharedReadOnlyContext(ctx context.Context, s *State, m *worktree.Manager, c *ExecutionContext, req AgentRequest, snapshot worktree.Snapshot) (*ExecutionContext, error) {
 	dir, err := r.runtimeDirectory()
 	if err != nil {
 		return nil, err
 	}
-	var scratchCreated string
-	cleanupScratch := func() error {
-		if scratchCreated == "" {
-			return nil
-		}
-		err := scratch.Release(scratchCreated)
-		scratchCreated = ""
-		return err
+	prep := &preparedContext{
+		c:              c,
+		manager:        m,
+		snapshot:       snapshot,
+		sharedReadOnly: true,
+		dir:            dir,
+		roKey:          roCheckoutKey{source: snapshot.Source, commit: snapshot.Commit, tree: snapshot.Tree},
 	}
-	roKey := roCheckoutKey{source: snapshot.Source, commit: snapshot.Commit, tree: snapshot.Tree}
+	if err := prep.reprepareSharedCheckout(ctx, r); err != nil {
+		return nil, err
+	}
+	return prep, nil
+}
+
+// reprepareSharedCheckout binds p (a non-disposable read-only Git context) to
+// a shared immutable snapshot checkout and ensures its private scratch exists.
+// Concurrent creators for the same (source, commit, tree) coalesce onto one
+// CreateReadOnly call. If p became the flight leader, p.flight remains open
+// until the caller commits p.c into s.Contexts (or rolls back).
+func (p *preparedContext) reprepareSharedCheckout(ctx context.Context, r *Runtime) error {
+	p.createdCheckout = nil
+	p.reusedCheckout = false
 	for {
-		reused := findReusableReadOnlyCheckout(s, dir, snapshot)
+		var reused *worktree.Checkout
+		if err := r.look(ctx, func(s *State) {
+			reused = findReusableReadOnlyCheckout(s, p.dir, p.snapshot)
+		}); err != nil {
+			return errors.Join(err, p.cleanupScratch())
+		}
 		var flight *roCheckoutFlight
 		if reused == nil {
 			var leader bool
-			flight, leader = r.enterROCheckoutFlight(roKey)
+			flight, leader = r.enterROCheckoutFlight(p.roKey)
 			if !leader {
 				select {
 				case <-flight.done:
 					if flight.err != nil && ctx.Err() == nil && r.ctx.Err() == nil && !errors.Is(flight.err, context.Canceled) && !errors.Is(flight.err, context.DeadlineExceeded) {
-						return nil, errors.Join(flight.err, cleanupScratch())
+						return errors.Join(flight.err, p.cleanupScratch())
 					}
 				case <-ctx.Done():
-					return nil, errors.Join(ctx.Err(), cleanupScratch())
+					return errors.Join(ctx.Err(), p.cleanupScratch())
 				case <-r.ctx.Done():
-					return nil, errors.Join(r.ctx.Err(), cleanupScratch())
-				}
-				if s, err = r.read(ctx); err != nil {
-					return nil, errors.Join(err, cleanupScratch())
+					return errors.Join(r.ctx.Err(), p.cleanupScratch())
 				}
 				continue
-			}
-		}
-
-		finishFlight := func(flightErr error) {
-			if flight != nil {
-				r.leaveROCheckoutFlight(roKey, flight, flightErr)
-				flight = nil
 			}
 		}
 
 		var checkout worktree.Checkout
 		var createdCheckout *worktree.Checkout
 		if reused != nil {
-			checkout = worktree.Checkout{ID: reused.ID, Path: reused.Path, Base: snapshot}
+			checkout = worktree.Checkout{ID: reused.ID, Path: reused.Path, Base: p.snapshot}
 		} else {
-			created, createErr := m.CreateReadOnly(ctx, snapshot)
+			created, createErr := p.manager.CreateReadOnly(ctx, p.snapshot)
 			if createErr != nil {
-				finishFlight(createErr)
-				return nil, errors.Join(createErr, cleanupScratch())
+				if flight != nil {
+					r.leaveROCheckoutFlight(p.roKey, flight, createErr)
+				}
+				return errors.Join(createErr, p.cleanupScratch())
 			}
 			checkout = created
 			createdCheckout = &created
 		}
-		c.Root = checkout.Path
-		if scratchCreated == "" {
-			scratchCreated, err = r.readOnlyCheckoutScratch(c.Root, c.ID)
+		p.c.Root = checkout.Path
+		if p.c.Scratch == "" {
+			scratchDir, err := r.readOnlyCheckoutScratch(p.c.Root, p.c.ID)
 			if err != nil {
 				if createdCheckout != nil {
 					cleanupCtx, cancel := context.WithTimeout(r.config.Parent.Context(), 2*time.Minute)
 					cleanupCheckout := *createdCheckout
 					cleanupCheckout.Scratch = ""
-					err = errors.Join(err, m.Cleanup(cleanupCtx, cleanupCheckout, cleanupCheckout.Base.Tree))
+					err = errors.Join(err, p.manager.Cleanup(cleanupCtx, cleanupCheckout, cleanupCheckout.Base.Tree))
 					cancel()
 				}
-				finishFlight(nil)
-				return nil, err
-			}
-		}
-		c.Scratch = scratchCreated
-		checkout.Scratch = c.Scratch
-		c.Checkout = &checkout
-
-		err = r.edit(ctx, func(s *State) error {
-			if req.Snapshot != "" && (c.Checkout == nil || !sameCapturedCommit(s.Snapshots[req.Snapshot], &c.Checkout.Base)) {
-				return unavailableWorkspace()
-			}
-			if createdCheckout == nil && !hasActiveCheckoutHolder(s, dir, c.Checkout.ID, c.Checkout.Path) {
-				return errSharedCheckoutGone
-			}
-			put(s, "context", &s.Contexts, c.ID, c)
-			snap := c.Checkout.Base
-			put(s, "snapshot", &s.Snapshots, snap.ID, &snap)
-			return nil
-		})
-		if errors.Is(err, errSharedCheckoutGone) {
-			finishFlight(nil)
-			if s, err = r.read(ctx); err != nil {
-				return nil, errors.Join(err, cleanupScratch())
-			}
-			continue
-		}
-		if err != nil {
-			cleanupCtx, cancel := context.WithTimeout(r.config.Parent.Context(), 2*time.Minute)
-			defer cancel()
-			committed := false
-			if current, readErr := r.read(cleanupCtx); readErr == nil && current.Contexts[c.ID] != nil {
-				committed = true
-			}
-			if !committed {
-				err = errors.Join(err, cleanupScratch())
-				if createdCheckout != nil {
-					cleanupCheckout := *createdCheckout
-					cleanupCheckout.Scratch = ""
-					err = errors.Join(err, m.Cleanup(cleanupCtx, cleanupCheckout, cleanupCheckout.Base.Tree))
+				if flight != nil {
+					r.leaveROCheckoutFlight(p.roKey, flight, nil)
 				}
+				return err
 			}
-			finishFlight(nil)
-			// A storage error can be an ambiguous commit reply. If the record
-			// exists, retain a release obligation for recovery of its receipt.
-			r.rollbackWorkspace(c)
-			return nil, err
+			p.c.Scratch = scratchDir
 		}
-		finishFlight(nil)
-		return c, nil
+		checkout.Scratch = p.c.Scratch
+		p.c.Checkout = &checkout
+		p.createdCheckout = createdCheckout
+		p.reusedCheckout = createdCheckout == nil
+		p.flight = flight
+		return nil
 	}
 }
 
@@ -364,29 +441,22 @@ func runtimeScratchSuffix(dir string) string {
 func findReusableReadOnlyCheckout(s *State, dir string, snapshot worktree.Snapshot) *worktree.Checkout {
 	suffix := runtimeScratchSuffix(dir)
 	var best *worktree.Checkout
-	checked := map[string]bool{}
-	for _, other := range s.Contexts {
-		if other == nil || other.Checkout == nil {
-			continue
-		}
+	swarmstate.EachROCheckoutHolder(s, "", func(other *ExecutionContext) bool {
 		if best != nil && other.Checkout.ID >= best.ID {
-			continue
-		}
-		if !isReusableReadOnlyContextWithSuffix(suffix, other) {
-			continue
+			return false
 		}
 		if other.Checkout.Base.Source != snapshot.Source || other.Checkout.Base.Commit != snapshot.Commit || other.Checkout.Base.Tree != snapshot.Tree {
-			continue
+			return false
 		}
-		if checked[other.Checkout.ID] {
-			continue
+		if !isReusableReadOnlyContextWithSuffix(suffix, other) {
+			return true
 		}
-		checked[other.Checkout.ID] = true
 		if !checkoutOwnedOnDisk(*other.Checkout) {
-			continue
+			return false
 		}
 		best = other.Checkout
-	}
+		return false
+	})
 	return best
 }
 
@@ -399,15 +469,18 @@ func isReusableReadOnlyContextWithSuffix(suffix string, c *ExecutionContext) boo
 
 func hasActiveCheckoutHolder(s *State, dir, checkoutID, checkoutPath string) bool {
 	suffix := runtimeScratchSuffix(dir)
-	for _, other := range s.Contexts {
-		if other == nil || other.Checkout == nil || other.Checkout.ID != checkoutID || other.Checkout.Path != checkoutPath {
-			continue
-		}
-		if isReusableReadOnlyContextWithSuffix(suffix, other) {
+	found := false
+	swarmstate.EachROCheckoutHolder(s, checkoutID, func(other *ExecutionContext) bool {
+		if other.Checkout.Path != checkoutPath {
 			return true
 		}
-	}
-	return false
+		if isReusableReadOnlyContextWithSuffix(suffix, other) {
+			found = true
+			return false
+		}
+		return true
+	})
+	return found
 }
 
 func checkoutOwnedOnDisk(c worktree.Checkout) bool {
@@ -425,6 +498,9 @@ func checkoutOwnedOnDisk(c worktree.Checkout) bool {
 // runtimeDirectory resolves the runtime directory, creating it, so scratch
 // paths match the resolved forms policies compare against.
 func (r *Runtime) runtimeDirectory() (string, error) {
+	if cached := r.runtimeDir.Load(); cached != nil {
+		return *cached, nil
+	}
 	dir, err := filepath.Abs(r.config.Directory)
 	if err != nil {
 		return "", err
@@ -432,7 +508,12 @@ func (r *Runtime) runtimeDirectory() (string, error) {
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return "", err
 	}
-	return filepath.EvalSymlinks(dir)
+	resolved, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return "", err
+	}
+	r.runtimeDir.Store(&resolved)
+	return resolved, nil
 }
 
 func liveScratchSlot(dir string, n int) string {

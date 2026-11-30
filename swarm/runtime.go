@@ -71,9 +71,19 @@ type Config struct {
 type Event struct{ Kind, Member, Text string }
 type AgentRequest = swarmstate.AgentRequest
 type AgentResult = swarmstate.AgentResult
+type liveCounts struct {
+	mu         sync.Mutex
+	active     atomic.Bool
+	execution  string
+	generation int
+	iterations int
+	usage      Usage
+}
+
 type invocation struct {
 	activity    liveActivity
 	transcript  liveTranscript
+	counts      liveCounts
 	interrupted atomic.Bool
 	waitUntil   time.Time
 	waitState   string
@@ -114,12 +124,16 @@ type invocation struct {
 //     under mu), preventing any blocking cycle. (The maintenance channel lock,
 //     acquired via lockMaintenance, sits outside both contextLock.mu and
 //     launchMu; it only briefly takes and drops releaseMu before blocking.)
-//  1. launchMu    — serializes member/workflow launches, resumes, stops,
-//     cleanup, workspace release marks, and shutdown.
+//  1. launchMu    — RWMutex: exclusive (Lock) for continuation/workflow
+//     launches, resumes, stops, cleanup, forget, workspace release marks, and
+//     shutdown; shared (RLock) for concurrent brand-new member spawns
+//     (startNewConcurrent), so parallel spawns proceed together while still
+//     excluding Close, Cleanup, Discard, and Forget.
 //  2. parentTools — RWMutex: exclusive for parent read-then-edit operations
-//     (tasks, reviews, applies, launches, resumes, cleanup, workspace release
-//     marks, member edit-snapshot capture); shared (RLock) for member finish
-//     edits.
+//     (tasks, reviews, applies, serialized launches, resumes, cleanup,
+//     workspace release marks, member edit-snapshot capture); shared (RLock)
+//     for member finish edits and concurrent brand-new member spawns
+//     (startNewConcurrent, each of which is a single atomic edit).
 //     2.5 checkoutLock.mu — per-checkout mutex (map entries live in checkoutLocks,
 //     guarded by mu) serializing ref-counted removal of shared read-only Git
 //     checkouts across concurrent finishRelease calls. Acquired in sorted
@@ -136,7 +150,9 @@ type invocation struct {
 //  6. Per-entry true leaf locks (never acquire another Runtime lock):
 //     - invocation.activity.mu (taken under mu in LiveActivities, or
 //     standalone in slice callbacks).
-//     - StateCache.mu (taken under editing), EditQueue.mu (leaf).
+//     - invocation.counts.mu (taken under mu in State's live-count overlay, or
+//     standalone in slice callbacks).
+//     - StateCache.mu (RWMutex taken under editing), EditQueue.mu (leaf).
 //
 // Non-leaf per-invocation exception:
 //   - invocation.transcript.mu is NOT a strict leaf lock:
@@ -193,10 +209,10 @@ type Runtime struct {
 	defaults   *runtimeDefaults
 
 	// Lifecycle, launch, and one-time durable preparation locks.
-	launchMu  sync.Mutex // guards closing and serializes launch/resume/stop/shutdown
+	launchMu  sync.RWMutex // guards closing; shared for new spawns, exclusive for serialized launch/resume/stop/cleanup/shutdown
 	closing   bool
-	prepareMu sync.Mutex // guards prepared
-	prepared  bool
+	prepareMu sync.Mutex // guards one-time preparation
+	prepared  atomic.Bool
 	// parentTools keeps an operation of the parent's, which reads the family
 	// and then edits it, whole against the members' finishes: the operation
 	// holds it alone, and no finish begins or is still waiting for its write
@@ -207,9 +223,10 @@ type Runtime struct {
 	// editing admits one runner of edits at a time, and no reader of the
 	// family's own state meanwhile; see lead and look. edits is the edits
 	// waiting for it.
-	editing sync.RWMutex
-	edits   editQueue
-	view    StateCache
+	editing         sync.RWMutex
+	edits           editQueue
+	view            StateCache
+	liveCountActive atomic.Int32
 
 	// Live runtime membership, scheduling, and context tracking (guarded by mu).
 	mu              sync.Mutex
@@ -227,14 +244,17 @@ type Runtime struct {
 	// running, adopted from each execution slice's tool binding so they
 	// outlive the slice, and killed when the workspace is released or the
 	// swarm shuts down.
-	contextProcesses map[string][]int
-	contextLocks     map[string]*contextLock
-	checkoutLocks    map[string]*contextLock
-	notify           chan struct{}
+	contextProcesses    map[string][]int
+	hasContextProcesses atomic.Bool
+	contextLocks        map[string]*contextLock
+	checkoutLocks       map[string]*contextLock
+	notify              chan struct{}
 
 	// Workspace, worktree manager, and background release state.
 	worktreeMu                                     sync.Mutex
 	worktrees                                      *worktree.Manager
+	worktreesReady                                 atomic.Pointer[worktree.Manager]
+	runtimeDir                                     atomic.Pointer[string]
 	scratchNext                                    atomic.Int64  // where the search for a free live scratch slot starts
 	snapshotGen                                    atomic.Uint64 // bumped on Forget and Apply to invalidate pre-captures
 	captureMu                                      sync.Mutex
@@ -421,9 +441,12 @@ func appendInterruptedIntent(raw *sessions.CoordinationState, intent []messages.
 	}
 }
 func (r *Runtime) prepare(ctx context.Context) error {
+	if r.prepared.Load() {
+		return nil
+	}
 	r.prepareMu.Lock()
 	defer r.prepareMu.Unlock()
-	if r.prepared {
+	if r.prepared.Load() {
 		return nil
 	}
 	if ctx.Err() != nil {
@@ -497,8 +520,8 @@ func (r *Runtime) prepare(ctx context.Context) error {
 		return encodeState(raw, s)
 	})
 	if err == nil {
-		r.prepared = true
 		r.pruneLiveScratch(live)
+		r.prepared.Store(true)
 	}
 	return err
 }

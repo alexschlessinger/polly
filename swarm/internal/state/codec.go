@@ -40,9 +40,42 @@ func indexRoots(s *State) map[string]int {
 	return index
 }
 
+func indexExecCallIDs(s *State) map[callIDKey]map[string]struct{} {
+	index := map[callIDKey]map[string]struct{}{}
+	for id, e := range s.Executions {
+		if e != nil && e.Run != "" && e.Request.CallID != "" {
+			key := callIDKey{run: e.Run, callID: e.Request.CallID}
+			if index[key] == nil {
+				index[key] = map[string]struct{}{}
+			}
+			index[key][id] = struct{}{}
+		}
+	}
+	return index
+}
+
+func isIndexedROCheckout(c *ExecutionContext) bool {
+	return c != nil && c.ReadOnly && !c.Disposable && c.Release == "" && c.Checkout != nil && c.Checkout.ID != "" && c.Checkout.Path != ""
+}
+
+func indexROCheckouts(s *State) map[string]map[string]struct{} {
+	index := map[string]map[string]struct{}{}
+	for id, c := range s.Contexts {
+		if !isIndexedROCheckout(c) {
+			continue
+		}
+		if index[c.Checkout.ID] == nil {
+			index[c.Checkout.ID] = map[string]struct{}{}
+		}
+		index[c.Checkout.ID][id] = struct{}{}
+	}
+	return index
+}
+
 // Index builds the indexes a Runtime's edits then keep current.
 func Index(s *State) {
 	s.mailTo, s.rootUse, s.mailOn = indexMail(s), indexRoots(s), indexTaskMail(s)
+	s.execCallID, s.roCheckouts = indexExecCallIDs(s), indexROCheckouts(s)
 }
 
 // WithLazyIndex attaches a lazy task-mail index to a read-only state.
@@ -125,9 +158,37 @@ func Reindex(s *State) {
 			if s.rootUse[old.Root]--; s.rootUse[old.Root] <= 0 {
 				delete(s.rootUse, old.Root)
 			}
+			if isIndexedROCheckout(old) && s.roCheckouts != nil {
+				delete(s.roCheckouts[old.Checkout.ID], id)
+				if len(s.roCheckouts[old.Checkout.ID]) == 0 {
+					delete(s.roCheckouts, old.Checkout.ID)
+				}
+			}
 		}
 		if c := s.Contexts[id]; c != nil {
 			s.rootUse[c.Root]++
+			if isIndexedROCheckout(c) && s.roCheckouts != nil {
+				if s.roCheckouts[c.Checkout.ID] == nil {
+					s.roCheckouts[c.Checkout.ID] = map[string]struct{}{}
+				}
+				s.roCheckouts[c.Checkout.ID][id] = struct{}{}
+			}
+		}
+	}
+	for id, was := range s.editing.prior["execution"] {
+		if old, _ := was.(*Execution); old != nil && old.Run != "" && old.Request.CallID != "" && s.execCallID != nil {
+			key := callIDKey{run: old.Run, callID: old.Request.CallID}
+			delete(s.execCallID[key], id)
+			if len(s.execCallID[key]) == 0 {
+				delete(s.execCallID, key)
+			}
+		}
+		if e := s.Executions[id]; e != nil && e.Run != "" && e.Request.CallID != "" && s.execCallID != nil {
+			key := callIDKey{run: e.Run, callID: e.Request.CallID}
+			if s.execCallID[key] == nil {
+				s.execCallID[key] = map[string]struct{}{}
+			}
+			s.execCallID[key][id] = struct{}{}
 		}
 	}
 	for id, was := range s.editing.prior["mail"] {
@@ -140,6 +201,121 @@ func Reindex(s *State) {
 			if mail.Task != "" {
 				s.mailOn.add(mail.Task, id)
 			}
+		}
+	}
+}
+
+// ExecutionByCallID returns an execution in runID matching callID, using the
+// eager index when available (O(1)) and accounting for in-progress edits.
+func ExecutionByCallID(s *State, runID, callID string) *Execution {
+	if callID == "" {
+		return nil
+	}
+	if s.execCallID == nil {
+		for _, e := range s.Executions {
+			if e != nil && e.Run == runID && e.Request.CallID == callID {
+				return e
+			}
+		}
+		return nil
+	}
+	var touched map[string]any
+	if s.editing != nil {
+		touched = s.editing.prior["execution"]
+	}
+	for id := range s.execCallID[callIDKey{run: runID, callID: callID}] {
+		if _, ok := touched[id]; ok {
+			continue
+		}
+		if e := s.Executions[id]; e != nil {
+			return e
+		}
+	}
+	for id := range touched {
+		if e := s.Executions[id]; e != nil && e.Run == runID && e.Request.CallID == callID {
+			return e
+		}
+	}
+	return nil
+}
+
+// EachROCheckoutHolder invokes fn for active non-releasing read-only checkout
+// contexts. When checkoutID is non-empty, only holders of that checkout are
+// visited and returning false stops iteration. When checkoutID is empty,
+// returning false skips remaining holders of the current checkout ID and moves
+// on to the next distinct checkout, keeping scans O(unique checkouts).
+func EachROCheckoutHolder(s *State, checkoutID string, fn func(*ExecutionContext) bool) {
+	if s.roCheckouts == nil {
+		var done map[string]bool
+		if checkoutID == "" {
+			done = map[string]bool{}
+		}
+		for _, c := range s.Contexts {
+			if !isIndexedROCheckout(c) {
+				continue
+			}
+			if checkoutID != "" {
+				if c.Checkout.ID != checkoutID {
+					continue
+				}
+				if !fn(c) {
+					return
+				}
+				continue
+			}
+			if done[c.Checkout.ID] {
+				continue
+			}
+			if !fn(c) {
+				done[c.Checkout.ID] = true
+			}
+		}
+		return
+	}
+	var touched map[string]any
+	if s.editing != nil {
+		touched = s.editing.prior["context"]
+	}
+	visitGroup := func(ids map[string]struct{}) bool {
+		for id := range ids {
+			if _, ok := touched[id]; ok {
+				continue
+			}
+			if c := s.Contexts[id]; isIndexedROCheckout(c) {
+				if !fn(c) {
+					return false
+				}
+			}
+		}
+		return true
+	}
+	if checkoutID != "" {
+		if !visitGroup(s.roCheckouts[checkoutID]) {
+			return
+		}
+		for id := range touched {
+			c := s.Contexts[id]
+			if isIndexedROCheckout(c) && c.Checkout.ID == checkoutID {
+				if !fn(c) {
+					return
+				}
+			}
+		}
+		return
+	}
+	done := map[string]bool{}
+	for cid, ids := range s.roCheckouts {
+		if !visitGroup(ids) {
+			done[cid] = true
+		}
+	}
+	for id := range touched {
+		c := s.Contexts[id]
+		if !isIndexedROCheckout(c) || done[c.Checkout.ID] {
+			continue
+		}
+		if !fn(c) {
+			done[c.Checkout.ID] = true
 		}
 	}
 }

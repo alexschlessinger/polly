@@ -91,13 +91,19 @@ type SQLiteStore struct {
 	wg     sync.WaitGroup
 
 	closed atomic.Bool
-	mu     sync.Mutex
+	mu     sync.RWMutex
 	open   map[*sqliteSession]struct{}
 	// byID finds the open handle on a session, which holds its lease.
 	byID map[string]*sqliteSession
 	// kept holds, by session id, the leases on sessions whose handle closed
 	// and whose next handle the store expects soon.
 	kept map[string]*keptLease
+
+	// createQueue batches concurrent member session creations into shared
+	// SQLite transactions so large fleet launches do not pay one commit each.
+	createMu      sync.Mutex
+	createLed     bool
+	createWaiting []*createBatchItem
 
 	coordination *coordinationCache
 	writer       *coordinationWriter

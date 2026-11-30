@@ -11,11 +11,17 @@ import (
 // process normally drives a handful; past the bound the cache starts over.
 const maxCachedFamilies = 64
 
-// familyLock serializes coordination operations on one family root without
-// blocking unrelated families or non-coordination sessions.
+// familyLock coordinates exclusive and shared access on one family root without
+// blocking unrelated families or non-coordination sessions. Exclusive holders
+// mutate family records or close handles; shared holders append only their own
+// session's transcript while the family is driven in memory. Waiting writers
+// block new shared readers to prevent starvation.
 type familyLock struct {
-	held  chan struct{}
-	users int
+	readers int
+	writer  bool
+	waiting int
+	notify  chan struct{}
+	users   int
 }
 
 // coordinationCache holds each family's records in memory so a read or an
@@ -60,25 +66,35 @@ func newCoordinationCache() *coordinationCache {
 	}
 }
 
-func (c *coordinationCache) acquireLockEntry(root string) *familyLock {
-	c.locksMu.Lock()
+func (c *coordinationCache) lockEntryLocked(root string) *familyLock {
 	entry := c.locks[root]
 	if entry == nil {
-		entry = &familyLock{held: make(chan struct{}, 1)}
+		entry = &familyLock{}
 		c.locks[root] = entry
 	}
 	entry.users++
-	c.locksMu.Unlock()
 	return entry
 }
 
-func (c *coordinationCache) dropLockEntry(root string, entry *familyLock) {
-	c.locksMu.Lock()
+func (c *coordinationCache) dropLockEntryLocked(root string, entry *familyLock) {
 	entry.users--
 	if entry.users == 0 && c.locks[root] == entry {
 		delete(c.locks, root)
 	}
-	c.locksMu.Unlock()
+}
+
+func (l *familyLock) waitChanLocked() chan struct{} {
+	if l.notify == nil {
+		l.notify = make(chan struct{})
+	}
+	return l.notify
+}
+
+func (l *familyLock) wakeLocked() {
+	if l.notify != nil {
+		close(l.notify)
+		l.notify = nil
+	}
 }
 
 // holdFamily waits for exclusive coordination access to the family rooted at
@@ -90,28 +106,98 @@ func (c *coordinationCache) holdFamily(ctx context.Context, root string) (func()
 	if err := ctx.Err(); err != nil {
 		return nil, context.Cause(ctx)
 	}
-	entry := c.acquireLockEntry(root)
-	select {
-	case entry.held <- struct{}{}:
-		return func() {
-			<-entry.held
-			c.dropLockEntry(root, entry)
-		}, nil
-	case <-ctx.Done():
-		c.dropLockEntry(root, entry)
-		return nil, context.Cause(ctx)
+	c.locksMu.Lock()
+	entry := c.lockEntryLocked(root)
+	entry.waiting++
+	for entry.writer || entry.readers > 0 {
+		ch := entry.waitChanLocked()
+		c.locksMu.Unlock()
+		select {
+		case <-ch:
+		case <-ctx.Done():
+			c.locksMu.Lock()
+			entry.waiting--
+			if entry.waiting == 0 && !entry.writer {
+				entry.wakeLocked()
+			}
+			c.dropLockEntryLocked(root, entry)
+			c.locksMu.Unlock()
+			return nil, context.Cause(ctx)
+		}
+		c.locksMu.Lock()
 	}
+	entry.waiting--
+	entry.writer = true
+	c.locksMu.Unlock()
+	return func() {
+		c.locksMu.Lock()
+		entry.writer = false
+		entry.wakeLocked()
+		c.dropLockEntryLocked(root, entry)
+		c.locksMu.Unlock()
+	}, nil
 }
 
 // holdFamilyUninterruptible acquires exclusive coordination access to root
 // without context cancellation, for close and acquire bookkeeping.
 func (c *coordinationCache) holdFamilyUninterruptible(root string) func() {
-	entry := c.acquireLockEntry(root)
-	entry.held <- struct{}{}
-	return func() {
-		<-entry.held
-		c.dropLockEntry(root, entry)
+	c.locksMu.Lock()
+	entry := c.lockEntryLocked(root)
+	entry.waiting++
+	for entry.writer || entry.readers > 0 {
+		ch := entry.waitChanLocked()
+		c.locksMu.Unlock()
+		<-ch
+		c.locksMu.Lock()
 	}
+	entry.waiting--
+	entry.writer = true
+	c.locksMu.Unlock()
+	return func() {
+		c.locksMu.Lock()
+		entry.writer = false
+		entry.wakeLocked()
+		c.dropLockEntryLocked(root, entry)
+		c.locksMu.Unlock()
+	}
+}
+
+// holdFamilyShared acquires shared coordination access to root, allowing
+// concurrent per-session transcript appends while still fencing exclusive
+// family record mutations and session/root closes.
+func (c *coordinationCache) holdFamilyShared(ctx context.Context, root string) (func(), error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, context.Cause(ctx)
+	}
+	c.locksMu.Lock()
+	entry := c.lockEntryLocked(root)
+	for entry.writer || entry.waiting > 0 {
+		ch := entry.waitChanLocked()
+		c.locksMu.Unlock()
+		select {
+		case <-ch:
+		case <-ctx.Done():
+			c.locksMu.Lock()
+			c.dropLockEntryLocked(root, entry)
+			c.locksMu.Unlock()
+			return nil, context.Cause(ctx)
+		}
+		c.locksMu.Lock()
+	}
+	entry.readers++
+	c.locksMu.Unlock()
+	return func() {
+		c.locksMu.Lock()
+		entry.readers--
+		if entry.readers == 0 {
+			entry.wakeLocked()
+		}
+		c.dropLockEntryLocked(root, entry)
+		c.locksMu.Unlock()
+	}, nil
 }
 
 // family returns the family as memory holds it. The caller holds the family's

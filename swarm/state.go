@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"sort"
 	"strings"
@@ -187,12 +188,113 @@ func compactRoster(s *State) string {
 // family shares every record that did not, so treat the result as read-only.
 func (r *Runtime) State(ctx context.Context) (*State, error) {
 	r.editing.RLock()
-	defer r.editing.RUnlock()
 	s, err := r.current(ctx)
+	if err == nil {
+		s = swarmstate.CacheLend(&r.view, s)
+	}
+	r.editing.RUnlock()
 	if err != nil {
 		return nil, err
 	}
-	return swarmstate.CacheLend(&r.view, s), nil
+	return r.withLiveCounts(s), nil
+}
+
+func cloneUsage(u Usage) Usage {
+	out := Usage{Samples: u.Samples}
+	if u.InputTokens != nil {
+		n := *u.InputTokens
+		out.InputTokens = &n
+	}
+	if u.OutputTokens != nil {
+		n := *u.OutputTokens
+		out.OutputTokens = &n
+	}
+	if u.CachedInputTokens != nil {
+		n := *u.CachedInputTokens
+		out.CachedInputTokens = &n
+	}
+	return out
+}
+
+func (r *Runtime) setLiveCounts(i *invocation, execution string, generation, iterations int, usage Usage) {
+	if i == nil {
+		return
+	}
+	i.counts.mu.Lock()
+	i.counts.execution = execution
+	i.counts.generation = generation
+	i.counts.iterations = iterations
+	i.counts.usage = cloneUsage(usage)
+	if i.counts.active.CompareAndSwap(false, true) {
+		r.liveCountActive.Add(1)
+	}
+	i.counts.mu.Unlock()
+}
+
+func (r *Runtime) clearLiveCounts(i *invocation) {
+	if i == nil || !i.counts.active.Load() {
+		return
+	}
+	i.counts.mu.Lock()
+	i.counts.execution = ""
+	i.counts.generation = 0
+	i.counts.iterations = 0
+	i.counts.usage = Usage{}
+	if i.counts.active.CompareAndSwap(true, false) {
+		r.liveCountActive.Add(-1)
+	}
+	i.counts.mu.Unlock()
+}
+
+// withLiveCounts overlays volatile per-iteration counts recorded on the
+// transcript-only checkpoint fast path onto s without mutating StateCache.
+func (r *Runtime) withLiveCounts(s *State) *State {
+	if r.liveCountActive.Load() == 0 {
+		return s
+	}
+	type overlay struct {
+		execution  string
+		iterations int
+		usage      Usage
+	}
+	var overlays []overlay
+	r.mu.Lock()
+	for _, i := range r.active {
+		if !i.counts.active.Load() {
+			continue
+		}
+		i.counts.mu.Lock()
+		execID := i.counts.execution
+		gen := i.counts.generation
+		iters := i.counts.iterations
+		usage := i.counts.usage
+		i.counts.mu.Unlock()
+		if execID == "" {
+			continue
+		}
+		e := s.Executions[execID]
+		if e == nil || e.Generation != gen || e.Status != "running" {
+			continue
+		}
+		if iters > e.Iterations || usage.Samples > e.Usage.Samples {
+			overlays = append(overlays, overlay{execution: execID, iterations: iters, usage: cloneUsage(usage)})
+		}
+	}
+	r.mu.Unlock()
+	if len(overlays) == 0 {
+		return s
+	}
+	out := *s
+	executions := maps.Clone(s.Executions)
+	for _, ov := range overlays {
+		copied := *executions[ov.execution]
+		copied.Iterations = ov.iterations
+		copied.Usage = ov.usage
+		copied.Intent, copied.IntentAt = nil, 0
+		executions[ov.execution] = &copied
+	}
+	out.Executions = executions
+	return &out
 }
 
 // look runs fn on the family's state while no edit can change it. It costs

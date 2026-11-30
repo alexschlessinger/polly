@@ -39,6 +39,12 @@ type sqliteSession struct {
 	// leaseExpiry is when the lease this handle last took or renewed runs
 	// out, in Unix nanoseconds. Until then no other handle can have taken it.
 	leaseExpiry atomic.Int64
+	// usedCoord is set before any coordination operation or write that touches
+	// coord under the family lock, paired with closed via Dekker ordering so
+	// closing a freshly-created unused member handle skips the family lock.
+	usedCoord atomic.Bool
+	// appendMu serializes concurrent AppendTranscript calls on this handle.
+	appendMu sync.Mutex
 	// coord is what coordination updates answered from memory need to know
 	// about this session's row. coordMu guards coord; family is coord.parent
 	// for CoordinationRevision, which reads it without holding the family lock.
@@ -54,7 +60,28 @@ type sqliteSession struct {
 		// writers counts operations in flight that may write the row some
 		// other way, which makes sequence unknown until one asks again.
 		writers int
+		// hist caches decoded transcript messages for driven family sessions
+		// while this store continuously owns the exclusive lease.
+		hist historyCache
 	}
+}
+
+type historyCache struct {
+	valid   bool
+	seq     int64
+	msgs    []messages.ChatMessage
+	pending [][]byte
+}
+
+func cloneHistory(src []messages.ChatMessage) []messages.ChatMessage {
+	if len(src) == 0 {
+		return nil
+	}
+	dst := make([]messages.ChatMessage, len(src))
+	for i := range src {
+		dst[i] = src[i].Clone()
+	}
+	return dst
 }
 
 func (s *sqliteSession) Context() context.Context {
@@ -133,6 +160,10 @@ func (s *sqliteSession) leasedSettled(ctx context.Context, fn func(context.Conte
 
 func (s *sqliteSession) leasedWrite(ctx context.Context, write, settle bool, fn func(context.Context, *sql.Conn) error) error {
 	if write {
+		s.usedCoord.Store(true)
+		if s.closed.Load() {
+			return s.alive(ctx)
+		}
 		// A write may move the row a coordination update answers from
 		// memory. When this session belongs to a known family, serialize
 		// briefly against that family's lock so every update accepted before
@@ -143,6 +174,7 @@ func (s *sqliteSession) leasedWrite(ctx context.Context, write, settle bool, fn 
 		if parent == nil {
 			s.coord.writers++
 			s.coord.known = false
+			s.coord.hist = historyCache{}
 			s.coordMu.Unlock()
 		} else {
 			s.coordMu.Unlock()
@@ -153,6 +185,7 @@ func (s *sqliteSession) leasedWrite(ctx context.Context, write, settle bool, fn 
 			s.coordMu.Lock()
 			s.coord.writers++
 			s.coord.known = false
+			s.coord.hist = historyCache{}
 			s.coordMu.Unlock()
 			release()
 		}
@@ -274,6 +307,9 @@ func (s *sqliteSession) leasedRead(ctx context.Context, fn func(context.Context,
 }
 
 func (s *sqliteSession) GetHistory(ctx context.Context) ([]messages.ChatMessage, error) {
+	if history, ok, err := s.cachedHistory(ctx); ok || err != nil {
+		return history, err
+	}
 	// What is pending is read first: a checkpoint that lands between the two
 	// reads moves messages into the table, never out of both.
 	start, tail := s.store.writer.pendingTail(s.id)
@@ -296,7 +332,71 @@ func (s *sqliteSession) GetHistory(ctx context.Context) ([]messages.ChatMessage,
 		payloads = append(payloads, tail[stored-start:]...)
 	}
 	// Decoding is the larger part of the cost and needs no connection.
-	return decodeHistory(payloads)
+	history, err := decodeHistory(payloads)
+	if err != nil {
+		return nil, err
+	}
+	if parent := s.family.Load(); parent != nil && s.leaseFresh() && s.store.writer.healthy() && s.store.driver(s, *parent) != nil {
+		s.coordMu.Lock()
+		if s.coord.known && s.coord.writers == 0 && s.coord.sequence == int64(len(history)) {
+			s.coord.hist = historyCache{valid: true, seq: s.coord.sequence, msgs: cloneHistory(history)}
+		}
+		s.coordMu.Unlock()
+	}
+	return history, nil
+}
+
+// cachedHistory answers GetHistory from the session's in-memory decoded cache
+// when this store drives the session's family and holds a fresh lease, decoding
+// only newly appended payloads since the previous GetHistory call.
+func (s *sqliteSession) cachedHistory(ctx context.Context) ([]messages.ChatMessage, bool, error) {
+	parent := s.family.Load()
+	if parent == nil || !s.leaseFresh() || !s.store.writer.healthy() || s.store.driver(s, *parent) == nil {
+		return nil, false, nil
+	}
+	if err := s.alive(ctx); err != nil {
+		return nil, false, err
+	}
+	s.coordMu.Lock()
+	if !s.coord.known || s.coord.writers != 0 || !s.coord.hist.valid || s.coord.hist.seq != s.coord.sequence {
+		s.coordMu.Unlock()
+		return nil, false, nil
+	}
+	baseLen := len(s.coord.hist.msgs)
+	if len(s.coord.hist.pending) == 0 {
+		snap := s.coord.hist.msgs[:baseLen:baseLen]
+		s.coordMu.Unlock()
+		return cloneHistory(snap), true, nil
+	}
+	pending := append([][]byte(nil), s.coord.hist.pending...)
+	s.coordMu.Unlock()
+
+	decoded, err := decodeHistory(pending)
+	if err != nil {
+		return nil, false, err
+	}
+	s.coordMu.Lock()
+	if !s.coord.known || s.coord.writers != 0 || !s.coord.hist.valid || len(s.coord.hist.msgs) != baseLen || len(s.coord.hist.pending) < len(pending) {
+		s.coordMu.Unlock()
+		return nil, false, nil
+	}
+	merged := make([]messages.ChatMessage, baseLen+len(decoded))
+	copy(merged, s.coord.hist.msgs)
+	copy(merged[baseLen:], decoded)
+	s.coord.hist.msgs = merged
+	rem := s.coord.hist.pending[len(pending):]
+	if len(rem) == 0 {
+		s.coord.hist.pending = nil
+	} else {
+		s.coord.hist.pending = append([][]byte(nil), rem...)
+	}
+	if len(s.coord.hist.pending) == 0 && s.coord.hist.seq == s.coord.sequence {
+		snap := s.coord.hist.msgs[:len(s.coord.hist.msgs):len(s.coord.hist.msgs)]
+		s.coordMu.Unlock()
+		return cloneHistory(snap), true, nil
+	}
+	s.coordMu.Unlock()
+	return nil, false, nil
 }
 
 func nextSequence(ctx context.Context, conn rowQuerier, id []byte) (int64, error) {
@@ -651,20 +751,33 @@ func (s *sqliteSession) close(cause error) error {
 	defer cancel()
 	// An update answered from memory runs under its family's lock and checks
 	// this handle first, so after one turn at that lock none is under way on
-	// this session or on a family it roots.
+	// this session or on a family it roots. A freshly created member handle
+	// that never ran a coordination operation or write skips the family lock
+	// (paired with closed via Dekker ordering).
 	cache := s.store.coordination
 	s.coordMu.Lock()
 	parent := s.coord.parent
 	s.coordMu.Unlock()
-	lockRoot := string(s.id)
-	if parent != nil {
-		lockRoot = string(parent)
+	isMember := parent != nil && string(s.id) != string(parent)
+	var release func()
+	if !isMember || s.usedCoord.Load() {
+		lockRoot := string(s.id)
+		if parent != nil {
+			lockRoot = string(parent)
+		}
+		release = cache.holdFamilyUninterruptible(lockRoot)
+		// A family this session rooted is no longer the store's to answer for
+		// from memory, where it may hold values that were never written.
+		if !isMember {
+			cache.forget(s.id)
+		}
 	}
-	release := cache.holdFamilyUninterruptible(lockRoot)
-	// A family this session rooted is no longer the store's to answer for
-	// from memory, where it may hold values that were never written.
-	cache.forget(s.id)
 	s.coordMu.Lock()
+	known := s.coord.known && s.coord.writers == 0
+	var hist historyCache
+	if known && s.coord.hist.valid {
+		hist = s.coord.hist
+	}
 	kept := &keptLease{
 		lease:    lease{id: s.id, token: s.ownerToken},
 		name:     s.name.Load(),
@@ -672,10 +785,13 @@ func (s *sqliteSession) close(cause error) error {
 		expiry:   s.leaseExpiry.Load(),
 		since:    time.Now(),
 		sequence: s.coord.sequence,
-		known:    s.coord.known && s.coord.writers == 0,
+		known:    known,
+		hist:     hist,
 	}
 	s.coordMu.Unlock()
-	release()
+	if release != nil {
+		release()
+	}
 	if orderly && s.store.keep(s, kept) {
 		return nil
 	}

@@ -235,7 +235,8 @@ type coordinationWriter struct {
 	started                   bool
 	logDone, applyDone        chan struct{}
 	// log is this handle's part of the update log; a memory store has none.
-	log *updateLog
+	log     *updateLog
+	logging atomic.Bool
 }
 
 func newCoordinationWriter(store *SQLiteStore) *coordinationWriter {
@@ -260,6 +261,7 @@ func (w *coordinationWriter) openLog(path string) {
 		return
 	}
 	w.log = log
+	w.logging.Store(log != nil)
 }
 
 // attachLog binds an already-opened update log to the writer, for memory-to-disk
@@ -267,6 +269,7 @@ func (w *coordinationWriter) openLog(path string) {
 func (w *coordinationWriter) attachLog(log *updateLog) {
 	w.mu.Lock()
 	w.log = log
+	w.logging.Store(log != nil)
 	w.mu.Unlock()
 }
 
@@ -296,11 +299,8 @@ func wake(signal chan struct{}) {
 // update's place among those accepted, and whether nothing is left to wait
 // for: otherwise wait takes the place.
 func (w *coordinationWriter) accept(ctx context.Context, update *queuedUpdate) (place uint64, kept bool, err error) {
-	w.mu.Lock()
-	logging := w.log != nil
-	w.mu.Unlock()
 	var encoded []byte
-	if logging {
+	if w.logging.Load() {
 		if encoded, err = appendLogUpdate(nil, update); err != nil {
 			return 0, false, err
 		}
@@ -683,6 +683,7 @@ func (w *coordinationWriter) finish() {
 	w.mu.Lock()
 	log := w.log
 	w.log = nil
+	w.logging.Store(false)
 	clean := w.applyErr == nil && w.applying == nil && w.window.last == 0
 	w.mu.Unlock()
 	if log == nil {

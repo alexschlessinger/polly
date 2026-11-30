@@ -15,11 +15,90 @@ import (
 )
 
 func (r *Runtime) bindCheckpoint(session sessions.CoordinationSession, execution string, offset, generation int, cb *llm.AgentCallbacks, structured *structuredResultState, transcript *transcriptBinding) {
+	r.bindCheckpointFor(session, nil, execution, offset, generation, cb, structured, transcript)
+}
+
+func extractAdmissions(appended []messages.ChatMessage) (admitted map[string]bool, published []string) {
+	for _, m := range appended {
+		if ids, ok := m.Metadata[messages.MetadataKeySwarmMessages].([]string); ok {
+			if admitted == nil {
+				admitted = map[string]bool{}
+			}
+			for _, id := range ids {
+				admitted[id] = true
+			}
+		}
+		if ids, ok := m.Metadata[messages.MetadataKeySwarmPublications].([]string); ok {
+			published = append(published, ids...)
+		}
+	}
+	return admitted, published
+}
+
+// fastRequestCheckpoint commits a steady-state member checkpoint.Request that
+// has no admitted mail/publications and no durable coordination-record changes.
+// It checks execution fencing under r.editing.RLock() and appends directly to
+// the member's leased transcript under the shared family lock, avoiding both
+// the exclusive r.editing.Lock() and global r.changed() broadcast.
+func (r *Runtime) fastRequestCheckpoint(
+	ctx context.Context,
+	session sessions.CoordinationTranscriptSession,
+	actor, execution string,
+	generation int,
+	sequence *int64,
+	appended []messages.ChatMessage,
+	nextIters int,
+	nextUsage Usage,
+) (next int64, fellBack bool, err error) {
+	r.editing.RLock()
+	s, err := r.current(ctx)
+	if err != nil {
+		r.editing.RUnlock()
+		return 0, false, err
+	}
+	e := s.Executions[execution]
+	if e == nil || e.Member != actor || e.Generation != generation || e.Status == "paused" || e.Status == "completed" || e.Status == "failed" {
+		r.editing.RUnlock()
+		return 0, false, errors.New("execution checkpoint was fenced")
+	}
+	if e.Status != "running" {
+		r.editing.RUnlock()
+		return 0, true, nil
+	}
+	var tr *sessions.TranscriptIdentity
+	if e.InputSaved {
+		tr = &sessions.TranscriptIdentity{
+			Execution:  execution,
+			Generation: generation,
+			Counts:     countsNoteValues(nextIters, nextUsage),
+		}
+	}
+	res, err := session.AppendTranscript(ctx, sessions.TranscriptAppend{
+		Append:           appended,
+		ExpectedSequence: sequence,
+		Transcript:       tr,
+	})
+	r.editing.RUnlock()
+	if errors.Is(err, sessions.ErrTranscriptAppendFallback) {
+		return 0, true, nil
+	}
+	if err != nil {
+		return 0, false, err
+	}
+	return res.Sequence, false, nil
+}
+
+func (r *Runtime) bindCheckpointFor(session sessions.CoordinationSession, inv *invocation, execution string, offset, generation int, cb *llm.AgentCallbacks, structured *structuredResultState, transcript *transcriptBinding) {
 	var persisted int
-	// calls is how many of this slice's model calls the execution record
-	// counts, and counted how many generated messages its usage covers. Both
-	// trail the slice by at most the call whose tool batch is running.
-	var calls, counted int
+	// calls is how many of this slice's model calls the durable/cached
+	// execution record counts, and liveCounted how many generated messages
+	// have been folded into liveUsage/unflushedUsage. Fast-path checkpoints
+	// keep volatile counts in liveUsage/unflushedUsage and on inv.counts so
+	// State() stays current without acquiring r.editing.Lock().
+	var calls, liveCounted int
+	var unflushedUsage, liveUsage Usage
+	liveIters := offset
+	var sliceRunning bool
 	var sequence *int64
 	var workflows workflowDeliveries
 	if execution == "" {
@@ -119,7 +198,17 @@ func (r *Runtime) bindCheckpoint(session sessions.CoordinationSession, execution
 		var read []string
 		actor := ""
 		var parentPause *RetryPause
-		recorded := false
+		admitted, published := extractAdmissions(appended)
+		fastSession, canFast := session.(sessions.CoordinationTranscriptSession)
+		_, sharedParent := r.parent.(sessions.CoordinationRevisionSession)
+		useFast := execution != "" &&
+			checkpoint.Request && !checkpoint.Final &&
+			structured == nil && pause == nil &&
+			len(admitted) == 0 && len(published) == 0 &&
+			sliceRunning && sequence != nil &&
+			canFast && sharedParent
+		fastCommitted := false
+		wokeFromWaiting := false
 		edit := r.editOn
 		if execution != "" && checkpoint.Request {
 			// A member's request is answered before anything it does rests on
@@ -131,8 +220,40 @@ func (r *Runtime) bindCheckpoint(session sessions.CoordinationSession, execution
 			}
 		}
 		err := transcript.Checkpoint(checkpoint, func() (int64, error) {
+			if useFast {
+				var deltaUsage Usage
+				nextIters, nextUsage := liveIters, liveUsage
+				if checkpoint.Iterations > calls {
+					deltaUsage = usageOf(checkpoint.Generated[liveCounted:])
+					nextIters = offset + checkpoint.Iterations
+					nextUsage = mergeUsage(liveUsage, deltaUsage)
+				}
+				next, fellBack, fastErr := r.fastRequestCheckpoint(ctx, fastSession, session.ViewID(), execution, generation, sequence, appended, nextIters, nextUsage)
+				if !fellBack {
+					if fastErr == nil {
+						sequence = &next
+						persisted = len(checkpoint.Generated)
+						liveCounted = persisted
+						if checkpoint.Iterations > calls {
+							unflushedUsage = mergeUsage(unflushedUsage, deltaUsage)
+							liveIters = nextIters
+							liveUsage = nextUsage
+							r.setLiveCounts(inv, execution, generation, nextIters, nextUsage)
+						}
+						fastCommitted = true
+					}
+					return next, fastErr
+				}
+			}
 			var next int64
+			recorded := false
+			var committedIters int
+			var committedUsage Usage
 			err := edit(ctx, session, func(raw *sessions.CoordinationState, s *State) error {
+				recorded = false
+				wokeFromWaiting = false
+				committedIters = 0
+				committedUsage = Usage{}
 				actor = raw.ActorID
 				if execution != "" {
 					e := s.Executions[execution]
@@ -147,6 +268,7 @@ func (r *Runtime) bindCheckpoint(session sessions.CoordinationSession, execution
 					// the record is written below for a reason of its own.
 					started := checkpoint.Request && (e.Status == "queued" || e.Status == "waiting")
 					if started {
+						wokeFromWaiting = e.Status == "waiting"
 						e = ownExecution(s, execution)
 						e.Status = "running"
 					}
@@ -161,7 +283,8 @@ func (r *Runtime) bindCheckpoint(session sessions.CoordinationSession, execution
 						e = ownExecution(s, execution)
 						e.Iterations = offset + checkpoint.Iterations
 						e.Intent, e.IntentAt = nil, 0
-						e.Usage = mergeUsage(e.Usage, usageOf(checkpoint.Generated[counted:]))
+						e.Usage = mergeUsage(e.Usage, mergeUsage(unflushedUsage, usageOf(checkpoint.Generated[liveCounted:])))
+						committedIters, committedUsage = e.Iterations, e.Usage
 						recorded = true
 						// Yield and exhausted retries commit their pause with the accepted
 						// prefix. Other exits stay running until finish records the outcome.
@@ -175,8 +298,11 @@ func (r *Runtime) bindCheckpoint(session sessions.CoordinationSession, execution
 						if !checkpoint.Final && structured == nil && pause == nil {
 							volatile(raw, "execution", execution)
 						}
-					} else if started {
-						volatile(raw, "execution", execution)
+					} else {
+						committedIters, committedUsage = e.Iterations, e.Usage
+						if started {
+							volatile(raw, "execution", execution)
+						}
 					}
 					if raw.Transcript != nil {
 						raw.Transcript.Counts = countsNote(e)
@@ -216,18 +342,6 @@ func (r *Runtime) bindCheckpoint(session sessions.CoordinationSession, execution
 				}
 				// Receipts are committed only if the corresponding staged input is
 				// actually in this accepted prefix. Projection failure admits none.
-				admitted := map[string]bool{}
-				var published []string
-				for _, m := range raw.Append {
-					if ids, ok := m.Metadata[messages.MetadataKeySwarmMessages].([]string); ok {
-						for _, id := range ids {
-							admitted[id] = true
-						}
-					}
-					if ids, ok := m.Metadata[messages.MetadataKeySwarmPublications].([]string); ok {
-						published = append(published, ids...)
-					}
-				}
 				for id := range admitted {
 					mail := s.Messages[id]
 					if mail == nil || mail.To != raw.ActorID || mail.Delivered {
@@ -258,13 +372,32 @@ func (r *Runtime) bindCheckpoint(session sessions.CoordinationSession, execution
 				// different writer, leaving the generated prefix unacknowledged.
 				sequence = &next
 				persisted = len(checkpoint.Generated)
-				if recorded {
-					calls, counted = checkpoint.Iterations, persisted
+				if execution != "" {
+					if checkpoint.Request && !checkpoint.Final {
+						sliceRunning = true
+					}
+					if recorded {
+						calls = checkpoint.Iterations
+						liveCounted = persisted
+						unflushedUsage = Usage{}
+						liveIters = committedIters
+						liveUsage = committedUsage
+						r.clearLiveCounts(inv)
+					} else {
+						liveCounted = persisted
+						if unflushedUsage.Samples == 0 {
+							liveIters = committedIters
+							liveUsage = committedUsage
+						}
+					}
 				}
 			}
 			return next, err
 		})
 		if err == nil {
+			if fastCommitted {
+				return nil
+			}
 			if execution == "" {
 				r.parentTurn.setRetryPause(parentPause)
 			}
@@ -277,7 +410,9 @@ func (r *Runtime) bindCheckpoint(session sessions.CoordinationSession, execution
 			if execution == "" {
 				r.scheduleRelease()
 			}
-			r.changed()
+			if execution == "" || checkpoint.Final || structured != nil || pause != nil || len(admitted) > 0 || len(published) > 0 || wokeFromWaiting {
+				r.changed()
+			}
 		}
 		return err
 	}
@@ -306,6 +441,8 @@ func (r *Runtime) bindCheckpoint(session sessions.CoordinationSession, execution
 		return nil
 	}
 	cb.JournalToolBatch = func(ctx context.Context, c llm.AgentCheckpoint) error {
+		var committedIters int
+		var committedUsage Usage
 		err := r.editOn(ctx, session, func(raw *sessions.CoordinationState, s *State) error {
 			if execution == "" {
 				put(s, "parent_turn", &s.ParentTurns, raw.ActorID, &ParentTurn{Intent: c.Generated[persisted:]})
@@ -318,11 +455,17 @@ func (r *Runtime) bindCheckpoint(session sessions.CoordinationSession, execution
 			// The transcript ends where the batch's messages will be appended.
 			e.Intent, e.IntentAt = c.Generated[persisted:], raw.Sequence
 			e.Iterations = offset + c.Iterations
-			e.Usage = mergeUsage(e.Usage, usageOf(c.Generated[counted:]))
+			e.Usage = mergeUsage(e.Usage, mergeUsage(unflushedUsage, usageOf(c.Generated[liveCounted:])))
+			committedIters, committedUsage = e.Iterations, e.Usage
 			return nil
 		})
 		if err == nil && execution != "" {
-			calls, counted = c.Iterations, len(c.Generated)
+			calls = c.Iterations
+			liveCounted = len(c.Generated)
+			unflushedUsage = Usage{}
+			liveIters = committedIters
+			liveUsage = committedUsage
+			r.clearLiveCounts(inv)
 		}
 		return err
 	}
