@@ -67,12 +67,9 @@ func (r *sandboxRexRunner) Run(ctx context.Context, spec rex.CommandSpec) (rex.C
 		stderr: stderr,
 	})
 
-	var outBuf, errBuf strings.Builder
-	stdout.writeTo(&outBuf)
-	stderr.writeTo(&errBuf)
 	res := rex.CommandResult{
-		Stdout: []byte(outBuf.String()),
-		Stderr: []byte(errBuf.String()),
+		Stdout: stdout.bytesWithNotice(),
+		Stderr: stderr.bytesWithNotice(),
 	}
 	if ctx.Err() != nil {
 		return res, ctx.Err()
@@ -113,27 +110,18 @@ type rexToolBase struct {
 }
 
 func newRexToolBase(registry *ToolRegistry, name string) (rexToolBase, error) {
-	if err := registry.requireProcessSandbox(name); err != nil {
+	sb, cfg, env, err := registry.prepareNativeProcessSandbox(name)
+	if err != nil {
 		return rexToolBase{}, err
 	}
-	base := rexToolBase{
-		name:    name,
-		workDir: registry.executionRoot,
-		groups:  registry.processGroups,
-	}
-	if registry.sandboxFactory == nil {
-		if registry.executionPolicy != nil {
-			base.env = maps.Clone(registry.executionPolicy.Env)
-		}
-		return base, nil
-	}
-	sb, cfg, err := registry.newSandboxFor(name, nil)
-	if err != nil {
-		return rexToolBase{}, fmt.Errorf("sandbox for %s: %w", name, err)
-	}
-	base.sandbox = sb
-	base.sandboxCfg = copySandboxConfig(&cfg)
-	return base, nil
+	return rexToolBase{
+		name:       name,
+		workDir:    registry.executionRoot,
+		sandbox:    sb,
+		sandboxCfg: copySandboxConfig(cfg),
+		env:        env,
+		groups:     registry.processGroups,
+	}, nil
 }
 
 func (b *rexToolBase) GetName() string   { return b.name }
@@ -357,51 +345,72 @@ func jsonToolOutput(v any) (ToolOutput, error) {
 	return ToolOutput{Text: string(pretty), Data: v}, nil
 }
 
-// ---------------------------------------------------------------------------
-// 1. rex_inspect (read-only)
-// ---------------------------------------------------------------------------
+type rexToolSpec struct {
+	name        string
+	readOnly    bool
+	schemaCache [2]atomic.Pointer[schema.ToolSchema]
+	buildSchema func(suffix string) *schema.ToolSchema
+	execute     func(ctx context.Context, client *rex.Client, args map[string]any) (ToolOutput, error)
+}
 
-type rexInspectTool struct {
+type rexTool struct {
 	rexToolBase
+	spec *rexToolSpec
 }
 
-func (t *rexInspectTool) ReadsOnly() bool { return true }
+func (t *rexTool) ReadsOnly() bool { return t.spec.readOnly }
 
-var rexInspectSchemaCache [2]atomic.Pointer[schema.ToolSchema]
-
-func (t *rexInspectTool) GetSchema() *schema.ToolSchema {
-	return t.cachedSchema(&rexInspectSchemaCache, func(suffix string) *schema.ToolSchema {
-		return schema.Tool(
-			"rex_inspect",
-			"Inspect Rex server, sessions, windows, blocks, connected clients, actions, hosts, port forwards, and self-documented API schemas (read-only)"+suffix,
-			schema.Params{
-				"action": schema.Enum("Inspection action to perform",
-					"whoami", "version", "status", "sessions", "session_view",
-					"blocks", "block_describe", "block_types", "clients", "client_inspect",
-					"actions", "hosts", "hosts_check", "forwards", "api_list", "api_describe",
-				),
-				"server":  schema.S("Optional remote Rex host label or address (-S)"),
-				"session": schema.S("Optional session ID or label"),
-				"block":   schema.S("Optional block ID (for block_describe)"),
-				"client":  schema.S("Optional connected client ID or label (for client_inspect or actions)"),
-				"method":  schema.S("RPC method name for api_describe (e.g. session.new_split)"),
-				"all":     schema.Bool("List forwards across all sessions (for forwards)"),
-			},
-			"action",
-		)
-	})
+func (t *rexTool) GetSchema() *schema.ToolSchema {
+	return t.cachedSchema(&t.spec.schemaCache, t.spec.buildSchema)
 }
 
-func (t *rexInspectTool) Execute(ctx context.Context, args map[string]any) (string, error) {
+func (t *rexTool) Execute(ctx context.Context, args map[string]any) (string, error) {
 	out, err := t.ExecuteOutput(ctx, args)
 	return out.Text, err
 }
 
-func (t *rexInspectTool) ExecuteOutput(ctx context.Context, args map[string]any) (ToolOutput, error) {
-	a := Args(args)
-	action := strings.TrimSpace(a.String("action"))
+func (t *rexTool) ExecuteOutput(ctx context.Context, args map[string]any) (ToolOutput, error) {
 	client := t.clientForArgs(args)
 	defer client.Close()
+	return t.spec.execute(ctx, client, args)
+}
+
+func (t *rexTool) rebuildSandbox(r *ToolRegistry, policy sandbox.Config) (Tool, error) {
+	next, ok, err := t.rebuildBase(r, policy)
+	if !ok || err != nil {
+		return nil, err
+	}
+	return &rexTool{rexToolBase: next, spec: t.spec}, nil
+}
+
+// ---------------------------------------------------------------------------
+// 1. rex_inspect (read-only)
+// ---------------------------------------------------------------------------
+
+func buildRexInspectSchema(suffix string) *schema.ToolSchema {
+	return schema.Tool(
+		"rex_inspect",
+		"Inspect Rex server, sessions, windows, blocks, connected clients, actions, hosts, port forwards, and self-documented API schemas (read-only)"+suffix,
+		schema.Params{
+			"action": schema.Enum("Inspection action to perform",
+				"whoami", "version", "status", "sessions", "session_view",
+				"blocks", "block_describe", "block_types", "clients", "client_inspect",
+				"actions", "hosts", "hosts_check", "forwards", "api_list", "api_describe",
+			),
+			"server":  schema.S("Optional remote Rex host label or address (-S)"),
+			"session": schema.S("Optional session ID or label"),
+			"block":   schema.S("Optional block ID (for block_describe)"),
+			"client":  schema.S("Optional connected client ID or label (for client_inspect or actions)"),
+			"method":  schema.S("RPC method name for api_describe (e.g. session.new_split)"),
+			"all":     schema.Bool("List forwards across all sessions (for forwards)"),
+		},
+		"action",
+	)
+}
+
+func executeRexInspect(ctx context.Context, client *rex.Client, args map[string]any) (ToolOutput, error) {
+	a := Args(args)
+	action := strings.TrimSpace(a.String("action"))
 
 	var (
 		res any
@@ -457,68 +466,53 @@ func (t *rexInspectTool) ExecuteOutput(ctx context.Context, args map[string]any)
 // 2. rex_layout (sessions, tabs, splits, blocks, floating layers)
 // ---------------------------------------------------------------------------
 
-type rexLayoutTool struct {
-	rexToolBase
+func buildRexLayoutSchema(suffix string) *schema.ToolSchema {
+	return schema.Tool(
+		"rex_layout",
+		"Manage Rex sessions, tabs (windows), split layouts, detached blocks, pane moves/swaps/resizes/zoom, and floating layers"+suffix,
+		schema.Params{
+			"action": schema.Enum("Layout operation to perform",
+				"create_session", "rename_session", "destroy_session",
+				"new_window", "rename_window", "close_window", "focus_window", "move_window",
+				"new_split", "new_block", "move_block", "swap_blocks", "resize_pane",
+				"zoom_block", "focus_block", "focus_direction", "set_block_label",
+				"detach_block", "close_block", "float_block", "new_layer",
+				"resize_layer", "set_layer_state", "raise_layer", "lower_layer", "close_layer",
+			),
+			"server":           schema.S("Optional remote Rex host label or address (-S)"),
+			"session":          schema.S("Optional session ID or label"),
+			"window_id":        schema.S("Target window ID"),
+			"before_window_id": schema.S("Window ID to move before (for move_window)"),
+			"block_id":         schema.S("Target block ID"),
+			"other_block_id":   schema.S("Second block ID (for swap_blocks)"),
+			"anchor_id":        schema.S("Anchor block or split ID (for new_split or move_block)"),
+			"before_block_id":  schema.S("Left/top block ID (for resize_pane)"),
+			"after_block_id":   schema.S("Right/bottom block ID (for resize_pane)"),
+			"layer_id":         schema.S("Floating layer ID"),
+			"below_layer_id":   schema.S("Optional layer ID to lower below (for lower_layer)"),
+			"label":            schema.S("Display label for a session, window, or block"),
+			"direction":        schema.Enum("Split or focus direction", rex.DirectionHorizontal, rex.DirectionVertical, rex.FocusLeft, rex.FocusRight, rex.FocusUp, rex.FocusDown),
+			"side":             schema.Enum("Side for new_split or move_block", rex.SideBefore, rex.SideAfter),
+			"ratio":            map[string]any{"type": "number", "description": "Split ratio in (0, 1)"},
+			"focus":            schema.Bool("Focus the created or updated window/block/layer"),
+			"zoom":             schema.Bool("Explicit zoom state for zoom_block (omit to toggle)"),
+			"wrap":             schema.Bool("Wrap around for focus_direction"),
+			"state":            schema.Enum("Floating layer state", rex.LayerStateNormal, rex.LayerStateMinimized),
+			"bounds":           map[string]any{"type": "array", "items": map[string]any{"type": "number"}, "description": "Floating layer bounds [x, y, w, h] in window fractions"},
+			"flavor":           schema.S("Block flavor (defaults to com.superlogical.terminal.shell)"),
+			"command":          schema.Strings("Command and arguments to run in a new terminal block"),
+			"cwd":              schema.S("Working directory for a new terminal block"),
+			"keep_open":        schema.Bool("Keep a new terminal block open after its command exits"),
+			"interactive":      schema.Bool("Load interactive shell startup files when running command"),
+			"layout":           map[string]any{"type": "object", "description": "Optional raw Rex Layout tree object overriding command/flavor"},
+		},
+		"action",
+	)
 }
 
-var rexLayoutSchemaCache [2]atomic.Pointer[schema.ToolSchema]
-
-func (t *rexLayoutTool) GetSchema() *schema.ToolSchema {
-	return t.cachedSchema(&rexLayoutSchemaCache, func(suffix string) *schema.ToolSchema {
-		return schema.Tool(
-			"rex_layout",
-			"Manage Rex sessions, tabs (windows), split layouts, detached blocks, pane moves/swaps/resizes/zoom, and floating layers"+suffix,
-			schema.Params{
-				"action": schema.Enum("Layout operation to perform",
-					"create_session", "rename_session", "destroy_session",
-					"new_window", "rename_window", "close_window", "focus_window", "move_window",
-					"new_split", "new_block", "move_block", "swap_blocks", "resize_pane",
-					"zoom_block", "focus_block", "focus_direction", "set_block_label",
-					"detach_block", "close_block", "float_block", "new_layer",
-					"resize_layer", "set_layer_state", "raise_layer", "lower_layer", "close_layer",
-				),
-				"server":           schema.S("Optional remote Rex host label or address (-S)"),
-				"session":          schema.S("Optional session ID or label"),
-				"window_id":        schema.S("Target window ID"),
-				"before_window_id": schema.S("Window ID to move before (for move_window)"),
-				"block_id":         schema.S("Target block ID"),
-				"other_block_id":   schema.S("Second block ID (for swap_blocks)"),
-				"anchor_id":        schema.S("Anchor block or split ID (for new_split or move_block)"),
-				"before_block_id":  schema.S("Left/top block ID (for resize_pane)"),
-				"after_block_id":   schema.S("Right/bottom block ID (for resize_pane)"),
-				"layer_id":         schema.S("Floating layer ID"),
-				"below_layer_id":   schema.S("Optional layer ID to lower below (for lower_layer)"),
-				"label":            schema.S("Display label for a session, window, or block"),
-				"direction":        schema.Enum("Split or focus direction", "horizontal", "vertical", "left", "right", "up", "down"),
-				"side":             schema.Enum("Side for new_split or move_block", "before", "after"),
-				"ratio":            map[string]any{"type": "number", "description": "Split ratio in (0, 1)"},
-				"focus":            schema.Bool("Focus the created or updated window/block/layer"),
-				"zoom":             schema.Bool("Explicit zoom state for zoom_block (omit to toggle)"),
-				"wrap":             schema.Bool("Wrap around for focus_direction"),
-				"state":            schema.Enum("Floating layer state", "normal", "minimized"),
-				"bounds":           map[string]any{"type": "array", "items": map[string]any{"type": "number"}, "description": "Floating layer bounds [x, y, w, h] in window fractions"},
-				"flavor":           schema.S("Block flavor (defaults to com.superlogical.terminal.shell)"),
-				"command":          schema.Strings("Command and arguments to run in a new terminal block"),
-				"cwd":              schema.S("Working directory for a new terminal block"),
-				"keep_open":        schema.Bool("Keep a new terminal block open after its command exits"),
-				"interactive":      schema.Bool("Load interactive shell startup files when running command"),
-				"layout":           map[string]any{"type": "object", "description": "Optional raw Rex Layout tree object overriding command/flavor"},
-			},
-			"action",
-		)
-	})
-}
-
-func (t *rexLayoutTool) Execute(ctx context.Context, args map[string]any) (string, error) {
-	out, err := t.ExecuteOutput(ctx, args)
-	return out.Text, err
-}
-
-func (t *rexLayoutTool) ExecuteOutput(ctx context.Context, args map[string]any) (ToolOutput, error) {
+func executeRexLayout(ctx context.Context, client *rex.Client, args map[string]any) (ToolOutput, error) {
 	a := Args(args)
 	action := strings.TrimSpace(a.String("action"))
-	client := t.clientForArgs(args)
-	defer client.Close()
 	sid := a.String("session")
 
 	var (
@@ -591,7 +585,7 @@ func (t *rexLayoutTool) ExecuteOutput(ctx context.Context, args map[string]any) 
 			WindowID:  a.String("window_id"),
 			Direction: dir,
 			Side:      side,
-			Ratio:     floatArg(args, "ratio"),
+			Ratio:     a.Float("ratio", 0),
 			Layout:    layout,
 			Focus:     a.Bool("focus"),
 		})
@@ -609,7 +603,7 @@ func (t *rexLayoutTool) ExecuteOutput(ctx context.Context, args map[string]any) 
 			AnchorBlockID: a.String("anchor_id"),
 			Direction:     a.String("direction"),
 			Side:          a.String("side"),
-			Ratio:         floatArg(args, "ratio"),
+			Ratio:         a.Float("ratio", 0),
 		})
 	case "swap_blocks":
 		res, err = client.SwapBlocks(ctx, sid, a.String("block_id"), a.String("other_block_id"))
@@ -619,7 +613,7 @@ func (t *rexLayoutTool) ExecuteOutput(ctx context.Context, args map[string]any) 
 			Direction:     a.String("direction"),
 			BeforeBlockID: a.String("before_block_id"),
 			AfterBlockID:  a.String("after_block_id"),
-			Ratio:         floatArg(args, "ratio"),
+			Ratio:         a.Float("ratio", 0),
 		})
 	case "zoom_block":
 		var zoomPtr *bool
@@ -700,49 +694,34 @@ func (t *rexLayoutTool) ExecuteOutput(ctx context.Context, args map[string]any) 
 // 3. rex_terminal (capture, write, send-key, process, modes, ports, status)
 // ---------------------------------------------------------------------------
 
-type rexTerminalTool struct {
-	rexToolBase
+func buildRexTerminalSchema(suffix string) *schema.ToolSchema {
+	return schema.Tool(
+		"rex_terminal",
+		"Read and control a Rex terminal block: capture output, write text, send keys, inspect process/modes/ports/program_status/pwd/title/size, resize, clear, reset, or read clipboard"+suffix,
+		schema.Params{
+			"action": schema.Enum("Terminal operation to perform",
+				"capture", "write", "send_key", "process", "modes", "ports",
+				"program_status", "pwd", "title", "size", "resize", "clear", "reset", "clipboard_read",
+			),
+			"server":    schema.S("Optional remote Rex host label or address (-S)"),
+			"session":   schema.S("Optional session ID or label"),
+			"block":     schema.S("Target terminal block ID"),
+			"format":    schema.Enum("Capture format", rex.CapturePlain, rex.CaptureHTML, rex.CaptureVT),
+			"trim":      schema.Bool("Trim trailing blank lines on capture"),
+			"unwrap":    schema.Bool("Unwrap soft-wrapped lines on capture"),
+			"max_bytes": schema.Int("Optional per-page byte limit for capture"),
+			"text":      schema.S("Literal text to write (for write)"),
+			"keys":      schema.Strings("Named keys to press (for send_key, e.g. enter, ctrl+c)"),
+			"columns":   schema.Int("Terminal columns (for resize)"),
+			"rows":      schema.Int("Terminal rows (for resize)"),
+		},
+		"action",
+	)
 }
 
-var rexTerminalSchemaCache [2]atomic.Pointer[schema.ToolSchema]
-
-func (t *rexTerminalTool) GetSchema() *schema.ToolSchema {
-	return t.cachedSchema(&rexTerminalSchemaCache, func(suffix string) *schema.ToolSchema {
-		return schema.Tool(
-			"rex_terminal",
-			"Read and control a Rex terminal block: capture output, write text, send keys, inspect process/modes/ports/program_status/pwd/title/size, resize, clear, reset, or read clipboard"+suffix,
-			schema.Params{
-				"action": schema.Enum("Terminal operation to perform",
-					"capture", "write", "send_key", "process", "modes", "ports",
-					"program_status", "pwd", "title", "size", "resize", "clear", "reset", "clipboard_read",
-				),
-				"server":    schema.S("Optional remote Rex host label or address (-S)"),
-				"session":   schema.S("Optional session ID or label"),
-				"block":     schema.S("Target terminal block ID"),
-				"format":    schema.Enum("Capture format", "plain", "html", "vt"),
-				"trim":      schema.Bool("Trim trailing blank lines on capture"),
-				"unwrap":    schema.Bool("Unwrap soft-wrapped lines on capture"),
-				"max_bytes": schema.Int("Optional per-page byte limit for capture"),
-				"text":      schema.S("Literal text to write (for write)"),
-				"keys":      schema.Strings("Named keys to press (for send_key, e.g. enter, ctrl+c)"),
-				"columns":   schema.Int("Terminal columns (for resize)"),
-				"rows":      schema.Int("Terminal rows (for resize)"),
-			},
-			"action",
-		)
-	})
-}
-
-func (t *rexTerminalTool) Execute(ctx context.Context, args map[string]any) (string, error) {
-	out, err := t.ExecuteOutput(ctx, args)
-	return out.Text, err
-}
-
-func (t *rexTerminalTool) ExecuteOutput(ctx context.Context, args map[string]any) (ToolOutput, error) {
+func executeRexTerminal(ctx context.Context, client *rex.Client, args map[string]any) (ToolOutput, error) {
 	a := Args(args)
 	action := strings.TrimSpace(a.String("action"))
-	client := t.clientForArgs(args)
-	defer client.Close()
 	sid := a.String("session")
 	bid := a.String("block")
 
@@ -815,39 +794,26 @@ func (t *rexTerminalTool) ExecuteOutput(ctx context.Context, args map[string]any
 // 4. rex_lua (atomic multi-step and event-waiting Lua scripting via rex do -)
 // ---------------------------------------------------------------------------
 
-type rexLuaTool struct {
-	rexToolBase
+func buildRexLuaSchema(suffix string) *schema.ToolSchema {
+	return schema.Tool(
+		"rex_lua",
+		"Execute a Rex Lua script via 'rex do -' with full access to rex.session.*, rex.block.call, rex.layout, rex.wait, timers, and JSON arguments/return values"+suffix,
+		schema.Params{
+			"script":      schema.S("Lua script source to execute"),
+			"args":        map[string]any{"type": "object", "description": "Optional JSON arguments exposed as rex.args"},
+			"server":      schema.S("Optional remote Rex host label or address (-S)"),
+			"session":     schema.S("Optional session ID or label"),
+			"block":       schema.S("Optional block ID"),
+			"all":         schema.Bool("Hear events across all sessions (--all)"),
+			"for_seconds": schema.Int("Optional maximum runtime in seconds (--for)"),
+			"fail_fast":   schema.Bool("Stop immediately on first handler error (--fail-fast)"),
+			"action":      schema.S("Optional action defined by the script to invoke (--action)"),
+		},
+		"script",
+	)
 }
 
-var rexLuaSchemaCache [2]atomic.Pointer[schema.ToolSchema]
-
-func (t *rexLuaTool) GetSchema() *schema.ToolSchema {
-	return t.cachedSchema(&rexLuaSchemaCache, func(suffix string) *schema.ToolSchema {
-		return schema.Tool(
-			"rex_lua",
-			"Execute a Rex Lua script via 'rex do -' with full access to rex.session.*, rex.block.call, rex.layout, rex.wait, timers, and JSON arguments/return values"+suffix,
-			schema.Params{
-				"script":      schema.S("Lua script source to execute"),
-				"args":        map[string]any{"type": "object", "description": "Optional JSON arguments exposed as rex.args"},
-				"server":      schema.S("Optional remote Rex host label or address (-S)"),
-				"session":     schema.S("Optional session ID or label"),
-				"block":       schema.S("Optional block ID"),
-				"all":         schema.Bool("Hear events across all sessions (--all)"),
-				"for_seconds": schema.Int("Optional maximum runtime in seconds (--for)"),
-				"fail_fast":   schema.Bool("Stop immediately on first handler error (--fail-fast)"),
-				"action":      schema.S("Optional action defined by the script to invoke (--action)"),
-			},
-			"script",
-		)
-	})
-}
-
-func (t *rexLuaTool) Execute(ctx context.Context, args map[string]any) (string, error) {
-	out, err := t.ExecuteOutput(ctx, args)
-	return out.Text, err
-}
-
-func (t *rexLuaTool) ExecuteOutput(ctx context.Context, args map[string]any) (ToolOutput, error) {
+func executeRexLua(ctx context.Context, client *rex.Client, args map[string]any) (ToolOutput, error) {
 	a := Args(args)
 	script := a.String("script")
 	if strings.TrimSpace(script) == "" {
@@ -861,8 +827,6 @@ func (t *rexLuaTool) ExecuteOutput(ctx context.Context, args map[string]any) (To
 	if secs := a.Int("for_seconds", 0); secs > 0 {
 		dur = time.Duration(secs) * time.Second
 	}
-	client := t.clientForArgs(args)
-	defer client.Close()
 	raw, err := client.EvalLuaRaw(ctx, script, rex.LuaOptions{
 		SessionID: a.String("session"),
 		BlockID:   a.String("block"),
@@ -882,35 +846,22 @@ func (t *rexLuaTool) ExecuteOutput(ctx context.Context, args map[string]any) (To
 // 5. rex_api (generic RPC dispatch for any server or block method)
 // ---------------------------------------------------------------------------
 
-type rexAPITool struct {
-	rexToolBase
+func buildRexAPISchema(suffix string) *schema.ToolSchema {
+	return schema.Tool(
+		"rex_api",
+		"Call any Rex server or block RPC method directly via the Rex control API with JSON arguments (use rex_inspect action=api_list/api_describe to discover schemas)"+suffix,
+		schema.Params{
+			"method":  schema.S("Full RPC method name (e.g. session.view, session.resize_pane, com.superlogical.terminal.ports)"),
+			"args":    map[string]any{"type": "object", "description": "JSON argument object for the method"},
+			"server":  schema.S("Optional remote Rex host label or address (-S)"),
+			"session": schema.S("Optional session ID or label (-s)"),
+			"block":   schema.S("Optional block ID injected as block_id when omitted from args"),
+		},
+		"method",
+	)
 }
 
-var rexAPISchemaCache [2]atomic.Pointer[schema.ToolSchema]
-
-func (t *rexAPITool) GetSchema() *schema.ToolSchema {
-	return t.cachedSchema(&rexAPISchemaCache, func(suffix string) *schema.ToolSchema {
-		return schema.Tool(
-			"rex_api",
-			"Call any Rex server or block RPC method directly via the Rex control API with JSON arguments (use rex_inspect action=api_list/api_describe to discover schemas)"+suffix,
-			schema.Params{
-				"method":  schema.S("Full RPC method name (e.g. session.view, session.resize_pane, com.superlogical.terminal.ports)"),
-				"args":    map[string]any{"type": "object", "description": "JSON argument object for the method"},
-				"server":  schema.S("Optional remote Rex host label or address (-S)"),
-				"session": schema.S("Optional session ID or label (-s)"),
-				"block":   schema.S("Optional block ID injected as block_id when omitted from args"),
-			},
-			"method",
-		)
-	})
-}
-
-func (t *rexAPITool) Execute(ctx context.Context, args map[string]any) (string, error) {
-	out, err := t.ExecuteOutput(ctx, args)
-	return out.Text, err
-}
-
-func (t *rexAPITool) ExecuteOutput(ctx context.Context, args map[string]any) (ToolOutput, error) {
+func executeRexAPI(ctx context.Context, client *rex.Client, args map[string]any) (ToolOutput, error) {
 	a := Args(args)
 	method := strings.TrimSpace(a.String("method"))
 	if method == "" {
@@ -929,8 +880,6 @@ func (t *rexAPITool) ExecuteOutput(ctx context.Context, args map[string]any) (To
 	if err != nil {
 		return ToolOutput{}, NewToolError(fmt.Sprintf("encode args: %v", err), "invalid_args")
 	}
-	client := t.clientForArgs(args)
-	defer client.Close()
 	raw, err := client.CallRaw(ctx, a.String("session"), method, encoded)
 	if err != nil {
 		return ToolOutput{}, wrapRexError(err)
@@ -942,42 +891,27 @@ func (t *rexAPITool) ExecuteOutput(ctx context.Context, args map[string]any) (To
 // 6. rex_client (connected Rex app actions & init.lua actions)
 // ---------------------------------------------------------------------------
 
-type rexClientTool struct {
-	rexToolBase
+func buildRexClientSchema(suffix string) *schema.ToolSchema {
+	return schema.Tool(
+		"rex_client",
+		"List connected Rex apps, inspect their UI actions, perform client UI actions (requires Remote Control), or invoke server/init.lua actions"+suffix,
+		schema.Params{
+			"action":     schema.Enum("Client operation to perform", "list_clients", "inspect_client", "list_actions", "perform", "invoke"),
+			"server":     schema.S("Optional remote Rex host label or address (-S)"),
+			"client_id":  schema.S("Connected client ID or label"),
+			"session":    schema.S("Optional session ID or label"),
+			"block":      schema.S("Optional block ID"),
+			"name":       schema.S("Action name to perform or invoke (e.g. session.select, client.sidebar.toggle)"),
+			"args":       map[string]any{"type": "object", "description": "Action arguments object"},
+			"timeout_ms": schema.Int("Optional timeout in milliseconds (for perform)"),
+		},
+		"action",
+	)
 }
 
-var rexClientSchemaCache [2]atomic.Pointer[schema.ToolSchema]
-
-func (t *rexClientTool) GetSchema() *schema.ToolSchema {
-	return t.cachedSchema(&rexClientSchemaCache, func(suffix string) *schema.ToolSchema {
-		return schema.Tool(
-			"rex_client",
-			"List connected Rex apps, inspect their UI actions, perform client UI actions (requires Remote Control), or invoke server/init.lua actions"+suffix,
-			schema.Params{
-				"action":     schema.Enum("Client operation to perform", "list_clients", "inspect_client", "list_actions", "perform", "invoke"),
-				"server":     schema.S("Optional remote Rex host label or address (-S)"),
-				"client_id":  schema.S("Connected client ID or label"),
-				"session":    schema.S("Optional session ID or label"),
-				"block":      schema.S("Optional block ID"),
-				"name":       schema.S("Action name to perform or invoke (e.g. session.select, client.sidebar.toggle)"),
-				"args":       map[string]any{"type": "object", "description": "Action arguments object"},
-				"timeout_ms": schema.Int("Optional timeout in milliseconds (for perform)"),
-			},
-			"action",
-		)
-	})
-}
-
-func (t *rexClientTool) Execute(ctx context.Context, args map[string]any) (string, error) {
-	out, err := t.ExecuteOutput(ctx, args)
-	return out.Text, err
-}
-
-func (t *rexClientTool) ExecuteOutput(ctx context.Context, args map[string]any) (ToolOutput, error) {
+func executeRexClient(ctx context.Context, client *rex.Client, args map[string]any) (ToolOutput, error) {
 	a := Args(args)
 	action := strings.TrimSpace(a.String("action"))
-	client := t.clientForArgs(args)
-	defer client.Close()
 	var actionArgs map[string]any
 	if m, ok := args["args"].(map[string]any); ok {
 		actionArgs = m
@@ -1024,80 +958,34 @@ func (t *rexClientTool) ExecuteOutput(ctx context.Context, args map[string]any) 
 // Helpers & native tool registration
 // ---------------------------------------------------------------------------
 
-func rebuildRexTool(b *rexToolBase, r *ToolRegistry, policy sandbox.Config, wrap func(rexToolBase) Tool) (Tool, error) {
-	next, ok, err := b.rebuildBase(r, policy)
-	if !ok || err != nil {
-		return nil, err
+var rexToolSpecs = []*rexToolSpec{
+	{name: "rex_inspect", readOnly: true, buildSchema: buildRexInspectSchema, execute: executeRexInspect},
+	{name: "rex_layout", buildSchema: buildRexLayoutSchema, execute: executeRexLayout},
+	{name: "rex_terminal", buildSchema: buildRexTerminalSchema, execute: executeRexTerminal},
+	{name: "rex_lua", buildSchema: buildRexLuaSchema, execute: executeRexLua},
+	{name: "rex_api", buildSchema: buildRexAPISchema, execute: executeRexAPI},
+	{name: "rex_client", buildSchema: buildRexClientSchema, execute: executeRexClient},
+}
+
+func rexToolSpecByName(name string) *rexToolSpec {
+	for _, spec := range rexToolSpecs {
+		if spec.name == name {
+			return spec
+		}
 	}
-	return wrap(next), nil
-}
-
-func (t *rexInspectTool) rebuildSandbox(r *ToolRegistry, policy sandbox.Config) (Tool, error) {
-	return rebuildRexTool(&t.rexToolBase, r, policy, func(b rexToolBase) Tool { return &rexInspectTool{rexToolBase: b} })
-}
-
-func (t *rexLayoutTool) rebuildSandbox(r *ToolRegistry, policy sandbox.Config) (Tool, error) {
-	return rebuildRexTool(&t.rexToolBase, r, policy, func(b rexToolBase) Tool { return &rexLayoutTool{rexToolBase: b} })
-}
-
-func (t *rexTerminalTool) rebuildSandbox(r *ToolRegistry, policy sandbox.Config) (Tool, error) {
-	return rebuildRexTool(&t.rexToolBase, r, policy, func(b rexToolBase) Tool { return &rexTerminalTool{rexToolBase: b} })
-}
-
-func (t *rexLuaTool) rebuildSandbox(r *ToolRegistry, policy sandbox.Config) (Tool, error) {
-	return rebuildRexTool(&t.rexToolBase, r, policy, func(b rexToolBase) Tool { return &rexLuaTool{rexToolBase: b} })
-}
-
-func (t *rexAPITool) rebuildSandbox(r *ToolRegistry, policy sandbox.Config) (Tool, error) {
-	return rebuildRexTool(&t.rexToolBase, r, policy, func(b rexToolBase) Tool { return &rexAPITool{rexToolBase: b} })
-}
-
-func (t *rexClientTool) rebuildSandbox(r *ToolRegistry, policy sandbox.Config) (Tool, error) {
-	return rebuildRexTool(&t.rexToolBase, r, policy, func(b rexToolBase) Tool { return &rexClientTool{rexToolBase: b} })
+	return nil
 }
 
 func registerRexNativeTools(r *ToolRegistry) {
-	r.nativeTools["rex_inspect"] = func(registry *ToolRegistry) (Tool, error) {
-		base, err := newRexToolBase(registry, "rex_inspect")
-		if err != nil {
-			return nil, err
+	for _, spec := range rexToolSpecs {
+		spec := spec
+		r.nativeTools[spec.name] = func(registry *ToolRegistry) (Tool, error) {
+			base, err := newRexToolBase(registry, spec.name)
+			if err != nil {
+				return nil, err
+			}
+			return &rexTool{rexToolBase: base, spec: spec}, nil
 		}
-		return &rexInspectTool{rexToolBase: base}, nil
-	}
-	r.nativeTools["rex_layout"] = func(registry *ToolRegistry) (Tool, error) {
-		base, err := newRexToolBase(registry, "rex_layout")
-		if err != nil {
-			return nil, err
-		}
-		return &rexLayoutTool{rexToolBase: base}, nil
-	}
-	r.nativeTools["rex_terminal"] = func(registry *ToolRegistry) (Tool, error) {
-		base, err := newRexToolBase(registry, "rex_terminal")
-		if err != nil {
-			return nil, err
-		}
-		return &rexTerminalTool{rexToolBase: base}, nil
-	}
-	r.nativeTools["rex_lua"] = func(registry *ToolRegistry) (Tool, error) {
-		base, err := newRexToolBase(registry, "rex_lua")
-		if err != nil {
-			return nil, err
-		}
-		return &rexLuaTool{rexToolBase: base}, nil
-	}
-	r.nativeTools["rex_api"] = func(registry *ToolRegistry) (Tool, error) {
-		base, err := newRexToolBase(registry, "rex_api")
-		if err != nil {
-			return nil, err
-		}
-		return &rexAPITool{rexToolBase: base}, nil
-	}
-	r.nativeTools["rex_client"] = func(registry *ToolRegistry) (Tool, error) {
-		base, err := newRexToolBase(registry, "rex_client")
-		if err != nil {
-			return nil, err
-		}
-		return &rexClientTool{rexToolBase: base}, nil
 	}
 }
 
@@ -1146,24 +1034,6 @@ func defaultShellLayoutFromArgs(args map[string]any) *rex.Layout {
 	return rex.BlockLayout(flavor, a.String("label"), nil)
 }
 
-func floatArg(args map[string]any, key string) float64 {
-	v, ok := args[key]
-	if !ok {
-		return 0
-	}
-	switch n := v.(type) {
-	case float64:
-		return n
-	case int:
-		return float64(n)
-	case json.Number:
-		f, _ := n.Float64()
-		return f
-	default:
-		return 0
-	}
-}
-
 func rectFromArgs(args map[string]any, key string) (rex.Rect, error) {
 	raw, ok := args[key]
 	if !ok || raw == nil {
@@ -1175,20 +1045,14 @@ func rectFromArgs(args map[string]any, key string) (rex.Rect, error) {
 	}
 	var rect rex.Rect
 	for i, item := range items {
-		switch n := item.(type) {
-		case float64:
-			rect[i] = n
-		case int:
-			rect[i] = float64(n)
-		case json.Number:
-			f, err := n.Float64()
-			if err != nil {
-				return rex.Rect{}, fmt.Errorf("%s[%d]: %w", key, i, err)
+		f, err := asFloat64(item)
+		if err != nil {
+			if errors.Is(err, errNotNumeric) {
+				return rex.Rect{}, fmt.Errorf("%s[%d] must be a number", key, i)
 			}
-			rect[i] = f
-		default:
-			return rex.Rect{}, fmt.Errorf("%s[%d] must be a number", key, i)
+			return rex.Rect{}, fmt.Errorf("%s[%d]: %w", key, i, err)
 		}
+		rect[i] = f
 	}
 	return rect, nil
 }

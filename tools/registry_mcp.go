@@ -11,6 +11,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 
 	"github.com/alexschlessinger/pollytool/tools/sandbox"
 )
@@ -74,18 +75,90 @@ func (r *ToolRegistry) replaceClientLocked(clients map[string]*MCPClient, name s
 	return nil
 }
 
+// setClientBindingLocked updates clients[name] to client and returns any
+// distinct previous client without scanning for orphans yet.
+func setClientBindingLocked(clients map[string]*MCPClient, name string, client *MCPClient) *MCPClient {
+	old := clients[name]
+	if client != nil {
+		clients[name] = client
+	} else {
+		delete(clients, name)
+	}
+	if old != nil && old != client {
+		return old
+	}
+	return nil
+}
+
+// collectOrphanedClientsLocked deduplicates candidate clients and returns those
+// no longer referenced by toolClients or pendingToolClients.
+func (r *ToolRegistry) collectOrphanedClientsLocked(candidates []*MCPClient) []*MCPClient {
+	if len(candidates) == 0 {
+		return nil
+	}
+	var retired []*MCPClient
+	for i, c := range candidates {
+		if c == nil || slices.Contains(candidates[:i], c) {
+			continue
+		}
+		if orphaned := r.orphanedClientLocked(c); orphaned != nil {
+			retired = append(retired, orphaned)
+		}
+	}
+	return retired
+}
+
+// appendServerToolsLocked batches record tool names per serverSpec so
+// appendUniqueStrings runs once per server rather than once per tool.
+func appendServerToolsLocked(serverTools map[string][]string, records []stagedToolRecord) {
+	if len(records) == 0 {
+		return
+	}
+	var singleSpec string
+	var singleNames []string
+	var bySpec map[string][]string
+	for _, record := range records {
+		if record.serverSpec == "" {
+			continue
+		}
+		if bySpec != nil {
+			bySpec[record.serverSpec] = append(bySpec[record.serverSpec], record.name)
+			continue
+		}
+		if singleSpec == "" || singleSpec == record.serverSpec {
+			singleSpec = record.serverSpec
+			singleNames = append(singleNames, record.name)
+			continue
+		}
+		bySpec = map[string][]string{
+			singleSpec:        singleNames,
+			record.serverSpec: {record.name},
+		}
+	}
+	if bySpec != nil {
+		for spec, names := range bySpec {
+			serverTools[spec] = appendUniqueStrings(serverTools[spec], names)
+		}
+		return
+	}
+	if singleSpec != "" {
+		serverTools[singleSpec] = appendUniqueStrings(serverTools[singleSpec], singleNames)
+	}
+}
+
 // installStagedLocked publishes prepared records: each tool under its name
 // with its client, and each server's tool list. Caller must hold r.mu.
 func (r *ToolRegistry) installStagedLocked(records []stagedToolRecord) []*MCPClient {
-	var retired []*MCPClient
+	var replaced []*MCPClient
 	for _, record := range records {
-		retired = append(retired, r.setToolLocked(record.name, record.tool, record.client))
-		if record.serverSpec != "" {
-			r.serverTools[record.serverSpec] = appendUniqueStrings(r.serverTools[record.serverSpec], []string{record.name})
+		r.putToolLocked(record.name, record.tool)
+		if old := setClientBindingLocked(r.toolClients, record.name, record.client); old != nil {
+			replaced = append(replaced, old)
 		}
 		slog.Debug("tool_registered", "tool_name", record.name)
 	}
-	return retired
+	appendServerToolsLocked(r.serverTools, records)
+	return r.collectOrphanedClientsLocked(replaced)
 }
 
 // installStaged publishes prepared records and closes the clients they replace.
@@ -163,11 +236,7 @@ func (r *ToolRegistry) dropServerToolsLocked(serverSpec string) []*MCPClient {
 		delete(r.toolClients, name)
 		slog.Debug("mcp_tool_removed", "tool_name", name)
 	}
-	var retired []*MCPClient
-	for _, c := range clients {
-		retired = append(retired, r.orphanedClientLocked(c))
-	}
-	return retired
+	return r.collectOrphanedClientsLocked(clients)
 }
 
 // LoadMCPServer connects to an MCP server and registers its tools with namespace
@@ -183,70 +252,34 @@ func (r *ToolRegistry) LoadMCPServerContext(ctx context.Context, serverSpec stri
 	return r.LoadMCPServerWithNamespacePrefixContext(ctx, serverSpec, "")
 }
 
-func (r *ToolRegistry) stagePreparedTools(records []stagedToolRecord) {
-	var retired []*MCPClient
-	r.mu.Lock()
-	defer func() { r.unlockAndRetire(retired) }()
-
+func (r *ToolRegistry) stagePreparedToolsLocked(records []stagedToolRecord) []*MCPClient {
+	var replaced []*MCPClient
 	for _, record := range records {
 		r.pendingTools[record.name] = record.tool
-		retired = append(retired, r.replaceClientLocked(r.pendingToolClients, record.name, record.client))
-		if record.serverSpec != "" {
-			r.pendingServerTools[record.serverSpec] = appendUniqueStrings(r.pendingServerTools[record.serverSpec], []string{record.name})
+		if old := setClientBindingLocked(r.pendingToolClients, record.name, record.client); old != nil {
+			replaced = append(replaced, old)
 		}
 		slog.Debug("tool_staged", "tool_name", record.name)
 	}
+	appendServerToolsLocked(r.pendingServerTools, records)
+	return r.collectOrphanedClientsLocked(replaced)
+}
+
+func (r *ToolRegistry) stagePreparedTools(records []stagedToolRecord) {
+	r.mu.Lock()
+	r.unlockAndRetire(r.stagePreparedToolsLocked(records))
 }
 
 // stagePreparedToolsChecked stages skill MCP tools and allowance only after
 // revalidating ctx, closeGeneration, sandboxPolicyRevision, and tool versions
 // under the same lock ordering as commitMCPLoad. Discarded candidates and
 // retired clients close outside both registry locks.
-func (r *ToolRegistry) stagePreparedToolsChecked(ctx context.Context, state *mcpLoadState, records []stagedToolRecord, patterns, autoAllowed []string) error {
-	var retired []*MCPClient
-	owner := r.sandboxPolicyOwner()
-	owner.sandboxConfigMu.Lock()
-	r.mu.Lock()
-	err := ctx.Err()
-	if err == nil && (state.generation != r.closeGeneration || state.policy != owner.sandboxPolicyRevision.Load()) {
-		err = errors.New("registry closed or sandbox policy changed during MCP construction")
-	}
-	if err == nil {
-		for _, record := range records {
-			if r.toolVersions[record.name] > state.version {
-				err = fmt.Errorf("tool %s changed during MCP construction", record.name)
-				break
-			}
-		}
-	}
-	if err == nil {
-		for _, record := range records {
-			r.pendingTools[record.name] = record.tool
-			retired = append(retired, r.replaceClientLocked(r.pendingToolClients, record.name, record.client))
-			if record.serverSpec != "" {
-				r.pendingServerTools[record.serverSpec] = appendUniqueStrings(r.pendingServerTools[record.serverSpec], []string{record.name})
-			}
-			slog.Debug("tool_staged", "tool_name", record.name)
-		}
-		if len(patterns) > 0 {
-			r.pendingPolicyActive = true
-			r.pendingAllowedPatterns = appendUniqueStrings(r.pendingAllowedPatterns, patterns)
-		}
-		for _, name := range autoAllowed {
-			if name != "" {
-				r.pendingAutoAllowed[name] = true
-			}
-		}
-	}
-	cleanup := r.retireClientsLocked(retired)
-	r.mu.Unlock()
-	owner.sandboxConfigMu.Unlock()
-	cleanup()
-	if err != nil {
-		closeStagedToolRecords(records)
-		return err
-	}
-	return nil
+func (r *ToolRegistry) stagePreparedToolsChecked(ctx context.Context, state *stagedLoadState, records []stagedToolRecord, patterns, autoAllowed []string) error {
+	return r.applyCheckedLoad(ctx, state, records, "", "MCP", func() []*MCPClient {
+		retired := r.stagePreparedToolsLocked(records)
+		r.stageSkillAllowanceLocked(patterns, autoAllowed)
+		return retired
+	})
 }
 
 // loadMCPServerAs loads one server under an exact namespace into a registry
@@ -435,38 +468,81 @@ func (r *ToolRegistry) prepareMCPServerConfigWithNamespacePrefix(ctx context.Con
 		return nil, LoadResult{}, err
 	}
 
-	var records []stagedToolRecord
 	result := LoadResult{Type: "mcp"}
-	appendServer := func(name string, config MCPConfig) error {
-		namespace := joinNamespacePrefix(namespacePrefix, name)
-		serverRecords, toolNames, err := r.prepareSingleMCPServerWithNamespace(ctx, jsonFile, name, namespace, &config)
-		if err != nil {
-			return err
-		}
-		records = append(records, serverRecords...)
-		result.Servers = append(result.Servers, ServerResult{Name: namespace, ToolNames: toolNames})
-		return nil
-	}
-
 	if serverName != "" {
 		config, _, err := selectMCPServer(configs, jsonFile, serverName)
 		if err != nil {
 			return nil, LoadResult{}, err
 		}
-		if err := appendServer(serverName, config); err != nil {
-			closeStagedToolRecords(records)
+		namespace := joinNamespacePrefix(namespacePrefix, serverName)
+		records, toolNames, err := r.prepareSingleMCPServerWithNamespace(ctx, jsonFile, serverName, namespace, &config)
+		if err != nil {
 			return nil, LoadResult{}, err
 		}
+		result.Servers = []ServerResult{{Name: namespace, ToolNames: toolNames}}
 		return records, result, nil
 	}
 
-	for name, config := range configs {
-		if err := appendServer(name, config); err != nil {
-			closeStagedToolRecords(records)
+	names := mcpServerNames(configs)
+	if len(names) == 1 {
+		name := names[0]
+		config := configs[name]
+		namespace := joinNamespacePrefix(namespacePrefix, name)
+		records, toolNames, err := r.prepareSingleMCPServerWithNamespace(ctx, jsonFile, name, namespace, &config)
+		if err != nil {
 			return nil, LoadResult{}, fmt.Errorf("server %s: %w", name, err)
 		}
+		result.Servers = []ServerResult{{Name: namespace, ToolNames: toolNames}}
+		return records, result, nil
 	}
 
+	type preparedServer struct {
+		records []stagedToolRecord
+		server  ServerResult
+	}
+	prepared := make([]preparedServer, len(names))
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	var (
+		wg           sync.WaitGroup
+		firstErrOnce sync.Once
+		firstErr     error
+	)
+	for i, name := range names {
+		config := configs[name]
+		namespace := joinNamespacePrefix(namespacePrefix, name)
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			serverRecords, toolNames, err := r.prepareSingleMCPServerWithNamespace(runCtx, jsonFile, name, namespace, &config)
+			if err != nil {
+				firstErrOnce.Do(func() {
+					firstErr = fmt.Errorf("server %s: %w", name, err)
+					cancel()
+				})
+				return
+			}
+			prepared[i] = preparedServer{
+				records: serverRecords,
+				server:  ServerResult{Name: namespace, ToolNames: toolNames},
+			}
+		}()
+	}
+	wg.Wait()
+	if firstErr != nil {
+		for _, item := range prepared {
+			closeStagedToolRecords(item.records)
+		}
+		return nil, LoadResult{}, firstErr
+	}
+
+	var records []stagedToolRecord
+	result.Servers = make([]ServerResult, 0, len(prepared))
+	for _, item := range prepared {
+		records = append(records, item.records...)
+		result.Servers = append(result.Servers, item.server)
+	}
 	return records, result, nil
 }
 
@@ -477,8 +553,8 @@ func (r *ToolRegistry) LoadMCPServerWithNamespacePrefix(serverSpec, namespacePre
 
 // LoadMCPServerWithNamespacePrefixContext is the cancellable namespace loader.
 func (r *ToolRegistry) LoadMCPServerWithNamespacePrefixContext(ctx context.Context, serverSpec, namespacePrefix string) (LoadResult, error) {
-	state := r.snapshotMCPLoad()
-	defer r.releaseMCPLoad(state)
+	state := r.snapshotStagedLoad()
+	defer r.releaseStagedLoad(state)
 	records, result, err := r.prepareMCPServerWithNamespacePrefix(ctx, serverSpec, namespacePrefix)
 	if err != nil {
 		return LoadResult{}, err
@@ -489,39 +565,39 @@ func (r *ToolRegistry) LoadMCPServerWithNamespacePrefixContext(ctx context.Conte
 	return result, nil
 }
 
-// mcpLoadState is an optimistic reservation, not a lock held during I/O. Only
+// stagedLoadState is an optimistic reservation, not a lock held during I/O. Only
 // names an installation replaces are checked, so independent loads can commit.
 // Removed names survive only until every reservation predating their mutation
 // has finished. New reservations need only a high-water mark, not tombstones.
-type mcpLoadState struct {
+type stagedLoadState struct {
 	generation, policy uint64
 	version            uint64
 	servers            map[string][]string
 }
 
-func (r *ToolRegistry) snapshotMCPLoad() *mcpLoadState {
+func (r *ToolRegistry) snapshotStagedLoad() *stagedLoadState {
 	owner := r.sandboxPolicyOwner()
 	owner.sandboxConfigMu.Lock()
 	defer owner.sandboxConfigMu.Unlock()
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	state := &mcpLoadState{generation: r.closeGeneration, policy: owner.sandboxPolicyRevision.Load(), version: r.nextToolVersion, servers: make(map[string][]string, len(r.serverTools))}
+	state := &stagedLoadState{generation: r.closeGeneration, policy: owner.sandboxPolicyRevision.Load(), version: r.nextToolVersion, servers: make(map[string][]string, len(r.serverTools))}
 	for spec, names := range r.serverTools {
 		state.servers[spec] = slices.Clone(names)
 	}
-	if r.mcpLoads == nil {
-		r.mcpLoads = make(map[*mcpLoadState]struct{})
+	if r.stagedLoads == nil {
+		r.stagedLoads = make(map[*stagedLoadState]struct{})
 	}
-	r.mcpLoads[state] = struct{}{}
+	r.stagedLoads[state] = struct{}{}
 	return state
 }
 
-func (r *ToolRegistry) releaseMCPLoad(state *mcpLoadState) {
+func (r *ToolRegistry) releaseStagedLoad(state *stagedLoadState) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	delete(r.mcpLoads, state)
+	delete(r.stagedLoads, state)
 	oldest := r.nextToolVersion
-	for pending := range r.mcpLoads {
+	for pending := range r.stagedLoads {
 		if pending.generation == r.closeGeneration && pending.version < oldest {
 			oldest = pending.version
 		}
@@ -535,7 +611,7 @@ func (r *ToolRegistry) releaseMCPLoad(state *mcpLoadState) {
 
 // commitMCPLoad transfers ownership only after revalidation. Both discarded
 // candidates and retired clients close outside the map and policy locks.
-func (r *ToolRegistry) commitMCPLoad(ctx context.Context, state *mcpLoadState, records []stagedToolRecord, replaceSpec string) error {
+func (r *ToolRegistry) commitMCPLoad(ctx context.Context, state *stagedLoadState, records []stagedToolRecord, replaceSpec string) error {
 	return r.commitStagedLoad(ctx, state, records, replaceSpec, "MCP")
 }
 
@@ -543,7 +619,23 @@ func (r *ToolRegistry) commitMCPLoad(ctx context.Context, state *mcpLoadState, r
 // MCP) only after revalidating ctx, closeGeneration, sandboxPolicyRevision,
 // and tool versions under both locks. Discarded candidates and retired clients
 // close outside both locks.
-func (r *ToolRegistry) commitStagedLoad(ctx context.Context, state *mcpLoadState, records []stagedToolRecord, replaceSpec, kind string) error {
+func (r *ToolRegistry) commitStagedLoad(ctx context.Context, state *stagedLoadState, records []stagedToolRecord, replaceSpec, kind string) error {
+	return r.applyCheckedLoad(ctx, state, records, replaceSpec, kind, func() []*MCPClient {
+		var retired []*MCPClient
+		if replaceSpec != "" {
+			retired = r.dropServerToolsLocked(replaceSpec)
+		}
+		return append(retired, r.installStagedLocked(records)...)
+	})
+}
+
+func (r *ToolRegistry) applyCheckedLoad(
+	ctx context.Context,
+	state *stagedLoadState,
+	records []stagedToolRecord,
+	replaceSpec, kind string,
+	applyLocked func() []*MCPClient,
+) error {
 	var retired []*MCPClient
 	owner := r.sandboxPolicyOwner()
 	owner.sandboxConfigMu.Lock()
@@ -569,10 +661,7 @@ func (r *ToolRegistry) commitStagedLoad(ctx context.Context, state *mcpLoadState
 		}
 	}
 	if err == nil {
-		if replaceSpec != "" {
-			retired = r.dropServerToolsLocked(replaceSpec)
-		}
-		retired = append(retired, r.installStagedLocked(records)...)
+		retired = applyLocked()
 	}
 	cleanup := r.retireClientsLocked(retired)
 	r.mu.Unlock()
@@ -605,8 +694,8 @@ func (r *ToolRegistry) RestartMCPServer(namespace string) (LoadResult, error) {
 // Calls to the old server still need caller serialization; shutdown after a
 // successful swap is synchronous, outside registry locks.
 func (r *ToolRegistry) RestartMCPServerContext(ctx context.Context, namespace string) (LoadResult, error) {
-	state := r.snapshotMCPLoad()
-	defer r.releaseMCPLoad(state)
+	state := r.snapshotStagedLoad()
+	defer r.releaseStagedLoad(state)
 	spec, names, err := r.loadedMCPServer(namespace)
 	if err != nil {
 		return LoadResult{}, err
@@ -678,21 +767,17 @@ func (r *ToolRegistry) LoadMCPServerWithFilter(serverSpec string, allowedTools [
 	return r.LoadMCPServerWithFilterContext(context.Background(), serverSpec, allowedTools)
 }
 
-// LoadMCPServerWithFilterContext is the cancellable restoration loader. Like
-// the convenience method, it uses the saved config without context rebinding.
-func (r *ToolRegistry) LoadMCPServerWithFilterContext(ctx context.Context, serverSpec string, allowedTools []string) error {
+func (r *ToolRegistry) prepareMCPServerWithFilter(ctx context.Context, serverSpec string, allowedTools []string) ([]stagedToolRecord, []string, error) {
 	if err := ctx.Err(); err != nil {
-		return err
+		return nil, nil, err
 	}
-	state := r.snapshotMCPLoad()
-	defer r.releaseMCPLoad(state)
 	config, namespace, err := loadMCPServerConfig(ParseServerSpec(serverSpec))
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
 	// Create a set of allowed tools for quick lookup
 	// Note: allowedTools contains namespaced names like "perp__perplexity_search_web"
-	allowed := make(map[string]bool)
+	allowed := make(map[string]bool, len(allowedTools))
 	for _, name := range allowedTools {
 		// Strip namespace prefix if present (format: namespace__toolname)
 		if _, bare, ok := splitNamespace(name); ok {
@@ -700,8 +785,18 @@ func (r *ToolRegistry) LoadMCPServerWithFilterContext(ctx context.Context, serve
 		}
 		allowed[name] = true
 	}
+	return r.prepareMCPServerTools(ctx, &config, namespace, namespace, serverSpec, allowed)
+}
 
-	records, toolNames, err := r.prepareMCPServerTools(ctx, &config, namespace, namespace, serverSpec, allowed)
+// LoadMCPServerWithFilterContext is the cancellable restoration loader. Like
+// the convenience method, it uses the saved config without context rebinding.
+func (r *ToolRegistry) LoadMCPServerWithFilterContext(ctx context.Context, serverSpec string, allowedTools []string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	state := r.snapshotStagedLoad()
+	defer r.releaseStagedLoad(state)
+	records, toolNames, err := r.prepareMCPServerWithFilter(ctx, serverSpec, allowedTools)
 	if err != nil {
 		return err
 	}

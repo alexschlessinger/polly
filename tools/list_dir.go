@@ -97,19 +97,19 @@ func (t *listDirTool) Execute(ctx context.Context, raw map[string]any) (string, 
 	}
 	// Directories first, each group alphabetical, so large listings scan
 	// well.
-	slices.SortFunc(entries, func(a, b os.DirEntry) int { return strings.Compare(a.Name(), b.Name()) })
-	var dirs, files []os.DirEntry
-	for _, entry := range entries {
-		if entry.IsDir() {
-			dirs = append(dirs, entry)
-		} else {
-			files = append(files, entry)
+	slices.SortFunc(entries, func(a, b os.DirEntry) int {
+		if aDir, bDir := a.IsDir(), b.IsDir(); aDir != bDir {
+			if aDir {
+				return -1
+			}
+			return 1
 		}
-	}
-	entries = append(dirs, files...)
+		return strings.Compare(a.Name(), b.Name())
+	})
 	if offset > len(entries) {
 		return fmt.Sprintf("Directory listing has no entries at or after offset %d (total %d).", offset, len(entries)), nil
 	}
+	maxBytes := min(listDirMaxBytes, PageBytes(ctx)-listDirFooterRoom)
 	var out strings.Builder
 	fmt.Fprintf(&out, "%d entries in %s:\n", len(entries), abs)
 	next := 0
@@ -119,7 +119,7 @@ func (t *listDirTool) Execute(ctx context.Context, raw map[string]any) (string, 
 			break
 		}
 		entry := listDirEntry(entries[i])
-		if out.Len()+len(entry) > min(listDirMaxBytes, PageBytes(ctx)-listDirFooterRoom) {
+		if out.Len()+len(entry) > maxBytes {
 			next = i + 1
 			break
 		}

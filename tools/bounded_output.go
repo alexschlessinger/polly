@@ -46,18 +46,35 @@ func (b *boundedBuffer) Bytes() []byte { return b.buf.Bytes() }
 // Truncated reports whether any bytes were dropped.
 func (b *boundedBuffer) Truncated() bool { return b.dropped > 0 }
 
+func (b *boundedBuffer) truncationNotice(kept []byte) string {
+	prefix := ""
+	if len(kept) > 0 && kept[len(kept)-1] != '\n' {
+		prefix = "\n"
+	}
+	return fmt.Sprintf("%s[output truncated: %d more bytes were dropped after the %d byte capture limit]", prefix, b.dropped, b.limit)
+}
+
 // writeTo appends the kept output to out, followed by a truncation notice
 // when bytes were dropped, without copying the capture.
 func (b *boundedBuffer) writeTo(out *strings.Builder) {
 	kept := b.buf.Bytes()
 	out.Write(kept)
+	if b.dropped > 0 {
+		out.WriteString(b.truncationNotice(kept))
+	}
+}
+
+// bytesWithNotice returns the kept output, followed by a truncation notice
+// when bytes were dropped. Untruncated captures return the backing slice directly.
+func (b *boundedBuffer) bytesWithNotice() []byte {
+	kept := b.buf.Bytes()
 	if b.dropped == 0 {
-		return
+		return kept
 	}
-	if len(kept) > 0 && kept[len(kept)-1] != '\n' {
-		out.WriteByte('\n')
-	}
-	fmt.Fprintf(out, "[output truncated: %d more bytes were dropped after the %d byte capture limit]", b.dropped, b.limit)
+	notice := b.truncationNotice(kept)
+	out := make([]byte, 0, len(kept)+len(notice))
+	out = append(out, kept...)
+	return append(out, notice...)
 }
 
 // String returns the kept output, followed by a truncation notice when bytes

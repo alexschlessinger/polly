@@ -2,6 +2,7 @@ package tools
 
 import (
 	"fmt"
+	"maps"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -313,28 +314,30 @@ func (r *ToolRegistry) resolveTool(name string) (tool Tool, owner *ToolRegistry,
 	return tool, owner, version, true, true
 }
 
+type resolvedToolEntry struct {
+	tool      Tool
+	inherited bool
+}
+
 // Count reports how many tools the registry holds; a nil registry holds none.
 func (r *ToolRegistry) Count() int {
 	if r == nil {
 		return 0
 	}
-	return len(r.All())
+	return len(r.collectAllowedTools())
 }
 
 // All returns every tool the registry lets the model see, sorted by name.
 func (r *ToolRegistry) All() []Tool {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-
-	names := r.allowedToolNamesLocked()
+	allowed := r.collectAllowedTools()
+	names := slices.Sorted(maps.Keys(allowed))
 	tools := make([]Tool, 0, len(names))
 	for _, name := range names {
-		if tool, ok := r.tools[name]; ok {
-			tools = append(tools, tool)
-		} else if r.parent != nil {
-			if tool, ok := r.parent.registeredTool(name); ok {
-				tools = append(tools, r.adaptInheritedTool(tool))
-			}
+		entry := allowed[name]
+		if entry.inherited {
+			tools = append(tools, r.adaptInheritedTool(entry.tool))
+		} else {
+			tools = append(tools, entry.tool)
 		}
 	}
 	return tools
@@ -352,40 +355,34 @@ func (r *ToolRegistry) GetSchemas() []*schema.ToolSchema {
 	return schemas
 }
 
-func (r *ToolRegistry) allowedToolNamesLocked() []string {
-	names := make([]string, 0, len(r.tools))
-	for name := range r.tools {
+func (r *ToolRegistry) collectAllowedTools() map[string]resolvedToolEntry {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+
+	out := make(map[string]resolvedToolEntry, len(r.tools))
+	for name, tool := range r.tools {
 		if r.viewVisibleLocked(name) && r.isToolAllowedLocked(name) {
-			names = append(names, name)
+			out[name] = resolvedToolEntry{tool: tool}
 		}
 	}
 	if r.parent != nil {
-		for _, name := range r.parent.allowedToolNames() {
+		for name, entry := range r.parent.collectAllowedTools() {
 			if _, shadowed := r.tools[name]; shadowed {
 				continue
 			}
-			if r.denyParentOnly {
-				if tool, ok := r.parent.registeredTool(name); ok && ParentOnly(tool) {
-					continue
-				}
+			if r.denyParentOnly && ParentOnly(entry.tool) {
+				continue
 			}
 			if r.viewVisibleLocked(name) && r.isToolAllowedLocked(name) {
-				names = append(names, name)
+				out[name] = resolvedToolEntry{tool: entry.tool, inherited: true}
 			}
 		}
 	}
-	sort.Strings(names)
-	return names
-}
-
-func (r *ToolRegistry) allowedToolNames() []string {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	return r.allowedToolNamesLocked()
+	return out
 }
 
 func (r *ToolRegistry) isToolAllowedLocked(name string) bool {
-	if r.alwaysAllowedTools[name] || !r.policyActive || r.autoAllowedTools[name] {
+	if r.alwaysAllowedTools[name] || len(r.allowedPatterns) == 0 || r.autoAllowedTools[name] {
 		return true
 	}
 	return matchesAnyToolPattern(r.allowedPatterns, name)
@@ -419,38 +416,54 @@ func appendUniqueStrings(dst []string, src []string) []string {
 	return dst
 }
 
+type activeToolLoader struct {
+	info       ToolLoaderInfo
+	parentOnly bool
+}
+
 // GetActiveToolLoaders returns loader information for all tools
 // This returns one entry per tool to allow selective loading
 func (r *ToolRegistry) GetActiveToolLoaders() []ToolLoaderInfo {
+	entries := r.activeToolLoaders()
+	if len(entries) == 0 {
+		return nil
+	}
+	loaders := make([]ToolLoaderInfo, len(entries))
+	for i, entry := range entries {
+		loaders[i] = entry.info
+	}
+	return loaders
+}
+
+func (r *ToolRegistry) activeToolLoaders() []activeToolLoader {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 
-	var loaders []ToolLoaderInfo
-
+	var loaders []activeToolLoader
 	for name, tool := range r.tools {
 		// Built-ins come with native setup, not with a session's selection.
 		if r.builtinTools[name] {
 			continue
 		}
-		loaders = append(loaders, ToolLoaderInfo{
-			Name:   name,
-			Type:   tool.GetType(),
-			Source: tool.GetSource(),
+		loaders = append(loaders, activeToolLoader{
+			info: ToolLoaderInfo{
+				Name:   name,
+				Type:   tool.GetType(),
+				Source: tool.GetSource(),
+			},
+			parentOnly: ParentOnly(tool),
 		})
 	}
 	if r.parent != nil {
-		for _, info := range r.parent.GetActiveToolLoaders() {
-			if _, shadowed := r.tools[info.Name]; shadowed || !r.viewVisibleLocked(info.Name) {
+		for _, entry := range r.parent.activeToolLoaders() {
+			if _, shadowed := r.tools[entry.info.Name]; shadowed || !r.viewVisibleLocked(entry.info.Name) {
 				continue
 			}
-			if r.denyParentOnly {
-				if tool, ok := r.parent.registeredTool(info.Name); ok && ParentOnly(tool) {
-					continue
-				}
+			if r.denyParentOnly && entry.parentOnly {
+				continue
 			}
-			loaders = append(loaders, info)
+			loaders = append(loaders, entry)
 		}
 	}
-
 	return loaders
 }

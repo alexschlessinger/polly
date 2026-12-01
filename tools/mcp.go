@@ -102,47 +102,12 @@ func (m *MCPTool) GetSchema() *schema.ToolSchema {
 		}
 		m.cachedSchema = s
 	})
-	return cloneToolSchema(m.cachedSchema)
-}
-
-func cloneToolSchema(s *schema.ToolSchema) *schema.ToolSchema {
-	if s == nil {
+	if m.cachedSchema == nil {
 		return nil
 	}
 	return &schema.ToolSchema{
-		Raw:    cloneSchemaMap(s.Raw),
-		Strict: s.Strict,
-	}
-}
-
-func cloneSchemaMap(src map[string]any) map[string]any {
-	if src == nil {
-		return nil
-	}
-	dst := make(map[string]any, len(src))
-	for k, v := range src {
-		dst[k] = cloneSchemaValue(v)
-	}
-	return dst
-}
-
-func cloneSchemaValue(v any) any {
-	switch val := v.(type) {
-	case map[string]any:
-		return cloneSchemaMap(val)
-	case []any:
-		if val == nil {
-			return []any(nil)
-		}
-		dst := make([]any, len(val))
-		for i, item := range val {
-			dst[i] = cloneSchemaValue(item)
-		}
-		return dst
-	case []string:
-		return slices.Clone(val)
-	default:
-		return v
+		Raw:    schema.DeepCopyMap(m.cachedSchema.Raw),
+		Strict: m.cachedSchema.Strict,
 	}
 }
 
@@ -174,7 +139,7 @@ func (m *MCPTool) Execute(ctx context.Context, args map[string]any) (string, err
 	// Marshal the content as JSON for backward-compatible direct Tool callers.
 	output, err := json.Marshal(result.Content)
 	if err != nil {
-		return "", fmt.Errorf("failed to marshal tool result: %v", err)
+		return "", fmt.Errorf("failed to marshal tool result: %w", err)
 	}
 	return string(output), nil
 }
@@ -205,7 +170,7 @@ func mcpResultOutput(result *mcp.CallToolResult) (ToolOutput, error) {
 	// Data is for records Polly's own tools produce: a server's payload there
 	// would be a second, unbounded copy that a host could read as one of them.
 	if err := appendStructuredText(&textParts, 0, result.StructuredContent); err != nil {
-		return ToolOutput{}, fmt.Errorf("failed to marshal structured tool result: %v", err)
+		return ToolOutput{}, fmt.Errorf("failed to marshal structured tool result: %w", err)
 	}
 	return ToolOutput{Text: strings.Join(textParts, "\n"), Media: media}, nil
 }
@@ -272,12 +237,12 @@ func appendMCPContent(content mcp.Content, textParts *[]string, media *[]ToolMed
 			}
 		}
 		if err := appendStructuredText(textParts, own, part.StructuredContent); err != nil {
-			return fmt.Errorf("failed to marshal nested structured MCP content: %v", err)
+			return fmt.Errorf("failed to marshal nested structured MCP content: %w", err)
 		}
 	default:
 		encoded, err := json.Marshal(content)
 		if err != nil {
-			return fmt.Errorf("failed to marshal MCP content: %v", err)
+			return fmt.Errorf("failed to marshal MCP content: %w", err)
 		}
 		*textParts = append(*textParts, string(encoded))
 	}
@@ -308,7 +273,7 @@ func (m *MCPTool) call(ctx context.Context, args map[string]any) (*mcp.CallToolR
 	// Call the tool via MCP
 	result, err := m.client.session.CallTool(ctx, params)
 	if err != nil {
-		return nil, fmt.Errorf("MCP tool execution failed: %v", err)
+		return nil, fmt.Errorf("MCP tool execution failed: %w", err)
 	}
 
 	// Handle the result
@@ -316,7 +281,7 @@ func (m *MCPTool) call(ctx context.Context, args map[string]any) (*mcp.CallToolR
 		if len(result.Content) > 0 {
 			description, describeErr := mcpErrorDescription(result)
 			if describeErr != nil {
-				return result, fmt.Errorf("tool returned error (and its content could not be described): %v", describeErr)
+				return result, fmt.Errorf("tool returned error (and its content could not be described): %w", describeErr)
 			}
 			return result, fmt.Errorf("tool returned error: %s", description)
 		}
@@ -399,7 +364,7 @@ func ParseServerSpec(spec string) (jsonFile string, serverName string) {
 func LoadMCPConfigFile(jsonFile string) (map[string]MCPConfig, error) {
 	data, err := os.ReadFile(jsonFile)
 	if err != nil {
-		return nil, fmt.Errorf("failed to read MCP config file %s: %v", jsonFile, err)
+		return nil, fmt.Errorf("failed to read MCP config file %s: %w", jsonFile, err)
 	}
 	return parseMCPConfigBytes(data)
 }
@@ -424,7 +389,7 @@ func loadMCPConfigRegular(jsonFile string) (map[string]MCPConfig, error) {
 func parseMCPConfigBytes(data []byte) (map[string]MCPConfig, error) {
 	var multiConfig MCPServersConfig
 	if err := json.Unmarshal(data, &multiConfig); err != nil {
-		return nil, fmt.Errorf("failed to parse MCP config: %v", err)
+		return nil, fmt.Errorf("failed to parse MCP config: %w", err)
 	}
 
 	if len(multiConfig.MCPServers) == 0 {
@@ -454,6 +419,12 @@ func (h *headerRoundTripper) RoundTrip(req *http.Request) (*http.Response, error
 		req.Header.Set(k, v)
 	}
 	return h.base.RoundTrip(req)
+}
+
+func (h *headerRoundTripper) CloseIdleConnections() {
+	if closer, ok := h.base.(interface{ CloseIdleConnections() }); ok {
+		closer.CloseIdleConnections()
+	}
 }
 
 func requestOrigin(u *url.URL) string {
@@ -488,10 +459,10 @@ func mcpHTTPClient(endpoint string, headers map[string]string, timeout time.Dura
 // MCPClient manages connection to an MCP server
 type MCPClient struct {
 	session        *mcp.ClientSession
-	client         *mcp.Client
-	serverSpec     string // The server spec (JSON file path) for this client
-	sandboxCapable bool   // local stdio subprocess can be OS-sandboxed
-	sandboxed      bool   // server process runs inside a sandbox (stdio only)
+	httpClient     *http.Client // owns cloned transport for remote servers
+	serverSpec     string       // The server spec (JSON file path) for this client
+	sandboxCapable bool         // local stdio subprocess can be OS-sandboxed
+	sandboxed      bool         // server process runs inside a sandbox (stdio only)
 	sandboxCfg     *sandbox.Config
 	sandboxOptOut  bool
 
@@ -598,6 +569,7 @@ func newMCPClientFromConfig(ctx context.Context, config *MCPConfig, sb sandbox.S
 	}
 
 	var transport mcp.Transport
+	var httpClient *http.Client
 	var sandboxed bool
 	abort := context.CancelFunc(func() {}) // only a local server has a process to stop
 
@@ -607,9 +579,10 @@ func newMCPClientFromConfig(ctx context.Context, config *MCPConfig, sb sandbox.S
 			return nil, fmt.Errorf("SSE transport requires a URL")
 		}
 		slog.Debug("mcp_sse_connecting", "url", config.URL)
+		httpClient = mcpHTTPClient(config.URL, config.Headers, timeout)
 		transport = &mcp.SSEClientTransport{
 			Endpoint:   config.URL,
-			HTTPClient: mcpHTTPClient(config.URL, config.Headers, timeout),
+			HTTPClient: httpClient,
 		}
 
 	case "streamable":
@@ -617,9 +590,10 @@ func newMCPClientFromConfig(ctx context.Context, config *MCPConfig, sb sandbox.S
 			return nil, fmt.Errorf("streamable transport requires a URL")
 		}
 		slog.Debug("mcp_http_connecting", "url", config.URL)
+		httpClient = mcpHTTPClient(config.URL, config.Headers, timeout)
 		transport = &mcp.StreamableClientTransport{
 			Endpoint:   config.URL,
-			HTTPClient: mcpHTTPClient(config.URL, config.Headers, timeout),
+			HTTPClient: httpClient,
 		}
 
 	case "stdio", "":
@@ -668,13 +642,16 @@ func newMCPClientFromConfig(ctx context.Context, config *MCPConfig, sb sandbox.S
 		if session != nil {
 			_ = session.Close()
 		}
+		if httpClient != nil {
+			httpClient.CloseIdleConnections()
+		}
 		return nil, fmt.Errorf("failed to connect to MCP server: %w", err)
 	}
 
 	return &MCPClient{
 		session:        session,
+		httpClient:     httpClient,
 		abort:          abort,
-		client:         client,
 		sandboxCapable: config.Transport == "" || config.Transport == "stdio",
 		sandboxed:      sandboxed,
 		sandboxCfg:     copySandboxConfig(effectiveCfg),
@@ -716,7 +693,12 @@ func (c *MCPClient) ListToolsContext(ctx context.Context) ([]Tool, error) {
 func (c *MCPClient) Close() error {
 	c.closeOnce.Do(func() {
 		c.closed.Store(true)
-		defer c.kill()
+		defer func() {
+			c.kill()
+			if c.httpClient != nil {
+				c.httpClient.CloseIdleConnections()
+			}
+		}()
 		if c.session != nil {
 			c.closeErr = c.session.Close()
 		}

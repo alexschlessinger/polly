@@ -18,12 +18,12 @@ func ValidateAgentSandboxPreset(spec string) error {
 	return sandbox.ValidatePreset(spec)
 }
 
-func (r *ToolRegistry) restrictAgentSandbox(cfg, inherited sandbox.Config, root, scratch string, grant ExecutionGrant, specs []string) (sandbox.Config, error) {
+func (r *ToolRegistry) restrictAgentSandbox(cfg, inherited sandbox.Config, root, scratch, sourceRoot string, specs []string) (sandbox.Config, error) {
 	constrained := r.HasSandbox() || r.executionPolicy != nil
 	if constrained {
 		// Rebinding relocates workspace authority, not a base/readonly policy's
 		// absent workspace grant. Test the source, not the child's temp location.
-		source := grant.SourceRoot
+		source := sourceRoot
 		if source == "" {
 			var err error
 			if source, err = r.workRoot(); err != nil {
@@ -38,15 +38,6 @@ func (r *ToolRegistry) restrictAgentSandbox(cfg, inherited sandbox.Config, root,
 		preset, err := sandbox.ParseChildPresetAtRoot(spec, root)
 		if err != nil {
 			return sandbox.Config{}, fmt.Errorf("agent sandbox %q: %w", spec, err)
-		}
-		// A base preset cannot acquire workspace writes through the implicit
-		// host-temp grant when a member's checkout happens to live under /tmp.
-		workspace := slices.ContainsFunc(strings.Split(spec, "+"), func(part string) bool {
-			part = strings.TrimSpace(part)
-			return part == "workspace" || part == "default"
-		})
-		if !workspace {
-			preset.DenyWritePaths = append(preset.DenyWritePaths, root)
 		}
 		if scratch != "" && !preset.DenyWrite {
 			preset.WritablePaths = append(preset.WritablePaths, scratch)

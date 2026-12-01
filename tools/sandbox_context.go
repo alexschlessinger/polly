@@ -13,31 +13,34 @@ import (
 	"github.com/alexschlessinger/pollytool/tools/sandbox"
 )
 
+type cachedGitProbe struct {
+	check bool
+	path  string
+	info  os.FileInfo // non-nil iff path existed as a directory when probed
+}
+
+func (p cachedGitProbe) matches() bool {
+	if !p.check {
+		return true
+	}
+	info, err := os.Lstat(p.path)
+	isDir := err == nil && info.IsDir()
+	if isDir != (p.info != nil) {
+		return false
+	}
+	if isDir {
+		return os.SameFile(p.info, info)
+	}
+	return true
+}
+
 type cachedSandboxContext struct {
 	revision uint64
 	root     string
 	homeDir  string
 	tempDir  string
-	checkGit bool
-	gitPath  string
-	gitIsDir bool
-	gitInfo  os.FileInfo
+	git      cachedGitProbe
 	text     string
-}
-
-func (c *cachedSandboxContext) gitMatches() bool {
-	if !c.checkGit {
-		return true
-	}
-	info, err := os.Lstat(c.gitPath)
-	isDir := err == nil && info.IsDir()
-	if isDir != c.gitIsDir {
-		return false
-	}
-	if isDir {
-		return os.SameFile(c.gitInfo, info)
-	}
-	return true
 }
 
 // SandboxContext describes current registry authority for model requests. It
@@ -72,7 +75,7 @@ func (r *ToolRegistry) SandboxContext() (string, error) {
 			cached.root == root &&
 			cached.homeDir == home &&
 			cached.tempDir == temp &&
-			cached.gitMatches() {
+			cached.git.matches() {
 			return cached.text, nil
 		}
 	}
@@ -85,17 +88,14 @@ func (r *ToolRegistry) SandboxContext() (string, error) {
 	}
 	home, homeErr = os.UserHomeDir()
 	temp = os.TempDir()
-	text, checkGit, gitPath, gitIsDir, gitInfo := formatSandboxContext(r, cfg, active, root, temp)
+	text, gitProbe := formatSandboxContext(r, cfg, active, root, temp)
 	if homeErr == nil {
 		entry := &cachedSandboxContext{
 			revision: snapRev,
 			root:     root,
 			homeDir:  home,
 			tempDir:  temp,
-			checkGit: checkGit,
-			gitPath:  gitPath,
-			gitIsDir: gitIsDir,
-			gitInfo:  gitInfo,
+			git:      gitProbe,
 			text:     text,
 		}
 		r.sandboxCacheMu.Lock()
@@ -109,7 +109,8 @@ func (r *ToolRegistry) SandboxContext() (string, error) {
 	return text, nil
 }
 
-func formatSandboxContext(r *ToolRegistry, cfg sandbox.Config, active bool, root, tempDir string) (text string, checkGit bool, gitPath string, gitIsDir bool, gitInfo os.FileInfo) {
+func formatSandboxContext(r *ToolRegistry, cfg sandbox.Config, active bool, root, tempDir string) (string, cachedGitProbe) {
+	var gitProbe cachedGitProbe
 	var b strings.Builder
 	b.WriteString("<sandbox_context>\nCurrent runtime permissions; supersedes earlier sandbox summaries.\n")
 	fmt.Fprintf(&b, "Working directory: %s\n", strconv.Quote(root))
@@ -173,14 +174,13 @@ func formatSandboxContext(r *ToolRegistry, cfg sandbox.Config, active bool, root
 		writeSandboxContextList(&b, "Write restrictions", cfg.DenyWritePaths)
 		gitReadOnly := cfg.DenyWrite || cfg.GitMetadataReadOnly()
 		if !gitReadOnly {
-			checkGit = true
-			gitPath = filepath.Join(root, ".git")
+			gitProbe.check = true
+			gitProbe.path = filepath.Join(root, ".git")
 			// A worktree's .git pointer file may be protected while the metadata
 			// it points to permits ordinary Git writes. Only infer from directories.
-			if info, err := os.Lstat(gitPath); err == nil && info.IsDir() {
-				gitIsDir = true
-				gitInfo = info
-				gitReadOnly = sandbox.WriteAllowed(cfg, gitPath) != nil
+			if info, err := os.Lstat(gitProbe.path); err == nil && info.IsDir() {
+				gitProbe.info = info
+				gitReadOnly = sandbox.WriteAllowed(cfg, gitProbe.path) != nil
 			}
 		}
 		if gitReadOnly {
@@ -201,7 +201,7 @@ func formatSandboxContext(r *ToolRegistry, cfg sandbox.Config, active bool, root
 		b.WriteString("Reuse configured cache/temp locations and permitted writable storage. A permission error may be an environment limit; diagnose it and report required access instead of retrying unchanged or bypassing restrictions.\n")
 	}
 	b.WriteString("</sandbox_context>")
-	return b.String(), checkGit, gitPath, gitIsDir, gitInfo
+	return b.String(), gitProbe
 }
 
 // Keep each list bounded, deterministic and unambiguous. Never shorten a path

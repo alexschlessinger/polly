@@ -125,46 +125,34 @@ func PageLines(ctx context.Context, r io.Reader, noun string, offset, limit int,
 				out.Write(prefixBuf)
 				out.Write(display)
 				out.WriteByte('\n')
-				emitted++
-				if emitted >= limit {
-					if line.sawNewline {
-						if _, peekErr := br.Peek(1); peekErr == nil {
-							truncated = true
-						} else if peekErr != io.EOF {
-							return "", fmt.Errorf("scan %s: %w", noun, peekErr)
-						}
+			} else {
+				entry = string(prefixBuf) + string(display) + "\n"
+				partialAllowed = true
+			}
+		}
+		if entry != "" {
+			if out.Len()+len(entry) > maxBytes-noteReserve {
+				prefix := len(strconv.AppendInt(numBuf[:0], int64(lineNumber), 10)) + 2
+				continueAt = start
+				if room := maxBytes - noteReserve - out.Len(); partialAllowed && room > prefix {
+					// Back a cut that splits a rune up to its boundary so the
+					// character renders on the continuation page instead of as a
+					// replacement on both; binary content keeps the raw cut so
+					// paging still advances.
+					cut := pageUTF8Boundary(entry, room)
+					if room-cut >= utf8.UTFMax {
+						cut = room
 					}
-					goto done
+					if cut > prefix {
+						out.WriteString(entry[:cut])
+						continueAt = start + int64(cut-prefix)
+					}
 				}
-				if !line.sawNewline {
-					goto done
-				}
-				continue
+				truncated = true
+				break
 			}
-			entry = string(prefixBuf) + string(display) + "\n"
-			partialAllowed = true
+			out.WriteString(entry)
 		}
-		if out.Len()+len(entry) > maxBytes-noteReserve {
-			prefix := len(strconv.AppendInt(numBuf[:0], int64(lineNumber), 10)) + 2
-			continueAt = start
-			if room := maxBytes - noteReserve - out.Len(); partialAllowed && room > prefix {
-				// Back a cut that splits a rune up to its boundary so the
-				// character renders on the continuation page instead of as a
-				// replacement on both; binary content keeps the raw cut so
-				// paging still advances.
-				cut := pageUTF8Boundary(entry, room)
-				if room-cut >= utf8.UTFMax {
-					cut = room
-				}
-				if cut > prefix {
-					out.WriteString(entry[:cut])
-					continueAt = start + int64(cut-prefix)
-				}
-			}
-			truncated = true
-			break
-		}
-		out.WriteString(entry)
 		emitted++
 		if emitted >= limit {
 			if line.sawNewline {
@@ -180,7 +168,6 @@ func PageLines(ctx context.Context, r io.Reader, noun string, offset, limit int,
 			break
 		}
 	}
-done:
 	if out.Len() == 0 {
 		if query != "" {
 			return CapPageText(ctx, fmt.Sprintf("No matches for %q at or after line %d.", query, offset)), nil
@@ -261,12 +248,6 @@ func PageByteWindow(ctx context.Context, r io.Reader, noun, name string, size, b
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
-	if _, err := io.CopyN(io.Discard, r, byteOffset); err != nil {
-		if err == io.EOF {
-			return "", ErrPageSizeMismatch
-		}
-		return "", err
-	}
 	// The window is what the cap leaves after the header and the
 	// continuation note at their longest for this content, so the note is
 	// never cut off however long the name.
@@ -279,10 +260,30 @@ func PageByteWindow(ctx context.Context, r io.Reader, noun, name string, size, b
 	window := max(int64(PageBytes(ctx)-len(header(size))-len(continues(size))), 1)
 	remaining := size - byteOffset
 	readLimit := min(window, remaining)
-	data, err := io.ReadAll(io.LimitReader(r, readLimit+1))
-	if err != nil {
+	if byteOffset > 0 {
+		seeked := false
+		if readLimit > 0 {
+			if s, ok := r.(io.Seeker); ok {
+				if _, err := s.Seek(byteOffset, io.SeekCurrent); err == nil {
+					seeked = true
+				}
+			}
+		}
+		if !seeked {
+			if _, err := io.CopyN(io.Discard, r, byteOffset); err != nil {
+				if err == io.EOF {
+					return "", ErrPageSizeMismatch
+				}
+				return "", err
+			}
+		}
+	}
+	buf := make([]byte, max(readLimit+1, 0))
+	n, err := io.ReadFull(r, buf)
+	if err != nil && err != io.EOF && err != io.ErrUnexpectedEOF {
 		return "", err
 	}
+	data := buf[:n]
 	hasSentinel := int64(len(data)) > readLimit
 	if int64(len(data)) < readLimit || (remaining > readLimit) != hasSentinel {
 		return "", ErrPageSizeMismatch

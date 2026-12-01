@@ -22,12 +22,21 @@ func (r *ToolRegistry) RegisterPrivateMutation(tool Tool) {
 	r.Register(tool)
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	toolName := tool.GetName()
 	previous := r.viewAllowed
+	boundCheck := r.boundPrivateAllowed
 	r.viewAllowed = func(name string) bool {
-		if previous != nil && !previous(name) {
-			return false
+		if name == toolName {
+			if boundCheck != nil {
+				if !boundCheck(name) {
+					return false
+				}
+			} else if previous != nil && !previous(name) {
+				return false
+			}
+			return r.parent == nil || r.parent.privateMutationAllowed(name)
 		}
-		return name != tool.GetName() || r.parent == nil || r.parent.privateMutationAllowed(name)
+		return previous == nil || previous(name)
 	}
 }
 
@@ -39,7 +48,11 @@ func (r *ToolRegistry) RegisterArtifactRestore(tool Tool) {
 func (r *ToolRegistry) privateMutationAllowed(name string) bool {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	return r.viewVisibleLocked(name) && r.isToolAllowedLocked(name) &&
+	allowed := r.viewVisibleLocked(name)
+	if r.boundPrivateAllowed != nil {
+		allowed = r.boundPrivateAllowed(name)
+	}
+	return allowed && r.isToolAllowedLocked(name) &&
 		(r.parent == nil || r.parent.privateMutationAllowed(name))
 }
 

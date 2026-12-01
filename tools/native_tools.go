@@ -4,6 +4,8 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+
+	"github.com/alexschlessinger/pollytool/tools/sandbox"
 )
 
 // ErrNativeToolsRequired reports a registry without native tool setup asked
@@ -32,34 +34,50 @@ func WithNativeToolsOptIn() RegistryOption {
 	}
 }
 
+// prepareNativeProcessSandbox enforces process-sandbox requirements for a
+// native command-running tool (bash, rex_*) and returns either its sandbox and
+// effective config, or the unsandboxed policy env to forward to commands.
+func (r *ToolRegistry) prepareNativeProcessSandbox(name string) (sandbox.Sandbox, *sandbox.Config, map[string]string, error) {
+	if err := r.requireProcessSandbox(name); err != nil {
+		return nil, nil, nil, err
+	}
+	if r.sandboxFactory == nil {
+		// Without a sandbox nothing merges the context policy's env
+		// (TMPDIR at the scratch, rebased layer values) into the
+		// command; the tool must, or a member's $TMPDIR is the host's.
+		var env map[string]string
+		if r.executionPolicy != nil {
+			env = maps.Clone(r.executionPolicy.Env)
+		}
+		return nil, nil, env, nil
+	}
+	// Fail closed: a process tool without its sandbox must not load.
+	sb, cfg, err := r.newSandboxFor(name, nil)
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("sandbox for %s: %w", name, err)
+	}
+	return sb, &cfg, nil, nil
+}
+
 // installNativeTools is the one place native tools enter a registry.
 func installNativeTools(r *ToolRegistry, optIn bool) {
 	r.native = true
 	r.nativeOptIn = optIn
 
 	r.nativeTools["bash"] = func(registry *ToolRegistry) (Tool, error) {
+		sb, cfg, env, err := registry.prepareNativeProcessSandbox("bash")
+		if err != nil {
+			return nil, err
+		}
 		bt := newBashTool(registry.executionRoot)
 		bt.siblingLoaded = registry.hasVisibleTool
 		bt.tracker = registry.ChangeTracker
 		bt.groups = registry.processGroups
-		if err := registry.requireProcessSandbox("bash"); err != nil {
-			return nil, err
+		bt.env = env
+		if sb != nil {
+			return bt.withSandboxConfig(sb, *cfg), nil
 		}
-		if registry.sandboxFactory == nil {
-			// Without a sandbox nothing merges the context policy's env
-			// (TMPDIR at the scratch, rebased layer values) into the
-			// command; bash must, or a member's $TMPDIR is the host's.
-			if registry.executionPolicy != nil {
-				bt.env = maps.Clone(registry.executionPolicy.Env)
-			}
-			return bt, nil
-		}
-		// Fail closed: bash without its sandbox must not load.
-		sb, cfg, err := registry.newSandboxFor("bash", nil)
-		if err != nil {
-			return nil, fmt.Errorf("sandbox for bash: %w", err)
-		}
-		return bt.withSandboxConfig(sb, cfg), nil
+		return bt, nil
 	}
 
 	// read_file applies the base read policy in-process when sandboxing is

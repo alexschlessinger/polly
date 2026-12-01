@@ -236,15 +236,16 @@ func (r *ToolRegistry) contextPolicy(root string, grant ExecutionGrant, freeze b
 		}
 		cfg.WritablePaths = append(cfg.WritablePaths, undeniedPaths(layers.WritablePaths, slices.Concat(denied, grant.DeniedWrites))...)
 	}
-	cfg.Env = rebasedEnv(layers.Env, grant.SourceRoot, abs)
+	envSource := layers.Env
 	if len(presets) != 0 {
-		cfg.Env = rebasedEnv(base.Env, grant.SourceRoot, abs)
+		envSource = base.Env
 	}
+	cfg.Env = rebasedEnv(envSource, grant.SourceRoot, abs)
 	if scratch != "" && !cfg.DenyWrite {
 		cfg.Env = mergeEnv(cfg.Env, scratchEnv(scratch))
 	}
 	if len(presets) != 0 {
-		cfg, err = r.restrictAgentSandbox(cfg, base, abs, scratch, grant, presets)
+		cfg, err = r.restrictAgentSandbox(cfg, base, abs, scratch, grant.SourceRoot, presets)
 		if err != nil {
 			return ExecutionContext{}, err
 		}
@@ -528,7 +529,13 @@ func (r *ToolRegistry) bindExecutionContext(ctx context.Context, ec ExecutionCon
 	bound.environmentGate = r.environmentGate
 	bound.executionRoot = ec.Root
 	bound.executionSourceRoot = ec.SourceRoot
-	prepared, err := sandbox.PrepareConfig(ec.Sandbox)
+	var prepared sandbox.Config
+	var err error
+	if factory != nil {
+		prepared, err = bound.preparedBaseSandboxConfig()
+	} else {
+		prepared, err = sandbox.PrepareConfig(ec.Sandbox)
+	}
 	if err != nil {
 		bound.Close()
 		return nil, nil, err
@@ -622,11 +629,13 @@ func (r *ToolRegistry) bindExecutionContext(ctx context.Context, ec ExecutionCon
 	// registers on the bound registry afterwards, such as a swarm's member
 	// tools, are marked always-allowed and pass it regardless.
 	bound.viewAllowed = func(name string) bool {
-		// Agent mutations are installed privately after binding. Unlike
-		// always-allowed recall tools they must still pass source policies
-		// and the explicit selection, even before they are registered.
-		private := name == "restore_artifact" && r.privateMutationAllowed(name)
-		return (visible[name] || private) && (allow == nil || matchesAnyToolPattern(allow, name))
+		return visible[name] && (allow == nil || matchesAnyToolPattern(allow, name))
+	}
+	// Agent private mutations are installed after binding. Unlike always-allowed
+	// recall tools, they must still pass the explicit selection and the source's
+	// current tool/skill policies without requiring presence in visible.
+	bound.boundPrivateAllowed = func(name string) bool {
+		return (allow == nil || matchesAnyToolPattern(allow, name)) && r.privateMutationAllowed(name)
 	}
 	return bound, omitted, nil
 }
@@ -652,7 +661,7 @@ func rebindSkillCatalog(catalog *skills.Catalog, registry *ToolRegistry, ec Exec
 	if parentRoot == "" {
 		parentRoot, _ = os.Getwd()
 	}
-	policy, err := compileReadPolicy(registry)
+	policy, err := registry.compiledReadPolicy()
 	if err != nil {
 		return nil, err
 	}
