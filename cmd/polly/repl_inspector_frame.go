@@ -7,6 +7,7 @@ import (
 
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/style"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/termimg"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnfmt"
 	"github.com/alexschlessinger/pollytool/sessions"
 	"github.com/alexschlessinger/pollytool/swarm"
 	"github.com/gdamore/tcell/v3"
@@ -238,7 +239,7 @@ func (r *managedREPL) inspectorHeader(width, height, x, y int) inspectorHeaderLa
 		} else {
 			hint = ""
 		}
-		b.write(rw.TruncatePrefix(i.searchInput.text(), max(0, room), "…")+"▏", "", "", "")
+		b.write(rw.TruncatePrefix(i.searchInput.Text(), max(0, room), "…")+"▏", "", "", "")
 		b.write(hint, "muted", "", "")
 		b.rule()
 		return b.layout(height)
@@ -308,7 +309,7 @@ func (r *managedREPL) inspectorHeader(width, height, x, y int) inspectorHeaderLa
 			b.agentTitle(name, actions, status, statusColor, warn)
 		} else {
 			busy, canceling, approval := false, false, false
-			outcome := turnOutcomeNone
+			outcome := turnfmt.OutcomeNone
 			if tab := r.inspectionTab(i.target); tab != nil && tab != root {
 				m := tab.model
 				m.mu.Lock()
@@ -334,8 +335,8 @@ func (r *managedREPL) inspectorHeader(width, height, x, y int) inspectorHeaderLa
 				status, statusColor = "approval", "active"
 			case busy:
 				status = "running"
-			case outcome != turnOutcomeNone:
-				status = turnOutcomeLabel(outcome)
+			case outcome != turnfmt.OutcomeNone:
+				status = turnfmt.OutcomeLabel(outcome)
 			case i.current != nil && i.current.info != nil && i.current.info.Metadata != nil && i.current.info.Metadata.SpawnOutcome != "":
 				status = agentShortPresentationStatus(spawnOutcomeState(i.current.info.Metadata.SpawnOutcome), false)
 			}

@@ -8,6 +8,7 @@ import (
 
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/headlessscreen"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/termimg"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnfmt"
 	"github.com/alexschlessinger/pollytool/messages"
 	ui "github.com/metaspartan/gotui/v5"
 )
@@ -56,7 +57,7 @@ func TestHoverUnderlinesTheTargetUnderThePointer(t *testing.T) {
 	tui.AppendToolStart([]messages.ChatMessageToolCall{call})
 	tui.AppendToolEnd(call, "done", time.Second, nil)
 	r.render()
-	hits := m.disclosurePlacements[activityAll]
+	hits := m.disclosurePlacements[turnfmt.ActivityAll]
 	if len(hits) != 1 || hits[0].X != 0 || hits[0].Cols != len("> Read main.go") {
 		t.Fatalf("chunk hitboxes = %#v, want one header over its triangle and label", hits)
 	}
@@ -102,7 +103,7 @@ func TestHoverUnderlinesTheTargetUnderThePointer(t *testing.T) {
 	}
 	// The call's row is under the header. It mixes a green check, a bright
 	// label, and muted metadata; the mark stays one color across all three.
-	header = m.disclosurePlacements[activityAll][0]
+	header = m.disclosurePlacements[turnfmt.ActivityAll][0]
 	point := image.Pt(header.X+2, header.Y+1)
 	hoverAt(t, r, point)
 	if r.hover.rect.Empty() || underlinedRun(t, screen, point.Y) == "" {

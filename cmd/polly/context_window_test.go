@@ -15,13 +15,13 @@ import (
 func TestRequestBudgetWithoutAWindow(t *testing.T) {
 	settings := Settings{Model: "anthropic/claude-haiku-4-5", MaxHistoryTokens: 256_000, MaxTokens: 4_096}
 	// Without a discovered window the configured budget stands.
-	if got := settings.requestBudget(llm.ModelCapabilities{}); got.input != 256_000 || got.response != 4_096 {
+	if got := settings.requestBudget(llm.ModelCapabilities{}); got.Input != 256_000 || got.Response != 4_096 {
 		t.Fatalf("budget = %+v", got)
 	}
 	// An unlimited budget opts out of clamping entirely.
 	settings.MaxHistoryTokens = 0
-	if got := settings.requestBudget(llm.ModelCapabilities{}); got.input != 0 {
-		t.Fatalf("unlimited budget was clamped to %d", got.input)
+	if got := settings.requestBudget(llm.ModelCapabilities{}); got.Input != 0 {
+		t.Fatalf("unlimited budget was clamped to %d", got.Input)
 	}
 }
 

@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/style"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnfmt"
 	"github.com/alexschlessinger/pollytool/llm"
 	"github.com/alexschlessinger/pollytool/messages"
 	"github.com/alexschlessinger/pollytool/swarm"
@@ -25,15 +26,15 @@ func parentTurnUIFrom(ctx context.Context) TurnUI {
 
 type turnAggregateKey struct{}
 
-func withTurnAggregate(ctx context.Context, agg *turnAggregate) context.Context {
+func withTurnAggregate(ctx context.Context, agg *turnfmt.Aggregate) context.Context {
 	if agg == nil {
 		return ctx
 	}
 	return context.WithValue(ctx, turnAggregateKey{}, agg)
 }
 
-func turnAggregateFrom(ctx context.Context) *turnAggregate {
-	agg, _ := ctx.Value(turnAggregateKey{}).(*turnAggregate)
+func turnAggregateFrom(ctx context.Context) *turnfmt.Aggregate {
+	agg, _ := ctx.Value(turnAggregateKey{}).(*turnfmt.Aggregate)
 	return agg
 }
 
@@ -79,7 +80,7 @@ type childTurnUI struct {
 // bytes. Resetting the phase is therefore a safe replay boundary.
 func (u *childTurnUI) ModelAttemptAborted(_, _ int, _ error) {
 	if u.activity != nil {
-		u.activity.phase(turnStateWaiting)
+		u.activity.phase(turnfmt.StateWaiting)
 	}
 }
 
@@ -91,7 +92,7 @@ func (u *childTurnUI) ModelRetry(event llm.RetryEvent) {
 
 func (u *childTurnUI) ShowThinking(chunk string) {
 	if u.activity != nil && chunk != "" {
-		u.activity.phase(turnStateThinking)
+		u.activity.phase(turnfmt.StateThinking)
 	}
 }
 func (u *childTurnUI) AppendWarning(text string) {
@@ -119,7 +120,7 @@ func (u *childTurnUI) childActivity(call messages.ChatMessageToolCall) *lineChil
 
 func (u *childTurnUI) AppendAssistantText(content string) {
 	if u.activity != nil && content != "" {
-		u.activity.phase(turnStateStreaming)
+		u.activity.phase(turnfmt.StateStreaming)
 	}
 }
 
@@ -144,7 +145,7 @@ func (u *childTurnUI) RecordTurnTokens(in, out int, estimated bool) {
 	}
 }
 
-func (u *childTurnUI) CompleteTurn(completion turnCompletion) {
+func (u *childTurnUI) CompleteTurn(completion turnfmt.Completion) {
 	if u.activity != nil {
 		u.activity.complete(completion)
 	}

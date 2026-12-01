@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/style"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnfmt"
 	"github.com/alexschlessinger/pollytool/messages"
 	"github.com/alexschlessinger/pollytool/swarm"
 	"github.com/alexschlessinger/pollytool/tools"
@@ -33,7 +34,7 @@ func (u *testAskTurnUI) AppendAssistantText(string)                             
 func (u *testAskTurnUI) AppendToolStart([]messages.ChatMessageToolCall)              {}
 func (u *testAskTurnUI) AppendWarning(string)                                        {}
 func (u *testAskTurnUI) RecordTurnTokens(int, int, bool)                             {}
-func (u *testAskTurnUI) CompleteTurn(turnCompletion)                                 {}
+func (u *testAskTurnUI) CompleteTurn(turnfmt.Completion)                             {}
 func (u *testAskTurnUI) AppendToolMedia(messages.ChatMessageToolCall, []style.Image) {}
 
 func (u *testAskTurnUI) ApproveToolCalls(context.Context, string, []messages.ChatMessageToolCall) []bool {

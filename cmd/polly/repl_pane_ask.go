@@ -129,7 +129,7 @@ func (r *managedREPL) askOwn(q panes.Question, answered func(panes.Answer)) bool
 	if q.Text {
 		d.inputMode = true
 		d.helper = "Enter " + strings.ToLower(cmp.Or(q.Confirm, "save")) + " · Esc cancel"
-		d.input.setText(q.Value)
+		d.input.SetText(q.Value)
 		d.onSubmit = func(text string) { reply(panes.Answer{Given: true, Text: text}) }
 	} else {
 		for _, choice := range q.Choices {

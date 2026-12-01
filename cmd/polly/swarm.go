@@ -12,6 +12,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnfmt"
 	"github.com/alexschlessinger/pollytool/llm"
 	"github.com/alexschlessinger/pollytool/messages"
 	"github.com/alexschlessinger/pollytool/schema"
@@ -62,7 +63,7 @@ func buildConversationSwarm(state *conversationState, config *Config, client llm
 					ui = run.ui
 				}
 			}
-			agg.memberPauseGen(e.Member)
+			agg.MemberPauseGen(e.Member)
 			if host, ok := ui.(lineMemberActivityHost); ok {
 				status := "done"
 				switch e.Kind {
@@ -71,7 +72,7 @@ func buildConversationSwarm(state *conversationState, config *Config, client llm
 					if strings.Contains(e.Text, "iteration limit") {
 						status = "paused · iteration limit"
 					} else if strings.Contains(e.Text, "retry") {
-						status = retryPausedLabel
+						status = turnfmt.RetryPausedLabel
 					}
 				case "finished":
 					switch e.Text {
@@ -83,7 +84,7 @@ func buildConversationSwarm(state *conversationState, config *Config, client llm
 						status = "failed"
 					default:
 						if hasRun && run.err != nil {
-							status = toolActivityOutcome(false, run.err)
+							status = turnfmt.ToolActivityOutcome(false, run.err)
 						}
 					}
 				}
@@ -101,7 +102,7 @@ func buildConversationSwarm(state *conversationState, config *Config, client llm
 
 type swarmMemberRun struct {
 	ui  TurnUI
-	agg *turnAggregate
+	agg *turnfmt.Aggregate
 	err error
 }
 
@@ -114,7 +115,7 @@ func newSwarmMemberRuns() *swarmMemberRuns {
 	return &swarmMemberRuns{runs: make(map[string]*swarmMemberRun)}
 }
 
-func (r *swarmMemberRuns) start(memberID string, ui TurnUI, agg *turnAggregate) {
+func (r *swarmMemberRuns) start(memberID string, ui TurnUI, agg *turnfmt.Aggregate) {
 	if r == nil || memberID == "" {
 		return
 	}
@@ -216,57 +217,57 @@ func memberCallbacksWithRuns(config *Config, state *conversationState, runs *swa
 		}
 		// Every member's model calls count toward the parent session's
 		// spend, whether or not a screen shows the member.
-		spend := &memberSpend{spend: &state.spend, rates: func() turnRates {
+		spend := &turnfmt.MemberSpend{Spend: &state.spend, Rates: func() turnfmt.Rates {
 			if m.Model == "" {
-				return turnRates{}
+				return turnfmt.Rates{}
 			}
 			info, host, ok := state.modelInfoFor(state.sessionContext(), m.Model, m.ModelHost)
 			if !ok {
-				return turnRates{}
+				return turnfmt.Rates{}
 			}
-			return modelRatesFor(info, host)
+			return turnfmt.ModelRatesFor(info, host)
 		}}
-		spend.modelRates = func(model string) turnRates {
+		spend.ModelRates = func(model string) turnfmt.Rates {
 			info, host, ok := state.modelInfoFor(state.sessionContext(), model, "")
 			if !ok {
-				return turnRates{}
+				return turnfmt.Rates{}
 			}
-			return modelRatesFor(info, host)
+			return turnfmt.ModelRatesFor(info, host)
 		}
 		memberID := m.ID
 		var localIn, localOut int
 		request := cb.OnModelRequest
 		cb.OnModelRequest = func(iteration, attempt int) {
-			spend.beginAttempt()
-			agg.memberBeginAttempt(memberID)
+			spend.BeginAttempt()
+			agg.MemberBeginAttempt(memberID)
 			if request != nil {
 				request(iteration, attempt)
 			}
 		}
 		reasoning := cb.OnReasoning
 		cb.OnReasoning = func(chunk string) {
-			agg.memberStreamed(memberID, chunk)
+			agg.MemberStreamed(memberID, chunk)
 			if reasoning != nil {
 				reasoning(chunk)
 			}
 		}
 		commentary := cb.OnCommentary
 		cb.OnCommentary = func(text messages.AssistantText, final bool) {
-			agg.memberStreamed(memberID, text.Text)
+			agg.MemberStreamed(memberID, text.Text)
 			if commentary != nil {
 				commentary(text, final)
 			}
 		}
 		content := cb.OnContent
 		cb.OnContent = func(chunk string) {
-			agg.memberStreamed(memberID, chunk)
+			agg.MemberStreamed(memberID, chunk)
 			if content != nil {
 				content(chunk)
 			}
 		}
 		toolStart := cb.OnToolStart
 		cb.OnToolStart = func(calls []messages.ChatMessageToolCall) {
-			agg.memberPauseGen(memberID)
+			agg.MemberPauseGen(memberID)
 			if toolStart != nil {
 				toolStart(calls)
 			}
@@ -274,7 +275,7 @@ func memberCallbacksWithRuns(config *Config, state *conversationState, runs *swa
 		retry := cb.OnRetry
 		cb.OnRetry = func(event llm.RetryEvent) {
 			if event.Waiting {
-				agg.memberPauseGen(memberID)
+				agg.MemberPauseGen(memberID)
 			}
 			if retry != nil {
 				retry(event)
@@ -282,7 +283,7 @@ func memberCallbacksWithRuns(config *Config, state *conversationState, runs *swa
 		}
 		onErr := cb.OnError
 		cb.OnError = func(err error) {
-			agg.memberPauseGen(memberID)
+			agg.MemberPauseGen(memberID)
 			runs.setError(memberID, err)
 			if onErr != nil {
 				onErr(err)
@@ -290,8 +291,8 @@ func memberCallbacksWithRuns(config *Config, state *conversationState, runs *swa
 		}
 		abort := cb.OnAttemptAborted
 		cb.OnAttemptAborted = func(iteration, attempt int, err error) {
-			in, out, cost, missing := spend.recordAbortAttempt()
-			agg.memberAbortAttempt(memberID, in, out, cost, missing)
+			in, out, cost, missing := spend.RecordAbortAttempt()
+			agg.MemberAbortAttempt(memberID, in, out, cost, missing)
 			localIn += in
 			localOut += out
 			if child != nil && child.activity != nil {
@@ -302,12 +303,12 @@ func memberCallbacksWithRuns(config *Config, state *conversationState, runs *swa
 			}
 		}
 		cb.OnUsageProgress = func(u llm.UsageUpdate) {
-			cost := spend.recordProgress(u)
-			agg.memberProgress(memberID, u, cost)
+			cost := spend.RecordProgress(u)
+			agg.MemberProgress(memberID, u, cost)
 		}
 		cb.OnIterationUsage = func(iter, in, out int) {
-			cost := spend.recordIteration(iter, in, out)
-			agg.memberIteration(memberID, in, out, cost)
+			cost := spend.RecordIteration(iter, in, out)
+			agg.MemberIteration(memberID, in, out, cost)
 			localIn += in
 			localOut += out
 			if child != nil && child.activity != nil {
@@ -315,8 +316,8 @@ func memberCallbacksWithRuns(config *Config, state *conversationState, runs *swa
 			}
 		}
 		cb.OnCompactionUsage = func(model string, u llm.UsageUpdate) {
-			cost := spend.recordCompaction(model, u)
-			agg.memberCompaction(memberID, u.InputTokens, u.OutputTokens, cost)
+			cost := spend.RecordCompaction(model, u)
+			agg.MemberCompaction(memberID, u.InputTokens, u.OutputTokens, cost)
 			localIn += u.InputTokens
 			localOut += u.OutputTokens
 			if child != nil && child.activity != nil {
@@ -338,7 +339,7 @@ func memberUICallbacks(ctx context.Context, config *Config, state *conversationS
 	return cb
 }
 
-func memberUICallbacksWithAggregate(ctx context.Context, config *Config, state *conversationState, m swarm.Member, agg *turnAggregate) (*llm.AgentCallbacks, *childTurnUI) {
+func memberUICallbacksWithAggregate(ctx context.Context, config *Config, state *conversationState, m swarm.Member, agg *turnfmt.Aggregate) (*llm.AgentCallbacks, *childTurnUI) {
 	ui := parentTurnUIFrom(ctx)
 	if ui == nil {
 		ui = state.hostTurnUI()

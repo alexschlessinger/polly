@@ -8,10 +8,10 @@ import (
 	"testing"
 	"time"
 
-	ui "github.com/metaspartan/gotui/v5"
-
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/style"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnfmt"
 	"github.com/alexschlessinger/pollytool/messages"
+	ui "github.com/metaspartan/gotui/v5"
 )
 
 // toolRows returns the semantic tool-disclosure entries in the transcript.
@@ -28,8 +28,8 @@ func toolRows(m *replModel) []string {
 func clickToolDisclosure(t *testing.T, m *replModel, recordID int64, width int) {
 	t.Helper()
 	rows := m.transcriptRows(width)
-	placements := m.visibleDisclosurePlacements(fullViewport(len(rows), width), activityAll)
-	m.disclosurePlacements[activityAll] = placements
+	placements := m.visibleDisclosurePlacements(fullViewport(len(rows), width), turnfmt.ActivityAll)
+	m.disclosurePlacements[turnfmt.ActivityAll] = placements
 	for _, placement := range placements {
 		if slices.Contains(placement.recordIDs, recordID) {
 			if !m.toggleDisclosureAt(placement.X, placement.Y, 0) {
@@ -475,7 +475,7 @@ func TestDetachedCancellationKeepsToolChunkAsLeft(t *testing.T) {
 	if len(dock.reasoningIDs) != 1 {
 		t.Fatalf("canceled dock reasoningIDs = %v, want one record", dock.reasoningIDs)
 	}
-	if got := m.promptTrailerField(dock).raw; !strings.HasPrefix(got, "canceled") {
+	if got := m.promptTrailerField(dock).Raw; !strings.HasPrefix(got, "canceled") {
 		t.Fatalf("canceled prompt right field = %q", got)
 	}
 }
@@ -592,7 +592,7 @@ func TestCompletedToolsKeepInlineHitboxAndTrailerControl(t *testing.T) {
 	// The settled tool block stays inline and clickable. Both batches of the
 	// unbroken run share one aggregated record.
 	rows := m.transcriptRows(width)
-	visible := m.visibleDisclosurePlacements(fullViewport(len(rows), width), activityAll)
+	visible := m.visibleDisclosurePlacements(fullViewport(len(rows), width), turnfmt.ActivityAll)
 	if len(visible) != 1 || visible[0].Cols < 3 {
 		t.Fatalf("completed tools lost their recap hitbox: %#v", visible)
 	}
@@ -602,7 +602,7 @@ func TestCompletedToolsKeepInlineHitboxAndTrailerControl(t *testing.T) {
 		}
 	}
 
-	m.disclosurePlacements[activityAll] = visible
+	m.disclosurePlacements[turnfmt.ActivityAll] = visible
 	if !m.toggleDisclosureAt(visible[0].X, visible[0].Y, 0) || !m.lineOpenOf(record) {
 		t.Fatal("clicking the completed tool control did not open it")
 	}
@@ -664,10 +664,10 @@ func TestDraggedMouseSampleDoesNotRetoggleDisclosure(t *testing.T) {
 	tui.AppendToolStart([]messages.ChatMessageToolCall{{ID: "a", Name: "alpha"}})
 	record := m.currentToolDisclosure()
 	r.render()
-	if len(m.disclosurePlacements[activityAll]) == 0 {
+	if len(m.disclosurePlacements[turnfmt.ActivityAll]) == 0 {
 		t.Fatal("no disclosure placement after render")
 	}
-	p := m.disclosurePlacements[activityAll][0]
+	p := m.disclosurePlacements[turnfmt.ActivityAll][0]
 	press := ui.Event{Type: ui.MouseEvent, ID: "<MouseLeft>", Payload: ui.Mouse{X: p.X, Y: p.Y}}
 	r.handleEvent(press)
 	if !m.lineOpenOf(record) {

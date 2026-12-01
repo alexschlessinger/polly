@@ -1,4 +1,4 @@
-package main
+package typewriter
 
 import (
 	"strings"
@@ -11,40 +11,44 @@ import (
 )
 
 const (
-	typewriterRate  = 90 // graphemes per second; larger bursts catch up faster
-	typewriterDelay = 120 * time.Millisecond
+	Rate  = 90 // graphemes per second; larger bursts catch up faster
+	Delay = 120 * time.Millisecond
 )
 
-type typewriterArrival struct {
+type arrival struct {
 	end int
 	at  time.Time
 }
 
-// streamTypewriter paces only the visible prefix. Arrivals retain a deadline
-// so a fast provider cannot build up an animation backlog. The raw response,
-// tool execution, and turn completion never wait for this presentation state.
-type streamTypewriter struct {
+// Stream paces only the visible prefix. Arrivals retain a deadline so a fast
+// provider cannot build up an animation backlog. The raw response, tool
+// execution, and turn completion never wait for this presentation state.
+type Stream struct {
 	shown    int
-	arrivals []typewriterArrival
+	arrivals []arrival
 	frameAt  time.Time
 	credit   float64
 }
 
-func (s *streamTypewriter) snap(end int) {
-	*s = streamTypewriter{shown: end}
+func (s *Stream) Snap(end int) {
+	*s = Stream{shown: end}
 }
 
-func (s *streamTypewriter) append(end int, now time.Time) {
+func (s *Stream) Append(end int, now time.Time) {
 	if len(s.arrivals) == 0 {
 		// Idle time must not turn into a bank of characters to reveal at once.
 		s.frameAt, s.credit = now, 0
 	}
-	s.arrivals = append(s.arrivals, typewriterArrival{end: end, at: now})
+	s.arrivals = append(s.arrivals, arrival{end: end, at: now})
 }
 
-func (s *streamTypewriter) visibleLen(raw string, now time.Time) int {
+func (s *Stream) Pending() bool {
+	return len(s.arrivals) > 0
+}
+
+func (s *Stream) VisibleLen(raw string, now time.Time) int {
 	if s.shown >= len(raw) || len(s.arrivals) == 0 {
-		s.snap(len(raw))
+		s.Snap(len(raw))
 		return s.shown
 	}
 	// Work on the small pending tail, never rescan the already revealed text.
@@ -52,7 +56,7 @@ func (s *streamTypewriter) visibleLen(raw string, now time.Time) int {
 	// together instead of briefly painting half a character.
 	tail := raw[s.shown:]
 	count := uniseg.GraphemeClusterCount(tail)
-	rate := max(float64(typewriterRate), float64(count)/typewriterDelay.Seconds())
+	rate := max(float64(Rate), float64(count)/Delay.Seconds())
 	s.credit += max(0, now.Sub(s.frameAt).Seconds()) * rate
 	s.frameAt = now
 	steps := int(s.credit)
@@ -61,11 +65,11 @@ func (s *streamTypewriter) visibleLen(raw string, now time.Time) int {
 		steps = max(1, steps)
 	}
 	due := s.shown
-	for _, arrival := range s.arrivals {
-		if now.Sub(arrival.at) < typewriterDelay {
+	for _, a := range s.arrivals {
+		if now.Sub(a.at) < Delay {
 			break
 		}
-		due = arrival.end
+		due = a.end
 	}
 	base := s.shown
 	g := uniseg.NewGraphemes(tail)
@@ -78,20 +82,16 @@ func (s *streamTypewriter) visibleLen(raw string, now time.Time) int {
 		s.arrivals = s.arrivals[1:]
 	}
 	if len(s.arrivals) == 0 {
-		s.snap(s.shown)
+		s.Snap(s.shown)
 	}
 	return s.shown
 }
 
-func (m *replModel) typewriterVisible() bool {
-	return m.affordancesVisible() && m.busy && !m.canceling && m.followBottom
-}
-
-// assistantTypewriter reveals formatted cells, not raw Markdown delimiters.
-// Its optional cell prefix is a transcript projection; entry.text continues
-// to hold the complete formatted output and images keep their real markers.
-type assistantTypewriter struct {
-	streamTypewriter
+// Assistant reveals formatted cells, not raw Markdown delimiters. Its optional
+// cell prefix is a transcript projection; entry.text continues to hold the
+// complete formatted output and images keep their real markers.
+type Assistant struct {
+	Stream
 	receivedAt time.Time
 	instant    bool
 	// epoch is the style epoch cells were parsed under. They hold resolved
@@ -105,7 +105,20 @@ type assistantTypewriter struct {
 	count  int
 }
 
-func (s *assistantTypewriter) received(now time.Time, animate bool) {
+// SnapNext forces the next Update to reveal all pending text immediately.
+func (s *Assistant) SnapNext() {
+	s.instant = true
+}
+
+func (s *Assistant) ReceivedAt() time.Time {
+	return s.receivedAt
+}
+
+func (s *Assistant) CellCount() int {
+	return len(s.cells)
+}
+
+func (s *Assistant) Received(now time.Time, animate bool) {
 	if s.receivedAt.IsZero() {
 		s.receivedAt = now
 	}
@@ -114,10 +127,10 @@ func (s *assistantTypewriter) received(now time.Time, animate bool) {
 	}
 }
 
-func (s *assistantTypewriter) update(source string, now time.Time, animate bool) bool {
+func (s *Assistant) Update(source string, now time.Time, animate bool) bool {
 	if !animate {
-		changed := s.prefix() != nil
-		*s = assistantTypewriter{instant: true}
+		changed := s.Prefix() != nil
+		*s = Assistant{instant: true}
 		return changed
 	}
 	previous := s.count
@@ -137,16 +150,16 @@ func (s *assistantTypewriter) update(source string, now time.Time, animate bool)
 			if at.IsZero() {
 				at = now
 			}
-			s.append(len(text), at)
+			s.Append(len(text), at)
 		}
 		s.source, s.text = source, text
 	}
 	s.receivedAt = time.Time{}
 	if s.instant {
-		s.snap(len(s.text))
+		s.Snap(len(s.text))
 		s.instant = false
 	}
-	n := s.visibleLen(s.text, now)
+	n := s.VisibleLen(s.text, now)
 	s.count = len(s.cells)
 	if n < len(s.text) {
 		s.count = utf8.RuneCountInString(s.text[:n])
@@ -154,7 +167,7 @@ func (s *assistantTypewriter) update(source string, now time.Time, animate bool)
 	return previous != s.count
 }
 
-func (s *assistantTypewriter) prefix() []ui.Cell {
+func (s *Assistant) Prefix() []ui.Cell {
 	if s.count >= len(s.cells) {
 		return nil
 	}

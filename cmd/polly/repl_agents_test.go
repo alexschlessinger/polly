@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnfmt"
 	"github.com/alexschlessinger/pollytool/llm"
 	"github.com/alexschlessinger/pollytool/messages"
 	"github.com/alexschlessinger/pollytool/sessions"
@@ -82,7 +83,7 @@ func TestAgentsMixedGroupingAndIndependentDisclosures(t *testing.T) {
 	if m.turnToolCallCount() != 5 || m.runningTools != 0 {
 		t.Fatalf("execution counters changed: %d / %d", m.turnToolCallCount(), m.runningTools)
 	}
-	m.toggleDisclosureGroup(activityTools, ids, 0)
+	m.toggleDisclosureGroup(turnfmt.ActivityTools, ids, 0)
 	record := m.toolDisclosures.get(ids[0])
 	if !m.lineOpenOf(record) {
 		t.Fatal("the chunk did not open")
@@ -103,7 +104,7 @@ func TestAgentsMixedGroupingAndIndependentDisclosures(t *testing.T) {
 		}
 	}
 	// Folding the chunk folds its agents with it.
-	m.toggleDisclosureGroup(activityAgents, ids, 0)
+	m.toggleDisclosureGroup(turnfmt.ActivityAgents, ids, 0)
 	if got := activityText(t, m, 120, 0); m.lineOpenOf(record) || got != folded {
 		t.Fatalf("the header did not fold the whole chunk: %q", got)
 	}
@@ -114,7 +115,7 @@ func TestAgentsMixedGroupingAndIndependentDisclosures(t *testing.T) {
 	if len(blocks) != 2 || !strings.Contains(plainStyledText(blocks[1].text), "1 agent") || strings.Contains(plainStyledText(blocks[1].text), "tool") {
 		t.Fatalf("prose did not separate agent-only batch: %+v", blocks)
 	}
-	m.toggleDisclosureGroup(activityAgents, ids, 0)
+	m.toggleDisclosureGroup(turnfmt.ActivityAgents, ids, 0)
 	r.endTurn(nil)
 	// Settling leaves each chunk as the user left it, and the turn's time
 	// rides on the prompt's row, not on a row of its own.
@@ -129,7 +130,7 @@ func TestAgentsMixedGroupingAndIndependentDisclosures(t *testing.T) {
 		t.Fatalf("settled launch rows = %q / %q", plainStyledText(settled[0].text), plainStyledText(settled[len(settled)-1].text))
 	}
 	// Folding again leaves just the header.
-	m.toggleDisclosureGroup(activityTools, ids, 0)
+	m.toggleDisclosureGroup(turnfmt.ActivityTools, ids, 0)
 	if got := plainStyledText(activityBlocks(m, 120)[0].text); got != folded {
 		t.Fatalf("folded launch line = %q", got)
 	}
@@ -226,7 +227,7 @@ func TestAgentLaunchFailuresAndFallbacks(t *testing.T) {
 			if row.agent.label != tc.label || row.agent.display() != tc.status || row.agent.busy() {
 				t.Fatalf("row = %+v", row.agent)
 			}
-			m.toggleDisclosureGroup(activityAgents, []int64{record.id}, 0)
+			m.toggleDisclosureGroup(turnfmt.ActivityAgents, []int64{record.id}, 0)
 			text := plainStyledText(activityBlocks(m, 80)[0].text)
 			if strings.Contains(text, "tool") || !strings.Contains(text, tc.label+"  "+tc.status) {
 				t.Fatalf("agent-only activity = %q", text)
@@ -263,7 +264,7 @@ func TestAgentLinksWrapAndScroll(t *testing.T) {
 		row.agent.session = fmt.Sprintf("child-%d", i)
 	}
 	record := m.currentToolDisclosure()
-	m.toggleDisclosureGroup(activityAgents, []int64{record.id}, 0)
+	m.toggleDisclosureGroup(turnfmt.ActivityAgents, []int64{record.id}, 0)
 	for _, width := range []int{20, 40, 120} {
 		rows := m.transcriptRows(width)
 		links := m.visibleAgentLinks(fullViewport(len(rows), width))
@@ -291,7 +292,7 @@ func TestAgentLinksWrapAndScroll(t *testing.T) {
 			break
 		}
 	}
-	m.toggleDisclosureGroup(activityAgents, []int64{record.id}, 0)
+	m.toggleDisclosureGroup(turnfmt.ActivityAgents, []int64{record.id}, 0)
 	rows = transcriptRowsText(m.transcriptRows(40))
 	if !strings.Contains(rows[m.scrollAnchor], "anchor below") {
 		t.Fatalf("collapse moved scroll anchor to %q", rows[m.scrollAnchor])
@@ -327,7 +328,7 @@ func TestAgentLabelHitboxesWithToolAndViewedImages(t *testing.T) {
 				a.agent.session = "child"
 				a.agent.inputTokens, a.agent.outputTokens = 12000, 2400
 				ids := []int64{record.id}
-				m.toggleDisclosureGroup(activityTools, ids, 0)
+				m.toggleDisclosureGroup(turnfmt.ActivityTools, ids, 0)
 				check := func() {
 					t.Helper()
 					rows := m.transcriptRows(width)
@@ -337,7 +338,7 @@ func TestAgentLabelHitboxesWithToolAndViewedImages(t *testing.T) {
 					if len(links) != 1 || !strings.Contains(text[links[0].Y], "linked agent task") {
 						t.Fatalf("agent link missed its row: %+v / %q", links, text)
 					}
-					heads := m.visibleDisclosurePlacements(v, activityAll)
+					heads := m.visibleDisclosurePlacements(v, turnfmt.ActivityAll)
 					if len(heads) != 2 || heads[1].key != "call:host-agent" || !strings.HasPrefix(text[heads[1].Y], "▾") || heads[1].Y >= links[0].Y {
 						t.Fatalf("second chunk header missed its row: %+v / %q", heads, text)
 					}
@@ -417,7 +418,7 @@ func TestAgentLabelClickKeepsTheAgentsDisclosureOpen(t *testing.T) {
 	row.agent.session = "child"
 	r.tabs = append(r.tabs, child)
 	r.endTurn(nil)
-	m.toggleDisclosureGroup(activityAgents, []int64{record.id}, 0)
+	m.toggleDisclosureGroup(turnfmt.ActivityAgents, []int64{record.id}, 0)
 	rows := m.transcriptRows(80)
 	m.agentLinkPlacements = m.visibleAgentLinks(fullViewport(len(rows), 80))
 	if len(m.agentLinkPlacements) != 1 {

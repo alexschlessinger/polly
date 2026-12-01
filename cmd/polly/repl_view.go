@@ -7,6 +7,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/editor"
 	"github.com/alexschlessinger/pollytool/sessions"
 	ui "github.com/metaspartan/gotui/v5"
 )
@@ -135,7 +136,7 @@ type inspectorState struct {
 	// refreshAt is when the view was last read from storage.
 	refreshAt   time.Time
 	searching   bool
-	searchInput lineEditor
+	searchInput editor.Line
 }
 
 type viewInstance struct {

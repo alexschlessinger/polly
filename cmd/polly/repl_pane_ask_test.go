@@ -36,8 +36,8 @@ func TestHelpListsTheCommandsInTheHost(t *testing.T) {
 	// A command that needs an argument waits in the composer for it.
 	answering(fake, "/rename")
 	hostCommand(t, r, "/help")
-	if r.model.modal != nil || r.model.ed.text() != "/rename " {
-		t.Fatalf("choosing /rename left the composer at %q, modal %v", r.model.ed.text(), r.model.modal != nil)
+	if r.model.modal != nil || r.model.ed.Text() != "/rename " {
+		t.Fatalf("choosing /rename left the composer at %q, modal %v", r.model.ed.Text(), r.model.modal != nil)
 	}
 	list := fake.getLists()[0]
 	spawn, ok := choiceTitled(list, "/spawn [--read-only] [--review] <brief>")
@@ -52,18 +52,18 @@ func TestHelpListsTheCommandsInTheHost(t *testing.T) {
 	}
 
 	// A draft is not that command's argument, and stays.
-	r.model.ed.setText("half a thought")
+	r.model.ed.SetText("half a thought")
 	hostCommand(t, r, "/help")
-	if r.model.ed.text() != "half a thought" || !strings.Contains(notices(r), "usage: /rename <name>") {
-		t.Fatalf("choosing /rename over a draft left %q:\n%s", r.model.ed.text(), notices(r))
+	if r.model.ed.Text() != "half a thought" || !strings.Contains(notices(r), "usage: /rename <name>") {
+		t.Fatalf("choosing /rename over a draft left %q:\n%s", r.model.ed.Text(), notices(r))
 	}
 
 	// A command that needs nothing more runs, and the draft is still there.
 	answering(fake, "/new")
 	hostCommand(t, r, "/help")
 	pumpUI(t, r, func() bool { return fake.opens() == 1 })
-	if r.model.ed.text() != "half a thought" {
-		t.Fatalf("running /new from the list left the draft at %q", r.model.ed.text())
+	if r.model.ed.Text() != "half a thought" {
+		t.Fatalf("running /new from the list left the draft at %q", r.model.ed.Text())
 	}
 
 	// The last row leads to polly's help page (hosted in a floating dialog on a
@@ -126,13 +126,13 @@ func TestTitleIsAskedForInTheHost(t *testing.T) {
 	fake.setAnswer(nil)
 	hostCommand(t, r, "/title")
 	p := r.panes.floatOf(floatAsk)
-	if p == nil || !p.panel.modal.inputMode || p.panel.modal.input.text() != "Ranking fixes" {
+	if p == nil || !p.panel.modal.inputMode || p.panel.modal.input.Text() != "Ranking fixes" {
 		t.Fatal("floating title field did not open")
 	}
 	m := p.panel.modal
-	m.input.setText("Typed here")
+	m.input.SetText("Typed here")
 	r.model.mu.Lock()
-	m.onSubmit(m.input.text())
+	m.onSubmit(m.input.Text())
 	r.closeFloat(floatAsk)
 	r.model.mu.Unlock()
 	if r.model.status.title != "Typed here" {

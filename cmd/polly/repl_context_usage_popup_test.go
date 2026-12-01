@@ -179,7 +179,7 @@ func TestContextUsagePopupKeyboardBackAndChart(t *testing.T) {
 	seedUsagePopup(r)
 	m := r.focusedPanelModal()
 	d := m.context
-	r.model.ed.setText("untouched draft")
+	r.model.ed.SetText("untouched draft")
 	before := transcriptTexts(r.model)
 	key := func(id string) {
 		r.handleEvent(ui.Event{Type: ui.KeyboardEvent, ID: id})
@@ -231,7 +231,7 @@ func TestContextUsagePopupKeyboardBackAndChart(t *testing.T) {
 			t.Fatalf("%s did not return without canceling the reader", back)
 		}
 	}
-	if r.model.ed.text() != "untouched draft" || !reflect.DeepEqual(before, transcriptTexts(r.model)) {
+	if r.model.ed.Text() != "untouched draft" || !reflect.DeepEqual(before, transcriptTexts(r.model)) {
 		t.Fatal("usage navigation changed the draft or transcript")
 	}
 	key("<Escape>")

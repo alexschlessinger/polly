@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnfmt"
 	"github.com/alexschlessinger/pollytool/llm"
 	"github.com/alexschlessinger/pollytool/messages"
 	"github.com/alexschlessinger/pollytool/tools"
@@ -16,8 +17,8 @@ type contextUsageRecorder struct {
 	used, limit, peakInput, output int
 }
 
-func (u *contextUsageRecorder) RecordContextUsage(used int, _ bool, budget contextBudgetDetails) {
-	u.used, u.limit = used, budget.input
+func (u *contextUsageRecorder) RecordContextUsage(used int, _ bool, budget turnfmt.BudgetDetails) {
+	u.used, u.limit = used, budget.Input
 }
 
 func (u *contextUsageRecorder) RecordTurnTokens(input, output int, _ bool) {

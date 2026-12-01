@@ -15,8 +15,10 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/editor"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/style"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/termimg"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnfmt"
 	"github.com/alexschlessinger/pollytool/internal/filelock"
 	"github.com/alexschlessinger/pollytool/messages"
 	"github.com/alexschlessinger/pollytool/tools"
@@ -113,28 +115,28 @@ func TestValidateREPLConfigRejectsBoth(t *testing.T) {
 
 func TestReplModelHistoryNavigation(t *testing.T) {
 	m := newReplModel()
-	m.hist.entries = []string{"first", "second"}
-	m.ed.setText("draft")
+	m.hist.SetEntries([]string{"first", "second"})
+	m.ed.SetText("draft")
 
 	m.historyUp()
-	if m.ed.text() != "second" {
-		t.Fatalf("first up should land on 'second', got %q", m.ed.text())
+	if m.ed.Text() != "second" {
+		t.Fatalf("first up should land on 'second', got %q", m.ed.Text())
 	}
 	m.historyUp()
-	if m.ed.text() != "first" {
-		t.Fatalf("second up should land on 'first', got %q", m.ed.text())
+	if m.ed.Text() != "first" {
+		t.Fatalf("second up should land on 'first', got %q", m.ed.Text())
 	}
 	m.historyUp()
-	if m.ed.text() != "first" {
-		t.Fatalf("upper bound should stay on 'first', got %q", m.ed.text())
+	if m.ed.Text() != "first" {
+		t.Fatalf("upper bound should stay on 'first', got %q", m.ed.Text())
 	}
 	m.historyDown()
-	if m.ed.text() != "second" {
-		t.Fatalf("down should return to 'second', got %q", m.ed.text())
+	if m.ed.Text() != "second" {
+		t.Fatalf("down should return to 'second', got %q", m.ed.Text())
 	}
 	m.historyDown()
-	if m.ed.text() != "draft" {
-		t.Fatalf("down past last should restore draft, got %q", m.ed.text())
+	if m.ed.Text() != "draft" {
+		t.Fatalf("down past last should restore draft, got %q", m.ed.Text())
 	}
 }
 
@@ -142,11 +144,11 @@ func TestReplModelHistoryWorksWhileBusy(t *testing.T) {
 	// The prompt stays editable during a turn, so history recall must work too
 	// (the user can compose/queue the next message while the model runs).
 	m := newReplModel()
-	m.hist.entries = []string{"one"}
+	m.hist.SetEntries([]string{"one"})
 	m.busy = true
 	m.historyUp()
-	if m.ed.text() != "one" {
-		t.Fatalf("history recall while busy = %q, want \"one\"", m.ed.text())
+	if m.ed.Text() != "one" {
+		t.Fatalf("history recall while busy = %q, want \"one\"", m.ed.Text())
 	}
 }
 
@@ -214,129 +216,129 @@ func TestReplModelApprovalAcceptAllShortCircuits(t *testing.T) {
 }
 
 func TestLineEditorWordOps(t *testing.T) {
-	var e lineEditor
-	e.setText("foo bar baz")
+	var e editor.Line
+	e.SetText("foo bar baz")
 
 	// deleteWordBackward from end removes "baz".
-	e.deleteWordBackward()
-	if e.text() != "foo bar " {
-		t.Fatalf("deleteWordBackward = %q", e.text())
+	e.DeleteWordBackward()
+	if e.Text() != "foo bar " {
+		t.Fatalf("deleteWordBackward = %q", e.Text())
 	}
 
 	// wordLeft hops to the start of "bar"; another to start of "foo".
-	e.wordLeft()
-	if e.cursor != 4 {
-		t.Fatalf("wordLeft cursor = %d, want 4", e.cursor)
+	e.WordLeft()
+	if e.Cursor() != 4 {
+		t.Fatalf("wordLeft cursor = %d, want 4", e.Cursor())
 	}
-	e.wordLeft()
-	if e.cursor != 0 {
-		t.Fatalf("second wordLeft cursor = %d, want 0", e.cursor)
+	e.WordLeft()
+	if e.Cursor() != 0 {
+		t.Fatalf("second wordLeft cursor = %d, want 0", e.Cursor())
 	}
 
 	// deleteWordForward from start removes "foo" (cursor stays put).
-	e.deleteWordForward()
-	if e.text() != " bar " {
-		t.Fatalf("deleteWordForward = %q", e.text())
+	e.DeleteWordForward()
+	if e.Text() != " bar " {
+		t.Fatalf("deleteWordForward = %q", e.Text())
 	}
-	if e.cursor != 0 {
-		t.Fatalf("deleteWordForward moved cursor to %d", e.cursor)
+	if e.Cursor() != 0 {
+		t.Fatalf("deleteWordForward moved cursor to %d", e.Cursor())
 	}
 
 	// wordRight skips the leading space and lands past "bar".
-	e.wordRight()
-	if e.cursor != 4 {
-		t.Fatalf("wordRight cursor = %d, want 4", e.cursor)
+	e.WordRight()
+	if e.Cursor() != 4 {
+		t.Fatalf("wordRight cursor = %d, want 4", e.Cursor())
 	}
 }
 
 func TestLineEditorKillAndInsert(t *testing.T) {
-	var e lineEditor
-	e.setText("hello world")
-	e.home()
-	e.right()
-	e.right()
-	e.killToEnd()
-	if e.text() != "he" {
-		t.Fatalf("killToEnd = %q", e.text())
+	var e editor.Line
+	e.SetText("hello world")
+	e.Home()
+	e.Right()
+	e.Right()
+	e.KillToEnd()
+	if e.Text() != "he" {
+		t.Fatalf("killToEnd = %q", e.Text())
 	}
-	e.killToStart()
-	if e.text() != "" || e.cursor != 0 {
-		t.Fatalf("killToStart = %q cursor %d", e.text(), e.cursor)
+	e.KillToStart()
+	if e.Text() != "" || e.Cursor() != 0 {
+		t.Fatalf("killToStart = %q cursor %d", e.Text(), e.Cursor())
 	}
-	e.insert('x')
-	e.insert('y')
-	if e.text() != "xy" || e.cursor != 2 {
-		t.Fatalf("insert = %q cursor %d", e.text(), e.cursor)
+	e.Insert('x')
+	e.Insert('y')
+	if e.Text() != "xy" || e.Cursor() != 2 {
+		t.Fatalf("insert = %q cursor %d", e.Text(), e.Cursor())
 	}
 }
 
 func TestLineEditorVerticalMove(t *testing.T) {
-	var e lineEditor
-	e.setText("abcde\nfg\nhijkl") // lines of length 5, 2, 5
+	var e editor.Line
+	e.SetText("abcde\nfg\nhijkl") // lines of length 5, 2, 5
 	// Cursor is at the very end (line 2, col 5).
 
 	// up from the last line clamps to the short middle line's end (col 2)...
-	if !e.up() {
+	if !e.Up() {
 		t.Fatal("up from last line should move within the buffer")
 	}
-	if e.cursor != 8 { // "abcde\n" = 6, "fg" end at 8
-		t.Fatalf("up landed at cursor %d, want 8 (end of \"fg\")", e.cursor)
+	if e.Cursor() != 8 { // "abcde\n" = 6, "fg" end at 8
+		t.Fatalf("up landed at cursor %d, want 8 (end of \"fg\")", e.Cursor())
 	}
 	// ...but the goal column (5) is remembered, so a second up restores col 5
 	// on the long first line rather than staying at the clamped col 2.
-	if !e.up() {
+	if !e.Up() {
 		t.Fatal("second up should move to the first line")
 	}
-	if e.cursor != 5 { // col 5 on "abcde"
-		t.Fatalf("second up landed at cursor %d, want 5 (goal column held)", e.cursor)
+	if e.Cursor() != 5 { // col 5 on "abcde"
+		t.Fatalf("second up landed at cursor %d, want 5 (goal column held)", e.Cursor())
 	}
 	// up on the first line reports no movement (caller recalls history).
-	if e.up() {
+	if e.Up() {
 		t.Fatal("up on the first line should return false")
 	}
-	if e.cursor != 5 {
-		t.Fatalf("failed up moved cursor to %d", e.cursor)
+	if e.Cursor() != 5 {
+		t.Fatalf("failed up moved cursor to %d", e.Cursor())
 	}
 
 	// down mirrors: back to the clamped middle line, then col 5 on the last line.
-	if !e.down() || e.cursor != 8 {
-		t.Fatalf("down to middle line: cursor %d, want 8", e.cursor)
+	if !e.Down() || e.Cursor() != 8 {
+		t.Fatalf("down to middle line: cursor %d, want 8", e.Cursor())
 	}
-	if !e.down() || e.cursor != 14 { // "abcde\nfg\n" = 9, col 5 -> 14
-		t.Fatalf("down to last line: cursor %d, want 14", e.cursor)
+	if !e.Down() || e.Cursor() != 14 { // "abcde\nfg\n" = 9, col 5 -> 14
+		t.Fatalf("down to last line: cursor %d, want 14", e.Cursor())
 	}
-	if e.down() {
+	if e.Down() {
 		t.Fatal("down on the last line should return false")
 	}
 
 	// A horizontal move resets the goal column, so the next up uses the new col.
-	e.setText("abcde\nfg\nhijkl")
-	e.up()       // -> col 2 on "fg" (goal 5)
-	e.left()     // -> col 1, goal reset
-	if !e.up() { // -> col 1 on "abcde"
+	e.SetText("abcde\nfg\nhijkl")
+	e.Up()       // -> col 2 on "fg" (goal 5)
+	e.Left()     // -> col 1, goal reset
+	if !e.Up() { // -> col 1 on "abcde"
 		t.Fatal("up after left should move")
 	}
-	if e.cursor != 1 {
-		t.Fatalf("up after left landed at cursor %d, want 1 (goal recomputed)", e.cursor)
+	if e.Cursor() != 1 {
+		t.Fatalf("up after left landed at cursor %d, want 1 (goal recomputed)", e.Cursor())
 	}
 }
 
 func TestHandleEventUpDownLineThenHistory(t *testing.T) {
 	r := &managedREPL{model: newReplModel()}
 	m := r.model
-	m.hist.entries = []string{"old one", "old two"}
-	m.hist.idx = -1
-	m.ed.setText("first\nsecond") // cursor at end (line 1)
+	m.hist.SetEntries([]string{"old one", "old two"})
+
+	m.ed.SetText("first\nsecond") // cursor at end (line 1)
 
 	up := ui.Event{Type: ui.KeyboardEvent, ID: "<Up>"}
 
 	// First Up moves within the buffer to the first line — history untouched.
 	r.handleEvent(up)
-	if m.ed.text() != "first\nsecond" {
-		t.Fatalf("Up within buffer altered text: %q", m.ed.text())
+	if m.ed.Text() != "first\nsecond" {
+		t.Fatalf("Up within buffer altered text: %q", m.ed.Text())
 	}
-	if m.hist.idx != -1 {
-		t.Fatalf("Up within buffer touched history (idx %d)", m.hist.idx)
+	if m.hist.Index() != -1 {
+		t.Fatalf("Up within buffer touched history (idx %d)", m.hist.Index())
 	}
 	if row, _ := m.inputCursorRowCol(); row != 0 {
 		t.Fatalf("cursor row after Up = %d, want 0", row)
@@ -344,8 +346,8 @@ func TestHandleEventUpDownLineThenHistory(t *testing.T) {
 
 	// Now on the first line: another Up recalls the newest history entry.
 	r.handleEvent(up)
-	if m.ed.text() != "old two" {
-		t.Fatalf("Up on first line should recall history, got %q", m.ed.text())
+	if m.ed.Text() != "old two" {
+		t.Fatalf("Up on first line should recall history, got %q", m.ed.Text())
 	}
 }
 
@@ -480,7 +482,7 @@ func TestStatusRowShowsLiveTimer(t *testing.T) {
 
 	m.busy = true
 	m.turnStarted = time.Now()
-	for _, st := range []turnState{turnStateWaiting, turnStateThinking, turnStateStreaming, turnStateTool} {
+	for _, st := range []turnfmt.State{turnfmt.StateWaiting, turnfmt.StateThinking, turnfmt.StateStreaming, turnfmt.StateTool} {
 		m.state = st
 		row := plain(m.statusRow(120))
 		if !strings.HasPrefix(row, "0.0s") {
@@ -522,7 +524,7 @@ func TestStatusRowKeepsStaticFieldsFixed(t *testing.T) {
 
 	m.busy = true
 	busyCol := -1
-	for _, st := range []turnState{turnStateWaiting, turnStateThinking, turnStateStreaming, turnStateTool} {
+	for _, st := range []turnfmt.State{turnfmt.StateWaiting, turnfmt.StateThinking, turnfmt.StateStreaming, turnfmt.StateTool} {
 		m.state = st
 		m.turnStarted = time.Now()
 		c := col(m.statusRow(120))
@@ -590,17 +592,17 @@ func TestHandleEventTabCompletesAndLists(t *testing.T) {
 	r := &managedREPL{model: newReplModel()}
 
 	// Unique prefix: Tab fills in the whole command.
-	r.model.ed.setText("/h")
+	r.model.ed.SetText("/h")
 	r.handleEvent(ui.Event{Type: ui.KeyboardEvent, ID: "<Tab>"})
-	if got := r.model.ed.text(); got != "/help" {
+	if got := r.model.ed.Text(); got != "/help" {
 		t.Fatalf("after Tab on /h, input = %q, want /help", got)
 	}
 
 	// Ambiguous bare "/": Tab can't extend, so the candidates live in the
 	// completion popup.
-	r.model.ed.setText("/")
+	r.model.ed.SetText("/")
 	r.handleEvent(ui.Event{Type: ui.KeyboardEvent, ID: "<Tab>"})
-	if got := r.model.ed.text(); got != "/" {
+	if got := r.model.ed.Text(); got != "/" {
 		t.Fatalf("after Tab on /, input = %q, want / unchanged", got)
 	}
 	if !popupHasChoice(r.model.referencesPopup, "/help") {
@@ -611,9 +613,9 @@ func TestHandleEventTabCompletesAndLists(t *testing.T) {
 	}
 
 	// Non-slash text: Tab inserts a literal tab (legacy behavior).
-	r.model.ed.setText("ab")
+	r.model.ed.SetText("ab")
 	r.handleEvent(ui.Event{Type: ui.KeyboardEvent, ID: "<Tab>"})
-	if got := r.model.ed.text(); got != "ab\t" {
+	if got := r.model.ed.Text(); got != "ab\t" {
 		t.Fatalf("after Tab on ab, input = %q, want ab\\t", got)
 	}
 }
@@ -623,7 +625,7 @@ func TestHandleEventSlashOpensPopupOnInsert(t *testing.T) {
 	send := func(id string) { r.handleEvent(ui.Event{Type: ui.KeyboardEvent, ID: id}) }
 
 	send("/")
-	if got := r.model.ed.text(); got != "/" {
+	if got := r.model.ed.Text(); got != "/" {
 		t.Fatalf("after typing /, input = %q, want /", got)
 	}
 	if !popupHasChoice(r.model.referencesPopup, "/help") {
@@ -636,9 +638,9 @@ func TestHandleEventSlashOpensPopupOnInsert(t *testing.T) {
 		t.Fatalf("visible transcript = %q, want no command list outside the popup", got)
 	}
 
-	r.model.ed.setText("ask")
+	r.model.ed.SetText("ask")
 	send("/")
-	if got := r.model.ed.text(); got != "ask/" {
+	if got := r.model.ed.Text(); got != "ask/" {
 		t.Fatalf("after typing / mid-input, input = %q, want ask/", got)
 	}
 	if r.model.referencesPopup != nil {
@@ -655,7 +657,7 @@ func TestPopupDismissesOnBackspaceEnterAndHistory(t *testing.T) {
 
 	send("/")
 	send("<Backspace>")
-	if got := r.model.ed.text(); got != "" {
+	if got := r.model.ed.Text(); got != "" {
 		t.Fatalf("after backspacing /, input = %q, want empty", got)
 	}
 	if r.model.referencesPopup != nil {
@@ -671,7 +673,7 @@ func TestPopupDismissesOnBackspaceEnterAndHistory(t *testing.T) {
 		send(string(ch))
 	}
 	send("<Enter>")
-	if got := r.model.ed.text(); got != "/help " {
+	if got := r.model.ed.Text(); got != "/help " {
 		t.Fatalf("after Enter on /hel, input = %q, want /help␠", got)
 	}
 	if _, ok := r.takePending(); ok {
@@ -682,14 +684,14 @@ func TestPopupDismissesOnBackspaceEnterAndHistory(t *testing.T) {
 		t.Fatalf("popup should stay dismissed after submit, got %#v", r.model.referencesPopup)
 	}
 
-	r.model.ed.clear()
+	r.model.ed.Clear()
 	clearTranscriptForTest(r.model)
 	r.model.visual.invalidate()
-	r.model.hist.entries = []string{"hello"}
+	r.model.hist.SetEntries([]string{"hello"})
 	send("/")
 	send("<Escape>") // arrows return to history after dismissing completion
 	send("<Up>")
-	if got := r.model.ed.text(); got != "hello" {
+	if got := r.model.ed.Text(); got != "hello" {
 		t.Fatalf("history recall = %q, want hello", got)
 	}
 	if r.model.referencesPopup != nil {
@@ -713,7 +715,7 @@ func TestPopupLiveFilterAndEscape(t *testing.T) {
 
 	// Escape hides the popup without touching the input…
 	send("<Escape>")
-	if got := r.model.ed.text(); got != "/t" {
+	if got := r.model.ed.Text(); got != "/t" {
 		t.Fatalf("escape changed input to %q", got)
 	}
 	if r.model.referencesPopup != nil {
@@ -727,9 +729,9 @@ func TestPopupLiveFilterAndEscape(t *testing.T) {
 	}
 
 	// A unique argument match fills inline without opening a menu.
-	r.model.ed.setText("/set thinking hi")
+	r.model.ed.SetText("/set thinking hi")
 	r.handleEvent(ui.Event{Type: ui.KeyboardEvent, ID: "<Tab>"})
-	if got := r.model.ed.text(); got != "/set thinking high" {
+	if got := r.model.ed.Text(); got != "/set thinking high" {
 		t.Fatalf("Tab on /set thinking hi = %q, want /set thinking high", got)
 	}
 	if r.model.referencesPopup != nil {
@@ -743,9 +745,9 @@ func TestTabOpensArgumentChoices(t *testing.T) {
 
 	// /set with a fresh argument: Tab lists the setting keys in the popup
 	// without touching the input.
-	r.model.ed.setText("/set ")
+	r.model.ed.SetText("/set ")
 	send("<Tab>")
-	if got := r.model.ed.text(); got != "/set " {
+	if got := r.model.ed.Text(); got != "/set " {
 		t.Fatalf("Tab changed input to %q, want /set unchanged", got)
 	}
 	p := r.model.referencesPopup
@@ -757,7 +759,7 @@ func TestTabOpensArgumentChoices(t *testing.T) {
 	send("<Down>")
 	send("<Down>")
 	send("<Tab>")
-	got := r.model.ed.text()
+	got := r.model.ed.Text()
 	if got == "/set " || !strings.HasPrefix(got, "/set ") {
 		t.Fatalf("Tab should insert the selected key, got %q", got)
 	}
@@ -773,7 +775,7 @@ func TestArgumentPopupFiltersAndEscapes(t *testing.T) {
 	r := newManagedREPL(&Config{}, "ctx", 0, 0)
 	send := func(id string) { r.handleEvent(ui.Event{Type: ui.KeyboardEvent, ID: id}) }
 
-	r.model.ed.setText("/set thinking ")
+	r.model.ed.SetText("/set thinking ")
 	send("<Tab>")
 	if !popupHasChoice(r.model.referencesPopup, "medium") {
 		t.Fatalf("Tab on /set thinking␣ should list values, got %#v", r.model.referencesPopup)
@@ -786,16 +788,16 @@ func TestArgumentPopupFiltersAndEscapes(t *testing.T) {
 		t.Fatalf("a unique match should close the popup, got %#v", r.model.referencesPopup)
 	}
 	send("<Tab>")
-	if got := r.model.ed.text(); got != "/set thinking high" {
+	if got := r.model.ed.Text(); got != "/set thinking high" {
 		t.Fatalf("Tab after unique match = %q, want /set thinking high", got)
 	}
 
 	// Escape dismisses the menu without touching the input, and an explicit
 	// Tab reopens it.
-	r.model.ed.setText("/set thinking ")
+	r.model.ed.SetText("/set thinking ")
 	send("<Tab>")
 	send("<Escape>")
-	if got := r.model.ed.text(); got != "/set thinking " {
+	if got := r.model.ed.Text(); got != "/set thinking " {
 		t.Fatalf("escape changed input to %q", got)
 	}
 	if r.model.referencesPopup != nil {
@@ -809,9 +811,9 @@ func TestArgumentPopupFiltersAndEscapes(t *testing.T) {
 
 func TestTabDoesNotInsertLiteralTabInSlashInput(t *testing.T) {
 	r := newManagedREPL(&Config{}, "ctx", 0, 0)
-	r.model.ed.setText("/bogus x")
+	r.model.ed.SetText("/bogus x")
 	r.handleEvent(ui.Event{Type: ui.KeyboardEvent, ID: "<Tab>"})
-	if got := r.model.ed.text(); got != "/bogus x" {
+	if got := r.model.ed.Text(); got != "/bogus x" {
 		t.Fatalf("Tab on unmatched slash input = %q, want unchanged", got)
 	}
 }
@@ -832,8 +834,8 @@ func TestBracketedPasteInsertsMultiLine(t *testing.T) {
 	if r.model.pasting {
 		t.Fatal("PasteEnd did not leave paste mode")
 	}
-	if r.model.ed.text() != "a\nb" {
-		t.Fatalf("pasted text = %q, want \"a\\nb\"", r.model.ed.text())
+	if r.model.ed.Text() != "a\nb" {
+		t.Fatalf("pasted text = %q, want \"a\\nb\"", r.model.ed.Text())
 	}
 	select {
 	case p := <-r.pending:
@@ -859,14 +861,14 @@ func TestCtrlJInsertsNewline(t *testing.T) {
 	send("a")
 	send("<C-j>")
 	send("b")
-	if r.model.ed.text() != "a\nb" {
-		t.Fatalf("Ctrl-J editor = %q, want \"a\\nb\"", r.model.ed.text())
+	if r.model.ed.Text() != "a\nb" {
+		t.Fatalf("Ctrl-J editor = %q, want \"a\\nb\"", r.model.ed.Text())
 	}
 }
 
 func TestRenderInputMultiLine(t *testing.T) {
 	m := newReplModel()
-	m.ed.setText("foo\nbar")
+	m.ed.SetText("foo\nbar")
 	text, rows, curRow, curCol, editable := m.renderInput()
 	if !editable {
 		t.Fatal("editable should be true")
@@ -889,7 +891,7 @@ func TestRenderInputAnchorsToBottom(t *testing.T) {
 	for i := 0; i < maxInputRows+3; i++ {
 		lines = append(lines, fmt.Sprintf("L%d", i))
 	}
-	m.ed.setText(strings.Join(lines, "\n"))
+	m.ed.SetText(strings.Join(lines, "\n"))
 
 	if got := m.inputRows(); got != maxInputRows {
 		t.Fatalf("inputRows = %d, want %d", got, maxInputRows)
@@ -912,7 +914,7 @@ func TestRenderInputAnchorsToBottom(t *testing.T) {
 
 func TestRenderInputHonorsSmallerRowBudget(t *testing.T) {
 	m := newReplModel()
-	m.ed.setText("L0\nL1\nL2\nL3")
+	m.ed.SetText("L0\nL1\nL2\nL3")
 
 	text, rows, curRow, _, _ := m.renderInputWithMaxRows(2)
 	if rows != 2 {
@@ -928,7 +930,7 @@ func TestRenderInputHonorsSmallerRowBudget(t *testing.T) {
 
 func TestRenderInputHorizontallyFollowsCursor(t *testing.T) {
 	m := newReplModel()
-	m.ed.setText("0123456789abcdef")
+	m.ed.SetText("0123456789abcdef")
 
 	text, _, curCol, _ := m.renderInputForTerminal(maxInputRows, 8)
 	if !strings.Contains(text, "abcdef") || strings.Contains(text, "0123") {
@@ -945,11 +947,11 @@ func TestRenderInputFollowsCursorUp(t *testing.T) {
 	for i := 0; i < maxInputRows+3; i++ {
 		lines = append(lines, fmt.Sprintf("L%d", i))
 	}
-	m.ed.setText(strings.Join(lines, "\n"))
+	m.ed.SetText(strings.Join(lines, "\n"))
 
 	// Walk the cursor up to the very first line.
 	for i := 0; i < maxInputRows+2; i++ {
-		if !m.ed.up() {
+		if !m.ed.Up() {
 			t.Fatalf("up %d returned false early", i)
 		}
 	}
@@ -973,11 +975,11 @@ func TestRenderInputFollowsCursorUp(t *testing.T) {
 
 func TestReverseSearch(t *testing.T) {
 	r := &managedREPL{model: newReplModel()}
-	r.model.hist.entries = []string{"git status", "go build", "git commit", "go test"}
+	r.model.hist.SetEntries([]string{"git status", "go build", "git commit", "go test"})
 	send := func(id string) { r.handleEvent(ui.Event{Type: ui.KeyboardEvent, ID: id}) }
 
 	send("<C-r>")
-	if !r.model.hist.searching {
+	if !r.model.hist.Searching() {
 		t.Fatal("Ctrl-R did not enter search")
 	}
 
@@ -985,30 +987,30 @@ func TestReverseSearch(t *testing.T) {
 	send("g")
 	send("i")
 	send("t")
-	if r.model.hist.match < 0 || r.model.hist.entries[r.model.hist.match] != "git commit" {
-		t.Fatalf("first match = %d, want index of \"git commit\"", r.model.hist.match)
+	if r.model.hist.Match() < 0 || r.model.hist.Entries()[r.model.hist.Match()] != "git commit" {
+		t.Fatalf("first match = %d, want index of \"git commit\"", r.model.hist.Match())
 	}
 
 	// Repeated Ctrl-R steps to the older match.
 	send("<C-r>")
-	if r.model.hist.entries[r.model.hist.match] != "git status" {
-		t.Fatalf("stepped match = %q, want \"git status\"", r.model.hist.entries[r.model.hist.match])
+	if r.model.hist.Entries()[r.model.hist.Match()] != "git status" {
+		t.Fatalf("stepped match = %q, want \"git status\"", r.model.hist.Entries()[r.model.hist.Match()])
 	}
 
 	// Enter accepts the match into the editor and leaves search (no submit).
 	send("<Enter>")
-	if r.model.hist.searching {
+	if r.model.hist.Searching() {
 		t.Fatal("Enter did not exit search")
 	}
-	if r.model.ed.text() != "git status" {
-		t.Fatalf("accepted text = %q", r.model.ed.text())
+	if r.model.ed.Text() != "git status" {
+		t.Fatalf("accepted text = %q", r.model.ed.Text())
 	}
 }
 
 func TestReverseSearchCancelKeepsDraft(t *testing.T) {
 	r := &managedREPL{model: newReplModel()}
-	r.model.hist.entries = []string{"alpha", "beta"}
-	r.model.ed.setText("draft")
+	r.model.hist.SetEntries([]string{"alpha", "beta"})
+	r.model.ed.SetText("draft")
 
 	r.handleEvent(ui.Event{Type: ui.KeyboardEvent, ID: "<C-r>"})
 	r.handleEvent(ui.Event{Type: ui.KeyboardEvent, ID: "a"})
@@ -1017,11 +1019,11 @@ func TestReverseSearchCancelKeepsDraft(t *testing.T) {
 	if quit := r.handleEvent(ui.Event{Type: ui.KeyboardEvent, ID: "<C-c>"}); quit {
 		t.Fatal("Ctrl-C during search should cancel, not quit")
 	}
-	if r.model.hist.searching {
+	if r.model.hist.Searching() {
 		t.Fatal("Ctrl-C did not exit search")
 	}
-	if r.model.ed.text() != "draft" {
-		t.Fatalf("cancel altered editor: %q", r.model.ed.text())
+	if r.model.ed.Text() != "draft" {
+		t.Fatalf("cancel altered editor: %q", r.model.ed.Text())
 	}
 }
 
@@ -1062,7 +1064,7 @@ func TestPersistentHistoryFiltersAttachmentTokens(t *testing.T) {
 	r.recordAcceptedInput("plain prompt")
 	r.closeHistory()
 
-	if got := r.model.hist.entries; len(got) != 2 || got[0] != "inspect [image #1]" {
+	if got := r.model.hist.Entries(); len(got) != 2 || got[0] != "inspect [image #1]" {
 		t.Fatalf("same-process recall lost tokenized input: %v", got)
 	}
 	if got := loadHistory(path); len(got) != 1 || got[0] != "plain prompt" {
@@ -1086,10 +1088,10 @@ func TestInitHistoryTrimsAndPersists(t *testing.T) {
 	r := newManagedREPL(&Config{}, "ctx", 0, 0)
 	r.initHistory()
 
-	if len(r.model.hist.entries) != maxPersistedHistory {
-		t.Fatalf("loaded %d entries, want %d", len(r.model.hist.entries), maxPersistedHistory)
+	if len(r.model.hist.Entries()) != maxPersistedHistory {
+		t.Fatalf("loaded %d entries, want %d", len(r.model.hist.Entries()), maxPersistedHistory)
 	}
-	if last := r.model.hist.entries[len(r.model.hist.entries)-1]; last != fmt.Sprintf("cmd%d", maxPersistedHistory+9) {
+	if last := r.model.hist.Entries()[len(r.model.hist.Entries())-1]; last != fmt.Sprintf("cmd%d", maxPersistedHistory+9) {
 		t.Fatalf("newest entry = %q", last)
 	}
 
@@ -1179,11 +1181,11 @@ func TestInitHistoryReadsLockedHandleAcrossRestart(t *testing.T) {
 	first := newManagedREPL(&Config{}, "ctx", 0, 0)
 	first.initHistory()
 
-	if len(first.model.hist.entries) != maxPersistedHistory {
-		t.Fatalf("first initHistory loaded %d entries, want %d", len(first.model.hist.entries), maxPersistedHistory)
+	if len(first.model.hist.Entries()) != maxPersistedHistory {
+		t.Fatalf("first initHistory loaded %d entries, want %d", len(first.model.hist.Entries()), maxPersistedHistory)
 	}
-	if first.model.hist.entries[0] != "cmd5" || first.model.hist.entries[maxPersistedHistory-1] != fmt.Sprintf("cmd%d", maxPersistedHistory+4) {
-		t.Fatalf("unexpected trimmed bounds: first=%q last=%q", first.model.hist.entries[0], first.model.hist.entries[maxPersistedHistory-1])
+	if first.model.hist.Entries()[0] != "cmd5" || first.model.hist.Entries()[maxPersistedHistory-1] != fmt.Sprintf("cmd%d", maxPersistedHistory+4) {
+		t.Fatalf("unexpected trimmed bounds: first=%q last=%q", first.model.hist.Entries()[0], first.model.hist.Entries()[maxPersistedHistory-1])
 	}
 
 	// Verify the on-disk file was rewritten from offset 0 (no NUL holes, exact line count).
@@ -1205,11 +1207,11 @@ func TestInitHistoryReadsLockedHandleAcrossRestart(t *testing.T) {
 
 	second := newManagedREPL(&Config{}, "ctx", 0, 0)
 	second.initHistory()
-	if len(second.model.hist.entries) != maxPersistedHistory {
-		t.Fatalf("second initHistory loaded %d entries, want %d", len(second.model.hist.entries), maxPersistedHistory)
+	if len(second.model.hist.Entries()) != maxPersistedHistory {
+		t.Fatalf("second initHistory loaded %d entries, want %d", len(second.model.hist.Entries()), maxPersistedHistory)
 	}
-	if second.model.hist.entries[0] != "cmd6" || second.model.hist.entries[maxPersistedHistory-1] != "after-restart" {
-		t.Fatalf("restarted bounds = first=%q last=%q", second.model.hist.entries[0], second.model.hist.entries[maxPersistedHistory-1])
+	if second.model.hist.Entries()[0] != "cmd6" || second.model.hist.Entries()[maxPersistedHistory-1] != "after-restart" {
+		t.Fatalf("restarted bounds = first=%q last=%q", second.model.hist.Entries()[0], second.model.hist.Entries()[maxPersistedHistory-1])
 	}
 	second.appendHistory("second-session")
 	second.closeHistory()
@@ -1218,7 +1220,7 @@ func TestInitHistoryReadsLockedHandleAcrossRestart(t *testing.T) {
 	third := newManagedREPL(&Config{}, "ctx", 0, 0)
 	third.initHistory()
 	defer third.closeHistory()
-	if got := third.model.hist.entries[len(third.model.hist.entries)-2:]; strings.Join(got, ",") != "after-restart,second-session" {
+	if got := third.model.hist.Entries()[len(third.model.hist.Entries())-2:]; strings.Join(got, ",") != "after-restart,second-session" {
 		t.Fatalf("tail after third open = %v", got)
 	}
 	if lockCalls != 3 || unlockCalls != 3 {
@@ -1234,8 +1236,8 @@ func TestInitHistoryReadsLockedHandleAcrossRestart(t *testing.T) {
 	}
 	small1 := newManagedREPL(&Config{}, "ctx", 0, 0)
 	small1.initHistory()
-	if strings.Join(small1.model.hist.entries, ",") != "alpha,beta" {
-		t.Fatalf("small1 entries = %v", small1.model.hist.entries)
+	if strings.Join(small1.model.hist.Entries(), ",") != "alpha,beta" {
+		t.Fatalf("small1 entries = %v", small1.model.hist.Entries())
 	}
 	small1.appendHistory("gamma")
 	small1.closeHistory()
@@ -1243,8 +1245,8 @@ func TestInitHistoryReadsLockedHandleAcrossRestart(t *testing.T) {
 	small2 := newManagedREPL(&Config{}, "ctx", 0, 0)
 	small2.initHistory()
 	defer small2.closeHistory()
-	if strings.Join(small2.model.hist.entries, ",") != "alpha,beta,gamma" {
-		t.Fatalf("small2 entries = %v", small2.model.hist.entries)
+	if strings.Join(small2.model.hist.Entries(), ",") != "alpha,beta,gamma" {
+		t.Fatalf("small2 entries = %v", small2.model.hist.Entries())
 	}
 }
 
@@ -1347,7 +1349,7 @@ func TestHandleInterruptCancelsThenQuits(t *testing.T) {
 	r.visibleTab().turnCancel = func() { canceled = true }
 	reply := make(chan []bool, 1)
 	r.model.busy = true
-	r.model.state = turnStateTool
+	r.model.state = turnfmt.StateTool
 	r.model.toolName = "bash"
 	r.model.approval = &approvalState{
 		calls: []messages.ChatMessageToolCall{{Name: "bash"}},
@@ -1417,7 +1419,7 @@ func TestEscapeCancelsTurnButNeverQuits(t *testing.T) {
 	canceled := false
 	r.visibleTab().turnCancel = func() { canceled = true }
 	r.model.busy = true
-	r.model.state = turnStateStreaming
+	r.model.state = turnfmt.StateStreaming
 	esc := ui.Event{Type: ui.KeyboardEvent, ID: "<Escape>"}
 
 	// Escape first warns, then cancels like Ctrl-C.
@@ -1442,11 +1444,11 @@ func TestEscapeCancelsTurnButNeverQuits(t *testing.T) {
 	// Escape at an idle prompt does nothing.
 	r.model.busy = false
 	r.model.canceling = false
-	r.model.ed.setText("draft")
+	r.model.ed.SetText("draft")
 	if quit := r.handleEvent(esc); quit {
 		t.Fatal("escape at idle should not quit")
 	}
-	if got := r.model.ed.text(); got != "draft" {
+	if got := r.model.ed.Text(); got != "draft" {
 		t.Fatalf("escape at idle should keep the draft, got %q", got)
 	}
 }
@@ -1456,7 +1458,7 @@ func TestAbandonCanceledTurnRestoresPromptAndInvalidatesCallbacks(t *testing.T) 
 	m := r.model
 	m.busy = true
 	m.canceling = true
-	m.state = turnStateTool
+	m.state = turnfmt.StateTool
 	m.toolName = "bash"
 	m.turnStarted = time.Now()
 	m.turnID = 7
@@ -1466,7 +1468,7 @@ func TestAbandonCanceledTurnRestoresPromptAndInvalidatesCallbacks(t *testing.T) 
 	if m.busy || m.canceling {
 		t.Fatalf("abandoned turn should restore idle prompt, busy=%v canceling=%v", m.busy, m.canceling)
 	}
-	if m.state != turnStateIdle {
+	if m.state != turnfmt.StateIdle {
 		t.Fatalf("state = %v, want idle", m.state)
 	}
 	if m.turnID != 8 {
@@ -1504,18 +1506,18 @@ func TestEnterSlashCommandRecordsHistoryAndPersists(t *testing.T) {
 	r := newManagedREPL(&Config{}, "ctx", 0, 0)
 	r.initHistory()
 
-	r.model.ed.setText("/help")
+	r.model.ed.SetText("/help")
 	if quit := r.handleEvent(ui.Event{Type: ui.KeyboardEvent, ID: "<Enter>"}); quit {
 		t.Fatal("/help should not quit")
 	}
-	if got := r.model.ed.text(); got != "" {
+	if got := r.model.ed.Text(); got != "" {
 		t.Fatalf("editor should clear after command submit, got %q", got)
 	}
-	if len(r.model.hist.entries) != 1 || r.model.hist.entries[0] != "/help" {
-		t.Fatalf("slash command history = %v, want [/help]", r.model.hist.entries)
+	if len(r.model.hist.Entries()) != 1 || r.model.hist.Entries()[0] != "/help" {
+		t.Fatalf("slash command history = %v, want [/help]", r.model.hist.Entries())
 	}
 	r.model.historyUp()
-	if got := r.model.ed.text(); got != "/help" {
+	if got := r.model.ed.Text(); got != "/help" {
 		t.Fatalf("history recall = %q, want /help", got)
 	}
 
@@ -1530,17 +1532,17 @@ func TestEnterWhileBusyQueues(t *testing.T) {
 	send := func(id string) { r.handleEvent(ui.Event{Type: ui.KeyboardEvent, ID: id}) }
 
 	r.model.beginTurn("current")
-	r.model.ed.setText("queued one")
+	r.model.ed.SetText("queued one")
 	send("<Enter>")
 
-	if r.model.ed.text() != "" {
-		t.Fatalf("editor should clear after queueing, got %q", r.model.ed.text())
+	if r.model.ed.Text() != "" {
+		t.Fatalf("editor should clear after queueing, got %q", r.model.ed.Text())
 	}
 	if len(r.model.queue) != 1 || r.model.queue[0].text != "queued one" || r.model.queue[0].turn == nil {
 		t.Fatalf("queue = %v, want [\"queued one\"]", r.model.queue)
 	}
-	if len(r.model.hist.entries) != 1 || r.model.hist.entries[0] != "queued one" {
-		t.Fatalf("history should record the queued prompt, got %v", r.model.hist.entries)
+	if len(r.model.hist.Entries()) != 1 || r.model.hist.Entries()[0] != "queued one" {
+		t.Fatalf("history should record the queued prompt, got %v", r.model.hist.Entries())
 	}
 	// Queueing must not start a turn.
 	select {
@@ -1569,17 +1571,17 @@ func TestEnterWhileBusyQueuesSlashCommandInHistory(t *testing.T) {
 	// A mutating command queues behind the running turn (busy-safe read-only
 	// commands run immediately instead; see TestBusyReadOnlyCommandsRunImmediately).
 	r.model.busy = true
-	r.model.ed.setText("/reset confirm")
+	r.model.ed.SetText("/reset confirm")
 	send("<Enter>")
 
-	if r.model.ed.text() != "" {
-		t.Fatalf("editor should clear after queueing, got %q", r.model.ed.text())
+	if r.model.ed.Text() != "" {
+		t.Fatalf("editor should clear after queueing, got %q", r.model.ed.Text())
 	}
 	if len(r.model.queue) != 1 || r.model.queue[0].text != "/reset confirm" || r.model.queue[0].turn != nil {
 		t.Fatalf("queue = %v, want [/reset confirm]", r.model.queue)
 	}
-	if len(r.model.hist.entries) != 1 || r.model.hist.entries[0] != "/reset confirm" {
-		t.Fatalf("history should record the queued slash command, got %v", r.model.hist.entries)
+	if len(r.model.hist.Entries()) != 1 || r.model.hist.Entries()[0] != "/reset confirm" {
+		t.Fatalf("history should record the queued slash command, got %v", r.model.hist.Entries())
 	}
 	select {
 	case p := <-r.pending:
@@ -1638,17 +1640,17 @@ func TestQuietBusyPromptStaysEditable(t *testing.T) {
 	m := newReplModel()
 	m.quiet = true
 	m.busy = true
-	m.state = turnStateTool
+	m.state = turnfmt.StateTool
 	m.toolName = "bash"
 	m.turnStarted = time.Now().Add(-3 * time.Second)
-	m.ed.setText("compose next")
+	m.ed.SetText("compose next")
 
 	got, _, _, _, editable := m.renderInput()
 	if !editable || !strings.Contains(got, "compose next") {
 		t.Fatalf("quiet busy composer should remain visible and editable, got %q editable=%v", got, editable)
 	}
 
-	m.state = turnStateThinking
+	m.state = turnfmt.StateThinking
 	if label := m.busyLabel(); label != "thinking" {
 		t.Fatalf("thinking state label = %q", label)
 	}
@@ -1659,9 +1661,9 @@ func TestBusyPromptStaysEditable(t *testing.T) {
 	// status-line spinner shows progress instead of overlaying the input).
 	m := newReplModel()
 	m.busy = true
-	m.state = turnStateThinking
+	m.state = turnfmt.StateThinking
 	m.turnStarted = time.Now()
-	m.ed.setText("next message")
+	m.ed.SetText("next message")
 
 	text, _, _, _, editable := m.renderInput()
 	if !editable {
@@ -1983,7 +1985,7 @@ func TestCompletedTurnMetricsMoveFromStatusToLastTurn(t *testing.T) {
 	m := newReplModel()
 	m.status.contextName = "ctx"
 	m.startTurnDock()
-	m.lastOutcome = turnOutcomeDone
+	m.lastOutcome = turnfmt.OutcomeDone
 	m.lastElapsed = 15500 * time.Millisecond
 	m.lastIn = 1234
 	m.lastOut = 567
@@ -2071,17 +2073,17 @@ func TestHumanizeTokens(t *testing.T) {
 		{1_500_000, "1.5M"},
 	}
 	for _, tc := range cases {
-		if got := humanizeTokens(tc.n); got != tc.want {
+		if got := turnfmt.HumanizeTokens(tc.n); got != tc.want {
 			t.Errorf("humanizeTokens(%d) = %q, want %q", tc.n, got, tc.want)
 		}
 	}
 }
 
 func TestFormatElapsed(t *testing.T) {
-	if got := formatElapsed(2300 * time.Millisecond); got != "2.3s" {
+	if got := turnfmt.FormatElapsed(2300 * time.Millisecond); got != "2.3s" {
 		t.Errorf("got %q", got)
 	}
-	if got := formatElapsed(65 * time.Second); got != "1m05s" {
+	if got := turnfmt.FormatElapsed(65 * time.Second); got != "1m05s" {
 		t.Errorf("got %q", got)
 	}
 }
@@ -2164,7 +2166,7 @@ func TestHistoryFileSurvivesConcurrentSessions(t *testing.T) {
 // writes carries the accent bar, both while typing and once it is sent.
 func TestComposerAndEchoShareTheUserGutter(t *testing.T) {
 	m := newReplModel()
-	m.ed.setText("first\nsecond")
+	m.ed.SetText("first\nsecond")
 	text, _, curCol, _ := m.renderInputForTerminal(maxInputRows, 40)
 	if got := plainStyledText(text); got != "▎ first\n▎ second" {
 		t.Fatalf("composer rows = %q", got)
@@ -2198,7 +2200,7 @@ func TestStatusContextReadsAsCountAndPressure(t *testing.T) {
 		color       string
 	}{{10_000, 100_000, "ok"}, {75_000, 100_000, "active"}, {90_000, 100_000, "active"}, {91_000, 100_000, "err"}} {
 		m.status.recordContextUsage(tc.used, tc.limit)
-		want := style.Styled(humanizeTokens(tc.used), tc.color, "") + style.Styled("/100k", "muted", "")
+		want := style.Styled(turnfmt.HumanizeTokens(tc.used), tc.color, "") + style.Styled("/100k", "muted", "")
 		if got := m.status.contextUsageStyled(); got != want {
 			t.Fatalf("usage %d/%d styled = %q, want %q", tc.used, tc.limit, got, want)
 		}

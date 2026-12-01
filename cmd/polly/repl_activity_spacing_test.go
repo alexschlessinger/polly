@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnfmt"
 	"github.com/alexschlessinger/pollytool/messages"
 )
 
@@ -42,11 +43,11 @@ func TestActivityCaretStaysFlushBelowUserPrompt(t *testing.T) {
 						if open && (len(text) <= headerRow+1 || !strings.HasPrefix(text[headerRow+1], "  "+thoughtGlyph+" thought")) {
 							t.Fatalf("first evidence row should be the indented thought row below the header: %q", text)
 						}
-						hits := m.visibleDisclosurePlacements(fullViewport(len(rows), width), activityAll)
+						hits := m.visibleDisclosurePlacements(fullViewport(len(rows), width), turnfmt.ActivityAll)
 						if len(hits) == 0 || hits[0].X != 0 || hits[0].Y != headerRow {
 							t.Fatalf("caret hitbox is not flush below the prompt: %#v", hits)
 						}
-						m.disclosurePlacements[activityAll] = hits
+						m.disclosurePlacements[turnfmt.ActivityAll] = hits
 						// Click the caret itself, not a label farther along the row.
 						if !m.toggleDisclosureAt(0, headerRow, width) {
 							t.Fatal("flush-left caret did not toggle the activity")

@@ -87,7 +87,7 @@ func (r *managedREPL) handleFramedEvent(e ui.Event) bool {
 	}
 	// Search and approval own Escape first: cancel the search, deny the call.
 	// A focused inspector gives the keys back before it closes.
-	if e.ID == "<Escape>" && !r.model.hist.searching && r.model.approval == nil {
+	if e.ID == "<Escape>" && !r.model.hist.Searching() && r.model.approval == nil {
 		if i.focused {
 			i.focused = false
 			i.keyboardAction = ""

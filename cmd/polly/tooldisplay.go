@@ -12,6 +12,7 @@ import (
 	"unicode"
 
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/style"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnfmt"
 	"github.com/alexschlessinger/pollytool/llm"
 	"github.com/alexschlessinger/pollytool/messages"
 	"github.com/alexschlessinger/pollytool/tools"
@@ -112,7 +113,7 @@ func summarizeTodoArgs(args tools.Args) string {
 	default:
 		return summarizeGenericToolArgs(args)
 	}
-	return style.Truncate(cleanActivityText(label), genericToolSummaryWidth)
+	return style.Truncate(turnfmt.CleanActivityText(label), genericToolSummaryWidth)
 }
 
 // summarizeSandboxProposeArgs names a proposal by how many items it holds

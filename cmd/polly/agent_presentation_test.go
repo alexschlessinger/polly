@@ -3,6 +3,7 @@ package main
 import (
 	"testing"
 
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnfmt"
 	"github.com/alexschlessinger/pollytool/sessions"
 	"github.com/alexschlessinger/pollytool/swarm"
 )
@@ -54,24 +55,24 @@ func TestSpawnOutcomeStateUsesLifecycleVocabulary(t *testing.T) {
 }
 
 func TestActivityAgentCountsByLifecycle(t *testing.T) {
-	var counts activityAgentCounts
-	counts.add(swarm.AgentPresentation{Lifecycle: swarm.LifecycleActive, Busy: true})
-	counts.add(swarm.AgentPresentation{Lifecycle: swarm.LifecycleWaiting, Busy: true})
-	counts.add(swarm.AgentPresentation{Lifecycle: swarm.LifecyclePaused, Outcome: "failed"})
-	counts.add(swarm.AgentPresentation{Lifecycle: swarm.LifecyclePaused, Outcome: "paused"})
-	counts.add(swarm.AgentPresentation{Lifecycle: swarm.LifecyclePaused, Control: swarm.MemberControlStopped, Outcome: "completed"})
-	counts.add(swarm.AgentPresentation{Lifecycle: swarm.LifecycleIdle, TaskStatus: "done"})
-	counts.add(swarm.AgentPresentation{Lifecycle: swarm.LifecycleIdle, TaskStatus: "awaiting review", Deferred: true})
-	if counts != (activityAgentCounts{Total: 7, Running: 2, Failed: 1, Paused: 2, Deferred: 1}) {
+	var counts turnfmt.AgentCounts
+	counts.Add(swarm.AgentPresentation{Lifecycle: swarm.LifecycleActive, Busy: true})
+	counts.Add(swarm.AgentPresentation{Lifecycle: swarm.LifecycleWaiting, Busy: true})
+	counts.Add(swarm.AgentPresentation{Lifecycle: swarm.LifecyclePaused, Outcome: "failed"})
+	counts.Add(swarm.AgentPresentation{Lifecycle: swarm.LifecyclePaused, Outcome: "paused"})
+	counts.Add(swarm.AgentPresentation{Lifecycle: swarm.LifecyclePaused, Control: swarm.MemberControlStopped, Outcome: "completed"})
+	counts.Add(swarm.AgentPresentation{Lifecycle: swarm.LifecycleIdle, TaskStatus: "done"})
+	counts.Add(swarm.AgentPresentation{Lifecycle: swarm.LifecycleIdle, TaskStatus: "awaiting review", Deferred: true})
+	if counts != (turnfmt.AgentCounts{Total: 7, Running: 2, Failed: 1, Paused: 2, Deferred: 1}) {
 		t.Fatalf("typed buckets: %+v", counts)
 	}
-	var local activityAgentCounts
-	local.addOutcome("starting", true)
-	local.addOutcome("canceled", false)
-	local.addOutcome("denied", false)
-	local.addOutcome("paused · iteration limit", false)
-	local.addOutcome("unknown", false)
-	if local != (activityAgentCounts{Total: 5, Running: 1, Canceled: 1, Failed: 1, Paused: 1}) {
+	var local turnfmt.AgentCounts
+	local.AddOutcome("starting", true)
+	local.AddOutcome("canceled", false)
+	local.AddOutcome("denied", false)
+	local.AddOutcome("paused · iteration limit", false)
+	local.AddOutcome("unknown", false)
+	if local != (turnfmt.AgentCounts{Total: 5, Running: 1, Canceled: 1, Failed: 1, Paused: 1}) {
 		t.Fatalf("launch buckets: %+v", local)
 	}
 }

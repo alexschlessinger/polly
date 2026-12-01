@@ -46,7 +46,7 @@ func (r *managedREPL) closeSpentChild(tab *replTab) bool {
 	m.mu.Lock()
 	// An untouched retry draft restored after a failed initial run is not
 	// user input. Editing it makes it an ordinary draft.
-	draft := !m.ed.empty() && (m.restoredDraft == nil || m.ed.text() != m.restoredDraft.displayText)
+	draft := !m.ed.Empty() && (m.restoredDraft == nil || m.ed.Text() != m.restoredDraft.displayText)
 	keep := m.busy || draft || len(m.queue) > 0 || m.pasting || m.clipboardCapture
 	m.mu.Unlock()
 	if keep {

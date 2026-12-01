@@ -398,6 +398,8 @@ type themedScreen struct {
 	tcell.Screen
 }
 
+func (s themedScreen) UnwrapScreen() tcell.Screen { return s.Screen }
+
 func (s themedScreen) surface(st tcell.Style) tcell.Style {
 	fg, bg := style.Surface()
 	if fg != ui.ColorClear && st.GetForeground() == tcell.ColorDefault {

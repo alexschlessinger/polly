@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/style"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnfmt"
 	"github.com/alexschlessinger/pollytool/llm"
 	"github.com/alexschlessinger/pollytool/messages"
 )
@@ -92,7 +93,7 @@ func (t *gotuiTurnUI) ShowThinking(chunk string) {
 		t.model.closeSeparatedActivity()
 		t.model.inferNextTurnStep()
 	}
-	t.model.state = turnStateThinking
+	t.model.state = turnfmt.StateThinking
 	t.appendAttemptThinking(chunk)
 	t.model.mu.Unlock()
 }
@@ -106,8 +107,8 @@ func (t *gotuiTurnUI) ThinkingEnded() {
 	// Hidden commentary pauses the clock without inserting a text boundary.
 	// Visible content still closes the disclosure in AppendAssistantText.
 	t.model.pauseThinkingClock()
-	if t.model.state == turnStateThinking {
-		t.model.state = turnStateWaiting
+	if t.model.state == turnfmt.StateThinking {
+		t.model.state = turnfmt.StateWaiting
 	}
 }
 
@@ -117,7 +118,7 @@ func (t *gotuiTurnUI) AppendAssistantText(content string) {
 		t.model.mu.Unlock()
 		return
 	}
-	t.model.state = turnStateStreaming
+	t.model.state = turnfmt.StateStreaming
 	if content != "" {
 		t.attempt.output = true
 		t.model.turnHasOutput = true
@@ -146,7 +147,7 @@ func (t *gotuiTurnUI) AppendToolStart(calls []messages.ChatMessageToolCall) {
 		t.model.pauseThinkingSegment()
 		t.model.finishAssistantBlock("")
 		t.model.runningTools += len(calls)
-		t.model.state = turnStateTool
+		t.model.state = turnfmt.StateTool
 		t.model.toolName = calls[0].Name
 	}
 	if !toolDisplayEnabled(t.config) {
@@ -226,7 +227,7 @@ func (t *gotuiTurnUI) AppendToolEnd(call messages.ChatMessageToolCall, result st
 	// status back to waiting (and drop the running-tool name) mid-batch.
 	batchDone := m.busy && m.runningTools == 0
 	if batchDone {
-		m.state = turnStateWaiting
+		m.state = turnfmt.StateWaiting
 		m.toolName = ""
 	}
 	if !toolDisplayEnabled(t.config) {
@@ -328,7 +329,7 @@ func (t *gotuiTurnUI) AppendNotice(text string) {
 	t.model.mu.Unlock()
 }
 
-func (t *gotuiTurnUI) SetTurnAggregate(agg *turnAggregate) {
+func (t *gotuiTurnUI) SetTurnAggregate(agg *turnfmt.Aggregate) {
 	t.model.mu.Lock()
 	if t.acceptingLocked() {
 		t.model.turnAgg = agg
@@ -354,18 +355,18 @@ func (t *gotuiTurnUI) RecordTurnTokens(in, out int, estimated bool) {
 func (t *gotuiTurnUI) RecordTurnCost(usd float64, estimated bool) {
 	t.model.mu.Lock()
 	if t.acceptingLocked() {
-		cost := turnCost{usd: usd, known: true, estimated: estimated}
+		cost := turnfmt.Cost{USD: usd, Known: true, Estimated: estimated}
 		t.model.lastCost = cost
 		t.model.turnDock.cost = cost
 	}
 	t.model.mu.Unlock()
 }
 
-func (t *gotuiTurnUI) RecordContextUsage(used int, estimated bool, budget contextBudgetDetails) {
+func (t *gotuiTurnUI) RecordContextUsage(used int, estimated bool, budget turnfmt.BudgetDetails) {
 	t.model.mu.Lock()
 	if t.acceptingLocked() {
 		s := &t.model.status
-		s.recordContextUsage(used, budget.input)
+		s.recordContextUsage(used, budget.Input)
 		s.contextEstimated, s.contextBudget = estimated, &budget
 	}
 	t.model.mu.Unlock()
@@ -380,11 +381,11 @@ func (t *gotuiTurnUI) FinishTextTurn() {
 	t.model.mu.Unlock()
 }
 
-func (t *gotuiTurnUI) CompleteTurn(completion turnCompletion) {
+func (t *gotuiTurnUI) CompleteTurn(completion turnfmt.Completion) {
 	t.model.mu.Lock()
 	accepted := t.activeLocked() && t.model.completion == nil
 	if accepted {
-		t.model.retry = modelRetryStatus{}
+		t.model.retry = turnfmt.RetryStatus{}
 		t.model.completion = &completion
 	}
 	t.model.mu.Unlock()
@@ -501,7 +502,7 @@ func (t *gotuiTurnUI) ModelAttemptStarted(_, _ int) {
 		copy.segments = slices.Clone(record.segments)
 		t.attempt.prior = &copy
 	}
-	m.retry = modelRetryStatus{}
+	m.retry = turnfmt.RetryStatus{}
 }
 
 func (t *gotuiTurnUI) appendAttemptThinking(chunk string) {
@@ -563,11 +564,11 @@ func (t *gotuiTurnUI) ModelAttemptAborted(_, attempt int, _ error) {
 	if t.attempt.output {
 		// Append a boundary; never truncate a suffix containing peer notices,
 		// completed tools, or image receipts from accepted earlier rounds.
-		m.appendLine("  " + style.Styled(discardedAttemptLabel(attempt), "muted", ""))
+		m.appendLine("  " + style.Styled(turnfmt.DiscardedAttemptLabel(attempt), "muted", ""))
 		m.turnHasOutput = true
 	}
 	t.attempt = tuiModelAttempt{}
-	m.state, m.toolName = turnStateWaiting, ""
+	m.state, m.toolName = turnfmt.StateWaiting, ""
 }
 
 func (t *gotuiTurnUI) ModelRetry(event llm.RetryEvent) {
@@ -576,9 +577,9 @@ func (t *gotuiTurnUI) ModelRetry(event llm.RetryEvent) {
 	if !t.activeLocked() {
 		return
 	}
-	t.model.retry.update(event)
+	t.model.retry.Update(event)
 	if event.Waiting {
 		t.model.pauseThinkingSegment()
-		t.model.state, t.model.toolName = turnStateWaiting, ""
+		t.model.state, t.model.toolName = turnfmt.StateWaiting, ""
 	}
 }

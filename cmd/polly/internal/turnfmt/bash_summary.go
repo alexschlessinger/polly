@@ -1,4 +1,4 @@
-package main
+package turnfmt
 
 import (
 	"slices"
@@ -9,9 +9,9 @@ import (
 	"mvdan.cc/sh/v3/syntax"
 )
 
-// bashSummary is a display projection, parsed once when a call arrives. The
+// BashSummary is a display projection, parsed once when a call arrives. The
 // original arguments remain the source for execution, inspection and copying.
-type bashSummary struct {
+type BashSummary struct {
 	parts []bashSummaryPart
 }
 
@@ -21,8 +21,8 @@ type bashSummaryPart struct {
 	operator bool
 }
 
-func newBashSummary(command string) *bashSummary {
-	s := &bashSummary{}
+func NewBashSummary(command string) *BashSummary {
+	s := &BashSummary{}
 	// Bound parsing work for large generated scripts. Even the fallback marks
 	// omitted lines, instead of silently presenting the first line as the call.
 	if len(command) <= 64<<10 {
@@ -48,11 +48,11 @@ func newBashSummary(command string) *bashSummary {
 			return s
 		}
 	}
-	s.parts = []bashSummaryPart{{text: bashSummaryLine(command)}}
+	s.parts = []bashSummaryPart{{text: BashSummaryLine(command)}}
 	return s
 }
 
-func bashSummaryLine(text string) string {
+func BashSummaryLine(text string) string {
 	first, _, more := strings.Cut(strings.TrimSpace(text), "\n")
 	first = strings.Map(func(r rune) rune {
 		if unicode.IsControl(r) {
@@ -112,11 +112,11 @@ func bashStatementSource(command string, stmt *syntax.Stmt) string {
 	return command[stmt.Pos().Offset():end]
 }
 
-func (s *bashSummary) appendStmt(command string, stmt *syntax.Stmt) {
+func (s *BashSummary) appendStmt(command string, stmt *syntax.Stmt) {
 	// Keep redirections, backgrounding and compound constructs together. They
 	// must not disappear while simplifying the command nested inside them.
 	if stmt.Negated || stmt.Background || stmt.Coprocess || len(stmt.Redirs) > 0 {
-		s.parts = append(s.parts, bashSummaryPart{text: bashSummaryLine(bashStatementSource(command, stmt))})
+		s.parts = append(s.parts, bashSummaryPart{text: BashSummaryLine(bashStatementSource(command, stmt))})
 		return
 	}
 	if binary, ok := stmt.Cmd.(*syntax.BinaryCmd); ok {
@@ -135,7 +135,7 @@ func (s *bashSummary) appendStmt(command string, stmt *syntax.Stmt) {
 	}
 	call, ok := stmt.Cmd.(*syntax.CallExpr)
 	if !ok || len(call.Args) == 0 {
-		s.parts = append(s.parts, bashSummaryPart{text: bashSummaryLine(bashStatementSource(command, stmt))})
+		s.parts = append(s.parts, bashSummaryPart{text: BashSummaryLine(bashStatementSource(command, stmt))})
 		return
 	}
 	args := call.Args
@@ -160,12 +160,12 @@ func (s *bashSummary) appendStmt(command string, stmt *syntax.Stmt) {
 		words = append(words, "…")
 	}
 	for _, word := range args {
-		words = append(words, bashSummaryLine(bashSource(command, word)))
+		words = append(words, BashSummaryLine(bashSource(command, word)))
 	}
 	s.parts = append(s.parts, bashSummaryPart{text: strings.Join(words, " ")})
 }
 
-func (s *bashSummary) fit(width int) string {
+func (s *BashSummary) Fit(width int) string {
 	if width < 1 {
 		return ""
 	}

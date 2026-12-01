@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/style"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnfmt"
 	"github.com/alexschlessinger/pollytool/messages"
 	"github.com/alexschlessinger/pollytool/sessions"
 	"github.com/alexschlessinger/pollytool/swarm"
@@ -107,7 +108,7 @@ func (m *replModel) appendToolCallStart(call messages.ChatMessageToolCall) *tool
 }
 
 func toolDisclosureHeader(total int) string {
-	return activityRowHeader("▾", turnToolLabel(total))
+	return activityRowHeader("▾", turnfmt.ToolLabel(total))
 }
 
 // toolRecordText is a tool record's transcript entry. It lists every
@@ -194,10 +195,10 @@ func (m *replModel) clearToolDisclosures() {
 	m.toolDisclosures.reset()
 	m.turnToolDisclosureID = 0
 	m.turnToolDisclosureIDs = nil
-	m.disclosurePlacements[activityTools] = nil
+	m.disclosurePlacements[turnfmt.ActivityTools] = nil
 	m.toolOutputLinks = nil
 	m.inlineKeyboardAction = ""
-	m.disclosurePlacements[activityImages] = nil
+	m.disclosurePlacements[turnfmt.ActivityImages] = nil
 }
 
 // arrowPulse breathes the running-tool arrow between two brightnesses of one
@@ -216,7 +217,7 @@ func runningToolLine(label string, elapsed time.Duration) string {
 	mod := arrowPulse[int(elapsed/arrowPulsePeriod)%len(arrowPulse)]
 	return "  " + style.Styled("→", "run", mod) + " " +
 		styledToolText(label) + " " +
-		style.Styled("· "+formatElapsed(elapsed), "muted", "")
+		style.Styled("· "+turnfmt.FormatElapsed(elapsed), "muted", "")
 }
 
 // refreshActiveTools updates each running disclosure row with the current
@@ -418,7 +419,7 @@ func fileSummaryOf(call messages.ChatMessageToolCall) *inlineFileSummary {
 	f := &inlineFileSummary{path: path}
 	if call.Name == "read_file" || call.Name == "read" {
 		if args.Query != "" {
-			f.detail = fmt.Sprintf(" (query %q)", rw.Truncate(bashSummaryLine(args.Query), 30, "…"))
+			f.detail = fmt.Sprintf(" (query %q)", rw.Truncate(turnfmt.BashSummaryLine(args.Query), 30, "…"))
 		} else if args.Offset > 0 {
 			f.detail = fmt.Sprintf(":%d", args.Offset)
 			if args.Limit > 0 {
@@ -437,7 +438,7 @@ func relativeToolPath(path, root string) string {
 			path = relative
 		}
 	}
-	return bashSummaryLine(filepath.ToSlash(path))
+	return turnfmt.BashSummaryLine(filepath.ToSlash(path))
 }
 
 func fitToolPath(path string, width int) string {

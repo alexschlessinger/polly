@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/style"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnfmt"
 	"github.com/alexschlessinger/pollytool/control"
 	"github.com/alexschlessinger/pollytool/messages"
 	"github.com/alexschlessinger/pollytool/subagent"
@@ -186,7 +187,7 @@ func (c *remoteChildren) callOf(child control.ID, label string) string {
 
 // event shows a child's event on its row and feeds its usage/throughput into
 // the turn aggregate.
-func (c *remoteChildren) event(ui TurnUI, agg *turnAggregate, ev control.Event) {
+func (c *remoteChildren) event(ui TurnUI, agg *turnfmt.Aggregate, ev control.Event) {
 	if ev.Parent == "" {
 		return
 	}
@@ -195,23 +196,23 @@ func (c *remoteChildren) event(ui TurnUI, agg *turnAggregate, ev control.Event) 
 	case ev.Delta != nil:
 		text := c.fresh(ev.Agent, *ev.Delta)
 		if ev.Delta.Last {
-			agg.memberPauseGen(agentID)
+			agg.MemberPauseGen(agentID)
 		} else if text != "" {
-			agg.memberStreamed(agentID, text)
+			agg.MemberStreamed(agentID, text)
 		}
 	case ev.Message != nil:
-		agg.memberPauseGen(agentID)
+		agg.MemberPauseGen(agentID)
 		if ev.Message.Usage != nil && ev.Message.Usage.TokensReported {
-			agg.memberIteration(agentID, int(ev.Message.Usage.InputTokens), int(ev.Message.Usage.OutputTokens), turnCost{})
+			agg.MemberIteration(agentID, int(ev.Message.Usage.InputTokens), int(ev.Message.Usage.OutputTokens), turnfmt.Cost{})
 		}
 	case ev.Tool != nil && ev.Tool.State == "start":
-		agg.memberPauseGen(agentID)
+		agg.MemberPauseGen(agentID)
 	case ev.Notice != nil && ev.Notice.Kind == "retry" && ev.Notice.Waiting:
-		agg.memberPauseGen(agentID)
+		agg.MemberPauseGen(agentID)
 	case ev.Notice != nil && ev.Notice.Kind == "summary" && ev.Notice.Usage != nil:
-		agg.memberCompaction(agentID, int(ev.Notice.Usage.InputTokens), int(ev.Notice.Usage.OutputTokens), turnCost{})
+		agg.MemberCompaction(agentID, int(ev.Notice.Usage.InputTokens), int(ev.Notice.Usage.OutputTokens), turnfmt.Cost{})
 	case ev.End != nil:
-		agg.memberPauseGen(agentID)
+		agg.MemberPauseGen(agentID)
 	}
 	linker, ok := ui.(remoteAgentLinker)
 	if !ok {

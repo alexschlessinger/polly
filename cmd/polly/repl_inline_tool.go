@@ -7,6 +7,7 @@ import (
 
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/markdown"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/style"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnfmt"
 	rw "github.com/mattn/go-runewidth"
 )
 
@@ -81,7 +82,7 @@ func (row toolDisclosureRow) inlineCommandText(width int) string {
 		return ""
 	}
 	command := strings.TrimSpace(args.Command)
-	if command == "" || row.bash.fit(width) == command {
+	if command == "" || row.bash.Fit(width) == command {
 		return ""
 	}
 	text := style.Styled("command", "muted", "") + "\n" + strings.Join(markdown.HighlightCodeLines(cleanInlineToolOutput(command), "bash"), "\n")
@@ -122,7 +123,7 @@ type inlineToolLine struct {
 const inlineDurationFloor = time.Second
 
 func runningInlineTool(elapsed time.Duration) inlineToolLine {
-	return inlineToolLine{glyph: "→", tone: "run", modifier: arrowPulse[int(elapsed/arrowPulsePeriod)%len(arrowPulse)], duration: formatElapsed(elapsed), elapsed: elapsed}
+	return inlineToolLine{glyph: "→", tone: "run", modifier: arrowPulse[int(elapsed/arrowPulsePeriod)%len(arrowPulse)], duration: turnfmt.FormatElapsed(elapsed), elapsed: elapsed}
 }
 
 func (d inlineToolLine) render(label string) string {
@@ -169,7 +170,7 @@ func (row toolDisclosureRow) inlineLineLayout(width int, root string, right stri
 	if inBody && row.settled && d.elapsed < inlineDurationFloor {
 		d.duration = ""
 	}
-	name := bashSummaryLine(compactToolName(row.toolName))
+	name := turnfmt.BashSummaryLine(compactToolName(row.toolName))
 	if name == "" {
 		name = "tool"
 	}
@@ -177,7 +178,7 @@ func (row toolDisclosureRow) inlineLineLayout(width int, root string, right stri
 	subject = strings.TrimSpace(subject)
 	detail := ""
 	if row.bash != nil {
-		name, subject = "$", row.bash.fit(width)
+		name, subject = "$", row.bash.Fit(width)
 	} else if row.file != nil {
 		subject, detail = relativeToolPath(row.file.path, root), row.file.detail
 	}
@@ -231,11 +232,11 @@ func (row toolDisclosureRow) inlineLineLayout(width int, root string, right stri
 	available -= rw.StringWidth(detail)
 	switch {
 	case row.bash != nil:
-		subject = row.bash.fit(available)
+		subject = row.bash.Fit(available)
 	case row.file != nil:
 		subject = fitToolPath(subject, available)
 	default:
-		subject = rw.Truncate(bashSummaryLine(subject), available, "…")
+		subject = rw.Truncate(turnfmt.BashSummaryLine(subject), available, "…")
 	}
 	line := "  " + style.Styled(d.glyph, d.tone, d.modifier) + " " + styledToolText(name)
 	if subject != "" {

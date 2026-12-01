@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/style"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnfmt"
 	"github.com/alexschlessinger/pollytool/messages"
 	"github.com/alexschlessinger/pollytool/sessions"
 	rw "github.com/mattn/go-runewidth"
@@ -112,13 +113,13 @@ func TestInspectorHeaderAgentControlsReflectRuntime(t *testing.T) {
 	if strings.Contains(plainStyledText(header.text), "F6") {
 		t.Fatal("header still advertises focus switching")
 	}
-	child.model.lastOutcome, child.model.lastElapsed = turnOutcomeDone, 41800*time.Millisecond
-	defer func() { child.model.lastOutcome, child.model.lastElapsed = turnOutcomeNone, 0 }()
+	child.model.lastOutcome, child.model.lastElapsed = turnfmt.OutcomeDone, 41800*time.Millisecond
+	defer func() { child.model.lastOutcome, child.model.lastElapsed = turnfmt.OutcomeNone, 0 }()
 	header = r.inspectorHeader(50, 20, 90, 3)
 	if !strings.HasSuffix(headerTitle(header.text), "  done") {
 		t.Fatalf("settled agent outcome missing: %q", headerTitle(header.text))
 	}
-	child.model.lastOutcome = turnOutcomeCanceled
+	child.model.lastOutcome = turnfmt.OutcomeCanceled
 	header = r.inspectorHeader(50, 20, 90, 3)
 	if !strings.HasSuffix(headerTitle(header.text), "  canceled") || strings.Contains(plainStyledText(header.text), "41.8") {
 		t.Fatalf("canceled agent header: %q", headerTitle(header.text))
@@ -170,9 +171,9 @@ func TestAgentsShortcutPreservesComposerAndInspector(t *testing.T) {
 	r.showTab(0)
 	r.inspect(tabViewTarget(r.visibleTab()))
 	target := r.workspace().inspector.target
-	r.model.ed.setText("keep this draft")
-	r.model.ed.left()
-	cursor := r.model.ed.cursor
+	r.model.ed.SetText("keep this draft")
+	r.model.ed.Left()
+	cursor := r.model.ed.Cursor()
 	key := func(id string) {
 		r.handleEvent(ui.Event{Type: ui.KeyboardEvent, ID: id})
 		r.applyTabRequests()
@@ -196,14 +197,14 @@ func TestAgentsShortcutPreservesComposerAndInspector(t *testing.T) {
 			t.Fatal("opening the Agents dialog activated an agent runtime")
 		}
 		key("<Escape>")
-		if r.model.ed.text() != "keep this draft" || r.model.ed.cursor != cursor || !r.workspace().inspector.open || r.workspace().inspector.target != target {
+		if r.model.ed.Text() != "keep this draft" || r.model.ed.Cursor() != cursor || !r.workspace().inspector.open || r.workspace().inspector.target != target {
 			t.Fatal("opening or dismissing the Agents dialog changed the draft or inspector")
 		}
 	}
 	r.model.busy = false
-	r.model.hist.startSearch()
+	r.model.hist.StartSearch()
 	key("<C-g>")
-	if r.model.hist.searching || r.model.modal != nil {
+	if r.model.hist.Searching() || r.model.modal != nil {
 		t.Fatal("Ctrl-G did not retain its history-search cancellation behavior")
 	}
 	r.workspace().inspector.searching = true
@@ -283,7 +284,7 @@ func TestInspectorHeaderSearchReplacesActionsAndOwnsInput(t *testing.T) {
 	r, screen := affordanceTestREPL(t)
 	t.Cleanup(func() { _ = r.work.close() })
 	screen.SetSize(120, 32)
-	r.model.ed.setText("main draft")
+	r.model.ed.SetText("main draft")
 	call := messages.ChatMessageToolCall{ID: "one", Name: "bash"}
 	r.model.appendToolCallStart(call)
 	r.model.appendLine(strings.Repeat("line\n", 100))
@@ -300,14 +301,14 @@ func TestInspectorHeaderSearchReplacesActionsAndOwnsInput(t *testing.T) {
 	}
 	s := r.workspace().viewState(r.workspace().inspector.target)
 	r.handleEvent(ui.Event{Type: ui.KeyboardEvent, ID: "line"})
-	if r.model.ed.text() != "main draft" || r.workspace().inspector.searchInput.text() != "line" {
+	if r.model.ed.Text() != "main draft" || r.workspace().inspector.searchInput.Text() != "line" {
 		t.Fatal("search input or old action click changed the underlying view/composer")
 	}
 	r.render()
 	if !strings.Contains(plainStyledText(r.surface.header.Text), "Find: line▏") {
 		t.Fatalf("search query is not visible: %s", plainStyledText(r.surface.header.Text))
 	}
-	r.workspace().inspector.searchInput.setText(strings.Repeat("界", 100) + "needle")
+	r.workspace().inspector.searchInput.SetText(strings.Repeat("界", 100) + "needle")
 	r.render()
 	searchHeader := plainStyledText(r.surface.header.Text)
 	if !strings.Contains(searchHeader, "Find: …") || !strings.Contains(searchHeader, "needle▏") {

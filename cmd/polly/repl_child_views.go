@@ -164,7 +164,7 @@ func (r *managedREPL) refreshChildView(tab *replTab, activity *agentActivity, ow
 			if draft := tab.viewSubmit; draft != nil {
 				tab.viewSubmit = nil
 				tab.model.mu.Lock()
-				if tab.model.ed.text() == *draft {
+				if tab.model.ed.Text() == *draft {
 					r.activateChildViewLocked(tab)
 				}
 				tab.model.mu.Unlock()
@@ -331,7 +331,7 @@ func (r *managedREPL) activateChildViewLocked(tab *replTab) {
 		return
 	}
 	if tab.viewLoading {
-		draft := tab.model.ed.text()
+		draft := tab.model.ed.Text()
 		tab.viewSubmit = &draft
 		return
 	}
@@ -342,7 +342,7 @@ func (r *managedREPL) activateChildViewLocked(tab *replTab) {
 	tab.viewOpening = true
 	info, sessionStore, opener := tab.childView, tab.state.sessionStore, r.opener
 	store := sessionStore.(sessions.ViewStore)
-	draft := tab.model.ed.text()
+	draft := tab.model.ed.Text()
 	tab.model.appendNoticeLine("Preparing conversation…")
 	if !r.background(func() {
 		fresh, err := store.ReadView(r.work.ctx, sessions.ViewTarget{ID: info.ID}, "")
@@ -411,7 +411,7 @@ func (r *managedREPL) activateChildViewLocked(tab *replTab) {
 			if r.model == m {
 				r.state = state
 			}
-			if m.ed.text() == draft {
+			if m.ed.Text() == draft {
 				// A submitted follow-up belongs to its child even if the user
 				// returned to the caller while the runtime was starting.
 				previousModel, previousState := r.model, r.state

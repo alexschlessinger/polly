@@ -13,7 +13,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/editor"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/style"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnfmt"
 	"github.com/alexschlessinger/pollytool/llm"
 	"github.com/alexschlessinger/pollytool/messages"
 	"github.com/alexschlessinger/pollytool/sessions"
@@ -174,7 +176,7 @@ func TestFailedTurnLabelsPartialAndMarksQueueNotSent(t *testing.T) {
 	m.beginTurn("explain")
 	m.appendToolStartLine("call-1", "bash sleep 30")
 	m.appendAssistant("partial answer\n")
-	m.ed.setText("next question")
+	m.ed.SetText("next question")
 	r.handleEvent(ui.Event{Type: ui.KeyboardEvent, ID: "<Enter>"})
 	r.endTurn(errors.New("provider unavailable"))
 
@@ -198,14 +200,14 @@ func TestFailedTurnLabelsPartialAndMarksQueueNotSent(t *testing.T) {
 	if !strings.Contains(expandedTools, "bash sleep 30 · failed") || strings.Contains(expandedTools, "→") {
 		t.Fatalf("failed tool expansion = %q", expandedTools)
 	}
-	if m.busy || m.state != turnStateIdle || m.lastOutcome != turnOutcomeFailed {
+	if m.busy || m.state != turnfmt.StateIdle || m.lastOutcome != turnfmt.OutcomeFailed {
 		t.Fatalf("failed turn did not settle idle: busy=%v state=%v outcome=%v", m.busy, m.state, m.lastOutcome)
 	}
 	if len(m.queue) != 0 || !strings.Contains(plain, "▎ next question\n▎ (not sent)") {
 		t.Fatalf("failed turn left pending input queued: queue=%v transcript=%q", m.queue, joined)
 	}
-	if m.ed.text() != "explain" || m.restoredDraft == nil {
-		t.Fatalf("failed input was not restored: editor=%q draft=%#v", m.ed.text(), m.restoredDraft)
+	if m.ed.Text() != "explain" || m.restoredDraft == nil {
+		t.Fatalf("failed input was not restored: editor=%q draft=%#v", m.ed.Text(), m.restoredDraft)
 	}
 }
 
@@ -227,7 +229,7 @@ func TestCancelFreezesPartialAndRejectsLateCallbacks(t *testing.T) {
 	m := r.model
 	m.beginTurn("question")
 	m.turnID = 9
-	m.ed.setText("queued")
+	m.ed.SetText("queued")
 	r.handleEvent(ui.Event{Type: ui.KeyboardEvent, ID: "<Enter>"})
 	tui := &gotuiTurnUI{repl: r, model: r.model, config: r.config, turnID: 9}
 	tui.AppendAssistantText("visible partial")
@@ -277,8 +279,8 @@ func TestCancelRequestLosingCompletionRaceDoesNotClaimUnsaved(t *testing.T) {
 	if strings.Contains(plain, "not saved") {
 		t.Fatalf("successful completion retained false unsaved label: %q", plain)
 	}
-	if r.model.lastOutcome != turnOutcomeDone || r.model.restoredDraft != nil || !r.model.ed.empty() {
-		t.Fatalf("race winner did not settle successful: outcome=%v draft=%#v editor=%q", r.model.lastOutcome, r.model.restoredDraft, r.model.ed.text())
+	if r.model.lastOutcome != turnfmt.OutcomeDone || r.model.restoredDraft != nil || !r.model.ed.Empty() {
+		t.Fatalf("race winner did not settle successful: outcome=%v draft=%#v editor=%q", r.model.lastOutcome, r.model.restoredDraft, r.model.ed.Text())
 	}
 }
 
@@ -291,7 +293,7 @@ func TestIncompleteTurnLabelsWithoutDiscardingQueue(t *testing.T) {
 	m.beginTurn("explain")
 	m.appendToolStartLine("call-1", "bash sleep 30")
 	m.appendAssistant("partial answer\n")
-	m.ed.setText("next question")
+	m.ed.SetText("next question")
 	r.handleEvent(ui.Event{Type: ui.KeyboardEvent, ID: "<Enter>"})
 	r.endTurn(llm.ErrMaxIterations)
 
@@ -307,11 +309,11 @@ func TestIncompleteTurnLabelsWithoutDiscardingQueue(t *testing.T) {
 			t.Fatalf("incomplete turn settled like a failure: %q", plain)
 		}
 	}
-	if m.busy || m.lastOutcome != turnOutcomeIncomplete {
+	if m.busy || m.lastOutcome != turnfmt.OutcomeIncomplete {
 		t.Fatalf("incomplete turn did not settle: busy=%v outcome=%v", m.busy, m.lastOutcome)
 	}
-	if m.restoredDraft != nil || m.ed.text() == "explain" {
-		t.Fatalf("incomplete turn clawed the prompt back: editor=%q draft=%#v", m.ed.text(), m.restoredDraft)
+	if m.restoredDraft != nil || m.ed.Text() == "explain" {
+		t.Fatalf("incomplete turn clawed the prompt back: editor=%q draft=%#v", m.ed.Text(), m.restoredDraft)
 	}
 }
 
@@ -320,25 +322,25 @@ func TestInterruptedTurnWithPersistedProgressOmitsUnsavedLabel(t *testing.T) {
 		name        string
 		err         error
 		wantLabel   string
-		wantOutcome turnOutcome
+		wantOutcome turnfmt.Outcome
 	}{
 		{
 			name:        "failed",
 			err:         &turnProgressSavedError{cause: errors.New("provider exploded")},
 			wantLabel:   "failed",
-			wantOutcome: turnOutcomeFailed,
+			wantOutcome: turnfmt.OutcomeFailed,
 		},
 		{
 			name:        "canceled",
 			err:         &turnProgressSavedError{cause: context.Canceled},
 			wantLabel:   "canceled",
-			wantOutcome: turnOutcomeCanceled,
+			wantOutcome: turnfmt.OutcomeCanceled,
 		},
 		{
 			name:        "incomplete",
 			err:         &turnProgressSavedError{cause: llm.ErrMaxIterations},
 			wantLabel:   "incomplete",
-			wantOutcome: turnOutcomeIncomplete,
+			wantOutcome: turnfmt.OutcomeIncomplete,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -479,7 +481,7 @@ func TestApprovalPromptFitsNarrowTerminal(t *testing.T) {
 func TestStatusAndApprovalNeverExceedTerminalWidth(t *testing.T) {
 	m := newReplModel()
 	m.busy = true
-	m.state = turnStateTool
+	m.state = turnfmt.StateTool
 	m.toolName = "custom_tool_with_a_very_long_name"
 	m.turnStarted = time.Now()
 	m.status.modelName = "provider/model-with-a-long-name"
@@ -517,7 +519,7 @@ func TestBusyQuietModeAcceptsPaste(t *testing.T) {
 	} {
 		r.handleEvent(event)
 	}
-	if got := r.model.ed.text(); got != "a\nb" {
+	if got := r.model.ed.Text(); got != "a\nb" {
 		t.Fatalf("busy paste = %q, want multi-line draft", got)
 	}
 	if _, _, _, _, editable := r.model.renderInput(); !editable {
@@ -530,7 +532,7 @@ func TestBusyReadOnlyCommandsRunImmediately(t *testing.T) {
 	r.model.busy = true
 
 	// Read-only inspection runs right away instead of queueing.
-	r.model.ed.setText("/help")
+	r.model.ed.SetText("/help")
 	r.handleEvent(ui.Event{Type: ui.KeyboardEvent, ID: "<Enter>"})
 	if len(r.model.queue) != 0 {
 		t.Fatalf("busy /help was queued instead of executed: %v", r.model.queue)
@@ -541,7 +543,7 @@ func TestBusyReadOnlyCommandsRunImmediately(t *testing.T) {
 	r.handleEvent(ui.Event{Type: ui.KeyboardEvent, ID: "<Escape>"})
 
 	// Mutating commands still queue behind the running turn.
-	r.model.ed.setText("/reset confirm")
+	r.model.ed.SetText("/reset confirm")
 	r.handleEvent(ui.Event{Type: ui.KeyboardEvent, ID: "<Enter>"})
 	if got := r.model.queue; len(got) != 1 || got[0].text != "/reset confirm" {
 		t.Fatalf("busy /reset should queue, got %v", got)
@@ -553,7 +555,7 @@ func TestQueueSubmissionAppearsInTranscript(t *testing.T) {
 		t.Run(fmt.Sprintf("quiet=%v", quiet), func(t *testing.T) {
 			r := newManagedREPL(&Config{Quiet: quiet}, "ctx", 0, 0)
 			r.model.busy = true
-			r.model.ed.setText("next message")
+			r.model.ed.SetText("next message")
 			r.handleEvent(ui.Event{Type: ui.KeyboardEvent, ID: "<Enter>"})
 			joined := plainStyledText(r.model.fullTranscript())
 			if !strings.Contains(joined, "▎ next message\n▎ (queued)") {
@@ -571,7 +573,7 @@ func TestQueueTranscriptEntryDoesNotSplitAssistantStream(t *testing.T) {
 	r.model.beginTurn("question")
 	tui := &gotuiTurnUI{repl: r, model: r.model, config: r.config}
 	tui.AppendAssistantText("hel")
-	r.model.ed.setText("next")
+	r.model.ed.SetText("next")
 	r.handleEvent(ui.Event{Type: ui.KeyboardEvent, ID: "<Enter>"})
 	tui.AppendAssistantText("lo")
 	tui.FinishTextTurn()
@@ -593,7 +595,7 @@ func TestQueueTranscriptEntryDoesNotSplitAssistantStream(t *testing.T) {
 func TestQueuedTranscriptEntryActivatesWithoutDuplicate(t *testing.T) {
 	r := newManagedREPL(&Config{}, "ctx", 0, 0)
 	r.model.beginTurn("current")
-	r.model.ed.setText("next")
+	r.model.ed.SetText("next")
 	r.handleEvent(ui.Event{Type: ui.KeyboardEvent, ID: "<Enter>"})
 	r.endTurn(nil)
 
@@ -637,11 +639,11 @@ func TestClearDisplayPreservesParallelToolState(t *testing.T) {
 	tui.AppendToolStart(calls)
 	r.handleEvent(ui.Event{Type: ui.KeyboardEvent, ID: "<C-l>"})
 	tui.AppendToolEnd(calls[0], "ok", time.Millisecond, nil)
-	if r.model.runningTools != 1 || r.model.state != turnStateTool {
+	if r.model.runningTools != 1 || r.model.state != turnfmt.StateTool {
 		t.Fatalf("first completion after clear settled siblings: running=%d state=%v", r.model.runningTools, r.model.state)
 	}
 	tui.AppendToolEnd(calls[1], "ok", time.Millisecond, nil)
-	if r.model.runningTools != 0 || r.model.state != turnStateWaiting {
+	if r.model.runningTools != 0 || r.model.state != turnfmt.StateWaiting {
 		t.Fatalf("parallel tools did not settle after final completion: running=%d state=%v", r.model.runningTools, r.model.state)
 	}
 	record := r.model.currentToolDisclosure()
@@ -652,19 +654,19 @@ func TestClearDisplayPreservesParallelToolState(t *testing.T) {
 
 func TestDeleteAndControlDDeleteForward(t *testing.T) {
 	r := newManagedREPL(&Config{}, "ctx", 0, 0)
-	r.model.ed.setText("abc")
-	r.model.ed.home()
-	r.model.ed.right()
+	r.model.ed.SetText("abc")
+	r.model.ed.Home()
+	r.model.ed.Right()
 	r.handleEvent(ui.Event{Type: ui.KeyboardEvent, ID: "<Delete>"})
-	if got := r.model.ed.text(); got != "ac" {
+	if got := r.model.ed.Text(); got != "ac" {
 		t.Fatalf("Delete = %q, want ac", got)
 	}
 	r.handleEvent(ui.Event{Type: ui.KeyboardEvent, ID: "<C-d>"})
-	if got := r.model.ed.text(); got != "a" {
+	if got := r.model.ed.Text(); got != "a" {
 		t.Fatalf("Ctrl-D on non-empty input = %q, want a", got)
 	}
 	// Ctrl-D only deletes: an empty composer is not a request to leave.
-	r.model.ed.setText("")
+	r.model.ed.SetText("")
 	if r.handleEvent(ui.Event{Type: ui.KeyboardEvent, ID: "<C-d>"}) {
 		t.Fatal("Ctrl-D on an empty composer quit")
 	}
@@ -676,16 +678,16 @@ func TestDeleteAndControlDDeleteForward(t *testing.T) {
 }
 
 func TestHomeAndEndAreLogicalLineLocal(t *testing.T) {
-	var e lineEditor
-	e.setText("one\ntwo\nthree")
-	e.home()
-	if e.cursor != len([]rune("one\ntwo\n")) {
-		t.Fatalf("Home moved to %d, want start of last line", e.cursor)
+	var e editor.Line
+	e.SetText("one\ntwo\nthree")
+	e.Home()
+	if e.Cursor() != len([]rune("one\ntwo\n")) {
+		t.Fatalf("Home moved to %d, want start of last line", e.Cursor())
 	}
-	e.up()
-	e.end()
-	if e.cursor != len([]rune("one\ntwo")) {
-		t.Fatalf("End moved to %d, want end of middle line", e.cursor)
+	e.Up()
+	e.End()
+	if e.Cursor() != len([]rune("one\ntwo")) {
+		t.Fatalf("End moved to %d, want end of middle line", e.Cursor())
 	}
 }
 
@@ -988,8 +990,8 @@ func TestCompletedToolDisclosureSurvivesDiskReloadWithoutRawResults(t *testing.T
 func TestHydrateHistoryRestoresTrailingUserToComposer(t *testing.T) {
 	m := newReplModel()
 	m.hydrateHistory([]messages.ChatMessage{{Role: messages.MessageRoleUser, Content: "unanswered"}}, "ctx")
-	if m.ed.text() != "unanswered" || m.restoredDraft == nil {
-		t.Fatalf("restored draft = %#v, editor=%q", m.restoredDraft, m.ed.text())
+	if m.ed.Text() != "unanswered" || m.restoredDraft == nil {
+		t.Fatalf("restored draft = %#v, editor=%q", m.restoredDraft, m.ed.Text())
 	}
 	if joined := strings.Join(m.flattenTranscript(), "\n"); !strings.Contains(joined, "incomplete · restored to composer") {
 		t.Fatalf("incomplete resume marker missing: %q", joined)
@@ -1013,7 +1015,7 @@ func TestHydrateHistoryDoesNotExposeOrRestoreAttachedTextBodies(t *testing.T) {
 	if strings.Contains(plain, "TOP SECRET FILE BODY") {
 		t.Fatalf("attachment body leaked into resumed transcript: %q", plain)
 	}
-	if m.restoredDraft != nil || !m.ed.empty() || strings.Contains(plain, "restored to composer") {
+	if m.restoredDraft != nil || !m.ed.Empty() || strings.Contains(plain, "restored to composer") {
 		t.Fatalf("parts-based message should not restore a lossy draft: draft=%#v transcript=%q", m.restoredDraft, plain)
 	}
 }
@@ -1079,7 +1081,7 @@ func TestHydrateHistoryRestoresThroughNormalizedEarlierImage(t *testing.T) {
 	m := newReplModel()
 	m.hydrateHistory(history, "poisoned")
 	plain := plainStyledText(strings.Join(m.flattenTranscript(), "\n"))
-	if m.restoredDraft == nil || m.ed.text() != "restore this text" || !strings.Contains(plain, "restored to composer") {
+	if m.restoredDraft == nil || m.ed.Text() != "restore this text" || !strings.Contains(plain, "restored to composer") {
 		t.Fatalf("normalized earlier image suppressed draft restoration: %q", plain)
 	}
 }
@@ -1117,7 +1119,7 @@ func TestHydrateHistoryCompactsContextImportedFiles(t *testing.T) {
 		if !strings.Contains(plain, tc.want) || strings.Contains(plain, "SECRET BODY") {
 			t.Fatalf("context import was not compacted: %q", plain)
 		}
-		if strings.Contains(plain, "incomplete") || m.restoredDraft != nil || !m.ed.empty() {
+		if strings.Contains(plain, "incomplete") || m.restoredDraft != nil || !m.ed.Empty() {
 			t.Fatalf("context import was treated as a failed turn: %q draft=%#v", plain, m.restoredDraft)
 		}
 	}
@@ -1136,7 +1138,7 @@ func TestHydrateHistoryTreatsDeniedTurnMarkerAsCompleted(t *testing.T) {
 	m := newReplModel()
 	m.hydrateHistory(history, "ctx")
 	plain := plainStyledText(strings.Join(m.flattenTranscript(), "\n"))
-	if !strings.Contains(plain, "tool request denied") || strings.Contains(plain, "incomplete") || m.restoredDraft != nil || !m.ed.empty() {
+	if !strings.Contains(plain, "tool request denied") || strings.Contains(plain, "incomplete") || m.restoredDraft != nil || !m.ed.Empty() {
 		t.Fatalf("denied completion hydration = %q draft=%#v", plain, m.restoredDraft)
 	}
 }
@@ -1241,11 +1243,11 @@ func TestTranscriptBlockCacheMatchesJoinedRenderer(t *testing.T) {
 func TestRestoredDraftResubmitsExactUserAfterDiscardingPendingInput(t *testing.T) {
 	r := newManagedREPL(&Config{}, "ctx", 0, 0)
 	r.model.beginTurn("same prompt")
-	r.model.ed.setText("later")
+	r.model.ed.SetText("later")
 	r.handleEvent(ui.Event{Type: ui.KeyboardEvent, ID: "<Enter>"})
 	r.endTurn(errors.New("provider failed"))
-	if r.model.ed.text() != "same prompt" || len(r.model.queue) != 0 {
-		t.Fatalf("failure did not restore input and discard queue: editor=%q queue=%v", r.model.ed.text(), r.model.queue)
+	if r.model.ed.Text() != "same prompt" || len(r.model.queue) != 0 {
+		t.Fatalf("failure did not restore input and discard queue: editor=%q queue=%v", r.model.ed.Text(), r.model.queue)
 	}
 	if joined := plainStyledText(r.model.fullTranscript()); !strings.Contains(joined, "▎ later\n▎ (not sent)") {
 		t.Fatalf("discarded pending input was not marked unsent: %q", joined)
@@ -1279,7 +1281,7 @@ func TestEditedRestoredDraftIsOrdinaryNewTurn(t *testing.T) {
 	r := newManagedREPL(&Config{}, "ctx", 0, 0)
 	r.model.beginTurn("original")
 	r.endTurn(errors.New("provider failed"))
-	r.model.ed.setText("edited")
+	r.model.ed.SetText("edited")
 	r.handleEvent(ui.Event{Type: ui.KeyboardEvent, ID: "<Enter>"})
 	turn, ok := r.takePending()
 	if !ok || turn.displayText != "edited" || r.model.restoreDraftNext {
@@ -1290,9 +1292,9 @@ func TestEditedRestoredDraftIsOrdinaryNewTurn(t *testing.T) {
 func TestCancellationRestoresInputWithoutOverwritingNewerDraft(t *testing.T) {
 	r := newManagedREPL(&Config{}, "ctx", 0, 0)
 	r.model.beginTurn("canceled prompt")
-	r.model.ed.setText("newer draft")
+	r.model.ed.SetText("newer draft")
 	r.endTurn(context.Canceled)
-	if got := r.model.ed.text(); got != "newer draft" {
+	if got := r.model.ed.Text(); got != "newer draft" {
 		t.Fatalf("cancellation overwrote newer draft: %q", got)
 	}
 	if r.model.restoredDraft == nil || r.model.restoredDraft.displayText != "canceled prompt" {

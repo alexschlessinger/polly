@@ -146,8 +146,8 @@ func TestLoginDialogPasteAndButtons(t *testing.T) {
 		key(string(ch))
 	}
 	key("<Enter>")
-	if submitted := browser.submissions(); len(submitted) != 1 || !strings.Contains(submitted[0], "code=abc") || d.paste.text() != "" {
-		t.Fatalf("submitted %v, paste %q", submitted, d.paste.text())
+	if submitted := browser.submissions(); len(submitted) != 1 || !strings.Contains(submitted[0], "code=abc") || d.paste.Text() != "" {
+		t.Fatalf("submitted %v, paste %q", submitted, d.paste.Text())
 	}
 	if got := loginPaint(r); !strings.Contains(got, "redirect received") {
 		t.Fatalf("dialog = %q", got)

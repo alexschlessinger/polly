@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/alexschlessinger/pollytool/artifacts"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnfmt"
 	"github.com/alexschlessinger/pollytool/llm"
 	"github.com/alexschlessinger/pollytool/messages"
 	"github.com/alexschlessinger/pollytool/sessions"
@@ -48,7 +49,7 @@ func settledAnswer(resp *llm.AgentResponse, runErr error, session string) string
 	if text := answerText(resp); text != "" {
 		return text
 	}
-	if retryPauseError(runErr) {
+	if turnfmt.RetryPauseError(runErr) {
 		return "Paused: retry budget exhausted; continue explicitly when ready.\n\nSession: " + session + "\n"
 	}
 	return "Blocked: " + runErr.Error() + "\n\nSession: " + session + "\n"
@@ -103,8 +104,8 @@ func interruptedTurnMarker(cause error) messages.ChatMessage {
 		messages.MetadataKeyTurnStatus: messages.TurnStatusInterrupted,
 		messages.MetadataKeyError:      cause.Error(),
 	}
-	if retryPauseError(cause) {
-		metadata[retryPauseMetadataKey] = true
+	if turnfmt.RetryPauseError(cause) {
+		metadata[turnfmt.RetryPauseMetadataKey] = true
 	}
 	return messages.ChatMessage{
 		Role: messages.MessageRoleInternal, StopReason: reason, Metadata: metadata,
@@ -310,7 +311,7 @@ func isTurnInputBookkeeping(msg messages.ChatMessage) bool {
 	}
 	for key := range msg.Metadata {
 		switch key {
-		case messages.MetadataKeyTurnStatus, messages.MetadataKeyError, messages.MetadataKeyTurnAudit, retryPauseMetadataKey:
+		case messages.MetadataKeyTurnStatus, messages.MetadataKeyError, messages.MetadataKeyTurnAudit, turnfmt.RetryPauseMetadataKey:
 		default:
 			return false
 		}

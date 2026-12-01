@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnfmt"
 	"github.com/alexschlessinger/pollytool/messages"
 )
 
@@ -55,13 +56,13 @@ func TestContextMeterSeedsFromTheLastCount(t *testing.T) {
 // requests change; an unlimited budget reads as one.
 func TestContextReportsTheBudgetTheLastRequestUsed(t *testing.T) {
 	state := &conversationState{settings: Settings{Model: "test/model", AutoMaxContext: true, MaxTokens: 32_000}}
-	state.recordBudget(&state.settings, contextBudgetDetails{window: 200_000, input: 150_000, response: 32_000, learned: true})
+	state.recordBudget(&state.settings, turnfmt.BudgetDetails{Window: 200_000, Input: 150_000, Response: 32_000, Learned: true})
 	spec, _ := settingSpecFor("maxcontext")
 	ctx := &replCommandContext{state: state, settings: &state.settings}
 	if got := spec.show(ctx, &state.settings); got != "auto (window 200000 → budget 150000)" {
 		t.Fatalf("maxcontext = %q", got)
 	}
-	if budget := state.currentBudget(&state.settings); budget == nil || !budget.learned || !strings.Contains(strings.Join(budget.details(""), "\n"), "input budget: 150k (provider limit)") {
+	if budget := state.currentBudget(&state.settings); budget == nil || !budget.Learned || !strings.Contains(strings.Join(budget.Details(""), "\n"), "input budget: 150k (provider limit)") {
 		t.Fatalf("current budget = %+v", budget)
 	}
 	state.settings.MaxTokens = 16_000
@@ -69,7 +70,7 @@ func TestContextReportsTheBudgetTheLastRequestUsed(t *testing.T) {
 		t.Fatal("a budget sized under other settings was reported")
 	}
 	state.settings.AutoMaxContext, state.settings.MaxHistoryTokens = false, 0
-	state.recordBudget(&state.settings, contextBudgetDetails{window: 200_000})
+	state.recordBudget(&state.settings, turnfmt.BudgetDetails{Window: 200_000})
 	if got := spec.show(ctx, &state.settings); got != "0 (window 200000 → unlimited)" {
 		t.Fatalf("unlimited maxcontext = %q", got)
 	}
@@ -97,7 +98,7 @@ func TestSettingsThatDoNotResizeKeepTheMeter(t *testing.T) {
 	cfg := &Config{Launch: Settings{Model: "anthropic/claude-sonnet-4-6", MaxHistoryTokens: 256_000, Temperature: 1}}
 	r := newManagedREPL(cfg, "ctx", 0, 0)
 	r.state = &conversationState{settings: cfg.Launch}
-	budget := &contextBudgetDetails{window: 200_000, input: 168_000, response: 32_000}
+	budget := &turnfmt.BudgetDetails{Window: 200_000, Input: 168_000, Response: 32_000}
 	r.model.status.recordContextUsage(50_000, 168_000)
 	r.model.status.contextBudget = budget
 	if handled, _ := r.runCommand("/set temp 0.5"); !handled {

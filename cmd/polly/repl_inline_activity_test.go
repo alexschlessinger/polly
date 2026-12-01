@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/style"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnfmt"
 	"github.com/alexschlessinger/pollytool/llm"
 	"github.com/alexschlessinger/pollytool/messages"
 )
@@ -74,11 +75,11 @@ func TestOpenChunkShowsItsViewedImages(t *testing.T) {
 	}
 
 	rows := m.transcriptRows(120)
-	hits := m.visibleDisclosurePlacements(fullViewport(len(rows), 120), activityAll)
+	hits := m.visibleDisclosurePlacements(fullViewport(len(rows), 120), turnfmt.ActivityAll)
 	if len(hits) != 1 || hits[0].X != 0 || hits[0].Cols != len("> Viewed 2 images") || !slices.Equal(hits[0].thoughtIDs, activity.reasoningIDs) || !slices.Equal(hits[0].recordIDs, activity.toolDisclosureIDs) {
 		t.Fatalf("expected one header covering its label and naming its line's records: %#v", hits)
 	}
-	m.disclosurePlacements[activityAll] = hits
+	m.disclosurePlacements[turnfmt.ActivityAll] = hits
 	if !m.toggleDisclosureAt(hits[0].X, hits[0].Y, 0) {
 		t.Fatal("the header did not open its chunk")
 	}
@@ -115,16 +116,16 @@ func TestInlineActivityHeadersShareOneShape(t *testing.T) {
 
 	m := newReplModel()
 	record := &reasoningRecord{complete: true, elapsed: 2 * time.Second}
-	if got, want := m.reasoningRecordText(record, 80), activityRowHeader("▸", "thought "+formatElapsed(record.elapsed)); got != want {
+	if got, want := m.reasoningRecordText(record, 80), activityRowHeader("▸", "thought "+turnfmt.FormatElapsed(record.elapsed)); got != want {
 		t.Fatalf("canonical thought header = %q, want %q", got, want)
 	}
 	// A chunk header is the same shape, bright only while a call runs or
 	// when the whole label is a failure.
-	settled := &activityChunk{label: "read 2 files", kind: activityTools}
-	if text, cols, label := renderChunkHeader(settled, 80, false); text != activityRowHeader("▸", "Read 2 files") || cols != 14 || label != (turnDockPlacement{kind: activityTools, X: 2, Cols: 12}) {
+	settled := &activityChunk{label: "read 2 files", kind: turnfmt.ActivityTools}
+	if text, cols, label := renderChunkHeader(settled, 80, false); text != activityRowHeader("▸", "Read 2 files") || cols != 14 || label != (turnfmt.DockPlacement{Kind: turnfmt.ActivityTools, X: 2, Cols: 12}) {
 		t.Fatalf("chunk header = %q cols=%d label=%#v", text, cols, label)
 	}
-	live := &activityChunk{label: "reading x.go", kind: activityTools, live: true}
+	live := &activityChunk{label: "reading x.go", kind: turnfmt.ActivityTools, live: true}
 	if text, _, _ := renderChunkHeader(live, 80, true); text != style.Styled("▾", "accent", "bold")+" "+style.Styled("Reading x.go", "active", "bold") {
 		t.Fatalf("live chunk header = %q", text)
 	}
@@ -159,11 +160,11 @@ func TestInlineActivityRunningLabelsPreserveLiteralText(t *testing.T) {
 			if header := transcriptRowsText(rows)[len(rows)-1]; header != "▸ "+tc.header {
 				t.Fatalf("live header = %q, want literal %q", header, tc.header)
 			}
-			hits := m.visibleDisclosurePlacements(fullViewport(len(rows), 160), activityAll)
+			hits := m.visibleDisclosurePlacements(fullViewport(len(rows), 160), turnfmt.ActivityAll)
 			if len(hits) != 1 || hits[0].X != 0 {
 				t.Fatalf("chunk header missing: %#v", hits)
 			}
-			m.disclosurePlacements[activityAll] = hits
+			m.disclosurePlacements[turnfmt.ActivityAll] = hits
 			if !m.toggleDisclosureAt(hits[0].X, hits[0].Y, 160) {
 				t.Fatal("clicking the header did not open the evidence")
 			}
@@ -250,7 +251,7 @@ func TestInlineActivitySmoke(t *testing.T) {
 	if want := style.Styled("▸", "accent", "bold") + " " + style.Styled("Reading x.go", "active", "bold"); block.text != want {
 		t.Fatalf("live label styling = %q, want %q", block.text, want)
 	}
-	hits := m.visibleDisclosurePlacements(fullViewport(len(rows), 100), activityAll)
+	hits := m.visibleDisclosurePlacements(fullViewport(len(rows), 100), turnfmt.ActivityAll)
 	if len(hits) != 1 || hits[0].X != 0 || hits[0].Cols != 14 || len(hits[0].thoughtIDs) != 1 || len(hits[0].recordIDs) != 1 {
 		t.Fatalf("expected one header over the triangle and its label: %#v", hits)
 	}
@@ -289,8 +290,8 @@ func TestInlineActivitySmoke(t *testing.T) {
 
 	// The header opens the chunk: a thought row and the call, no text.
 	rows = m.transcriptRows(100)
-	hits = m.visibleDisclosurePlacements(fullViewport(len(rows), 100), activityAll)
-	m.disclosurePlacements[activityAll] = hits
+	hits = m.visibleDisclosurePlacements(fullViewport(len(rows), 100), turnfmt.ActivityAll)
+	m.disclosurePlacements[turnfmt.ActivityAll] = hits
 	if len(hits) != 1 || !m.toggleDisclosureAt(hits[0].X, hits[0].Y, 100) {
 		t.Fatal("settled header did not open")
 	}
@@ -331,11 +332,11 @@ func TestInlineActivityAggregatesUntilAssistantProse(t *testing.T) {
 		t.Fatalf("uninterrupted rounds should fold into one header: %q", visible)
 	}
 	rows := m.transcriptRows(100)
-	m.disclosurePlacements[activityAll] = m.visibleDisclosurePlacements(fullViewport(len(rows), 100), activityAll)
-	if len(m.disclosurePlacements[activityAll]) != 1 || len(m.disclosurePlacements[activityAll][0].thoughtIDs) != 1 {
-		t.Fatalf("aggregate chunk hitbox = %#v", m.disclosurePlacements[activityAll])
+	m.disclosurePlacements[turnfmt.ActivityAll] = m.visibleDisclosurePlacements(fullViewport(len(rows), 100), turnfmt.ActivityAll)
+	if len(m.disclosurePlacements[turnfmt.ActivityAll]) != 1 || len(m.disclosurePlacements[turnfmt.ActivityAll][0].thoughtIDs) != 1 {
+		t.Fatalf("aggregate chunk hitbox = %#v", m.disclosurePlacements[turnfmt.ActivityAll])
 	}
-	p := m.disclosurePlacements[activityAll][0]
+	p := m.disclosurePlacements[turnfmt.ActivityAll][0]
 	if !m.toggleDisclosureAt(p.X, p.Y, 100) {
 		t.Fatal("aggregate chunk did not open")
 	}
@@ -376,7 +377,7 @@ func TestNarrowChunkHeaderClipsOnOneRow(t *testing.T) {
 	for _, w := range []int{18, 8} {
 		rows := m.transcriptRows(w)
 		text := transcriptRowsText(rows)
-		hits := m.visibleDisclosurePlacements(fullViewport(len(rows), w), activityAll)
+		hits := m.visibleDisclosurePlacements(fullViewport(len(rows), w), turnfmt.ActivityAll)
 		if len(hits) != 1 || hits[0].X != 0 {
 			t.Fatalf("width %d: want one header: %+v", w, hits)
 		}
@@ -384,7 +385,7 @@ func TestNarrowChunkHeaderClipsOnOneRow(t *testing.T) {
 		if len(text) != 2 || len(line) > w || line[len(line)-1] != '…' || hits[0].Cols != len(line) || !strings.HasPrefix(string(line), "▸ Runn") {
 			t.Fatalf("width %d: clipped header %q with hit %+v in %q", w, string(line), hits[0], text)
 		}
-		m.disclosurePlacements[activityAll] = hits
+		m.disclosurePlacements[turnfmt.ActivityAll] = hits
 		if m.toggleDisclosureAt(hits[0].Cols, hits[0].Y, w) {
 			t.Fatal("a click past the header toggled it")
 		}
@@ -515,7 +516,7 @@ func TestOpenChunkSectionsStackUnderItsHeader(t *testing.T) {
 	}
 	// Opening the chunk shows its one step, the thought row above its call,
 	// and the agents after a blank row.
-	m.toggleDisclosureGroup(activityTools, ids, 80)
+	m.toggleDisclosureGroup(turnfmt.ActivityTools, ids, 80)
 	got := detail()
 	if len(got) != 4 || got[0] != activityIndent+thoughtGlyph+" thought" || !strings.HasPrefix(got[1], activityIndent+"✓ read picker.go") || got[2] != activityIndent || !strings.HasPrefix(got[3], activityIndent+"✓ Trace sessions") {
 		t.Fatalf("open chunk wants thought row, call, blank, agent: %q", got)
@@ -529,7 +530,7 @@ func TestOpenChunkSectionsStackUnderItsHeader(t *testing.T) {
 	}
 
 	// Folding the chunk hides every evidence row, including the last call.
-	m.toggleDisclosureGroup(activityAgents, ids, 80)
+	m.toggleDisclosureGroup(turnfmt.ActivityAgents, ids, 80)
 	if got := detail(); len(got) != 0 {
 		t.Fatalf("folded chunk left detail visible: %q", got)
 	}

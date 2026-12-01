@@ -5,20 +5,21 @@ import (
 	"time"
 
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/style"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnfmt"
 )
 
 type turnDockState struct {
 	visible      bool
 	settled      bool
-	outcome      turnOutcome
+	outcome      turnfmt.Outcome
 	elapsed      time.Duration
 	elapsedKnown bool
 	inputTokens  int
 	outputTokens int
 	estimated    bool
-	cost         turnCost
-	throughput   turnThroughput
-	cache        turnCacheUsage
+	cost         turnfmt.Cost
+	throughput   turnfmt.Throughput
+	cache        turnfmt.CacheUsage
 	reasoningIDs []int64 // every reasoning record opened during the turn
 	toolIDs      []int64 // every tool disclosure opened during the turn
 }
@@ -51,8 +52,8 @@ func (m *replModel) toolRowCount(ids []int64) int {
 
 // activitySummaryFor is the TUI side of the parity seam with the one-shot
 // frontend: both account a turn's activity the same way.
-func (m *replModel) activitySummaryFor(dock turnDockState) turnActivitySummary {
-	s := turnActivitySummary{Tools: m.toolRowCount(dock.toolIDs), Agents: m.agentCounts(dock.toolIDs), Outcome: dock.outcome, Elapsed: m.turnDockElapsedFor(dock), In: dock.inputTokens, Out: dock.outputTokens, Cost: dock.cost}
+func (m *replModel) activitySummaryFor(dock turnDockState) turnfmt.ActivitySummary {
+	s := turnfmt.ActivitySummary{Tools: m.toolRowCount(dock.toolIDs), Agents: m.agentCounts(dock.toolIDs), Outcome: dock.outcome, Elapsed: m.turnDockElapsedFor(dock), In: dock.inputTokens, Out: dock.outputTokens, Cost: dock.cost}
 	for _, id := range dock.toolIDs {
 		if record := m.toolDisclosures.get(id); record != nil {
 			for _, row := range record.rows {
@@ -74,16 +75,16 @@ func (m *replModel) activitySummaryFor(dock turnDockState) turnActivitySummary {
 	return s
 }
 
-func (m *replModel) liveTurnAggregate() (turnAggregateSnapshot, bool) {
+func (m *replModel) liveTurnAggregate() (turnfmt.AggregateSnapshot, bool) {
 	if m.turnAgg == nil {
-		return turnAggregateSnapshot{}, false
+		return turnfmt.AggregateSnapshot{}, false
 	}
-	return m.turnAgg.snapshot(), true
+	return m.turnAgg.Snapshot(), true
 }
 
 func (m *replModel) startTurnDock() {
 	m.turnDock = turnDockState{visible: !m.quiet, elapsedKnown: true}
-	m.lastThroughput = turnThroughput{}
+	m.lastThroughput = turnfmt.Throughput{}
 	// The turn binds its own aggregate once its request is prepared. One
 	// that fails before then must not settle with the last turn's totals.
 	m.turnAgg = nil
@@ -102,17 +103,17 @@ func (m *replModel) settleTurnDock() {
 	m.turnDock.estimated = m.lastEstimated
 	m.turnDock.cost = m.lastCost
 	m.turnDock.throughput = m.lastThroughput
-	if snap, ok := m.liveTurnAggregate(); ok && (snap.in > 0 || snap.out > 0 || snap.cost.known || snap.throughput.known) {
-		m.turnDock.inputTokens = snap.in
-		m.turnDock.outputTokens = snap.out
-		m.turnDock.estimated = snap.estimated
-		m.turnDock.cost = snap.cost
-		m.turnDock.throughput = snap.throughput
-		m.lastIn = snap.in
-		m.lastOut = snap.out
-		m.lastEstimated = snap.estimated
-		m.lastCost = snap.cost
-		m.lastThroughput = snap.throughput
+	if snap, ok := m.liveTurnAggregate(); ok && (snap.In > 0 || snap.Out > 0 || snap.Cost.Known || snap.Throughput.Known) {
+		m.turnDock.inputTokens = snap.In
+		m.turnDock.outputTokens = snap.Out
+		m.turnDock.estimated = snap.Estimated
+		m.turnDock.cost = snap.Cost
+		m.turnDock.throughput = snap.Throughput
+		m.lastIn = snap.In
+		m.lastOut = snap.Out
+		m.lastEstimated = snap.Estimated
+		m.lastCost = snap.Cost
+		m.lastThroughput = snap.Throughput
 	}
 	if m.completion != nil {
 		m.turnDock.cache = m.completion.Cache
@@ -137,12 +138,12 @@ func (m *replModel) turnDockElapsedFor(dock turnDockState) time.Duration {
 // activity line to carry it: the outcome glyph with the final elapsed time.
 // A running turn has no dock row: its clock lives in the status row at the
 // lower left, and its tokens and cost in /context, so nothing is said twice.
-func (m *replModel) turnDockStatusFields(dock turnDockState) []turnDockField {
-	var fields []turnDockField
+func (m *replModel) turnDockStatusFields(dock turnDockState) []turnfmt.DockField {
+	var fields []turnfmt.DockField
 	if dock.settled && dock.elapsedKnown {
-		fields = append(fields, turnOutcomeField(dock.outcome, formatElapsed(m.turnDockElapsedFor(dock))))
-	} else if dock.settled && dock.outcome != turnOutcomeNone {
-		fields = append(fields, turnOutcomeField(dock.outcome, ""))
+		fields = append(fields, turnfmt.OutcomeField(dock.outcome, turnfmt.FormatElapsed(m.turnDockElapsedFor(dock))))
+	} else if dock.settled && dock.outcome != turnfmt.OutcomeNone {
+		fields = append(fields, turnfmt.OutcomeField(dock.outcome, ""))
 	}
 	return fields
 }
@@ -151,7 +152,7 @@ func (m *replModel) setHydratedTurnDock(reasoning *reasoningRecord, tools *toolD
 	m.turnDock = turnDockState{
 		visible:      !m.quiet,
 		settled:      true,
-		outcome:      turnOutcomeDone,
+		outcome:      turnfmt.OutcomeDone,
 		inputTokens:  in,
 		outputTokens: out,
 	}
@@ -163,15 +164,15 @@ func (m *replModel) setHydratedTurnDock(reasoning *reasoningRecord, tools *toolD
 	}
 }
 
-func (m *replModel) turnDockRow(width int) (string, []turnDockPlacement) {
+func (m *replModel) turnDockRow(width int) (string, []turnfmt.DockPlacement) {
 	if !m.turnDock.visible || width <= 0 {
 		return "", nil
 	}
 	return m.turnDockRowFor(m.turnDock, width)
 }
 
-func (m *replModel) turnDockRowFor(dock turnDockState, width int) (string, []turnDockPlacement) {
-	return renderTurnActivityRow(m.turnDockStatusFields(dock), width)
+func (m *replModel) turnDockRowFor(dock turnDockState, width int) (string, []turnfmt.DockPlacement) {
+	return turnfmt.RenderActivityRow(m.turnDockStatusFields(dock), width)
 }
 
 // attachTurnDockTrailer hands the settled turn to the prompt that started
@@ -191,7 +192,7 @@ func (m *replModel) attachTurnDockTrailer() {
 	dock := m.turnDock
 	m.settledDock = dock
 	fields := m.turnDockStatusFields(dock)
-	if len(fields) == 0 || (len(fields) == 1 && fields[0].outcome == turnOutcomeDone && fields[0].elapsed == "") {
+	if len(fields) == 0 || (len(fields) == 1 && fields[0].Outcome == turnfmt.OutcomeDone && fields[0].Elapsed == "") {
 		m.clearTurnDock()
 		return
 	}
@@ -199,7 +200,7 @@ func (m *replModel) attachTurnDockTrailer() {
 		m.clearTurnDock()
 		return
 	}
-	text, _ := renderTurnActivityRow(fields, m.disclosureLayoutWidth(0))
+	text, _ := turnfmt.RenderActivityRow(fields, m.disclosureLayoutWidth(0))
 	if text == "" {
 		m.clearTurnDock()
 		return
@@ -229,15 +230,15 @@ func (m *replModel) attachDockToPrompt(dock turnDockState) bool {
 // promptTrailerField is the right field of a settled turn's prompt row: the
 // turn's elapsed time, with its outcome when that was not success. Empty
 // for a settled turn with nothing to say.
-func (m *replModel) promptTrailerField(dock turnDockState) turnDockField {
+func (m *replModel) promptTrailerField(dock turnDockState) turnfmt.DockField {
 	elapsed := ""
 	if dock.elapsedKnown {
-		elapsed = formatElapsed(m.turnDockElapsedFor(dock))
+		elapsed = turnfmt.FormatElapsed(m.turnDockElapsedFor(dock))
 	}
-	if dock.outcome == turnOutcomeDone {
-		return turnDockField{raw: elapsed, rendered: style.Styled(elapsed, "muted", ""), elapsed: elapsed}
+	if dock.outcome == turnfmt.OutcomeDone {
+		return turnfmt.DockField{Raw: elapsed, Rendered: style.Styled(elapsed, "muted", ""), Elapsed: elapsed}
 	}
-	return turnOutcomeField(dock.outcome, elapsed)
+	return turnfmt.OutcomeField(dock.outcome, elapsed)
 }
 
 // lastTurnSummary is the latest turn as /context reports it: the elapsed
@@ -250,12 +251,12 @@ func (m *replModel) lastTurnSummary() string {
 	if m.turnDock.visible {
 		live := m.turnDock
 		if !live.settled {
-			if snap, ok := m.liveTurnAggregate(); ok && (snap.in > 0 || snap.out > 0 || snap.cost.known || snap.throughput.known) {
-				live.inputTokens = snap.in
-				live.outputTokens = snap.out
-				live.estimated = snap.estimated
-				live.cost = snap.cost
-				live.throughput = snap.throughput
+			if snap, ok := m.liveTurnAggregate(); ok && (snap.In > 0 || snap.Out > 0 || snap.Cost.Known || snap.Throughput.Known) {
+				live.inputTokens = snap.In
+				live.outputTokens = snap.Out
+				live.estimated = snap.Estimated
+				live.cost = snap.Cost
+				live.throughput = snap.Throughput
 			}
 		}
 		if live.settled || live.inputTokens > 0 || live.outputTokens > 0 {
@@ -267,19 +268,19 @@ func (m *replModel) lastTurnSummary() string {
 	}
 	parts := []string{}
 	if dock.settled && dock.elapsedKnown && dock.elapsed > 0 {
-		parts = append(parts, formatElapsed(dock.elapsed))
+		parts = append(parts, turnfmt.FormatElapsed(dock.elapsed))
 	}
-	if field, ok := turnTokenField(dock.inputTokens, dock.outputTokens, dock.estimated); ok {
-		parts = append(parts, field.raw)
+	if field, ok := turnfmt.TokenField(dock.inputTokens, dock.outputTokens, dock.estimated); ok {
+		parts = append(parts, field.Raw)
 	}
-	if field, ok := turnTokPerSecField(dock.throughput); ok {
-		parts = append(parts, field.raw)
+	if field, ok := turnfmt.TokPerSecField(dock.throughput); ok {
+		parts = append(parts, field.Raw)
 	}
-	if field, ok := turnCacheField(dock.cache); ok {
-		parts = append(parts, field.raw)
+	if field, ok := turnfmt.CacheField(dock.cache); ok {
+		parts = append(parts, field.Raw)
 	}
-	if field, ok := turnCostField(dock.cost); ok {
-		parts = append(parts, field.raw)
+	if field, ok := turnfmt.CostField(dock.cost); ok {
+		parts = append(parts, field.Raw)
 	}
 	return strings.Join(parts, " · ")
 }

@@ -19,12 +19,12 @@ import (
 
 func TestEnterWaitsForClipboardCapture(t *testing.T) {
 	r := newManagedREPL(&Config{}, "ctx", 0, 0)
-	r.model.ed.setText("describe the clipboard image")
+	r.model.ed.SetText("describe the clipboard image")
 	r.model.clipboardCapture = true
 
 	r.handleEvent(ui.Event{Type: ui.KeyboardEvent, ID: "<Enter>"})
 	awaitReferencePreparation(t, r)
-	if got := r.model.ed.text(); got != "describe the clipboard image" {
+	if got := r.model.ed.Text(); got != "describe the clipboard image" {
 		t.Fatalf("draft changed while clipboard capture was pending: %q", got)
 	}
 	if r.model.busy {
@@ -52,17 +52,17 @@ func TestBusyAttachAppliesBeforeFollowingQueuedPrompt(t *testing.T) {
 	r := newManagedREPL(&Config{}, "ctx", 0, 0)
 	r.model.beginTurn("current turn")
 
-	r.model.ed.setText("/attach " + path)
+	r.model.ed.SetText("/attach " + path)
 	r.handleEvent(ui.Event{Type: ui.KeyboardEvent, ID: "<Enter>"})
 	awaitReferencePreparation(t, r)
 	if len(r.model.queue) != 0 {
 		t.Fatalf("busy /attach was queued instead of applied: %#v", r.model.queue)
 	}
-	if got := r.model.ed.text(); got != "[image #1] " {
+	if got := r.model.ed.Text(); got != "[image #1] " {
 		t.Fatalf("busy /attach composer = %q, want attachment token", got)
 	}
 
-	r.model.ed.setText("describe it " + r.model.ed.text())
+	r.model.ed.SetText("describe it " + r.model.ed.Text())
 	r.handleEvent(ui.Event{Type: ui.KeyboardEvent, ID: "<Enter>"})
 	awaitReferencePreparation(t, r)
 	if len(r.model.queue) != 1 || r.model.queue[0].turn == nil {
@@ -88,7 +88,7 @@ func TestQueuedAttachmentTurnKeepsPreparedBytesAfterSourceMutation(t *testing.T)
 			r.model.artifactStore = artifactStore
 			r.model.beginTurn("current turn")
 			token := r.model.registerAttachment(path, "queued.png")
-			r.model.ed.setText("inspect " + token)
+			r.model.ed.SetText("inspect " + token)
 			r.handleEvent(ui.Event{Type: ui.KeyboardEvent, ID: "<Enter>"})
 			awaitReferencePreparation(t, r)
 
@@ -165,7 +165,7 @@ func TestRestoredAttachmentDraftReusesExactPreparedMessageAfterSourceMutation(t 
 				r.state = &conversationState{session: session, artifactStore: artifactStore}
 				r.model.artifactStore = artifactStore
 				token := r.model.registerAttachment(path, "retry.png")
-				r.model.ed.setText("inspect " + token)
+				r.model.ed.SetText("inspect " + token)
 				r.handleEvent(ui.Event{Type: ui.KeyboardEvent, ID: "<Enter>"})
 				awaitReferencePreparation(t, r)
 				prepared, ok := r.takePending()
@@ -213,7 +213,7 @@ func TestFailedBarePathTurnRestoresAsPlainText(t *testing.T) {
 	r := newManagedREPL(&Config{}, "ctx", 0, 0)
 	r.state = &conversationState{session: session, artifactStore: session.ArtifactStore()}
 	r.model.artifactStore = session.ArtifactStore()
-	r.model.ed.setText("inspect " + path)
+	r.model.ed.SetText("inspect " + path)
 	r.handleEvent(ui.Event{Type: ui.KeyboardEvent, ID: "<Enter>"})
 	awaitReferencePreparation(t, r)
 	prepared, ok := r.takePending()
@@ -227,7 +227,7 @@ func TestFailedBarePathTurnRestoresAsPlainText(t *testing.T) {
 	}
 	r.endTurn(errors.New("provider failed"))
 
-	draft := r.model.ed.text()
+	draft := r.model.ed.Text()
 	if draft != "inspect "+path {
 		t.Fatalf("restored draft = %q, want the original text unchanged", draft)
 	}
@@ -307,11 +307,11 @@ func TestAttachmentProjectionDoesNotChargeHistoricalImages(t *testing.T) {
 	r.model.artifactStore = session.ArtifactStore()
 	token := r.model.registerAttachment(path, "candidate.png")
 	draft := "inspect " + token
-	r.model.ed.setText(draft)
+	r.model.ed.SetText(draft)
 	r.handleEvent(ui.Event{Type: ui.KeyboardEvent, ID: "<Enter>"})
 	awaitReferencePreparation(t, r)
 
-	if got := r.model.ed.text(); got != "" {
+	if got := r.model.ed.Text(); got != "" {
 		t.Fatalf("accepted image prompt left draft behind: %q", got)
 	}
 	turn, ok := r.takePending()
@@ -370,11 +370,11 @@ func TestAttachmentPreparationFailuresLeaveComposerDraft(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newManagedREPL(&Config{}, "ctx", 0, 0)
 			draft := tc.setup(t, r)
-			r.model.ed.setText(draft)
+			r.model.ed.SetText(draft)
 			r.handleEvent(ui.Event{Type: ui.KeyboardEvent, ID: "<Enter>"})
 			awaitReferencePreparation(t, r)
 
-			if got := r.model.ed.text(); got != draft {
+			if got := r.model.ed.Text(); got != draft {
 				t.Fatalf("failed preparation cleared draft: %q", got)
 			}
 			if r.model.busy || len(r.model.queue) != 0 {

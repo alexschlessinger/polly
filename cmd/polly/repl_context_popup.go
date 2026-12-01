@@ -11,6 +11,7 @@ import (
 
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/style"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/termimg"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnfmt"
 	"github.com/alexschlessinger/pollytool/llm"
 	rw "github.com/mattn/go-runewidth"
 	ui "github.com/metaspartan/gotui/v5"
@@ -36,7 +37,7 @@ type contextPopover struct {
 	pending  chan contextSnapshotResult
 	nextRead time.Time
 
-	budget       *contextBudgetDetails
+	budget       *turnfmt.BudgetDetails
 	compactModel string
 	lastTurn     string
 	used         int
@@ -162,7 +163,7 @@ func (d *contextPopover) updateStatus(status *sessionStatus, state *conversation
 		d.budget = state.currentBudget(&state.settings)
 	}
 	if d.budget == nil && status.contextLimit > 0 {
-		d.budget = &contextBudgetDetails{input: status.contextLimit}
+		d.budget = &turnfmt.BudgetDetails{Input: status.contextLimit}
 	}
 	d.compactModel = state.settings.CompactModel
 }
@@ -190,11 +191,11 @@ func (d *contextPopover) updateDetails(m *replModal) {
 		}
 		return
 	}
-	m.details = d.budget.details(d.compactModel)
+	m.details = d.budget.Details(d.compactModel)
 	if d.used > 0 {
-		size := humanizeTokens(d.used) + " (provider count)"
+		size := turnfmt.HumanizeTokens(d.used) + " (provider count)"
 		if d.estimated {
-			size = "~" + humanizeTokens(d.used) + " (estimate)"
+			size = "~" + turnfmt.HumanizeTokens(d.used) + " (estimate)"
 		}
 		m.details = append(m.details, "request: "+size, "")
 	}
@@ -239,9 +240,9 @@ func (d *contextPopover) overviewItems(modalWidth int) []replModalItem {
 	}
 	limit := 0
 	if d.budget != nil {
-		limit = d.budget.input
+		limit = d.budget.Input
 	}
-	used, source := humanizeTokens(d.used), ""
+	used, source := turnfmt.HumanizeTokens(d.used), ""
 	if d.estimated {
 		used, source = "~"+used, "estimate"
 	} else if d.used == 0 {
@@ -251,7 +252,7 @@ func (d *contextPopover) overviewItems(modalWidth int) []replModalItem {
 	if d.budget != nil && limit <= 0 {
 		capacity = "unlimited input"
 	} else if limit > 0 {
-		capacity = humanizeTokens(limit) + " input"
+		capacity = turnfmt.HumanizeTokens(limit) + " input"
 		if d.used > 0 {
 			percent = fmt.Sprintf("%.0f%%", 100*float64(d.used)/float64(limit))
 		}
@@ -259,7 +260,7 @@ func (d *contextPopover) overviewItems(modalWidth int) []replModalItem {
 	add(pair(style.Styled(used, "accent", "bold")+muted(" / "+capacity), style.Styled(percent, contextUsageColor(d.used, limit), "bold")))
 	if limit > 0 {
 		add(contextGauge(d.displayedUsage(d.now)/float64(limit), width, contextUsageColor(d.used, limit)))
-		add(muted(pair("Compact at "+humanizeTokens(llm.CompactionPoint(limit)), source)))
+		add(muted(pair("Compact at "+turnfmt.HumanizeTokens(llm.CompactionPoint(limit)), source)))
 	} else {
 		caption := "Input budget unknown"
 		if d.budget != nil {
@@ -284,7 +285,7 @@ func (d *contextPopover) overviewItems(modalWidth int) []replModalItem {
 		for _, role := range d.snapshot.roles {
 			name := map[string]string{"system": "System", "user": "You", "assistant": "Assistant", "tool": "Tools"}[role.role]
 			left := fmt.Sprintf("%-9s %3d", name, role.count)
-			right := fmt.Sprintf("~%s", humanizeTokens(role.tokens))
+			right := fmt.Sprintf("~%s", turnfmt.HumanizeTokens(role.tokens))
 			barWidth := width - 23
 			if barWidth >= 4 {
 				fraction := float64(role.tokens) / float64(max(1, total))
@@ -306,7 +307,7 @@ func (d *contextPopover) overviewItems(modalWidth int) []replModalItem {
 		if n > 1 {
 			heading = fmt.Sprintf("Last %d requests", n)
 		}
-		add(muted(pair(heading, "peak "+humanizeTokens(peak))))
+		add(muted(pair(heading, "peak "+turnfmt.HumanizeTokens(peak))))
 	} else {
 		add(muted("Requests"))
 	}
@@ -370,21 +371,21 @@ func (d *contextPopover) overviewItems(modalWidth int) []replModalItem {
 	}
 	if d.budget != nil {
 		window, output := "—", "default"
-		if d.budget.window > 0 {
-			window = humanizeTokens(d.budget.window)
+		if d.budget.Window > 0 {
+			window = turnfmt.HumanizeTokens(d.budget.Window)
 		}
-		if d.budget.response > 0 {
-			output = humanizeTokens(d.budget.response)
+		if d.budget.Response > 0 {
+			output = turnfmt.HumanizeTokens(d.budget.Response)
 		}
 		add(pair(muted("Window ")+value(window), muted("Output ")+value(output)))
-		if d.budget.learned {
+		if d.budget.Learned {
 			add(muted("Provider-limited input"))
 		}
 	}
 	if d.compactModel != "" {
 		add(muted("Summary model ") + value(llm.ModelName(d.compactModel)))
 	}
-	add(pair(value(fmt.Sprint(d.snapshot.storedMessages))+muted(" "+pluralWord(d.snapshot.storedMessages, "message", "messages")), value("~"+humanizeTokens(d.snapshot.storedTokens))+muted(" stored")))
+	add(pair(value(fmt.Sprint(d.snapshot.storedMessages))+muted(" "+pluralWord(d.snapshot.storedMessages, "message", "messages")), value("~"+turnfmt.HumanizeTokens(d.snapshot.storedTokens))+muted(" stored")))
 	return items
 }
 

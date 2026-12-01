@@ -58,7 +58,7 @@ func TestModelFormConfirmedTextToolsSuggestions(t *testing.T) {
 	if !slices.Equal(f.suggestions, []string{"good", "route:works", "unknown"}) {
 		t.Fatalf("suggestions: %v", f.suggestions)
 	}
-	f.model.setText("route:w")
+	f.model.SetText("route:w")
 	f.updateSuggestions()
 	if !slices.Equal(f.suggestions, []string{"route:works"}) {
 		t.Fatalf("hosts: %v", f.suggestions)
@@ -80,15 +80,15 @@ func TestModelFormApplyCancelKeysAndPersistence(t *testing.T) {
 	r.state.session = testAcquireSession(t, store, "form")
 	f := r.model.modal.modelForm
 	f.provider = "openrouter"
-	f.model.setText("org/manual:host")
+	f.model.SetText("org/manual:host")
 	f.infos["org/manual"] = llm.ModelInfo{ID: "org/manual", Endpoints: []llm.ModelEndpointInfo{{ID: "host"}}}
-	f.key.setText("draft-secret")
+	f.key.SetText("draft-secret")
 	f.keyChanged = true
 	if mp.APIKeySource("openrouter") != "" || r.state.settings.Model != "openai/current" {
 		t.Fatal("draft applied early")
 	}
 	formKey(r, "<Escape>")
-	if f.key.text() != "" || mp.APIKeySource("openrouter") != "" {
+	if f.key.Text() != "" || mp.APIKeySource("openrouter") != "" {
 		t.Fatal("cancel retained/installed secret")
 	}
 	if after, err := os.ReadFile(path); err != nil || string(after) != launchConfig {
@@ -97,11 +97,11 @@ func TestModelFormApplyCancelKeysAndPersistence(t *testing.T) {
 	r.openSetupForm()
 	f = r.model.modal.modelForm
 	f.provider = "openrouter"
-	f.model.setText("org/manual:host")
+	f.model.SetText("org/manual:host")
 	f.infos["org/manual"] = llm.ModelInfo{ID: "org/manual", Endpoints: []llm.ModelEndpointInfo{{ID: "host"}}}
-	f.key.setText("draft-secret")
+	f.key.SetText("draft-secret")
 	f.keyChanged = true
-	f.contextLimit.setText("32000")
+	f.contextLimit.SetText("32000")
 	f.contextChanged = true
 	formKey(r, "<Enter>")
 	if r.model.modal != nil || mp.APIKeySource("openrouter") != "session" {
@@ -119,15 +119,15 @@ func TestModelFormApplyCancelKeysAndPersistence(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(fmt.Sprintf("%+v", md), "draft-secret") || strings.Contains(r.model.ed.text(), "draft-secret") || strings.Contains(got, "draft-secret") || strings.Contains(string(savedConfig), "draft-secret") {
+	if strings.Contains(fmt.Sprintf("%+v", md), "draft-secret") || strings.Contains(r.model.ed.Text(), "draft-secret") || strings.Contains(got, "draft-secret") || strings.Contains(string(savedConfig), "draft-secret") {
 		t.Fatal("key escaped form")
 	}
 	r.openSetupForm()
 	f = r.model.modal.modelForm
-	if f.model.text() != "org/manual:host" {
-		t.Fatalf("pin not restored into the current model: %q", f.model.text())
+	if f.model.Text() != "org/manual:host" {
+		t.Fatalf("pin not restored into the current model: %q", f.model.Text())
 	}
-	f.model.setText("org/next")
+	f.model.SetText("org/next")
 	formKey(r, "<Enter>")
 	if r.state.settings.ModelHost != "" {
 		t.Fatal("old host retained")
@@ -165,12 +165,12 @@ func TestModelFormProviderRouteAndPaste(t *testing.T) {
 	caps := llm.ModelCapabilities{Chat: &yes, Tools: &yes}
 	f.infos = map[string]llm.ModelInfo{"org/model": {ID: "org/model", Routed: true, ModelCapabilities: caps, Endpoints: []llm.ModelEndpointInfo{{ID: "host", ModelCapabilities: caps}}}}
 	formKey(r, "<Down>")
-	f.model.setText("org/")
+	f.model.SetText("org/")
 	f.updateSuggestions()
 	formKey(r, "<Tab>")
 	formKey(r, "<Tab>")
-	if f.model.text() != "org/model:host" {
-		t.Fatalf("Tab did not reach the host route: %q", f.model.text())
+	if f.model.Text() != "org/model:host" {
+		t.Fatalf("Tab did not reach the host route: %q", f.model.Text())
 	}
 	formKey(r, "<Down>")
 	formKey(r, pasteStartID)
@@ -180,7 +180,7 @@ func TestModelFormProviderRouteAndPaste(t *testing.T) {
 	formKey(r, "<Enter>")
 	formKey(r, "<Tab>")
 	formKey(r, pasteEndID)
-	if f.focus != formFieldKey || f.key.text() != "secret" {
+	if f.focus != formFieldKey || f.key.Text() != "secret" {
 		t.Fatal("paste triggered form actions")
 	}
 	formKey(r, "<Enter>")
@@ -200,10 +200,10 @@ func TestModelFormTabCyclesOriginalQuery(t *testing.T) {
 	for _, id := range []string{"alpha-one", "alpha-two", "beta"} {
 		f.infos[id] = llm.ModelInfo{ID: id, ModelCapabilities: llm.ModelCapabilities{Chat: &yes, Tools: &yes}}
 	}
-	f.model.setText("alpha")
+	f.model.SetText("alpha")
 	f.updateSuggestions()
 	text := plainStyledText(f.text(20, 70))
-	if !strings.Contains(text, "alpha│-one") || f.model.text() != "alpha" {
+	if !strings.Contains(text, "alpha│-one") || f.model.Text() != "alpha" {
 		t.Fatal("completion shadow missing or changed the draft")
 	}
 	formKey(r, "<Left>")
@@ -213,8 +213,8 @@ func TestModelFormTabCyclesOriginalQuery(t *testing.T) {
 	formKey(r, "<End>")
 	for _, want := range []string{"alpha-one", "alpha-two", "alpha-one"} {
 		formKey(r, "<Tab>")
-		if f.model.text() != want || f.focus != 1 {
-			t.Fatalf("got %s, want %s", f.model.text(), want)
+		if f.model.Text() != want || f.focus != 1 {
+			t.Fatalf("got %s, want %s", f.model.Text(), want)
 		}
 	}
 	if f.completionShadow() != " → alpha-two" {
@@ -222,13 +222,13 @@ func TestModelFormTabCyclesOriginalQuery(t *testing.T) {
 	}
 	key := tcell.NewEventKey(tcell.KeyBacktab, "", tcell.ModNone)
 	r.handleModalEvent(ui.Event{Type: ui.KeyboardEvent, ID: fmt.Sprintf("<Key:%v>", key.Key()), Payload: key})
-	if f.model.text() != "alpha-two" || f.focus != 1 {
+	if f.model.Text() != "alpha-two" || f.focus != 1 {
 		t.Fatal("Shift-Tab did not reverse completion")
 	}
 	formKey(r, "<C-u>")
 	formKey(r, "b")
 	formKey(r, "<Tab>")
-	if f.model.text() != "beta" {
+	if f.model.Text() != "beta" {
 		t.Fatal("editing did not reset completion query")
 	}
 }
@@ -236,8 +236,8 @@ func TestModelFormTabCyclesOriginalQuery(t *testing.T) {
 func TestModelFormInvalidApplyKeepsDraftAndKey(t *testing.T) {
 	r, mp := newFormREPL(t)
 	f := r.model.modal.modelForm
-	f.model.setText("two words")
-	f.key.setText("secret")
+	f.model.SetText("two words")
+	f.key.SetText("secret")
 	f.keyChanged = true
 	formKey(r, "<Enter>")
 	if r.model.modal == nil || f.err == "" || mp.APIKeySource("openai") != "environment" {
@@ -247,7 +247,7 @@ func TestModelFormInvalidApplyKeepsDraftAndKey(t *testing.T) {
 func TestModelFormNarrowWideMasksKey(t *testing.T) {
 	r, _ := newFormREPL(t)
 	f := r.model.modal.modelForm
-	f.key.setText("never-show-this-secret")
+	f.key.SetText("never-show-this-secret")
 	f.keyChanged = true
 	f.focus = 2
 	for _, width := range []int{40, 60, 100} {
@@ -319,7 +319,7 @@ func TestModelFormDiscoveryUsesDraftKeyWithoutInstalling(t *testing.T) {
 	defer r.work.close()
 	r.uiTasks = make(chan func(), 8)
 	f := r.model.modal.modelForm
-	f.key.setText("preview")
+	f.key.SetText("preview")
 	f.keyChanged = true
 	r.fetchFormCatalog(f, false)
 	select {
@@ -334,7 +334,7 @@ func TestModelFormDiscoveryUsesDraftKeyWithoutInstalling(t *testing.T) {
 		t.Fatal("preview installed key")
 	}
 	mp.SetAPIKey("openai", "runtime")
-	f.key.clear()
+	f.key.Clear()
 	r.fetchFormCatalog(f, false)
 	select {
 	case got := <-auth:
@@ -355,7 +355,7 @@ func TestModelFormRoutesKeepNativeModelIDs(t *testing.T) {
 		{"ollama", "model:latest", "ollama/model:latest", ""},
 	} {
 		f := &modelForm{provider: tc.provider, infos: map[string]llm.ModelInfo{"org/model:free": {ID: "org/model:free", Endpoints: []llm.ModelEndpointInfo{{ID: "host"}}}}}
-		f.model.setText(tc.name)
+		f.model.SetText(tc.name)
 		model, host, err := f.route()
 		if model != tc.want || host != tc.host || err != nil {
 			t.Fatalf("%+v: %s %s %v", tc, model, host, err)
@@ -383,7 +383,7 @@ func TestModelFormSavedRouteSurvivesCatalogChanges(t *testing.T) {
 					f.setCatalog(llm.ModelCatalog{Partial: true, Error: "discovery unavailable"})
 				case "refresh":
 					// Even a conflicting exact catalog ID cannot reinterpret a saved pin.
-					f.setCatalog(llm.ModelCatalog{Models: []llm.ModelInfo{{ID: f.model.text()}}})
+					f.setCatalog(llm.ModelCatalog{Models: []llm.ModelInfo{{ID: f.model.Text()}}})
 				case "key-edit":
 					f.focus = formFieldKey
 					formKey(r, "x")
@@ -392,12 +392,12 @@ func TestModelFormSavedRouteSurvivesCatalogChanges(t *testing.T) {
 					}
 				case "restored-text":
 					f.infos["other"] = llm.ModelInfo{ID: "other"}
-					f.model.setText("other")
+					f.model.SetText("other")
 					_, _, _ = f.route()
 					f.setCatalog(llm.ModelCatalog{})
-					f.model.setText(f.initialModel)
+					f.model.SetText(f.initialModel)
 				}
-				f.contextLimit.setText("32000")
+				f.contextLimit.SetText("32000")
 				f.contextChanged = true
 				r.applyModelForm(f)
 				if r.model.modal != nil || r.state.settings.Model != "openrouter/"+route.model || r.state.settings.ModelHost != route.host || r.state.settings.MaxHistoryTokens != 32000 {
@@ -416,14 +416,14 @@ func TestModelFormDiscoveredSelectionSurvivesRefreshAndKeyEdit(t *testing.T) {
 			f.provider = "openrouter"
 			f.hasKey = true
 			f.focus = formFieldModel
-			f.model.clear()
+			f.model.Clear()
 			yes := true
 			caps := llm.ModelCapabilities{Chat: &yes, Tools: &yes}
 			f.infos = map[string]llm.ModelInfo{"org/model:variant": {ID: "org/model:variant", Routed: true, ModelCapabilities: caps, Endpoints: []llm.ModelEndpointInfo{{ID: "host", ModelCapabilities: caps}}}}
 			formKey(r, "<Tab>")
 			formKey(r, "<Tab>")
-			if f.model.text() != "org/model:variant:host" {
-				t.Fatalf("Tab completion = %q", f.model.text())
+			if f.model.Text() != "org/model:variant:host" {
+				t.Fatalf("Tab completion = %q", f.model.Text())
 			}
 			if change == "refresh" {
 				f.setCatalog(llm.ModelCatalog{Models: []llm.ModelInfo{{ID: "org/model:variant:host"}}})
@@ -444,7 +444,7 @@ func TestModelFormExactIDPrecedesDiscoveredRoute(t *testing.T) {
 		"org/model":         {ID: "org/model", Endpoints: []llm.ModelEndpointInfo{{ID: "variant"}}},
 		"org/model:variant": {ID: "org/model:variant"},
 	}}
-	f.model.setText("org/model:variant")
+	f.model.SetText("org/model:variant")
 	model, host, err := f.route()
 	if err != nil || model != "openrouter/org/model:variant" || host != "" {
 		t.Fatalf("exact ID was split: %q %q %v", model, host, err)
@@ -483,7 +483,7 @@ func TestModelFormMouseTargets(t *testing.T) {
 	if f.focus != formFieldModel {
 		t.Fatalf("mouse field click focus=%d", f.focus)
 	}
-	f.model.setText("manual")
+	f.model.SetText("manual")
 	f.modal.text(20, 80)
 	formClick(t, r, f, hitApply, 0)
 	if r.model.modal != nil || r.state.settings.Model != validModelProviders[1]+"/manual" {
@@ -497,8 +497,8 @@ func TestModelFormPersistenceFailureDoesNotInstallKey(t *testing.T) {
 	r.state.session = testAcquireSession(t, store, "closed-form")
 	r.state.session.Close()
 	f := r.model.modal.modelForm
-	f.model.setText("new")
-	f.key.setText("new-secret")
+	f.model.SetText("new")
+	f.key.SetText("new-secret")
 	f.keyChanged = true
 	r.applyModelForm(f)
 	if f.err == "" || r.state.settings.Model != "openai/current" || mp.APIKeySource("openai") != "environment" {
@@ -529,7 +529,7 @@ func TestModelFormArrowNavigation(t *testing.T) {
 			t.Fatalf("%s: focus=%d", step.key, f.focus)
 		}
 	}
-	if f.model.text() != "current" {
+	if f.model.Text() != "current" {
 		t.Fatal("arrows changed model")
 	}
 	formKey(r, "<Up>")
@@ -550,10 +550,10 @@ func TestModelFormCatalogRefreshKeepsLoadedHostCompletions(t *testing.T) {
 	caps := llm.ModelCapabilities{Chat: &yes, Tools: &yes}
 	info := llm.ModelInfo{ID: "org/model", Routed: true, ModelCapabilities: caps, Endpoints: []llm.ModelEndpointInfo{{ID: "host", ModelCapabilities: caps}}}
 	f := &modelForm{provider: "openrouter", selected: 0, completing: true, completionQuery: "org/", suggestions: []string{"org/model", "org/model:host"}, details: map[string]llm.ModelInfo{"org/model": info}}
-	f.model.setText("org/model")
+	f.model.SetText("org/model")
 	f.setCatalog(llm.ModelCatalog{Models: []llm.ModelInfo{{ID: "org/model", Routed: true, ModelCapabilities: caps}}})
 	f.updateSuggestions()
-	if !slices.Equal(f.suggestions, []string{"org/model", "org/model:host"}) || f.selected != 0 || f.model.text() != "org/model" {
+	if !slices.Equal(f.suggestions, []string{"org/model", "org/model:host"}) || f.selected != 0 || f.model.Text() != "org/model" {
 		t.Fatal("refresh lost host completion or changed the input")
 	}
 }
@@ -565,7 +565,7 @@ func TestStatusModelClickOpensFormWithoutChangingDraft(t *testing.T) {
 	r.state = &conversationState{settings: Settings{Model: "openai/test-model"}}
 	m := r.model
 	m.status.modelName = r.state.settings.Model
-	m.ed.setText("unfinished prompt")
+	m.ed.SetText("unfinished prompt")
 	m.busy = true
 	r.render()
 	_, height := screen.Size()
@@ -579,10 +579,10 @@ func TestStatusModelClickOpensFormWithoutChangingDraft(t *testing.T) {
 		t.Fatal("model hover did not underline its target")
 	}
 	r.handleEvent(mouseEvent("<MouseLeft>", point))
-	if m.modal == nil || m.modal.modelForm == nil || m.modal.title != "Setup" || m.modal.modelForm.model.text() != "test-model" {
+	if m.modal == nil || m.modal.modelForm == nil || m.modal.title != "Setup" || m.modal.modelForm.model.Text() != "test-model" {
 		t.Fatal("model click did not open the setup form")
 	}
-	if m.ed.text() != "unfinished prompt" || !m.busy {
+	if m.ed.Text() != "unfinished prompt" || !m.busy {
 		t.Fatal("model click disturbed the conversation")
 	}
 	r.closeModal()
@@ -613,12 +613,12 @@ func TestModelFormThinkingCycleFollowsTheProvider(t *testing.T) {
 		return seen
 	}
 	f := &modelForm{provider: "anthropic", thinking: "off"}
-	f.model.setText("claude-sonnet-4-6")
+	f.model.SetText("claude-sonnet-4-6")
 	if got := efforts(f); !slices.Contains(got, "max") {
 		t.Fatalf("a native provider lost a level it clamps: %v", got)
 	}
 	f = &modelForm{provider: "openrouter", thinking: "off"}
-	f.model.setText("org/model")
+	f.model.SetText("org/model")
 	if got := efforts(f); slices.Contains(got, "max") || !slices.Contains(got, "xhigh") {
 		t.Fatalf("gateway vocabulary: %v", got)
 	}
@@ -734,10 +734,10 @@ func TestSetupFormApplySavesDefaults(t *testing.T) {
 	r.closeModal()
 	r.openSetupForm()
 	f := r.model.modal.modelForm
-	f.model.setText("gpt-5.4")
-	f.key.setText("sk-saved")
+	f.model.SetText("gpt-5.4")
+	f.key.SetText("sk-saved")
 	f.keyChanged = true
-	f.endpoint.setText(" http://localhost:8080/v1 ")
+	f.endpoint.SetText(" http://localhost:8080/v1 ")
 	f.thinking = "high"
 	formKey(r, "<Enter>")
 	if r.model.modal != nil {
@@ -783,7 +783,7 @@ func TestSetupFormApplySavesDefaults(t *testing.T) {
 	// so an absent line would bring it back on the next launch.
 	r.openSetupForm()
 	f = r.model.modal.modelForm
-	f.endpoint.clear()
+	f.endpoint.Clear()
 	f.thinking = "off"
 	formKey(r, "<Enter>")
 	raw, err = os.ReadFile(filepath.Join(home, userConfigDirName, userConfigFileName))
@@ -820,8 +820,8 @@ func TestSetupFormApplySavesThemeAndSandboxDefaults(t *testing.T) {
 	r.closeModal()
 	r.openSetupForm()
 	f := r.model.modal.modelForm
-	f.model.setText("gpt-5.4")
-	f.key.setText("sk-saved")
+	f.model.SetText("gpt-5.4")
+	f.key.SetText("sk-saved")
 	f.keyChanged = true
 	f.theme = "amber-parrot"
 	f.sandbox = false
@@ -950,7 +950,7 @@ func TestSetupFormRefusesAPolicyUnderExportedNoSandbox(t *testing.T) {
 	r.closeModal()
 	r.openSetupForm()
 	f := r.model.modal.modelForm
-	f.model.setText("gpt-5.4")
+	f.model.SetText("gpt-5.4")
 	f.sandbox = true
 	formKey(r, "<Enter>")
 	if r.model.modal == nil || !strings.Contains(f.err, envVarNoSandbox) {
@@ -978,7 +978,7 @@ func TestSetupFormChecksAnUntouchedEffortAgainstTheDraftedModel(t *testing.T) {
 	f := r.model.modal.modelForm
 	f.provider = "openrouter"
 	f.hasKey = true
-	f.model.setText("org/model")
+	f.model.SetText("org/model")
 	if f.thinking != "max" {
 		t.Fatalf("the form did not inherit the saved effort: %q", f.thinking)
 	}
@@ -1032,7 +1032,7 @@ func TestSetupFormOutranksTheFormerEffortSpelling(t *testing.T) {
 	r.closeModal()
 	r.openSetupForm()
 	f := r.model.modal.modelForm
-	f.model.setText("gpt-5.4")
+	f.model.SetText("gpt-5.4")
 	f.thinking = "off"
 	formKey(r, "<Enter>")
 	got := strings.Join(transcriptTexts(r.model), "\n")
@@ -1079,12 +1079,12 @@ func TestSetupFormRefusesProviderWithoutKey(t *testing.T) {
 	// for one rather than save an unusable default.
 	f.provider = "anthropic"
 	f.hasKey = false
-	f.model.setText("claude-sonnet-4-6")
+	f.model.SetText("claude-sonnet-4-6")
 	formKey(r, "<Enter>")
 	if r.model.modal == nil || !strings.Contains(f.err, "key") || f.focus != formFieldKey {
 		t.Fatalf("Apply without a key: modal=%v err=%q focus=%d", r.model.modal != nil, f.err, f.focus)
 	}
-	f.key.setText("sk-new")
+	f.key.SetText("sk-new")
 	f.keyChanged = true
 	formKey(r, "<Enter>")
 	if r.model.modal != nil || mp.APIKeySource("anthropic") != "session" {
@@ -1119,7 +1119,7 @@ func TestModelFormDocksInTheComposersPlace(t *testing.T) {
 	r, screen := affordanceTestREPL(t)
 	r.state = &conversationState{settings: Settings{Model: "openai/current"}}
 	r.model.status.modelName = r.state.settings.Model
-	r.model.ed.setText("draft")
+	r.model.ed.SetText("draft")
 	closed := r.frameLayoutFor(100, 32)
 	r.openSetupForm()
 	f := r.model.modal.modelForm
@@ -1143,7 +1143,7 @@ func TestModelFormDocksInTheComposersPlace(t *testing.T) {
 	}
 	// A click on the transcript above closes the form like Escape.
 	r.handleEvent(mouseEvent("<MouseLeft>", image.Pt(10, 2)))
-	if r.model.modal != nil || r.model.ed.text() != "draft" {
+	if r.model.modal != nil || r.model.ed.Text() != "draft" {
 		t.Fatal("a click above the form should close it and keep the draft")
 	}
 }

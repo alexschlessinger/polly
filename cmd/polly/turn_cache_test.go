@@ -1,9 +1,11 @@
 package main
 
 import (
-	"github.com/alexschlessinger/pollytool/messages"
 	"strings"
 	"testing"
+
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnfmt"
+	"github.com/alexschlessinger/pollytool/messages"
 )
 
 func cacheMessage(in, read int, known bool) messages.ChatMessage {
@@ -29,13 +31,13 @@ func TestTurnCacheRateWeightedAndUnknown(t *testing.T) {
 		{"invalid", []messages.ChatMessage{cacheMessage(100, 101, true)}, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			var c turnCacheUsage
+			var c turnfmt.CacheUsage
 			for _, m := range tc.msgs {
-				c.add(m)
+				c.Add(m)
 			}
-			f, ok := turnCacheField(c)
-			if f.raw != tc.want || ok != (tc.want != "") {
-				t.Fatalf("got %q, %v", f.raw, ok)
+			f, ok := turnfmt.CacheField(c)
+			if f.Raw != tc.want || ok != (tc.want != "") {
+				t.Fatalf("got %q, %v", f.Raw, ok)
 			}
 		})
 	}
@@ -44,16 +46,16 @@ func TestTurnCacheRateWeightedAndUnknown(t *testing.T) {
 func TestSettledAndResumedCacheRate(t *testing.T) {
 	withDisplayTTY(t)
 	msgs := []messages.ChatMessage{cacheMessage(100, 0, true), cacheMessage(300, 300, true)}
-	var cache turnCacheUsage
+	var cache turnfmt.CacheUsage
 	for _, msg := range msgs {
-		cache.add(msg)
+		cache.Add(msg)
 	}
 	r := newManagedREPL(&Config{}, "ctx", 0, 0)
 	m := r.model
 	m.beginTurn("work")
 	tui := &gotuiTurnUI{repl: r, model: m, config: r.config, turnID: m.turnID}
 	tui.RecordTurnTokens(400, 20, false)
-	tui.CompleteTurn(turnCompletion{Cache: cache})
+	tui.CompleteTurn(turnfmt.Completion{Cache: cache})
 	r.endTurn(nil)
 	// The rate is /context's to report, never the transcript's.
 	if got := m.lastTurnSummary(); !strings.Contains(got, "75% cache hit") {
@@ -87,7 +89,7 @@ func TestResumedCompactionUsage(t *testing.T) {
 	dock := resumed.settledDock
 	// The summary's tokens count toward the turn's output and cache rate,
 	// but its input is no measure of the turn's context.
-	if dock.inputTokens != 80 || dock.outputTokens != 1_007 || dock.cache.input != 1_080 || dock.cache.read != 640 {
+	if dock.inputTokens != 80 || dock.outputTokens != 1_007 || dock.cache.Input != 1_080 || dock.cache.Read != 640 {
 		t.Fatalf("resumed accounting = %+v", dock)
 	}
 	if strings.Contains(resumed.fullTranscript(), "summary of the earlier conversation") {

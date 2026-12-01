@@ -144,8 +144,8 @@ func TestSetupFormFloatsFocusedWithFullBleedHitsPasteThemeAndApply(t *testing.T)
 	if !r.handlePaneEvent(paneEvent{pane: p, ev: ui.Event{Type: ui.KeyboardEvent, ID: pasteEndID}}) {
 		t.Fatal("pasteEnd should request repaint")
 	}
-	if r.panes.floatOf(floatSetup) != p || f.key.text() != "sk-1" {
-		t.Fatalf("after paste: open=%v key=%q", r.panes.floatOf(floatSetup) != nil, f.key.text())
+	if r.panes.floatOf(floatSetup) != p || f.key.Text() != "sk-1" {
+		t.Fatalf("after paste: open=%v key=%q", r.panes.floatOf(floatSetup) != nil, f.key.Text())
 	}
 
 	// Mouse click on Model row focuses it via 1:1 full-bleed hit coordinates;
@@ -171,10 +171,10 @@ func TestSetupFormFloatsFocusedWithFullBleedHitsPasteThemeAndApply(t *testing.T)
 		defer r.model.mu.Unlock()
 		return len(f.infos) == 2
 	})
-	f.model.setText("gpt-5-p")
+	f.model.SetText("gpt-5-p")
 	floatKey(r, p, "<Tab>")
-	if f.model.text() != "gpt-5-pro" {
-		t.Fatalf("Tab completion gave %q, want gpt-5-pro", f.model.text())
+	if f.model.Text() != "gpt-5-pro" {
+		t.Fatalf("Tab completion gave %q, want gpt-5-pro", f.model.Text())
 	}
 
 	// Cycling Theme previews live; Escape restores the original theme, closes
@@ -220,7 +220,7 @@ func TestSetupFormFloatsFocusedWithFullBleedHitsPasteThemeAndApply(t *testing.T)
 	r.openSetupForm()
 	r.model.mu.Unlock()
 	p3, _ := floatScreen(t, r, floatSetup, 92, 14)
-	p3.panel.modal.modelForm.model.setText("gpt-5-pro")
+	p3.panel.modal.modelForm.model.SetText("gpt-5-pro")
 	floatKey(r, p3, "<Enter>")
 	if r.panes.floatOf(floatSetup) != nil || r.state.settings.Model != "openai/gpt-5-pro" {
 		t.Fatalf("Enter left open=%v model=%q", r.panes.floatOf(floatSetup) != nil, r.state.settings.Model)
@@ -362,7 +362,7 @@ func TestSessionsHostedRenameFocusDisciplineAndDockableSidebar(t *testing.T) {
 	if r.panes.floatOf(floatSessions) != p || !p.panel.modal.inputMode || p.panel.modal.title != "Edit title" || fake.floated() != 1 {
 		t.Fatalf("F2 did not swap in-place: pane=%v modal=%q floats=%d", r.panes.floatOf(floatSessions) == p, p.panel.modal.title, fake.floated())
 	}
-	p.panel.modal.input.setText("Renamed Root")
+	p.panel.modal.input.SetText("Renamed Root")
 	floatKey(r, p, "<Enter>")
 	if r.panes.floatOf(floatSessions) != p || p.panel.modal.sessions == nil || fake.floated() != 1 {
 		t.Fatalf("Edit title Enter did not swap back in-place: floats=%d", fake.floated())
@@ -432,8 +432,8 @@ func TestSessionsHostedRenameFocusDisciplineAndDockableSidebar(t *testing.T) {
 	if r.panes.floatOf(floatSessions) != docked || !docked.docked {
 		t.Fatal("docked Sessions sidebar closed when switching sessions")
 	}
-	if docked.panel.modal.input.text() != "" {
-		t.Fatalf("docked Sessions did not clear filter after pick: %q", docked.panel.modal.input.text())
+	if docked.panel.modal.input.Text() != "" {
+		t.Fatalf("docked Sessions did not clear filter after pick: %q", docked.panel.modal.input.Text())
 	}
 	if focused := fake.waitFocused(t, 3); focused[2] != "block-of-polly" {
 		t.Fatalf("docked Sessions pick focused %q, want block-of-polly", focused[2])
@@ -465,8 +465,8 @@ func TestSessionsHostedRenameFocusDisciplineAndDockableSidebar(t *testing.T) {
 		floatKey(r, docked, string(ch))
 	}
 	floatKey(r, docked, "<Escape>")
-	if r.panes.floatOf(floatSessions) != docked || docked.panel.modal.input.text() != "" {
-		t.Fatalf("first Esc in docked Sessions with filter left open=%v filter=%q", r.panes.floatOf(floatSessions) != nil, docked.panel.modal.input.text())
+	if r.panes.floatOf(floatSessions) != docked || docked.panel.modal.input.Text() != "" {
+		t.Fatalf("first Esc in docked Sessions with filter left open=%v filter=%q", r.panes.floatOf(floatSessions) != nil, docked.panel.modal.input.Text())
 	}
 	// Alt-P undocks back to centered floating dialog and clears POLLYTOOL_PANES.
 	_ = screenText(t, dockedScreen)
@@ -682,7 +682,7 @@ func TestDiscardDialogRunsItsCancelHook(t *testing.T) {
 	var drafts []string
 	cancelled := 0
 	m := &replModal{inputMode: true, onDraft: func(text string) { drafts = append(drafts, text) }, onCancel: func() { cancelled++ }}
-	m.input.setText("half typed")
+	m.input.SetText("half typed")
 	discardDialog(m)
 	if cancelled != 1 || !slices.Equal(drafts, []string{"half typed"}) {
 		t.Fatalf("cancelled %d times with drafts %q", cancelled, drafts)

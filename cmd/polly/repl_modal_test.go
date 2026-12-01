@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnfmt"
 	"github.com/alexschlessinger/pollytool/llm"
 	"github.com/alexschlessinger/pollytool/messages"
 	"github.com/alexschlessinger/pollytool/sessions"
@@ -44,7 +45,7 @@ func TestModelCommandRoutesThroughSetup(t *testing.T) {
 	}
 	f := r.model.modal.modelForm
 	f.provider = "openai"
-	f.model.setText("gpt-5.4")
+	f.model.SetText("gpt-5.4")
 	r.applyModelForm(f)
 
 	if settings.Model != "openai/gpt-5.4" || r.model.status.modelName != settings.Model {
@@ -264,10 +265,10 @@ func TestResumePickerTitlesSavedAndCurrentSessions(t *testing.T) {
 		}
 	}
 	r.handleModalEvent(ui.Event{Type: ui.KeyboardEvent, ID: "<F2>"})
-	if r.model.modal == nil || r.model.modal.title != "Edit title" || r.model.modal.input.text() != "saved-work" {
+	if r.model.modal == nil || r.model.modal.title != "Edit title" || r.model.modal.input.Text() != "saved-work" {
 		t.Fatalf("saved rename modal = %#v", r.model.modal)
 	}
-	r.model.modal.input.setText("renamed-work")
+	r.model.modal.input.SetText("renamed-work")
 	r.handleModalEvent(ui.Event{Type: ui.KeyboardEvent, ID: "<Enter>"})
 	if exists, err := store.Exists(context.Background(), "renamed-work"); err != nil || exists {
 		t.Fatalf("renamed saved session exists=%v, err=%v", exists, err)
@@ -289,7 +290,7 @@ func TestResumePickerTitlesSavedAndCurrentSessions(t *testing.T) {
 		}
 	}
 	r.handleModalEvent(ui.Event{Type: ui.KeyboardEvent, ID: "<F2>"})
-	r.model.modal.input.setText("renamed-current")
+	r.model.modal.input.SetText("renamed-current")
 	r.handleModalEvent(ui.Event{Type: ui.KeyboardEvent, ID: "<Enter>"})
 	if got := r.model.status.displayLabel(); got != "renamed-current" {
 		t.Fatalf("status session after rename = %q", got)
@@ -323,7 +324,7 @@ func TestResumeModalBoundsRowsAndReportsVisibleRange(t *testing.T) {
 	if !strings.Contains(scrolled, "session-16") || !strings.Contains(scrolled, "3–16 of 20") {
 		t.Fatalf("scrolled modal window = %q", scrolled)
 	}
-	m.input.setText("session-1")
+	m.input.SetText("session-1")
 	filtered := plainStyledText(m.text(40, 60))
 	if !strings.Contains(filtered, "10 matches") || !strings.Contains(filtered, "/session-1") {
 		t.Fatalf("filtered modal window = %q", filtered)
@@ -411,7 +412,7 @@ func TestResumePickerOmitsAgents(t *testing.T) {
 	if strings.Contains(text, "agents") || strings.Contains(text, "count files") {
 		t.Fatalf("agent content in picker: %q", text)
 	}
-	m.input.setText("count")
+	m.input.SetText("count")
 	if len(m.filteredItems()) != 0 {
 		t.Fatal("search exposed child session")
 	}
@@ -449,7 +450,7 @@ func TestSessionsPickerListsOpenWorkspacesFirstWithAgents(t *testing.T) {
 	}
 	r.showTab(0)
 	r.tabs[1].model.busy = true
-	r.tabs[1].model.state = turnStateStreaming
+	r.tabs[1].model.state = turnfmt.StateStreaming
 	r.tabs[3].model.approval = &approvalState{reply: make(chan []bool, 1)}
 	r.openSessionsPicker()
 	m := r.model.modal
@@ -509,7 +510,7 @@ func TestCtrlGShowsSessionsEvenWhenAgentNeedsApproval(t *testing.T) {
 	root := r.tabs[0]
 	tab := &replTab{name: "agent", parent: root, parentName: root.name, model: newReplModel()}
 	r.tabs = append(r.tabs, tab)
-	r.model.ed.setText("draft")
+	r.model.ed.SetText("draft")
 	r.handleEvent(ui.Event{Type: ui.KeyboardEvent, ID: "<C-g>"})
 	m := r.model.modal
 	if m == nil || m.filteredItems()[m.selected].value != "root" {
@@ -522,7 +523,7 @@ func TestCtrlGShowsSessionsEvenWhenAgentNeedsApproval(t *testing.T) {
 	if m == nil || m.filteredItems()[m.selected].value != "root" {
 		t.Fatalf("Ctrl-G did not stay on the current session: %#v", m)
 	}
-	if r.model.ed.text() != "draft" {
+	if r.model.ed.Text() != "draft" {
 		t.Fatal("opening the picker changed the composer")
 	}
 }

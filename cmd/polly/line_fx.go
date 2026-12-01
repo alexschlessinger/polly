@@ -5,6 +5,9 @@ import (
 	"io"
 	"strings"
 	"time"
+
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/termfx"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnfmt"
 )
 
 // lineTerminalFX emits window-level terminal signals for one-shot runs on a
@@ -20,7 +23,7 @@ type lineTerminalFX struct {
 
 	titlePushed bool
 	lastTitle   string
-	osc         oscFXState
+	osc         termfx.OSCState
 }
 
 func newLineTerminalFX(w io.Writer, getenv func(string) string) *lineTerminalFX {
@@ -29,8 +32,8 @@ func newLineTerminalFX(w io.Writer, getenv func(string) string) *lineTerminalFX 
 		// The title is put back by popping the terminal's title stack. GNU
 		// screen takes the title and has no stack, so it would keep ours.
 		titleOK:         getenv("STY") == "",
-		progressOK:      supportsProgressOSC(getenv),
-		programStatusOK: supportsProgramStatusOSC(getenv),
+		progressOK:      termfx.SupportsProgressOSC(getenv),
+		programStatusOK: termfx.SupportsProgramStatusOSC(getenv),
 	}
 }
 
@@ -40,7 +43,7 @@ func (fx *lineTerminalFX) sync(a *lineActivity, prompting bool, promptMsg string
 	}
 	var buf bytes.Buffer
 	fx.appendTitle(&buf, a, prompting)
-	fx.appendProgress(&buf, progressBusy)
+	fx.appendProgress(&buf, termfx.ProgressBusy)
 	fx.appendProgramStatus(&buf, lineProgramStatus(a, prompting, promptMsg))
 	if buf.Len() > 0 {
 		_, _ = fx.w.Write(buf.Bytes())
@@ -58,9 +61,9 @@ func (fx *lineTerminalFX) appendTitle(buf *bytes.Buffer, a *lineActivity, prompt
 	if prompting {
 		title += " — approval needed"
 	} else {
-		title += " — " + a.busyLabel() + " · " + coarseElapsed(time.Since(a.started))
+		title += " — " + a.busyLabel() + " · " + turnfmt.CoarseElapsed(time.Since(a.started))
 	}
-	title = sanitizeNotice(title)
+	title = termfx.SanitizeNotice(title)
 	if title == fx.lastTitle {
 		return
 	}
@@ -75,11 +78,11 @@ func (fx *lineTerminalFX) appendTitle(buf *bytes.Buffer, a *lineActivity, prompt
 }
 
 func (fx *lineTerminalFX) appendProgress(buf *bytes.Buffer, state string) {
-	fx.osc.writeProgress(fx.progressOK, state, func(seq string) { buf.WriteString(seq) })
+	fx.osc.WriteProgress(fx.progressOK, state, func(seq string) { buf.WriteString(seq) })
 }
 
-func (fx *lineTerminalFX) appendProgramStatus(buf *bytes.Buffer, snap programStatusSnapshot) {
-	fx.osc.writeProgramStatus(fx.programStatusOK, snap, func(seq string) { buf.WriteString(seq) })
+func (fx *lineTerminalFX) appendProgramStatus(buf *bytes.Buffer, snap termfx.ProgramStatusSnapshot) {
+	fx.osc.WriteProgramStatus(fx.programStatusOK, snap, func(seq string) { buf.WriteString(seq) })
 }
 
 func (fx *lineTerminalFX) shutdown() {
@@ -87,10 +90,10 @@ func (fx *lineTerminalFX) shutdown() {
 		return
 	}
 	var buf bytes.Buffer
-	if fx.progressOK && fx.osc.lastProgress != "" && fx.osc.lastProgress != progressNone {
-		fx.appendProgress(&buf, progressNone)
+	if fx.progressOK && fx.osc.LastProgress() != "" && fx.osc.LastProgress() != termfx.ProgressNone {
+		fx.appendProgress(&buf, termfx.ProgressNone)
 	}
-	fx.osc.clearProgramStatus(fx.programStatusOK, func(seq string) { buf.WriteString(seq) })
+	fx.osc.ClearProgramStatus(fx.programStatusOK, func(seq string) { buf.WriteString(seq) })
 	if fx.titlePushed {
 		buf.WriteString("\x1b[23;0t")
 		fx.titlePushed = false
@@ -101,8 +104,8 @@ func (fx *lineTerminalFX) shutdown() {
 	}
 }
 
-func lineProgramStatus(a *lineActivity, prompting bool, promptMsg string) programStatusSnapshot {
-	root := programStatusRecord{App: "polly"}
+func lineProgramStatus(a *lineActivity, prompting bool, promptMsg string) termfx.ProgramStatusSnapshot {
+	root := termfx.ProgramStatusRecord{App: "polly"}
 	if prompting {
 		root.State = "blocked"
 		root.Kind = "permission"
@@ -116,7 +119,7 @@ func lineProgramStatus(a *lineActivity, prompting bool, promptMsg string) progra
 		root.Msg = a.busyLabel()
 	}
 
-	var children []programStatusRecord
+	var children []termfx.ProgramStatusRecord
 	seen := make(map[string]bool)
 	for _, launch := range a.launches {
 		if !launch.active {
@@ -126,7 +129,7 @@ func lineProgramStatus(a *lineActivity, prompting bool, promptMsg string) progra
 		if key == "" {
 			key = launch.label
 		}
-		childID := sanitizeProgramStatusID("worker/" + key)
+		childID := termfx.SanitizeProgramStatusID("worker/" + key)
 		if childID == "" || seen[childID] {
 			continue
 		}
@@ -135,12 +138,12 @@ func lineProgramStatus(a *lineActivity, prompting bool, promptMsg string) progra
 			msg = "Running"
 		}
 		seen[childID] = true
-		children = append(children, programStatusRecord{
+		children = append(children, termfx.ProgramStatusRecord{
 			ID:    childID,
 			State: "working",
 			Title: launch.label,
 			Msg:   msg,
 		})
 	}
-	return programStatusSnapshot{Root: root, Children: children}
+	return termfx.ProgramStatusSnapshot{Root: root, Children: children}
 }

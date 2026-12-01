@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/style"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnfmt"
 	"github.com/alexschlessinger/pollytool/swarm"
 )
 
@@ -82,18 +83,18 @@ func agentLiveClock(a swarm.LiveActivity, now time.Time) string {
 func agentLiveExtras(a swarm.LiveActivity, now time.Time) string {
 	var parts []string
 	if a.RetryCount > 0 {
-		retry := modelRetryStatus{waiting: true, count: a.RetryCount, next: a.NextRetryAt}
+		retry := turnfmt.RetryStatus{Waiting: true, Count: a.RetryCount, Next: a.NextRetryAt}
 		if a.RetryReason != "" {
-			retry.reason = style.Truncate(strings.Join(strings.Fields(cleanActivityText(a.RetryReason)), " "), 160)
+			retry.Reason = style.Truncate(strings.Join(strings.Fields(turnfmt.CleanActivityText(a.RetryReason)), " "), 160)
 		}
-		parts = append(parts, retry.label(now))
+		parts = append(parts, retry.Label(now))
 	}
 	if a.RequestActive && a.Attempt > 1 {
 		parts = append(parts, fmt.Sprintf("attempt %d", a.Attempt))
 	}
 	if left, near := requestLimitLeft(a, now); near {
 		// A countdown rounds up, so it reads 0s only once the limit passed.
-		parts = append(parts, "timeout in "+activityElapsed(left+time.Second-1))
+		parts = append(parts, "timeout in "+turnfmt.ActivityElapsed(left+time.Second-1))
 	}
 	return strings.Join(parts, " · ")
 }

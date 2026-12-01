@@ -17,6 +17,7 @@ import (
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/markdown"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/style"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/termimg"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnfmt"
 	"github.com/alexschlessinger/pollytool/images"
 	"github.com/alexschlessinger/pollytool/messages"
 	tcell "github.com/gdamore/tcell/v3"
@@ -258,11 +259,11 @@ func TestTypedToolImageUsesIndependentCollapsedDisclosure(t *testing.T) {
 	}
 
 	rows := r.model.transcriptRows(100)
-	r.model.disclosurePlacements[activityAll] = r.model.visibleDisclosurePlacements(fullViewport(len(rows), 100), activityAll)
-	if hits := r.model.disclosurePlacements[activityAll]; len(hits) != 1 || hits[0].X != 0 || hits[0].Cols != len("> Viewed inspected.png") {
-		t.Fatalf("activity hitboxes = %#v, want one header over its triangle and label", r.model.disclosurePlacements[activityAll])
+	r.model.disclosurePlacements[turnfmt.ActivityAll] = r.model.visibleDisclosurePlacements(fullViewport(len(rows), 100), turnfmt.ActivityAll)
+	if hits := r.model.disclosurePlacements[turnfmt.ActivityAll]; len(hits) != 1 || hits[0].X != 0 || hits[0].Cols != len("> Viewed inspected.png") {
+		t.Fatalf("activity hitboxes = %#v, want one header over its triangle and label", r.model.disclosurePlacements[turnfmt.ActivityAll])
 	}
-	p := r.model.disclosurePlacements[activityAll][0]
+	p := r.model.disclosurePlacements[turnfmt.ActivityAll][0]
 	if !r.model.toggleDisclosureAt(p.X, p.Y, 0) {
 		t.Fatal("activity line did not expand")
 	}
@@ -399,11 +400,11 @@ func TestImagesDisclosureTogglePreservesHeldViewport(t *testing.T) {
 			t.Fatalf("%s moved held viewport: anchor=%d rows=%#v", stage, m.scrollAnchor, rows)
 		}
 	}
-	if !m.toggleDisclosureGroup(activityImages, []int64{record.id}, 0) {
+	if !m.toggleDisclosureGroup(turnfmt.ActivityImages, []int64{record.id}, 0) {
 		t.Fatal("Images expansion returned false")
 	}
 	assertHeld("expanding Images")
-	if !m.toggleDisclosureGroup(activityImages, []int64{record.id}, 0) {
+	if !m.toggleDisclosureGroup(turnfmt.ActivityImages, []int64{record.id}, 0) {
 		t.Fatal("Images collapse returned false")
 	}
 	assertHeld("collapsing Images")
@@ -501,7 +502,7 @@ func TestHydratedToolImageRestoresImagesViewedDisclosure(t *testing.T) {
 	if header != "▸ Viewed durable.png" {
 		t.Fatalf("hydrated image activity row = %q", header)
 	}
-	if !m.toggleDisclosureGroup(activityImages, []int64{record.id}, 0) {
+	if !m.toggleDisclosureGroup(turnfmt.ActivityImages, []int64{record.id}, 0) {
 		t.Fatal("hydrated Images disclosure did not expand")
 	}
 	expanded := activity()
@@ -512,7 +513,7 @@ func TestHydratedToolImageRestoresImagesViewedDisclosure(t *testing.T) {
 	if !strings.Contains(plain, "viewed · durable.png · 6×3") {
 		t.Fatalf("hydrated inspection gallery = %q", plain)
 	}
-	if !m.toggleDisclosureGroup(activityImages, []int64{record.id}, 0) || len(activity().images) != 0 {
+	if !m.toggleDisclosureGroup(turnfmt.ActivityImages, []int64{record.id}, 0) || len(activity().images) != 0 {
 		t.Fatalf("hydrated Images disclosure did not collapse cleanly: %#v", activity().images)
 	}
 }

@@ -154,7 +154,7 @@ func childDisplayCopy(src *replModel) *replModel {
 	if src.restoredDraft != nil {
 		restored := cloneManagedTurn(*src.restoredDraft)
 		m.restoredDraft, m.restoredPersistence = &restored, src.restoredPersistence
-		m.ed.setText(restored.displayText)
+		m.ed.SetText(restored.displayText)
 	}
 	m.lastIn, m.lastOut, m.lastElapsed, m.lastOutcome = src.lastIn, src.lastOut, src.lastElapsed, src.lastOutcome
 	m.lastEstimated, m.lastCost = src.lastEstimated, src.lastCost

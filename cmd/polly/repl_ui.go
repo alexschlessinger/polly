@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/style"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/termfx"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/termimg"
 	ui "github.com/metaspartan/gotui/v5"
 )
@@ -112,7 +113,7 @@ type managedREPL struct {
 
 	// fx drives window-level terminal effects (title, taskbar progress,
 	// desktop notifications); nil outside a managed-screen Run (unit tests).
-	fx          *terminalFX
+	fx          *termfx.ScreenFX
 	affordanceW *affordanceLayer
 	// images owns native Kitty/Sixel placements. Nil means captions/paths only.
 	images *termimg.Manager

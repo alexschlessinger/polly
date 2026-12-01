@@ -73,7 +73,7 @@ func TestResponsiveTranscriptStreamingAndCancellation(t *testing.T) {
 	m.appendAssistant("| release-linksnaps | a much longer description that needs several lines | scripts/ |")
 	m.renderPendingMarkdown()
 	tablePaneText(t, m, 30)
-	if m.streamTypewriter.prefix() != nil {
+	if m.streamTypewriter.Prefix() != nil {
 		t.Fatal("reflow replayed existing content")
 	}
 	raw := m.streamRaw.String()

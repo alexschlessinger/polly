@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnfmt"
 	"github.com/alexschlessinger/pollytool/messages"
 )
 
@@ -53,7 +54,7 @@ func TestStreamingThoughtIsTheNewestHeadersLabel(t *testing.T) {
 	// The fold is still the run's.
 	thinkFor(m, thinkingLabelDelay)
 	chunks = onlyChunks(t, m)
-	if len(chunks) != 1 || !chunks[0].live || chunks[0].kind != activityTools || chunks[0].label != "thinking…" || chunks[0].key != key {
+	if len(chunks) != 1 || !chunks[0].live || chunks[0].kind != turnfmt.ActivityTools || chunks[0].label != "thinking…" || chunks[0].key != key {
 		t.Fatalf("a streaming thought = %q live=%v key=%q", chunkHeaders(chunks), chunks[0].live, chunks[0].key)
 	}
 	if !strings.HasPrefix(chunks[0].latest, "thought:") {

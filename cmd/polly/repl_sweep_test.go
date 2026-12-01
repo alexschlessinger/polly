@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnfmt"
 	"github.com/alexschlessinger/pollytool/messages"
 	ui "github.com/metaspartan/gotui/v5"
 )
@@ -30,13 +31,13 @@ func TestInlineSweepTracksChunksAtWork(t *testing.T) {
 	check := func(reads, agents bool, sweeps int) {
 		t.Helper()
 		r.render()
-		got := map[activityKind]bool{}
+		got := map[turnfmt.ActivityKind]bool{}
 		for _, block := range m.visual.blocks {
 			for _, label := range block.activityLabels {
-				got[label.kind] = got[label.kind] || block.chunks[label.chunk-1].live
+				got[label.Kind] = got[label.Kind] || block.chunks[label.Chunk-1].live
 			}
 		}
-		if len(got) != 2 || got[activityTools] != reads || got[activityAgents] != agents {
+		if len(got) != 2 || got[turnfmt.ActivityTools] != reads || got[turnfmt.ActivityAgents] != agents {
 			t.Fatalf("chunks at work = %v, want reads=%v agents=%v", got, reads, agents)
 		}
 		count := 0
@@ -59,11 +60,11 @@ func TestInlineSweepTracksChunksAtWork(t *testing.T) {
 	for i := range rows {
 		rows[i] = slices.Clone(m.visual.rows[i])
 	}
-	placements := append([]disclosurePlacement(nil), m.disclosurePlacements[activityAll]...)
+	placements := append([]disclosurePlacement(nil), m.disclosurePlacements[turnfmt.ActivityAll]...)
 	at := m.affordances.sweepAt
 	r.affordanceW.tick(screen, at.Add(time.Second))
 	r.affordanceW.tick(screen, at.Add(1200*time.Millisecond))
-	if !reflect.DeepEqual(rows, m.visual.rows) || !reflect.DeepEqual(placements, m.disclosurePlacements[activityAll]) {
+	if !reflect.DeepEqual(rows, m.visual.rows) || !reflect.DeepEqual(placements, m.disclosurePlacements[turnfmt.ActivityAll]) {
 		t.Fatal("sweep changed cached layout")
 	}
 	// The run sweeps until its last call settles.
@@ -173,7 +174,7 @@ func TestAgentSweepExcludesOutcomeTails(t *testing.T) {
 			found := false
 			for _, block := range blocks {
 				for _, label := range block.activityLabels {
-					if label.kind != activityAgents {
+					if label.Kind != turnfmt.ActivityAgents {
 						continue
 					}
 					found = true

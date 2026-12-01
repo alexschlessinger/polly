@@ -19,7 +19,7 @@ func (r *managedREPL) openHelp(lines []string, title string) {
 // whole description, even when the terminal is too narrow for the columns.
 func (m *replModal) refreshHelpItems(width int) {
 	m.items = nil
-	needle := strings.ToLower(strings.TrimSpace(m.input.text()))
+	needle := strings.ToLower(strings.TrimSpace(m.input.Text()))
 	for n, line := range m.helpLines {
 		if needle != "" && !strings.Contains(strings.ToLower(line), needle) {
 			continue

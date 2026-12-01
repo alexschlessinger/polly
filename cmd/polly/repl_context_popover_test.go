@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnfmt"
 	"github.com/alexschlessinger/pollytool/llm"
 	"github.com/alexschlessinger/pollytool/messages"
 	"github.com/alexschlessinger/pollytool/tools"
@@ -27,9 +28,9 @@ func TestContextStatusPopoverShowsMessageCountsWithoutChangingConversation(t *te
 	r.state = &conversationState{session: session, settings: Settings{Model: "openai/test", MaxHistoryTokens: 256_000}}
 	m := r.model
 	m.status.recordContextUsage(12_300, 1_000_000)
-	m.status.contextBudget = &contextBudgetDetails{window: 1_000_000, input: 936_000, response: 64_000}
+	m.status.contextBudget = &turnfmt.BudgetDetails{Window: 1_000_000, Input: 936_000, Response: 64_000}
 	m.appendLine("existing transcript")
-	m.ed.setText("unfinished draft")
+	m.ed.SetText("unfinished draft")
 	m.busy = true // Inspecting usage must also work during a turn.
 	before := m.fullTranscript()
 	r.render()
@@ -61,8 +62,8 @@ func TestContextStatusPopoverShowsMessageCountsWithoutChangingConversation(t *te
 	// It stands beside the conversation: typing goes on in the composer, and
 	// a click on the popover brings the keys back to it.
 	r.handleEvent(ui.Event{Type: ui.KeyboardEvent, ID: "x"})
-	if r.focusedPanelModal() != nil || r.panes.floatOf(floatContext) == nil || m.ed.text() != "unfinished draftx" {
-		t.Fatalf("typing did not go on in the composer beside the popover: focused %v, draft %q", r.focusedPanelModal(), m.ed.text())
+	if r.focusedPanelModal() != nil || r.panes.floatOf(floatContext) == nil || m.ed.Text() != "unfinished draftx" {
+		t.Fatalf("typing did not go on in the composer beside the popover: focused %v, draft %q", r.focusedPanelModal(), m.ed.Text())
 	}
 	r.handleEvent(ui.Event{Type: ui.KeyboardEvent, ID: "<Backspace>"})
 	r.handleEvent(mouseEvent("<MouseLeft>", modal.listBounds.Min))
@@ -84,8 +85,8 @@ func TestContextStatusPopoverShowsMessageCountsWithoutChangingConversation(t *te
 	if r.panes.floatOf(floatContext) != nil {
 		t.Fatal("clicking the readout again did not close the popover")
 	}
-	if m.ed.text() != "unfinished draft" || m.fullTranscript() != before || !m.busy || len(testSessionHistory(t, session)) != 2 {
-		t.Fatalf("popover changed the draft (%q), transcript (%t), active turn (%t), or durable conversation", m.ed.text(), m.fullTranscript() == before, m.busy)
+	if m.ed.Text() != "unfinished draft" || m.fullTranscript() != before || !m.busy || len(testSessionHistory(t, session)) != 2 {
+		t.Fatalf("popover changed the draft (%q), transcript (%t), active turn (%t), or durable conversation", m.ed.Text(), m.fullTranscript() == before, m.busy)
 	}
 	m.statusRow(8)
 	if m.status.contextField.Cols != 0 {
@@ -182,7 +183,7 @@ func TestContextStatsCountsSandboxContextWithStructuredOutput(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := fmt.Sprintf("system     1 · ~%s tokens", humanizeTokens(llm.EstimateMessageTokens(model.request[0])))
+	want := fmt.Sprintf("system     1 · ~%s tokens", turnfmt.HumanizeTokens(llm.EstimateMessageTokens(model.request[0])))
 	if details[4] != want {
 		t.Fatalf("inspector = %q, actual request = %q", details[4], want)
 	}

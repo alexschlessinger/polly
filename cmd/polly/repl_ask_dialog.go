@@ -262,7 +262,7 @@ func (d *askDialog) hintPairs() [][2]string {
 // answer being typed.
 func (d *askDialog) inputLine() string {
 	if d.modal != nil {
-		if value := d.modal.input.text(); value != "" {
+		if value := d.modal.input.Text(); value != "" {
 			return userGutter() + style.Escape(value)
 		}
 	}
@@ -353,22 +353,22 @@ func (r *managedREPL) handleAskEvent(d *askDialog, e ui.Event) bool {
 		switch e.ID {
 		case "<Escape>":
 			d.other = false
-			m.input.clear()
+			m.input.Clear()
 		case "<Enter>":
-			text := strings.TrimSpace(m.input.text())
+			text := strings.TrimSpace(m.input.Text())
 			if text == "" {
 				return true
 			}
 			d.answer(askAnswer{Outcome: askOutcomeAnswered, Index: len(d.req.Options), Choice: askOtherLabel, Text: text})
 			r.closeModal()
 		case "<Backspace>", "<C-h>":
-			m.input.backspace()
+			m.input.Backspace()
 		default:
 			if handleModalInputKey(&m.input, e.ID) {
 				return true
 			}
 			if ch, ok := printableRune(e); ok {
-				m.input.insert(ch)
+				m.input.Insert(ch)
 			}
 		}
 		return true
@@ -408,7 +408,7 @@ func (r *managedREPL) chooseAsk(d *askDialog, i int) {
 	if i >= len(d.req.Options) {
 		d.other = true
 		if d.modal != nil {
-			d.modal.input.clear()
+			d.modal.input.Clear()
 		}
 		return
 	}
