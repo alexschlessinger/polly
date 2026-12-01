@@ -623,3 +623,47 @@ func TestAdaptSamplingReportsWhatItClears(t *testing.T) {
 		t.Fatalf("top_p with temperature 0.7: notes %q, temperature %v", got, req.Temperature)
 	}
 }
+
+func TestMessagesToParams_AssistantTextPartsAndBoundedContent(t *testing.T) {
+	msgs := []messages.ChatMessage{
+		{
+			Role:    messages.MessageRoleUser,
+			Content: "bounded user prompt",
+			Parts:   []messages.ContentPart{{Type: "artifact", FileName: "message.txt"}},
+		},
+		{
+			Role: messages.MessageRoleAssistant,
+			Parts: []messages.ContentPart{
+				{Type: "text", Text: "Checking now."},
+				{Type: "text", Text: "Tool call c1 (lookup): {}"},
+			},
+		},
+		{
+			Role:    messages.MessageRoleAssistant,
+			Content: "bounded assistant reply",
+			Parts:   []messages.ContentPart{{Type: "artifact", FileName: "message.txt"}},
+		},
+		{
+			Role:    messages.MessageRoleAssistant,
+			Content: "ignored when text part present",
+			Parts:   []messages.ContentPart{{Type: "text", Text: "authoritative part"}},
+		},
+	}
+
+	params, _ := messagesToParams(msgs, nil)
+	if len(params) != 4 {
+		t.Fatalf("params len = %d, want 4", len(params))
+	}
+	if len(params[0].Content) != 1 || params[0].Content[0].Text != "bounded user prompt" {
+		t.Fatalf("bounded user blocks = %+v, want [bounded user prompt]", params[0].Content)
+	}
+	if len(params[1].Content) != 2 || params[1].Content[0].Text != "Checking now." || params[1].Content[1].Text != "Tool call c1 (lookup): {}" {
+		t.Fatalf("flattened assistant blocks = %+v, want two text blocks", params[1].Content)
+	}
+	if len(params[2].Content) != 1 || params[2].Content[0].Text != "bounded assistant reply" {
+		t.Fatalf("bounded assistant blocks = %+v, want [bounded assistant reply]", params[2].Content)
+	}
+	if len(params[3].Content) != 1 || params[3].Content[0].Text != "authoritative part" {
+		t.Fatalf("assistant with both Content and text Part = %+v, want [authoritative part]", params[3].Content)
+	}
+}

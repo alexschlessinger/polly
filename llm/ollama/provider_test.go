@@ -304,3 +304,39 @@ func TestOllamaZeroMaxTokensOmitsNumPredict(t *testing.T) {
 		})
 	}
 }
+
+func TestMessagesToOllama_BoundedContentAndTextParts(t *testing.T) {
+	msgs := []messages.ChatMessage{
+		{
+			Role:    messages.MessageRoleUser,
+			Content: "bounded user prompt",
+			Parts:   []messages.ContentPart{{Type: "artifact", FileName: "message.txt"}},
+		},
+		{
+			Role: messages.MessageRoleAssistant,
+			Parts: []messages.ContentPart{
+				{Type: "text", Text: "Checking now."},
+				{Type: "text", Text: " Tool call c1 (lookup): {}"},
+			},
+		},
+		{
+			Role:    messages.MessageRoleAssistant,
+			Content: "bounded assistant reply",
+			Parts:   []messages.ContentPart{{Type: "artifact", FileName: "message.txt"}},
+		},
+	}
+
+	out := messagesToOllama(msgs)
+	if len(out) != 3 {
+		t.Fatalf("messages len = %d, want 3", len(out))
+	}
+	if out[0].Content != "bounded user prompt" {
+		t.Fatalf("bounded user content = %q, want %q", out[0].Content, "bounded user prompt")
+	}
+	if out[1].Content != "Checking now. Tool call c1 (lookup): {}" {
+		t.Fatalf("assistant parts content = %q, want %q", out[1].Content, "Checking now. Tool call c1 (lookup): {}")
+	}
+	if out[2].Content != "bounded assistant reply" {
+		t.Fatalf("bounded assistant content = %q, want %q", out[2].Content, "bounded assistant reply")
+	}
+}

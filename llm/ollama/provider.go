@@ -260,10 +260,12 @@ func messagesToOllama(msgs []messages.ChatMessage) []Message {
 		if len(msg.Parts) > 0 {
 			var textContent string
 			var imageData []ImageData
+			hasTextPart := false
 
 			for _, part := range msg.Parts {
 				switch part.Type {
 				case "text":
+					hasTextPart = true
 					textContent += part.Text
 				case "image_base64":
 					// Ollama expects raw bytes, not base64
@@ -277,6 +279,9 @@ func messagesToOllama(msgs []messages.ChatMessage) []Message {
 				}
 			}
 
+			if !hasTextPart && msg.Content != "" {
+				textContent = msg.Content
+			}
 			ollamaMsg.Content = textContent
 			ollamaMsg.Images = imageData
 		} else {

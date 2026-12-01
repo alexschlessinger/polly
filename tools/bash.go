@@ -60,6 +60,12 @@ func (t *BashTool) withSandboxConfig(sb sandbox.Sandbox, cfg sandbox.Config) *Ba
 	return out
 }
 
+func (t *BashTool) withSiblingLoaded(fn func(name string) bool) *BashTool {
+	cp := *t
+	cp.siblingLoaded = fn
+	return &cp
+}
+
 func (t *BashTool) rebuildSandbox(r *ToolRegistry, policy sandbox.Config) (Tool, error) {
 	if t.sandbox == nil {
 		return nil, nil

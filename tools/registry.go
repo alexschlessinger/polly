@@ -553,18 +553,22 @@ func (r *ToolRegistry) LoadToolAutoChecked(ctx context.Context, pathOrServer str
 		return LoadResult{}, err
 	}
 	if factory, isNative := r.nativeFactory(pathOrServer); isNative {
+		state := r.snapshotMCPLoad()
+		defer r.releaseMCPLoad(state)
 		tool, err := factory()
 		if err != nil {
 			return LoadResult{}, err
 		}
-		record := stagedToolRecord{name: registeredName(tool), tool: tool}
-		if err := r.checkStagedPreview([]stagedToolRecord{record}, check); err != nil {
-			return LoadResult{}, err
-		}
+		records := []stagedToolRecord{{name: registeredName(tool), tool: tool}}
 		if err := ctx.Err(); err != nil {
 			return LoadResult{}, err
 		}
-		r.installStaged([]stagedToolRecord{record})
+		if err := r.checkStagedPreview(records, check); err != nil {
+			return LoadResult{}, err
+		}
+		if err := r.commitStagedLoad(ctx, state, records, "", "tool"); err != nil {
+			return LoadResult{}, err
+		}
 		return LoadResult{
 			Type: "native",
 			Servers: []ServerResult{{
@@ -608,20 +612,22 @@ func (r *ToolRegistry) LoadToolAutoChecked(ctx context.Context, pathOrServer str
 	if info.Mode()&0111 == 0 {
 		return LoadResult{}, fmt.Errorf("%s is not executable (for shell tools, run: chmod +x %s)", pathOrServer, pathOrServer)
 	}
+	state := r.snapshotMCPLoad()
+	defer r.releaseMCPLoad(state)
 	record, result, err := r.prepareShellToolWithNamespace(pathOrServer, "")
 	if err != nil {
 		return LoadResult{}, err
 	}
+	records := []stagedToolRecord{record}
 	if err := ctx.Err(); err != nil {
 		return LoadResult{}, err
 	}
-	if err := r.checkStagedPreview([]stagedToolRecord{record}, check); err != nil {
+	if err := r.checkStagedPreview(records, check); err != nil {
 		return LoadResult{}, err
 	}
-	if err := ctx.Err(); err != nil {
+	if err := r.commitStagedLoad(ctx, state, records, "", "tool"); err != nil {
 		return LoadResult{}, err
 	}
-	r.installStaged([]stagedToolRecord{record})
 	return result, nil
 }
 
@@ -633,9 +639,11 @@ func (r *ToolRegistry) checkStagedPreview(records []stagedToolRecord, check func
 	defer preview.Close()
 	// Mirror the live registry's effective view filters and skill allowlist so
 	// staged tools appear in preview only when they would be visible on r.
+	// r.denyParentOnly is intentionally not copied: r.resolveTool already
+	// enforces it on tools inherited from r.parent, while r's own tools and
+	// newly staged tools are not subject to it.
 	r.mu.RLock()
 	preview.viewAllowed = r.viewAllowed
-	preview.denyParentOnly = r.denyParentOnly
 	preview.policyActive = r.policyActive
 	preview.allowedPatterns = slices.Clone(r.allowedPatterns)
 	preview.autoAllowedTools = maps.Clone(r.autoAllowedTools)
@@ -654,6 +662,13 @@ func (r *ToolRegistry) checkStagedPreview(records []stagedToolRecord, check func
 	for _, record := range records {
 		if record.tool != nil {
 			preview.Register(record.tool)
+		}
+	}
+	// Rebind any visible BashTool onto preview so GetSchema reflects newly
+	// staged sibling file tools (read_file, list_dir, write_file, edit_file).
+	if tool, ok := preview.Get("bash"); ok {
+		if bt, ok := tool.(*BashTool); ok {
+			preview.Register(bt.withSiblingLoaded(preview.hasVisibleTool))
 		}
 	}
 	return check(preview)
