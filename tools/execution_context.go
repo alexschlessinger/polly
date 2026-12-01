@@ -505,7 +505,11 @@ func (r *ToolRegistry) bindExecutionContext(ctx context.Context, ec ExecutionCon
 	if ec.Root == "" || !filepath.IsAbs(ec.Root) {
 		return nil, nil, fmt.Errorf("execution root must be absolute")
 	}
-	opts := []RegistryOption{WithNativeTools()}
+	nativeOpt := WithNativeTools()
+	if r.nativeOptIn {
+		nativeOpt = WithNativeToolsOptIn()
+	}
+	opts := []RegistryOption{nativeOpt}
 	explicitSandbox := len(ec.sandboxPresets) != 0
 	factory := r.sandboxFactory
 	if explicitSandbox && factory == nil {

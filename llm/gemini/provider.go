@@ -390,9 +390,11 @@ func messagesToContent(msgs []messages.ChatMessage, replay *contract.ReplayCache
 			// Handle multimodal content
 			if len(msg.Parts) > 0 {
 				var parts []*Part
+				hasTextPart := false
 				for _, part := range msg.Parts {
 					switch part.Type {
 					case "text":
+						hasTextPart = true
 						parts = append(parts, &Part{Text: part.Text})
 					case "image_base64":
 						if replay.ValidGeminiImage(part.ImageData) {
@@ -402,6 +404,9 @@ func messagesToContent(msgs []messages.ChatMessage, replay *contract.ReplayCache
 						// Gemini doesn't directly support URLs, would need to download
 						// For now, skip URL images for Gemini
 					}
+				}
+				if !hasTextPart && msg.Content != "" {
+					parts = append([]*Part{{Text: msg.Content}}, parts...)
 				}
 				if len(parts) > 0 {
 					history = append(history, &Content{
@@ -419,7 +424,16 @@ func messagesToContent(msgs []messages.ChatMessage, replay *contract.ReplayCache
 
 		case messages.MessageRoleAssistant:
 			var parts []*Part
-			if msg.Content != "" {
+			hasTextPart := false
+			for _, part := range msg.Parts {
+				if part.Type == "text" {
+					hasTextPart = true
+					if part.Text != "" {
+						parts = append(parts, &Part{Text: part.Text})
+					}
+				}
+			}
+			if !hasTextPart && msg.Content != "" {
 				parts = append(parts, &Part{Text: msg.Content})
 			}
 			for _, tc := range msg.ToolCalls {

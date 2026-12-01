@@ -497,7 +497,11 @@ func (r *agentRun) planCompaction(req *CompletionRequest, size int, force, fresh
 		return n
 	}
 	view := contextView(r.msgs, p)
+	flattenDisabled := r.agent.config.DisableTools && (req.Capabilities == nil || req.Capabilities.Tools == nil || *req.Capabilities.Tools)
 	project := func(history []messages.ChatMessage) (compactionView, error) {
+		if flattenDisabled {
+			history = FlattenToolHistory(history)
+		}
 		return projectedCompactionView(req, append(slices.Clip(history), admitted...))
 	}
 	now, err := project(view)

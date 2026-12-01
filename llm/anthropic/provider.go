@@ -446,9 +446,11 @@ func messagesToParams(msgs []messages.ChatMessage, replay *contract.ReplayCache)
 			// Handle multimodal content
 			if len(msg.Parts) > 0 {
 				var blocks []*ContentBlock
+				hasTextPart := false
 				for _, part := range msg.Parts {
 					switch part.Type {
 					case "text":
+						hasTextPart = true
 						if strings.TrimSpace(part.Text) != "" {
 							blocks = append(blocks, textBlock(part.Text))
 						}
@@ -467,6 +469,9 @@ func messagesToParams(msgs []messages.ChatMessage, replay *contract.ReplayCache)
 						// For now, skip URL images for Anthropic
 					}
 				}
+				if !hasTextPart && strings.TrimSpace(msg.Content) != "" {
+					blocks = append([]*ContentBlock{textBlock(msg.Content)}, blocks...)
+				}
 				if len(blocks) > 0 {
 					anthropicMessages = append(anthropicMessages, MessageParam{
 						Role: "user", Content: blocks,
@@ -482,7 +487,16 @@ func messagesToParams(msgs []messages.ChatMessage, replay *contract.ReplayCache)
 		case messages.MessageRoleAssistant:
 			blocks := ReplayThinkingBlocks(msg)
 
-			if strings.TrimSpace(msg.Content) != "" {
+			hasTextPart := false
+			for _, part := range msg.Parts {
+				if part.Type == "text" {
+					hasTextPart = true
+					if strings.TrimSpace(part.Text) != "" {
+						blocks = append(blocks, textBlock(part.Text))
+					}
+				}
+			}
+			if !hasTextPart && strings.TrimSpace(msg.Content) != "" {
 				blocks = append(blocks, textBlock(msg.Content))
 			}
 			for _, tc := range msg.ToolCalls {

@@ -536,17 +536,25 @@ func (r *ToolRegistry) releaseMCPLoad(state *mcpLoadState) {
 // commitMCPLoad transfers ownership only after revalidation. Both discarded
 // candidates and retired clients close outside the map and policy locks.
 func (r *ToolRegistry) commitMCPLoad(ctx context.Context, state *mcpLoadState, records []stagedToolRecord, replaceSpec string) error {
+	return r.commitStagedLoad(ctx, state, records, replaceSpec, "MCP")
+}
+
+// commitStagedLoad transfers ownership of staged records (native, shell, or
+// MCP) only after revalidating ctx, closeGeneration, sandboxPolicyRevision,
+// and tool versions under both locks. Discarded candidates and retired clients
+// close outside both locks.
+func (r *ToolRegistry) commitStagedLoad(ctx context.Context, state *mcpLoadState, records []stagedToolRecord, replaceSpec, kind string) error {
 	var retired []*MCPClient
 	owner := r.sandboxPolicyOwner()
 	owner.sandboxConfigMu.Lock()
 	r.mu.Lock()
 	err := ctx.Err()
 	if err == nil && (state.generation != r.closeGeneration || state.policy != owner.sandboxPolicyRevision.Load()) {
-		err = errors.New("registry closed or sandbox policy changed during MCP construction")
+		err = fmt.Errorf("registry closed or sandbox policy changed during %s construction", kind)
 	}
 	checkName := func(name string) {
 		if err == nil && r.toolVersions[name] > state.version {
-			err = fmt.Errorf("tool %s changed during MCP construction", name)
+			err = fmt.Errorf("tool %s changed during %s construction", name, kind)
 		}
 	}
 	for _, record := range records {

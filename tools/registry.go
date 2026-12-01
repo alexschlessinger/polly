@@ -1,10 +1,13 @@
 package tools
 
 import (
+	"context"
 	"fmt"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -55,8 +58,10 @@ type ToolRegistry struct {
 	// constructors through its parent without carrying a table of its own.
 	nativeTools map[string]func(*ToolRegistry) (Tool, error) // toolName -> constructor
 	// native marks a registry set up for native tools; only such a registry
-	// binds execution contexts.
-	native bool
+	// binds execution contexts. nativeOptIn records WithNativeToolsOptIn so
+	// BindExecutionContext preserves opt-in behavior without adding view_image.
+	native      bool
+	nativeOptIn bool
 	// builtinTools names the tools that stay visible through every derived
 	// view's allow-list and every execution binding, whatever they select of
 	// the other tools (view_image, say). Built-ins are always allowed too.
@@ -130,6 +135,7 @@ type registryOptions struct {
 	unsafeNoSandbox       bool
 	changeTracker         ChangeTracker
 	native                bool
+	nativeOptIn           bool
 }
 
 // RegistryOption configures a ToolRegistry.
@@ -179,7 +185,7 @@ func newRegistry(o registryOptions) *ToolRegistry {
 		changeTracker:         o.changeTracker,
 	}
 	if o.native {
-		installNativeTools(registry)
+		installNativeTools(registry, o.nativeOptIn)
 	}
 	return registry
 }
@@ -527,14 +533,42 @@ func (r *ToolRegistry) prepareShellToolWithNamespace(path, namespace string) (st
 	}, nil
 }
 
-// LoadToolAuto attempts to load a tool, auto-detecting if it's native, shell tool, or MCP server
+// LoadToolAuto attempts to load a tool, auto-detecting if it's native, shell
+// tool, or MCP server (including multi-server "path.json#servername" specs).
 func (r *ToolRegistry) LoadToolAuto(pathOrServer string) (LoadResult, error) {
+	return r.LoadToolAutoChecked(context.Background(), pathOrServer, nil)
+}
+
+// LoadToolAutoChecked stages a native, shell, or MCP tool (including
+// "path.json#servername" specs) without mutating the registry or retiring any
+// existing MCP clients, invokes check on a derived preview registry carrying
+// the staged tools under this registry's effective filters, and commits only
+// if check returns nil and ctx has not been canceled. If check fails or ctx is
+// canceled, any staged MCP clients are closed and the registry remains unchanged.
+func (r *ToolRegistry) LoadToolAutoChecked(ctx context.Context, pathOrServer string, check func(preview *ToolRegistry) error) (LoadResult, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return LoadResult{}, err
+	}
 	if factory, isNative := r.nativeFactory(pathOrServer); isNative {
+		state := r.snapshotMCPLoad()
+		defer r.releaseMCPLoad(state)
 		tool, err := factory()
 		if err != nil {
 			return LoadResult{}, err
 		}
-		r.Register(tool)
+		records := []stagedToolRecord{{name: registeredName(tool), tool: tool}}
+		if err := ctx.Err(); err != nil {
+			return LoadResult{}, err
+		}
+		if err := r.checkStagedPreview(records, check); err != nil {
+			return LoadResult{}, err
+		}
+		if err := r.commitStagedLoad(ctx, state, records, "", "tool"); err != nil {
+			return LoadResult{}, err
+		}
 		return LoadResult{
 			Type: "native",
 			Servers: []ServerResult{{
@@ -544,8 +578,8 @@ func (r *ToolRegistry) LoadToolAuto(pathOrServer string) (LoadResult, error) {
 		}, nil
 	}
 
-	// Check if file exists
-	info, err := os.Stat(pathOrServer)
+	filePath, serverName := ParseServerSpec(pathOrServer)
+	info, err := os.Stat(filePath)
 	if os.IsNotExist(err) {
 		return LoadResult{}, fmt.Errorf("file not found: %s", pathOrServer)
 	}
@@ -553,14 +587,91 @@ func (r *ToolRegistry) LoadToolAuto(pathOrServer string) (LoadResult, error) {
 		return LoadResult{}, fmt.Errorf("cannot access %s: %v", pathOrServer, err)
 	}
 
-	// JSON files are MCP configs; anything else must be an executable shell tool.
-	if strings.HasSuffix(strings.ToLower(pathOrServer), ".json") {
-		return r.LoadMCPServer(pathOrServer)
+	// JSON files (including path.json#server specs) are MCP configs; anything
+	// else must be an executable shell tool.
+	if serverName != "" || strings.HasSuffix(strings.ToLower(filePath), ".json") {
+		state := r.snapshotMCPLoad()
+		defer r.releaseMCPLoad(state)
+		records, result, err := r.prepareMCPServerWithNamespacePrefix(ctx, pathOrServer, "")
+		if err != nil {
+			return LoadResult{}, err
+		}
+		if err := ctx.Err(); err != nil {
+			closeStagedToolRecords(records)
+			return LoadResult{}, err
+		}
+		if err := r.checkStagedPreview(records, check); err != nil {
+			closeStagedToolRecords(records)
+			return LoadResult{}, err
+		}
+		if err := r.commitMCPLoad(ctx, state, records, ""); err != nil {
+			return LoadResult{}, err
+		}
+		return result, nil
 	}
 	if info.Mode()&0111 == 0 {
 		return LoadResult{}, fmt.Errorf("%s is not executable (for shell tools, run: chmod +x %s)", pathOrServer, pathOrServer)
 	}
-	return r.LoadShellTool(pathOrServer)
+	state := r.snapshotMCPLoad()
+	defer r.releaseMCPLoad(state)
+	record, result, err := r.prepareShellToolWithNamespace(pathOrServer, "")
+	if err != nil {
+		return LoadResult{}, err
+	}
+	records := []stagedToolRecord{record}
+	if err := ctx.Err(); err != nil {
+		return LoadResult{}, err
+	}
+	if err := r.checkStagedPreview(records, check); err != nil {
+		return LoadResult{}, err
+	}
+	if err := r.commitStagedLoad(ctx, state, records, "", "tool"); err != nil {
+		return LoadResult{}, err
+	}
+	return result, nil
+}
+
+func (r *ToolRegistry) checkStagedPreview(records []stagedToolRecord, check func(preview *ToolRegistry) error) error {
+	if check == nil {
+		return nil
+	}
+	preview := r.Derive()
+	defer preview.Close()
+	// Mirror the live registry's effective view filters and skill allowlist so
+	// staged tools appear in preview only when they would be visible on r.
+	// r.denyParentOnly is intentionally not copied: r.resolveTool already
+	// enforces it on tools inherited from r.parent, while r's own tools and
+	// newly staged tools are not subject to it.
+	r.mu.RLock()
+	preview.viewAllowed = r.viewAllowed
+	preview.policyActive = r.policyActive
+	preview.allowedPatterns = slices.Clone(r.allowedPatterns)
+	preview.autoAllowedTools = maps.Clone(r.autoAllowedTools)
+	preview.alwaysAllowedTools = maps.Clone(r.alwaysAllowedTools)
+	preview.builtinTools = maps.Clone(r.builtinTools)
+	r.mu.RUnlock()
+	if preview.autoAllowedTools == nil {
+		preview.autoAllowedTools = make(map[string]bool)
+	}
+	if preview.alwaysAllowedTools == nil {
+		preview.alwaysAllowedTools = make(map[string]bool)
+	}
+	if preview.builtinTools == nil {
+		preview.builtinTools = make(map[string]bool)
+	}
+	for _, record := range records {
+		if record.tool != nil {
+			preview.Register(record.tool)
+		}
+	}
+	// Rebind any visible BashTool onto preview so GetSchema reflects newly
+	// staged sibling file tools (read_file, list_dir, write_file, edit_file).
+	if tool, ok := preview.Get("bash"); ok {
+		if bt, ok := tool.(*BashTool); ok {
+			preview.Register(bt.withSiblingLoaded(preview.hasVisibleTool))
+		}
+	}
+	return check(preview)
 }
 
 // Close detaches owned resources before shutting them down. External shutdown

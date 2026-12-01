@@ -9,7 +9,7 @@ import (
 
 // New returns an error on unsupported platforms.
 func New(cfg Config) (Sandbox, error) {
-	return nil, fmt.Errorf("sandboxing is unsupported on %s", runtime.GOOS)
+	return nil, fmt.Errorf("%w: %s", ErrUnsupportedPlatform, runtime.GOOS)
 }
 
 func freezeAuthorityPathsForPlatform(cfg Config) (Config, error) {

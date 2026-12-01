@@ -49,6 +49,10 @@ type managedCommandSandbox interface {
 // Run, Output, or CombinedOutput returns.
 var ErrManagedWrapRequired = errors.New("sandbox backend requires WrapCmdManaged or WrapCmdWithEnvManaged for deterministic descriptor cleanup")
 
+// ErrUnsupportedPlatform is returned by New on operating systems without a
+// built-in sandbox backend (anything other than macOS and Linux).
+var ErrUnsupportedPlatform = errors.New("sandboxing is unsupported on this platform")
+
 // WrapCmd applies sandbox restrictions to cmd if sb is non-nil. Returns nil
 // when sb is nil (no sandbox available). Built-in backends return
 // ErrManagedWrapRequired before mutating cmd; use WrapCmdManaged for them.

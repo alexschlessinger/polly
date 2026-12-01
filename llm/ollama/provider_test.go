@@ -265,3 +265,78 @@ func TestMessagesToOllamaReplaysCallIDsAndIndexes(t *testing.T) {
 		t.Fatalf("synthetic ID leaked into a tool response: %+v", out[2])
 	}
 }
+
+func TestOllamaZeroMaxTokensOmitsNumPredict(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		maxTokens int
+		wantSet   bool
+		wantVal   float64
+	}{
+		{name: "zero omits num_predict", maxTokens: 0, wantSet: false},
+		{name: "positive sends num_predict", maxTokens: 64, wantSet: true, wantVal: 64},
+		{name: "negative sentinel sends num_predict", maxTokens: -1, wantSet: true, wantVal: -1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var gotBody map[string]any
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				body, _ := io.ReadAll(r.Body)
+				_ = json.Unmarshal(body, &gotBody)
+				_, _ = w.Write([]byte(
+					`{"message":{"role":"assistant","content":"ok"},"done":false}` + "\n" +
+						`{"message":{"role":"assistant","content":""},"done":true,"prompt_eval_count":1,"eval_count":1}` + "\n"))
+			}))
+			t.Cleanup(server.Close)
+
+			collectOllamaStream(t, server, &contract.CompletionRequest{
+				Model:     "test-model",
+				Messages:  messages.User("hi"),
+				MaxTokens: tc.maxTokens,
+			})
+			opts, _ := gotBody["options"].(map[string]any)
+			val, present := opts["num_predict"]
+			if present != tc.wantSet {
+				t.Fatalf("num_predict present = %v (val=%v), want %v (options=%v)", present, val, tc.wantSet, opts)
+			}
+			if tc.wantSet && val != tc.wantVal {
+				t.Fatalf("num_predict = %v, want %v", val, tc.wantVal)
+			}
+		})
+	}
+}
+
+func TestMessagesToOllama_BoundedContentAndTextParts(t *testing.T) {
+	msgs := []messages.ChatMessage{
+		{
+			Role:    messages.MessageRoleUser,
+			Content: "bounded user prompt",
+			Parts:   []messages.ContentPart{{Type: "artifact", FileName: "message.txt"}},
+		},
+		{
+			Role: messages.MessageRoleAssistant,
+			Parts: []messages.ContentPart{
+				{Type: "text", Text: "Checking now."},
+				{Type: "text", Text: " Tool call c1 (lookup): {}"},
+			},
+		},
+		{
+			Role:    messages.MessageRoleAssistant,
+			Content: "bounded assistant reply",
+			Parts:   []messages.ContentPart{{Type: "artifact", FileName: "message.txt"}},
+		},
+	}
+
+	out := messagesToOllama(msgs)
+	if len(out) != 3 {
+		t.Fatalf("messages len = %d, want 3", len(out))
+	}
+	if out[0].Content != "bounded user prompt" {
+		t.Fatalf("bounded user content = %q, want %q", out[0].Content, "bounded user prompt")
+	}
+	if out[1].Content != "Checking now. Tool call c1 (lookup): {}" {
+		t.Fatalf("assistant parts content = %q, want %q", out[1].Content, "Checking now. Tool call c1 (lookup): {}")
+	}
+	if out[2].Content != "bounded assistant reply" {
+		t.Fatalf("bounded assistant content = %q, want %q", out[2].Content, "bounded assistant reply")
+	}
+}

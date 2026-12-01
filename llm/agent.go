@@ -543,6 +543,13 @@ func BuiltinToolNames() []string {
 	return []string{BuiltinListArtifacts, BuiltinReadArtifact, BuiltinReadTranscript, BuiltinRestoreArtifact}
 }
 
+// ReadOnlyBuiltinNames returns the non-mutating private recall built-ins
+// (omitting restore_artifact). Hosts that do not want artifact restoration
+// writing files on the host pass this as AgentConfig.Builtins.
+func ReadOnlyBuiltinNames() []string {
+	return []string{BuiltinListArtifacts, BuiltinReadArtifact, BuiltinReadTranscript}
+}
+
 // Close releases only the agent's private registry. The caller still owns its
 // registry, MCP clients, and artifact store. Do not call it during Run.
 func (a *Agent) Close() error {
@@ -651,6 +658,8 @@ type agentRun struct {
 	// sent again in its place; its estimate and history boundary let compaction
 	// rebase that count just like a successful response's calibration.
 	rejected, rejectedEstimate, rejectedAt int
+	// errorReported tracks whether onError already fired during the current call.
+	errorReported bool
 }
 
 func (a *Agent) newRun(req *CompletionRequest, cb *AgentCallbacks) *agentRun {
@@ -725,6 +734,7 @@ func ensureDisplayID(msg *messages.ChatMessage) {
 }
 
 func (r *agentRun) onError(err error) {
+	r.errorReported = true
 	if r.cb != nil && r.cb.OnError != nil {
 		r.cb.OnError(err)
 	}

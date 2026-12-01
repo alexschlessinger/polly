@@ -218,3 +218,47 @@ func TestAdaptSamplingByGeneration(t *testing.T) {
 		t.Fatalf("gemini 3: notes %+v, sampling %+v", notes, req.Sampling)
 	}
 }
+
+func TestMessagesToContent_AssistantTextPartsAndBoundedContent(t *testing.T) {
+	msgs := []messages.ChatMessage{
+		{
+			Role:    messages.MessageRoleUser,
+			Content: "bounded user prompt",
+			Parts:   []messages.ContentPart{{Type: "artifact", FileName: "message.txt"}},
+		},
+		{
+			Role: messages.MessageRoleAssistant,
+			Parts: []messages.ContentPart{
+				{Type: "text", Text: "Checking now."},
+				{Type: "text", Text: "Tool call c1 (lookup): {}"},
+			},
+		},
+		{
+			Role:    messages.MessageRoleAssistant,
+			Content: "bounded assistant reply",
+			Parts:   []messages.ContentPart{{Type: "artifact", FileName: "message.txt"}},
+		},
+		{
+			Role:    messages.MessageRoleAssistant,
+			Content: "ignored when text part present",
+			Parts:   []messages.ContentPart{{Type: "text", Text: "authoritative part"}},
+		},
+	}
+
+	contents, _ := messagesToContent(msgs, &contract.ReplayCache{})
+	if len(contents) != 4 {
+		t.Fatalf("contents len = %d, want 4", len(contents))
+	}
+	if len(contents[0].Parts) != 1 || contents[0].Parts[0].Text != "bounded user prompt" {
+		t.Fatalf("bounded user parts = %+v, want [bounded user prompt]", contents[0].Parts)
+	}
+	if len(contents[1].Parts) != 2 || contents[1].Parts[0].Text != "Checking now." || contents[1].Parts[1].Text != "Tool call c1 (lookup): {}" {
+		t.Fatalf("flattened assistant parts = %+v, want two text parts", contents[1].Parts)
+	}
+	if len(contents[2].Parts) != 1 || contents[2].Parts[0].Text != "bounded assistant reply" {
+		t.Fatalf("bounded assistant parts = %+v, want [bounded assistant reply]", contents[2].Parts)
+	}
+	if len(contents[3].Parts) != 1 || contents[3].Parts[0].Text != "authoritative part" {
+		t.Fatalf("assistant with both Content and text Part = %+v, want [authoritative part]", contents[3].Parts)
+	}
+}

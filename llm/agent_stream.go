@@ -25,6 +25,7 @@ import (
 // rejection as too long for the context window compacts the conversation by
 // summarizing it, and the request is sent again, once.
 func (r *agentRun) call(ctx context.Context, iteration int) (*messages.ChatMessage, bool, error) {
+	r.errorReported = false
 	// Only this run's model/compaction path inherits the observer. Tool
 	// contexts can launch independent agents and must not carry it onward.
 	var attemptObserver func(ModelAttemptEvent)
@@ -53,7 +54,11 @@ func (r *agentRun) call(ctx context.Context, iteration int) (*messages.ChatMessa
 			r.onError(overflow)
 			return nil, true, overflow
 		}
-		return nil, true, errors.Join(overflow, err)
+		joined := errors.Join(overflow, err)
+		if !r.errorReported && !errors.Is(err, context.Canceled) {
+			r.onError(joined)
+		}
+		return nil, true, joined
 	}
 	response, err = r.stream(ctx, &req, iteration)
 	if errors.As(err, &overflow) {
@@ -212,6 +217,9 @@ func (r *agentRun) build(ctx context.Context, admitted []messages.ChatMessage) (
 	baseReq := r.loopReq
 	baseReq.Tools = list
 	msgs := contextViewWithExtra(r.msgs, r.projectionTools(viewTools), len(admitted)+1)
+	if a.config.DisableTools && (caps == nil || caps.Tools == nil || *caps.Tools) {
+		msgs = FlattenToolHistory(msgs)
+	}
 	if len(admitted) > 0 {
 		msgs = append(msgs, admitted...)
 	}
