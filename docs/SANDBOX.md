@@ -611,9 +611,12 @@ Both backends filter environments and freeze grants, but their isolation differs
 
 ### Linux: bubblewrap (`bwrap`)
 
-Polly requires the fixed, trusted `/usr/bin/bwrap` and a host that permits its
-namespaces. The launcher uses a read-only root, ordered mounts, PID/IPC namespaces,
-dropped capabilities, seccomp, parent-death teardown, and a new session.
+Polly requires the fixed, trusted `/usr/bin/bwrap` (or, when absent on NixOS,
+`/run/current-system/sw/bin/bwrap` resolved strictly through root-owned,
+non-group/world-writable directories and symlinks to a root-owned regular
+executable) and a host that permits its namespaces. The launcher uses a
+read-only root, ordered mounts, PID/IPC namespaces, dropped capabilities,
+seccomp, parent-death teardown, and a new session.
 
 Without socket grants, the filter blocks filesystem/abstract Unix sockets,
 AF_VSOCK, and io_uring socket setup. Private anonymous stream and sequenced-packet

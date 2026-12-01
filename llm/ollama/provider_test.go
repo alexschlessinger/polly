@@ -265,3 +265,42 @@ func TestMessagesToOllamaReplaysCallIDsAndIndexes(t *testing.T) {
 		t.Fatalf("synthetic ID leaked into a tool response: %+v", out[2])
 	}
 }
+
+func TestOllamaZeroMaxTokensOmitsNumPredict(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		maxTokens int
+		wantSet   bool
+		wantVal   float64
+	}{
+		{name: "zero omits num_predict", maxTokens: 0, wantSet: false},
+		{name: "positive sends num_predict", maxTokens: 64, wantSet: true, wantVal: 64},
+		{name: "negative sentinel sends num_predict", maxTokens: -1, wantSet: true, wantVal: -1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var gotBody map[string]any
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				body, _ := io.ReadAll(r.Body)
+				_ = json.Unmarshal(body, &gotBody)
+				_, _ = w.Write([]byte(
+					`{"message":{"role":"assistant","content":"ok"},"done":false}` + "\n" +
+						`{"message":{"role":"assistant","content":""},"done":true,"prompt_eval_count":1,"eval_count":1}` + "\n"))
+			}))
+			t.Cleanup(server.Close)
+
+			collectOllamaStream(t, server, &contract.CompletionRequest{
+				Model:     "test-model",
+				Messages:  messages.User("hi"),
+				MaxTokens: tc.maxTokens,
+			})
+			opts, _ := gotBody["options"].(map[string]any)
+			val, present := opts["num_predict"]
+			if present != tc.wantSet {
+				t.Fatalf("num_predict present = %v (val=%v), want %v (options=%v)", present, val, tc.wantSet, opts)
+			}
+			if tc.wantSet && val != tc.wantVal {
+				t.Fatalf("num_predict = %v, want %v", val, tc.wantVal)
+			}
+		})
+	}
+}

@@ -21,8 +21,19 @@ func WithNativeTools() RegistryOption {
 	}
 }
 
+// WithNativeToolsOptIn installs all native tool constructors (including
+// view_image) without auto-registering any tool at construction time. Hosts
+// that require every tool to be opted in explicitly use this instead of
+// WithNativeTools followed by Remove("view_image").
+func WithNativeToolsOptIn() RegistryOption {
+	return func(o *registryOptions) {
+		o.native = true
+		o.nativeOptIn = true
+	}
+}
+
 // installNativeTools is the one place native tools enter a registry.
-func installNativeTools(r *ToolRegistry) {
+func installNativeTools(r *ToolRegistry, optIn bool) {
 	r.native = true
 
 	r.nativeTools["bash"] = func(registry *ToolRegistry) (Tool, error) {
@@ -79,9 +90,12 @@ func installNativeTools(r *ToolRegistry) {
 	registerRexNativeTools(r)
 
 	// view_image is present on every native registry, whatever a selection
-	// names: it reads under the same policy as the file tools and is how the
-	// model sees an image a command produced.
-	viewer := NewViewImageTool(r)
-	r.Register(viewer)
-	r.MarkBuiltin(viewer.GetName())
+	// names, unless WithNativeToolsOptIn was used: it reads under the same
+	// policy as the file tools and is how the model sees an image a command
+	// produced.
+	if !optIn {
+		viewer := NewViewImageTool(r)
+		r.Register(viewer)
+		r.MarkBuiltin(viewer.GetName())
+	}
 }

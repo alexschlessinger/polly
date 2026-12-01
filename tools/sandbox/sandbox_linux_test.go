@@ -2004,6 +2004,9 @@ func TestLinuxBwrapExecutableIsTrusted(t *testing.T) {
 	if err := validateLinuxBwrapExecutable(special); err == nil || !strings.Contains(err.Error(), "must not be setuid or setgid") {
 		t.Fatalf("setuid bwrap validation error = %v, want special-bit rejection", err)
 	}
+	if _, err := resolveTrustedLinuxBwrapPath(symlink); err == nil {
+		t.Fatal("user-owned symlinked bwrap path was accepted by resolveTrustedLinuxBwrapPath")
+	}
 }
 
 func TestLinuxSandboxIgnoresPATHBwrap(t *testing.T) {

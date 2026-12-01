@@ -13,9 +13,13 @@ import (
 type DeriveOption func(*deriveOptions)
 
 type deriveOptions struct {
-	allow          []string
-	deny           []string
-	denyParentOnly bool
+	allow           []string
+	allowExact      map[string]bool
+	allowExactSet   bool
+	deny            []string
+	denyAll         bool
+	denyParentOnly  bool
+	excludeBuiltins bool
 }
 
 // AllowTools limits the tools a derived registry sees to those matching one
@@ -25,6 +29,41 @@ type deriveOptions struct {
 func AllowTools(patterns ...string) DeriveOption {
 	return func(o *deriveOptions) {
 		o.allow = appendUniqueStrings(o.allow, patterns)
+	}
+}
+
+// AllowExact limits the tools a derived registry sees to the exact tool names
+// listed, without glob matching. Passing no names hides every inherited tool
+// (the same as AllowNone). Repeated options accumulate.
+func AllowExact(names ...string) DeriveOption {
+	return func(o *deriveOptions) {
+		o.allowExactSet = true
+		if o.allowExact == nil {
+			o.allowExact = make(map[string]bool, len(names))
+		}
+		for _, name := range names {
+			if name != "" {
+				o.allowExact[name] = true
+			}
+		}
+	}
+}
+
+// AllowNone hides every inherited parent tool from a derived registry while
+// preserving the parent's sandbox policy and allowing tools registered directly
+// on the derived registry as always-allowed built-ins.
+func AllowNone() DeriveOption {
+	return func(o *deriveOptions) {
+		o.denyAll = true
+	}
+}
+
+// ExcludeBuiltins prevents a derived registry from inheriting the parent's
+// builtinTools markers into its always-allowed set, so an allow-list or
+// AllowNone bounds parent built-ins (such as view_image) as well.
+func ExcludeBuiltins() DeriveOption {
+	return func(o *deriveOptions) {
+		o.excludeBuiltins = true
 	}
 }
 
@@ -48,10 +87,16 @@ func DenyParentOnly() DeriveOption {
 }
 
 func (o deriveOptions) filter() func(name string) bool {
-	if len(o.allow) == 0 && len(o.deny) == 0 {
+	if o.denyAll {
+		return func(string) bool { return false }
+	}
+	if !o.allowExactSet && len(o.allow) == 0 && len(o.deny) == 0 {
 		return nil
 	}
 	return func(name string) bool {
+		if o.allowExactSet && !o.allowExact[name] {
+			return false
+		}
 		if len(o.allow) > 0 && !matchesAnyToolPattern(o.allow, name) {
 			return false
 		}
@@ -101,19 +146,42 @@ func (r *ToolRegistry) Derive(opts ...DeriveOption) *ToolRegistry {
 	derived.viewAllowed = o.filter()
 	derived.denyParentOnly = o.denyParentOnly
 	// Built-ins stay visible and allowed through the view whatever it lets
-	// through of the parent's tools, and whatever policy it activates.
-	r.mu.RLock()
-	for name := range r.builtinTools {
-		if o.denyParentOnly {
-			if tool, ok := r.lookupLocked(name); ok && ParentOnly(tool) {
-				continue
+	// through of the parent's tools, and whatever policy it activates, unless
+	// the caller asked to exclude them.
+	if !o.excludeBuiltins {
+		r.mu.RLock()
+		for name := range r.builtinTools {
+			if o.denyParentOnly {
+				if tool, ok := r.lookupLocked(name); ok && ParentOnly(tool) {
+					continue
+				}
 			}
+			derived.builtinTools[name] = true
+			derived.alwaysAllowedTools[name] = true
 		}
-		derived.builtinTools[name] = true
-		derived.alwaysAllowedTools[name] = true
+		r.mu.RUnlock()
 	}
-	r.mu.RUnlock()
 	return derived
+}
+
+// OwnTools returns the tools registered directly on this registry, sorted by
+// name, without tools inherited from a parent registry.
+func (r *ToolRegistry) OwnTools() []Tool {
+	if r == nil {
+		return nil
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	names := make([]string, 0, len(r.tools))
+	for name := range r.tools {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	out := make([]Tool, 0, len(names))
+	for _, name := range names {
+		out = append(out, r.tools[name])
+	}
+	return out
 }
 
 // viewVisibleLocked reports whether the derived registry's allow-list lets

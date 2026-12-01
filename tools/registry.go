@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"context"
 	"fmt"
 	"log/slog"
 	"os"
@@ -130,6 +131,7 @@ type registryOptions struct {
 	unsafeNoSandbox       bool
 	changeTracker         ChangeTracker
 	native                bool
+	nativeOptIn           bool
 }
 
 // RegistryOption configures a ToolRegistry.
@@ -179,7 +181,7 @@ func newRegistry(o registryOptions) *ToolRegistry {
 		changeTracker:         o.changeTracker,
 	}
 	if o.native {
-		installNativeTools(registry)
+		installNativeTools(registry, o.nativeOptIn)
 	}
 	return registry
 }
@@ -527,14 +529,28 @@ func (r *ToolRegistry) prepareShellToolWithNamespace(path, namespace string) (st
 	}, nil
 }
 
-// LoadToolAuto attempts to load a tool, auto-detecting if it's native, shell tool, or MCP server
+// LoadToolAuto attempts to load a tool, auto-detecting if it's native, shell
+// tool, or MCP server (including multi-server "path.json#servername" specs).
 func (r *ToolRegistry) LoadToolAuto(pathOrServer string) (LoadResult, error) {
+	return r.LoadToolAutoChecked(context.Background(), pathOrServer, nil)
+}
+
+// LoadToolAutoChecked stages a native, shell, or MCP tool (including
+// "path.json#servername" specs) without mutating the registry or retiring any
+// existing MCP clients, invokes check on a derived preview registry carrying
+// the staged tools, and commits only if check returns nil. If check fails, any
+// staged MCP clients are closed and the registry remains unchanged.
+func (r *ToolRegistry) LoadToolAutoChecked(ctx context.Context, pathOrServer string, check func(preview *ToolRegistry) error) (LoadResult, error) {
 	if factory, isNative := r.nativeFactory(pathOrServer); isNative {
 		tool, err := factory()
 		if err != nil {
 			return LoadResult{}, err
 		}
-		r.Register(tool)
+		record := stagedToolRecord{name: registeredName(tool), tool: tool}
+		if err := r.checkStagedPreview([]stagedToolRecord{record}, check); err != nil {
+			return LoadResult{}, err
+		}
+		r.installStaged([]stagedToolRecord{record})
 		return LoadResult{
 			Type: "native",
 			Servers: []ServerResult{{
@@ -544,8 +560,8 @@ func (r *ToolRegistry) LoadToolAuto(pathOrServer string) (LoadResult, error) {
 		}, nil
 	}
 
-	// Check if file exists
-	info, err := os.Stat(pathOrServer)
+	filePath, serverName := ParseServerSpec(pathOrServer)
+	info, err := os.Stat(filePath)
 	if os.IsNotExist(err) {
 		return LoadResult{}, fmt.Errorf("file not found: %s", pathOrServer)
 	}
@@ -553,14 +569,50 @@ func (r *ToolRegistry) LoadToolAuto(pathOrServer string) (LoadResult, error) {
 		return LoadResult{}, fmt.Errorf("cannot access %s: %v", pathOrServer, err)
 	}
 
-	// JSON files are MCP configs; anything else must be an executable shell tool.
-	if strings.HasSuffix(strings.ToLower(pathOrServer), ".json") {
-		return r.LoadMCPServer(pathOrServer)
+	// JSON files (including path.json#server specs) are MCP configs; anything
+	// else must be an executable shell tool.
+	if serverName != "" || strings.HasSuffix(strings.ToLower(filePath), ".json") {
+		state := r.snapshotMCPLoad()
+		defer r.releaseMCPLoad(state)
+		records, result, err := r.prepareMCPServerWithNamespacePrefix(ctx, pathOrServer, "")
+		if err != nil {
+			return LoadResult{}, err
+		}
+		if err := r.checkStagedPreview(records, check); err != nil {
+			closeStagedToolRecords(records)
+			return LoadResult{}, err
+		}
+		if err := r.commitMCPLoad(ctx, state, records, ""); err != nil {
+			return LoadResult{}, err
+		}
+		return result, nil
 	}
 	if info.Mode()&0111 == 0 {
 		return LoadResult{}, fmt.Errorf("%s is not executable (for shell tools, run: chmod +x %s)", pathOrServer, pathOrServer)
 	}
-	return r.LoadShellTool(pathOrServer)
+	record, result, err := r.prepareShellToolWithNamespace(pathOrServer, "")
+	if err != nil {
+		return LoadResult{}, err
+	}
+	if err := r.checkStagedPreview([]stagedToolRecord{record}, check); err != nil {
+		return LoadResult{}, err
+	}
+	r.installStaged([]stagedToolRecord{record})
+	return result, nil
+}
+
+func (r *ToolRegistry) checkStagedPreview(records []stagedToolRecord, check func(preview *ToolRegistry) error) error {
+	if check == nil {
+		return nil
+	}
+	preview := r.Derive()
+	defer preview.Close()
+	for _, record := range records {
+		if record.tool != nil {
+			preview.Register(record.tool)
+		}
+	}
+	return check(preview)
 }
 
 // Close detaches owned resources before shutting them down. External shutdown

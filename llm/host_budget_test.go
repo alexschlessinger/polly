@@ -1,0 +1,205 @@
+package llm
+
+import (
+	"context"
+	"io"
+	"slices"
+	"strings"
+	"testing"
+	"unicode/utf8"
+
+	"github.com/alexschlessinger/pollytool/messages"
+	"github.com/alexschlessinger/pollytool/tools"
+)
+
+func TestReadOnlyBuiltinNamesOmitsRestoreArtifact(t *testing.T) {
+	store := newTestArtifactStore()
+	reg := tools.NewToolRegistry(nil)
+	defer reg.Close()
+
+	agent := NewAgent(nil, reg, AgentConfig{
+		ArtifactStore: store,
+		Builtins:      ReadOnlyBuiltinNames(),
+	})
+	defer agent.Close()
+
+	if _, ok := agent.ToolRegistry().Get(BuiltinRestoreArtifact); ok {
+		t.Fatal("ReadOnlyBuiltinNames installed restore_artifact")
+	}
+	for _, want := range []string{BuiltinListArtifacts, BuiltinReadArtifact, BuiltinReadTranscript} {
+		if _, ok := agent.ToolRegistry().Get(want); !ok {
+			t.Fatalf("ReadOnlyBuiltinNames missing %s", want)
+		}
+	}
+}
+
+func TestEstimateContextFloorMatchesAgentProjection(t *testing.T) {
+	store := newTestArtifactStore()
+	reg := tools.NewToolRegistry([]tools.Tool{
+		&tools.Func{Name: "alpha", Desc: "first tool", Run: func(context.Context, tools.Args) (string, error) { return "ok", nil }},
+	})
+	defer reg.Close()
+
+	prompt := "You are a concise assistant."
+	model := "openai/gpt-5.4"
+	probe := messages.ChatMessage{Role: messages.MessageRoleUser, Content: "x"}
+
+	for _, tc := range []struct {
+		name          string
+		builtins      []string
+		withArtifacts bool
+		disableTools  bool
+	}{
+		{name: "read-only builtins with artifacts", builtins: ReadOnlyBuiltinNames(), withArtifacts: true},
+		{name: "no builtins with tools", builtins: []string{}, withArtifacts: false},
+		{name: "disabled tools", builtins: []string{}, withArtifacts: false, disableTools: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			floor, err := EstimateContextFloor(ContextFloorOptions{
+				Registry:      reg,
+				Builtins:      tc.builtins,
+				WithArtifacts: tc.withArtifacts,
+				DisableTools:  tc.disableTools,
+				Model:         model,
+				SystemPrompt:  prompt,
+			})
+			if err != nil {
+				t.Fatalf("EstimateContextFloor: %v", err)
+			}
+
+			cfg := AgentConfig{
+				Builtins:     tc.builtins,
+				DisableTools: tc.disableTools,
+			}
+			if tc.withArtifacts {
+				cfg.ArtifactStore = store
+			}
+			agent := NewAgent(nil, reg, cfg)
+			defer agent.Close()
+
+			var actual int
+			veto := context.Canceled
+			_, _ = agent.Run(context.Background(), &CompletionRequest{
+				Model: model,
+				Messages: []messages.ChatMessage{
+					{Role: messages.MessageRoleSystem, Content: prompt},
+					probe,
+				},
+			}, &AgentCallbacks{
+				BeforeFirstRequest: func(stats ProjectionStats) error {
+					actual = stats.RequestEstimatedTokens - EstimateMessageTokens(probe)
+					return veto
+				},
+			})
+			if floor != actual {
+				t.Fatalf("EstimateContextFloor = %d, want exact agent projection overhead %d", floor, actual)
+			}
+		})
+	}
+}
+
+func TestBoundMessageStoresArtifactAndRespectsReadable(t *testing.T) {
+	store := newTestArtifactStore()
+	body := strings.Repeat("hello世界 ", 600)
+	msg := messages.ChatMessage{Role: messages.MessageRoleUser, Content: body}
+
+	// Under budget: returned unchanged.
+	same, err := BoundMessage(context.Background(), store, msg, EstimateMessageTokens(msg)+10, true)
+	if err != nil {
+		t.Fatalf("BoundMessage under budget: %v", err)
+	}
+	if same.Content != body || len(same.Parts) != 0 {
+		t.Fatal("under-budget message was modified")
+	}
+
+	for _, readable := range []bool{true, false} {
+		bounded, err := BoundMessage(context.Background(), store, msg, 120, readable)
+		if err != nil {
+			t.Fatalf("BoundMessage(readable=%v): %v", readable, err)
+		}
+		if !utf8.ValidString(bounded.Content) {
+			t.Fatalf("BoundMessage(readable=%v) produced invalid UTF-8", readable)
+		}
+		if got := EstimateMessageTokens(bounded); got > 120 {
+			t.Fatalf("bounded tokens = %d, want <= 120", got)
+		}
+		if len(bounded.Parts) != 1 || bounded.Parts[0].Artifact == nil {
+			t.Fatalf("expected artifact part, got %+v", bounded.Parts)
+		}
+		hasToolHint := strings.Contains(bounded.Content, BuiltinReadArtifact)
+		if hasToolHint != readable {
+			t.Fatalf("readable=%v: receipt has read_artifact hint = %v (%q)", readable, hasToolHint, bounded.Content)
+		}
+		rc, err := store.Open(context.Background(), bounded.Parts[0].Artifact.ID)
+		if err != nil {
+			t.Fatalf("open stored artifact: %v", err)
+		}
+		raw, _ := io.ReadAll(rc)
+		_ = rc.Close()
+		if string(raw) != body {
+			t.Fatal("stored artifact bytes do not match original message")
+		}
+	}
+}
+
+func TestDisableToolsFlattensPriorToolBlocksAfterCompaction(t *testing.T) {
+	var sent []messages.ChatMessage
+	client := ownershipLLM(func(_ context.Context, req *CompletionRequest) messages.ChatMessage {
+		sent = append([]messages.ChatMessage(nil), req.Messages...)
+		return messages.ChatMessage{Role: messages.MessageRoleAssistant, Content: "summary", StopReason: messages.StopReasonEndTurn}
+	})
+
+	agent := NewAgent(client, nil, AgentConfig{DisableTools: true})
+	defer agent.Close()
+
+	history := []messages.ChatMessage{
+		{Role: messages.MessageRoleUser, Content: "check status"},
+		{
+			Role:       messages.MessageRoleAssistant,
+			TextBlocks: []messages.AssistantText{{Phase: messages.PhaseCommentary, Text: "Checking now."}},
+			ToolCalls:  []messages.ChatMessageToolCall{{ID: "c1", Name: "status", Arguments: `{"verbose":true}`}},
+			StopReason: messages.StopReasonToolUse,
+		},
+		{Role: messages.MessageRoleTool, ToolCallID: "c1", ToolName: "status", Content: strings.Repeat("HUGE-CLEARED-PAYLOAD ", 200)},
+		messages.Compaction{ClearThrough: "c1"}.Message(),
+		{Role: messages.MessageRoleAssistant, Content: "all good"},
+		{Role: messages.MessageRoleUser, Content: "relay this"},
+	}
+
+	if _, err := agent.Run(context.Background(), &CompletionRequest{Messages: history}, nil); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+
+	var sawCalled, sawResult bool
+	for _, msg := range sent {
+		if len(msg.ToolCalls) > 0 || msg.Role == messages.MessageRoleTool {
+			t.Fatalf("DisableTools request still contained raw tool block: %+v", msg)
+		}
+		text := msg.GetContent()
+		if strings.Contains(text, "HUGE-CLEARED-PAYLOAD") {
+			t.Fatal("cleared tool payload leaked through DisableTools flattening")
+		}
+		if msg.Role == messages.MessageRoleAssistant && strings.Contains(text, "Tool call c1 (status):") {
+			sawCalled = true
+			if !strings.Contains(text, "Checking now.") {
+				t.Fatalf("commentary TextBlocks lost during flattening: %q", text)
+			}
+		}
+		if msg.Role == messages.MessageRoleUser && strings.Contains(text, "Result of tool call c1 (status):") {
+			sawResult = true
+			if synthetic, _ := msg.Metadata[messages.MetadataKeyAgentSynthetic].(bool); !synthetic {
+				t.Fatalf("flattened tool result missing synthetic metadata: %+v", msg.Metadata)
+			}
+		}
+	}
+	if !sawCalled || !sawResult {
+		t.Fatalf("expected flattened call and result in sent messages (called=%v result=%v): %+v", sawCalled, sawResult, sent)
+	}
+	// Ensure caller history was not mutated.
+	if len(history[1].ToolCalls) != 1 || history[2].Role != messages.MessageRoleTool || history[2].Metadata != nil {
+		t.Fatal("caller history was mutated")
+	}
+	if !slices.Equal(ReadOnlyBuiltinNames(), []string{BuiltinListArtifacts, BuiltinReadArtifact, BuiltinReadTranscript}) {
+		t.Fatalf("unexpected ReadOnlyBuiltinNames: %v", ReadOnlyBuiltinNames())
+	}
+}

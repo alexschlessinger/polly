@@ -19,7 +19,10 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-const linuxBwrapPath = "/usr/bin/bwrap"
+const (
+	linuxBwrapPath      = "/usr/bin/bwrap"
+	linuxNixOSBwrapPath = "/run/current-system/sw/bin/bwrap"
+)
 
 type linuxSandbox struct {
 	cfg            Config
@@ -33,7 +36,8 @@ type linuxSandbox struct {
 
 // New creates a Sandbox for Linux using bubblewrap (bwrap).
 func New(cfg Config) (Sandbox, error) {
-	if err := validateLinuxBwrapExecutable(linuxBwrapPath); err != nil {
+	bwrapPath, err := resolveLinuxBwrapExecutable()
+	if err != nil {
 		return nil, err
 	}
 	tempRoots, runRoots := privateLinuxRoots()
@@ -68,7 +72,7 @@ func New(cfg Config) (Sandbox, error) {
 	}
 	return &linuxSandbox{
 		cfg:            cfg,
-		bwrapPath:      linuxBwrapPath,
+		bwrapPath:      bwrapPath,
 		tempRoots:      tempRoots,
 		runRoots:       runRoots,
 		homeRoots:      homeRoots,
@@ -121,6 +125,84 @@ func freezeAuthorityPathsForPlatform(cfg Config) (Config, error) {
 		}
 	}
 	return cfg, nil
+}
+
+func resolveLinuxBwrapExecutable() (string, error) {
+	err := validateLinuxBwrapExecutable(linuxBwrapPath)
+	if err == nil {
+		return linuxBwrapPath, nil
+	}
+	if errors.Is(err, os.ErrNotExist) {
+		if resolved, nixErr := resolveTrustedLinuxBwrapPath(linuxNixOSBwrapPath); nixErr == nil {
+			return resolved, nil
+		}
+	}
+	return "", err
+}
+
+// resolveTrustedLinuxBwrapPath resolves an absolute system path such as NixOS's
+// /run/current-system/sw/bin/bwrap by requiring every ancestor directory and
+// symlink hop to be root-owned and immutable to non-root users, then validating
+// the resolved regular executable with validateLinuxBwrapExecutable.
+func resolveTrustedLinuxBwrapPath(path string) (string, error) {
+	if !filepath.IsAbs(path) {
+		return "", fmt.Errorf("Linux sandbox backend %q must be an absolute path", path)
+	}
+	current := filepath.Clean(path)
+	const maxSymlinkHops = 40
+	for hops := 0; hops <= maxSymlinkHops; {
+		parts := strings.Split(strings.TrimPrefix(current, "/"), "/")
+		prefix := "/"
+		restarted := false
+		for i, part := range parts {
+			if part == "" {
+				continue
+			}
+			prefix = filepath.Join(prefix, part)
+			info, err := os.Lstat(prefix)
+			if err != nil {
+				return "", fmt.Errorf("Linux sandbox backend unavailable: %w", err)
+			}
+			stat, ok := info.Sys().(*syscall.Stat_t)
+			if !ok || stat.Uid != 0 {
+				return "", fmt.Errorf("Linux sandbox backend path %q is not root-owned", prefix)
+			}
+			if info.Mode()&os.ModeSymlink != 0 {
+				hops++
+				if hops > maxSymlinkHops {
+					return "", fmt.Errorf("Linux sandbox backend %q exceeded symlink hop limit", path)
+				}
+				target, err := os.Readlink(prefix)
+				if err != nil {
+					return "", fmt.Errorf("read Linux sandbox backend symlink %q: %w", prefix, err)
+				}
+				if !filepath.IsAbs(target) {
+					target = filepath.Join(filepath.Dir(prefix), target)
+				}
+				if i+1 < len(parts) {
+					target = filepath.Join(append([]string{target}, parts[i+1:]...)...)
+				}
+				current = filepath.Clean(target)
+				restarted = true
+				break
+			}
+			if i+1 < len(parts) {
+				if !info.IsDir() {
+					return "", fmt.Errorf("Linux sandbox backend ancestor %q is not a directory", prefix)
+				}
+				if info.Mode().Perm()&0022 != 0 {
+					return "", fmt.Errorf("Linux sandbox backend ancestor %q is writable by non-root users", prefix)
+				}
+			}
+		}
+		if !restarted {
+			if err := validateLinuxBwrapExecutable(current); err != nil {
+				return "", err
+			}
+			return current, nil
+		}
+	}
+	return "", fmt.Errorf("Linux sandbox backend %q exceeded symlink hop limit", path)
 }
 
 func validateLinuxBwrapExecutable(path string) error {

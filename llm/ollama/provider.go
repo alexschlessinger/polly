@@ -98,8 +98,9 @@ func (o *Provider) ChatCompletionStream(ctx context.Context, req *contract.Compl
 		// contract; the value is sent explicitly so the request body states
 		// the mode either way.
 		isStreaming := req.IsStreaming()
-		options := map[string]any{
-			"num_predict": req.MaxTokens,
+		options := map[string]any{}
+		if req.MaxTokens != 0 {
+			options["num_predict"] = req.MaxTokens
 		}
 		if req.Temperature != nil {
 			options["temperature"] = *req.Temperature
