@@ -138,6 +138,16 @@ func (w *remoteWorker) rejoin(ctx context.Context) (*control.Client, error) {
 // conn is the worker's connection, reached where there is none and reached
 // again where the last one ended.
 func (w *remoteWorker) conn(ctx context.Context) (*control.Client, error) {
+	return w.dial(ctx, true)
+}
+
+// reconnect drops the worker's connection and reaches its worker again,
+// starting nothing: for a turn whose connection ended while it ran.
+func (w *remoteWorker) reconnect(ctx context.Context) (*control.Client, error) {
+	return w.dial(ctx, false)
+}
+
+func (w *remoteWorker) dial(ctx context.Context, allowStart bool) (*control.Client, error) {
 	if w.closed.Load() {
 		return nil, errBackendClosed
 	}
@@ -151,6 +161,13 @@ func (w *remoteWorker) conn(ctx context.Context) (*control.Client, error) {
 	}
 	if c := w.client.Load(); c != nil && c.Err() == nil {
 		return c, nil
+	}
+	if !allowStart {
+		c, err := w.rejoin(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return w.publish(c)
 	}
 	if w.everConnected.Load() {
 		// The worker was there: look for it again, and start it again only
@@ -164,30 +181,6 @@ func (w *remoteWorker) conn(ctx context.Context) (*control.Client, error) {
 		return nil, err
 	}
 	return w.publish(reached.Client)
-}
-
-// reconnect drops the worker's connection and reaches its worker again,
-// starting nothing: for a turn whose connection ended while it ran.
-func (w *remoteWorker) reconnect(ctx context.Context) (*control.Client, error) {
-	if w.closed.Load() {
-		return nil, errBackendClosed
-	}
-	if c := w.client.Load(); c != nil && c.Err() == nil {
-		return c, nil
-	}
-	w.dialMu.Lock()
-	defer w.dialMu.Unlock()
-	if w.closed.Load() {
-		return nil, errBackendClosed
-	}
-	if c := w.client.Load(); c != nil && c.Err() == nil {
-		return c, nil
-	}
-	c, err := w.rejoin(ctx)
-	if err != nil {
-		return nil, err
-	}
-	return w.publish(c)
 }
 
 func (w *remoteWorker) publish(c *control.Client) (*control.Client, error) {
@@ -255,13 +248,35 @@ type remoteSession struct {
 	mu      sync.Mutex
 	running bool
 	// attach is a turn that ran elsewhere as the session was opened, which
-	// the tab follows as its first turn (backend_attach_tui.go).
+	// the tab follows as its first turn (backend_attach.go).
 	attach *remoteAttach
+}
+
+// closeAttach releases an unclaimed attach client if the session closes before
+// followRemoteTurn takes ownership of it.
+func (r *remoteSession) closeAttach() error {
+	if r == nil {
+		return nil
+	}
+	r.mu.Lock()
+	a := r.attach
+	r.attach = nil
+	r.mu.Unlock()
+	if a == nil {
+		return nil
+	}
+	if r.session != nil {
+		r.session.ShowAll()
+	}
+	if a.client != nil {
+		return a.client.Close()
+	}
+	return nil
 }
 
 // openRemoteState opens contextID on the backend: a conversation state with
 // no agent of its own, whose turns run in the backend.
-func (b *remoteBackend) openRemoteState(ctx context.Context, o *conversationOpener, contextID string, settings Settings, auto bool) (*conversationState, error) {
+func (b *remoteBackend) openRemoteState(ctx context.Context, o *conversationOpener, contextID string, settings Settings, auto bool) (_ *conversationState, retErr error) {
 	if err := validateBackendModel(settings.Model); err != nil {
 		return nil, err
 	}
@@ -272,6 +287,11 @@ func (b *remoteBackend) openRemoteState(ctx context.Context, o *conversationOpen
 	if err != nil {
 		return nil, err
 	}
+	defer func() {
+		if retErr != nil {
+			retErr = closeAfterError(sess, "session", retErr)
+		}
+	}()
 	rpc, ok := sess.(*control.RPCSession)
 	if !ok {
 		return nil, errors.New("the control backend opened a session it does not serve")

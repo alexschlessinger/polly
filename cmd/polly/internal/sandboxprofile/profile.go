@@ -12,6 +12,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/alexschlessinger/pollytool/internal/envstorage"
@@ -454,4 +455,74 @@ func Write(path string, profile Profile) error {
 		return err
 	}
 	return os.Rename(tmp.Name(), path)
+}
+
+// ErrUsage reports that the arguments passed to ParseItem do not match a
+// recognized profile item kind or arity.
+var ErrUsage = errors.New("invalid sandbox profile item")
+
+// ParseItem reads one item as /sandbox allow or sandbox_propose spells it. A
+// path is taken from the working directory with ~ expanded and must exist; the
+// home directory is spelled ~ in the profile. An env value that names a path
+// inside the workspace or its cache directory is stored as @workspace or @cache.
+func ParseItem(ws Workspace, args []string) (Item, error) {
+	if len(args) < 2 {
+		return Item{}, ErrUsage
+	}
+	kind, rest := args[0], strings.Join(args[1:], " ")
+	switch kind {
+	case KindRead, KindWrite:
+		path := ExpandHome(rest)
+		if !filepath.IsAbs(path) {
+			path = filepath.Join(ws.Dir, path)
+		}
+		path = filepath.Clean(path)
+		if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+			return Item{}, fmt.Errorf("%s does not exist", HomeRelativePath(path))
+		} else if err != nil {
+			return Item{}, err
+		}
+		return Item{Kind: kind, Path: HomeRelativePath(path)}, nil
+	case KindEnv:
+		name, value, ok := strings.Cut(rest, "=")
+		if !ok || name == "" || value == "" {
+			return Item{}, errors.New("usage: /sandbox allow env NAME=VALUE, with a VALUE under @workspace, @cache, @state or @config")
+		}
+		value = profileEnvValue(ws, value)
+		_, _, managedErr := ws.Storage.Active().Lookup(value)
+		return Item{Kind: kind, Name: name, Value: value, Managed: managedErr == nil}, nil
+	case KindPassEnv:
+		names := slices.DeleteFunc(slices.Clone(args[1:]), func(arg string) bool { return arg == "--members" })
+		if len(names) != 1 {
+			return Item{}, errors.New("usage: /sandbox allow passenv NAME [--members]")
+		}
+		return Item{Kind: kind, Name: names[0], Members: len(names) < len(args)-1}, nil
+	}
+	return Item{}, ErrUsage
+}
+
+// profileEnvValue spells an env value the way the profile stores it: a path
+// inside the workspace's cache directory or the workspace from @cache or
+// @workspace, anything else as given for the judge to refuse.
+func profileEnvValue(ws Workspace, value string) string {
+	if strings.HasPrefix(value, "@") {
+		return value
+	}
+	path := ExpandHome(value)
+	if !filepath.IsAbs(path) {
+		path = filepath.Join(ws.Dir, path)
+	}
+	for _, root := range []struct{ name, path string }{{CacheVar, ws.Cache}, {WorkspaceVar, ws.Dir}} {
+		for _, spelling := range PathSpellings(path) {
+			if !sandbox.PathWithin(spelling, root.path) {
+				continue
+			}
+			rel, _ := filepath.Rel(root.path, spelling)
+			if rel == "." {
+				return root.name
+			}
+			return root.name + "/" + filepath.ToSlash(rel)
+		}
+	}
+	return value
 }

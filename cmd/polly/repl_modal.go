@@ -135,9 +135,18 @@ func (m *replModal) filteredItems() []replModalItem {
 		for _, item := range m.items {
 			parents[item.value] = item.parent
 		}
+		var seen map[string]bool
 		for _, item := range m.items {
+			if item.parent == "" {
+				out = append(out, item)
+				continue
+			}
 			visible := true
-			seen := map[string]bool{}
+			if seen == nil {
+				seen = make(map[string]bool)
+			} else {
+				clear(seen)
+			}
 			for parent := item.parent; parent != ""; parent = parents[parent] {
 				if seen[parent] || !m.expanded[parent] {
 					visible = false
@@ -180,7 +189,7 @@ func (m *replModal) toggle(expand bool) bool {
 	if len(items) == 0 {
 		return false
 	}
-	m.selected = min(m.selected, len(items)-1)
+	m.selected = max(0, min(m.selected, len(items)-1))
 	item := items[m.selected]
 	target := item.value
 	if item.parent != "" && (!expand && !m.expanded[item.value] || item.children == 0) {
@@ -238,10 +247,10 @@ func (m *replModal) settleListScroll(total, visible int) {
 	}
 	m.top = max(0, min(m.top, total-visible))
 	if m.selected < m.top {
-		m.top = m.selected
+		m.top = max(0, m.selected)
 	}
 	if m.selected >= m.top+visible {
-		m.top = m.selected - visible + 1
+		m.top = max(0, m.selected-visible+1)
 	}
 }
 
@@ -485,12 +494,66 @@ func (m *replModal) awaited() bool {
 	return m.sandboxTry != nil && m.sandboxTry.review != nil && !m.sandboxTry.answered
 }
 
-// expandPickerParent lists name's agents in the session picker from now on.
-func (r *managedREPL) expandPickerParent(name string) {
-	if r.pickerExpanded == nil {
-		r.pickerExpanded = make(map[string]bool)
+// removeModalLocked removes modal from m wherever it lives: open on screen or
+// in a hosted dialog panel, parked in m.pendingModal, or sitting on a
+// background tab. It reports whether modal was found and removed. Caller holds
+// m.mu.
+func (r *managedREPL) removeModalLocked(m *replModel, modal *replModal, returnFocus bool) bool {
+	if modal == nil {
+		return false
 	}
-	r.pickerExpanded[name] = true
+	if r.modalActive(modal) {
+		r.closeDialog(modal, returnFocus)
+		return true
+	}
+	if m == nil {
+		return false
+	}
+	switch {
+	case m.pendingModal == modal:
+		m.pendingModal = nil
+		return true
+	case m.modal != modal:
+		return false
+	case m == r.model:
+		r.closeModal()
+		return true
+	default:
+		modal.wipe()
+		m.modal, m.pendingModal = m.pendingModal, nil
+		return true
+	}
+}
+
+// renderDialogButtons renders a horizontal row of [ label ] buttons with the
+// focused button highlighted, returning the styled row and per-button X spans.
+func renderDialogButtons(labels []string, focus int) (string, [][2]int) {
+	var b strings.Builder
+	spans := make([][2]int, 0, len(labels))
+	x := 0
+	for i, label := range labels {
+		marker, role, mod := "  ", "", ""
+		if i == focus {
+			marker, role, mod = "› ", "accent", "bold"
+		}
+		button := "[ " + label + " ]"
+		b.WriteString(style.Styled(marker, "accent", "bold") + style.Styled(button, role, mod))
+		x += 2
+		w := rw.StringWidth(button)
+		spans = append(spans, [2]int{x, x + w})
+		x += w
+	}
+	return b.String(), spans
+}
+
+// hitDialogButton returns the button index containing column x, if any.
+func hitDialogButton(spans [][2]int, x int) (int, bool) {
+	for i, span := range spans {
+		if x >= span[0] && x < span[1] {
+			return i, true
+		}
+	}
+	return -1, false
 }
 
 func formatSessionMessageCount(count int) string {
@@ -685,7 +748,7 @@ func (r *managedREPL) handleModalKeyFor(m *replModal, e ui.Event, hosted bool) b
 			m.selected = max(0, m.selected-3)
 			m.settleListScroll(len(m.filteredItems()), m.visible)
 		case "<MouseWheelDown>":
-			m.selected = min(len(m.filteredItems())-1, m.selected+3)
+			m.selected = max(0, min(len(m.filteredItems())-1, m.selected+3))
 			m.settleListScroll(len(m.filteredItems()), m.visible)
 		case "<MouseLeft>":
 			if m.details != nil || m.helpLines != nil || !point.In(m.listBounds) {
@@ -758,7 +821,7 @@ func (r *managedREPL) handleModalKeyFor(m *replModal, e ui.Event, hosted bool) b
 		}
 	case "<Down>":
 		if !m.inputMode {
-			m.selected = min(len(m.filteredItems())-1, m.selected+1)
+			m.selected = max(0, min(len(m.filteredItems())-1, m.selected+1))
 		}
 	case "<Enter>":
 		value := m.input.text()
@@ -767,7 +830,7 @@ func (r *managedREPL) handleModalKeyFor(m *replModal, e ui.Event, hosted bool) b
 			if len(items) == 0 {
 				return true
 			}
-			m.selected = min(m.selected, len(items)-1)
+			m.selected = max(0, min(m.selected, len(items)-1))
 			value = items[m.selected].value
 			if items[m.selected].groupOnly {
 				m.toggle(!m.expanded[value])
@@ -816,7 +879,7 @@ func (r *managedREPL) handleModalKeyFor(m *replModal, e ui.Event, hosted bool) b
 		if len(items) == 0 {
 			return true
 		}
-		m.selected = min(m.selected, len(items)-1)
+		m.selected = max(0, min(m.selected, len(items)-1))
 		editTitle := m.onEditTitle
 		value := items[m.selected].value
 		if !hosted {

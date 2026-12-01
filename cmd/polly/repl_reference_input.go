@@ -298,6 +298,9 @@ func (r *managedREPL) openReferenceFilesAt(x, y int) bool {
 	}
 	for _, p := range r.model.referenceFilePlacements {
 		if p.y == y && x >= 0 && x < p.width {
+			if p.index < 0 || p.index >= len(r.model.transcript) {
+				return false
+			}
 			var details []string
 			for _, part := range r.model.transcript[p.index].contextFiles {
 				details = append(details, strings.Split(part.Text, "\n")...)

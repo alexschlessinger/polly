@@ -52,8 +52,8 @@ var tcellKeyMap = map[tcell.Key]string{
 
 // pollManagedEvents enables bracketed paste on the screen and returns a channel
 // of converted ui.Events. The goroutine exits when the screen is finalized
-// (PollEvent returns nil), which ui.Close does on shutdown.
-func pollManagedEvents(screen tcell.Screen) <-chan ui.Event {
+// (EventQ closes) or when done is closed.
+func pollManagedEvents(screen tcell.Screen, done <-chan struct{}) <-chan ui.Event {
 	if screen != nil {
 		screen.EnablePaste()
 	}
@@ -64,14 +64,27 @@ func pollManagedEvents(screen tcell.Screen) <-chan ui.Event {
 			return
 		}
 		// EventQ stays open until the screen is finalized (ui.Close → Fini),
-		// at which point the range ends and the goroutine exits.
+		// or until done closes on Run exit.
 		var held tcell.ButtonMask
-		for ev := range screen.EventQ() {
-			if out, ok := convertTcellEvent(ev); ok {
-				if mouse, isMouse := ev.(*tcell.EventMouse); isMouse {
-					out = markMouseDrag(&held, mouse, out)
+		evQ := screen.EventQ()
+		for {
+			select {
+			case <-done:
+				return
+			case ev, ok := <-evQ:
+				if !ok {
+					return
 				}
-				ch <- out
+				if out, ok := convertTcellEvent(ev); ok {
+					if mouse, isMouse := ev.(*tcell.EventMouse); isMouse {
+						out = markMouseDrag(&held, mouse, out)
+					}
+					select {
+					case ch <- out:
+					case <-done:
+						return
+					}
+				}
 			}
 		}
 	}()

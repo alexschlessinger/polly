@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"sync"
 	"time"
 
 	"github.com/alexschlessinger/pollytool/artifacts"
@@ -74,19 +75,8 @@ func runRemoteTurn(ctx context.Context, config *Config, state *conversationState
 	defer state.setTurnUI(nil)
 
 	started := time.Now()
-	completed := false
-	complete := func(reason messages.StopReason, err error) {
-		if !completed {
-			completed = true
-			view.agg.finish()
-			turnUI.CompleteTurn(turnCompletion{Reason: reason, Err: err, Elapsed: time.Since(started), ProgressSaved: true})
-		}
-	}
-	defer func() {
-		if !completed {
-			complete(messages.StopReasonError, finalErr)
-		}
-	}()
+	complete, finishOnError := newRemoteTurnCompleter(turnUI, view, started)
+	defer func() { finishOnError(finalErr) }()
 
 	session := r.session
 	id := session.ID()
@@ -170,14 +160,38 @@ func compactJSON(raw []byte) []byte {
 	return out
 }
 
+// newRemoteTurnCompleter builds the once-only completion callback shared by
+// runRemoteTurn, followRemoteTurn, and attachSession so view.agg.finish() and
+// error-path CompleteTurn stay consistent across all remote turn entry points.
+func newRemoteTurnCompleter(turnUI TurnUI, view *remoteTurnView, started time.Time) (complete func(messages.StopReason, error), finishOnError func(error)) {
+	completed := false
+	complete = func(reason messages.StopReason, err error) {
+		if !completed {
+			completed = true
+			view.agg.finish()
+			turnUI.CompleteTurn(turnCompletion{Reason: reason, Err: err, Elapsed: time.Since(started), ProgressSaved: true})
+		}
+	}
+	finishOnError = func(err error) {
+		if !completed {
+			complete(messages.StopReasonError, err)
+		}
+	}
+	return complete, finishOnError
+}
+
 // remoteFollow follows one root's turn on a worker's connection, and reaches
 // the worker again where the connection ends.
 type remoteFollow struct {
-	worker *remoteWorker
-	client *control.Client
-	id     control.ID
-	view   *remoteTurnView
-	sub    *control.Subscription
+	worker   *remoteWorker
+	clientMu sync.Mutex
+	client   *control.Client
+	// ownsClient closes client when replaced by rejoin or when close runs
+	// (standalone joinRunning connections not owned by a remoteWorker).
+	ownsClient bool
+	id         control.ID
+	view       *remoteTurnView
+	sub        *control.Subscription
 	// reconnected is set once the connection was reached again: the
 	// prompt's own answer is gone with the old one, and the end event is
 	// what ends the turn.
@@ -194,12 +208,27 @@ type remoteFollow struct {
 	stopFrom *uint64
 }
 
+func (f *remoteFollow) currentClient() *control.Client {
+	f.clientMu.Lock()
+	defer f.clientMu.Unlock()
+	return f.client
+}
+
+func (f *remoteFollow) replaceClient(c *control.Client) *control.Client {
+	f.clientMu.Lock()
+	old := f.client
+	f.client = c
+	f.clientMu.Unlock()
+	return old
+}
+
 // errDetached is an attach whose follower let go of the turn.
 var errDetached = errors.New("detached; the turn goes on in the backend")
 
 func (f *remoteFollow) watch(ctx context.Context, reply bool) error {
-	f.sub = f.client.SubscribeAgents(true, f.id)
-	watched, err := f.client.Watch(ctx, control.Watch{Agent: f.id, Kinds: control.AllKinds, Children: true, Reply: reply})
+	c := f.currentClient()
+	f.sub = c.SubscribeAgents(true, f.id)
+	watched, err := c.Watch(ctx, control.Watch{Agent: f.id, Kinds: control.AllKinds, Children: true, Reply: reply})
 	if err != nil {
 		f.sub.Close()
 		return err
@@ -209,14 +238,38 @@ func (f *remoteFollow) watch(ctx context.Context, reply bool) error {
 	return nil
 }
 
+// watchAndCatchUp subscribes with replay enabled and catches up committed
+// history from `from` (or from f.lastRow.From when from is nil).
+func (f *remoteFollow) watchAndCatchUp(ctx context.Context, from *uint64) error {
+	if err := f.watch(ctx, true); err != nil {
+		return err
+	}
+	var start uint64
+	if from != nil {
+		start = *from
+	} else if f.lastRow != nil && f.lastRow.From != nil {
+		start = *f.lastRow.From
+	}
+	lines, err := f.currentClient().HistoryFrom(ctx, f.id, start, nil)
+	if err != nil {
+		return err
+	}
+	f.view.catchUp(start, lines)
+	return nil
+}
+
 func (f *remoteFollow) close() {
 	if f.sub != nil {
 		f.sub.Close()
 	}
-	if f.client != nil && f.client.Err() == nil {
+	c := f.replaceClient(nil)
+	if c != nil && c.Err() == nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		_ = f.client.Unwatch(ctx, f.id)
+		_ = c.Unwatch(ctx, f.id)
 		cancel()
+	}
+	if f.ownsClient && c != nil {
+		_ = c.Close()
 	}
 }
 
@@ -225,8 +278,12 @@ func (f *remoteFollow) close() {
 func (f *remoteFollow) stopTurn(done <-chan struct{}) {
 	pause := 200 * time.Microsecond
 	for {
+		c := f.currentClient()
+		if c == nil {
+			return
+		}
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		stopped, err := f.client.Stop(ctx, control.StopReq{Agent: f.id, From: f.stopFrom})
+		stopped, err := c.Stop(ctx, control.StopReq{Agent: f.id, From: f.stopFrom})
 		cancel()
 		if err != nil || stopped.Running || f.stopFrom != nil {
 			// A stop that names its turn is said once: running false means
@@ -257,11 +314,12 @@ func (f *remoteFollow) run(ctx context.Context, replies <-chan promptAnswer) (co
 	stopDone := make(chan struct{})
 	defer close(stopDone)
 	for {
+		client := f.currentClient()
 		select {
 		case a := <-replies:
 			replies = nil
 			if a.err != nil {
-				if f.client.Err() != nil {
+				if client.Err() != nil {
 					// The connection ended: it is reached again below.
 					continue
 				}
@@ -288,7 +346,7 @@ func (f *remoteFollow) run(ctx context.Context, replies <-chan promptAnswer) (co
 					}
 				case <-deadline:
 					return a.reply, nil
-				case <-f.client.Done():
+				case <-client.Done():
 					f.drain()
 					return a.reply, nil
 				}
@@ -301,7 +359,7 @@ func (f *remoteFollow) run(ctx context.Context, replies <-chan promptAnswer) (co
 			if replies == nil && f.view.ended {
 				return f.view.endAnswer()
 			}
-		case <-f.client.Done():
+		case <-client.Done():
 			f.drain()
 			if err := f.rejoin(ctx); err != nil {
 				return control.Reply{}, err
@@ -311,6 +369,9 @@ func (f *remoteFollow) run(ctx context.Context, replies <-chan promptAnswer) (co
 			replies = nil
 			if f.view.ended {
 				return f.view.endAnswer()
+			}
+			if f.view.interrupted {
+				go f.stopTurn(stopDone)
 			}
 		case <-done:
 			if f.detach {
@@ -327,7 +388,8 @@ func (f *remoteFollow) run(ctx context.Context, replies <-chan promptAnswer) (co
 // turn, says it fell behind where the daemon said so, and catches up from
 // the session's committed lines.
 func (f *remoteFollow) rejoin(ctx context.Context) error {
-	behind := f.client.Behind()
+	oldClient := f.currentClient()
+	behind := oldClient != nil && oldClient.Behind()
 	if f.sub != nil {
 		f.sub.Close()
 	}
@@ -354,18 +416,12 @@ func (f *remoteFollow) rejoin(ctx context.Context) error {
 	} else {
 		f.view.ui.AppendNotice("reconnected to the backend")
 	}
-	f.client = client
+	if prev := f.replaceClient(client); f.ownsClient && prev != nil && prev != client {
+		_ = prev.Close()
+	}
 	f.reconnected = true
 	committed := f.view.committed
-	if err := f.watch(reachCtx, true); err != nil {
-		return err
-	}
-	lines, err := client.HistoryFrom(reachCtx, f.id, committed, nil)
-	if err != nil {
-		return err
-	}
-	f.view.catchUp(committed, lines)
-	return nil
+	return f.watchAndCatchUp(reachCtx, &committed)
 }
 
 func (f *remoteFollow) recoverBehind(ctx context.Context) error {
@@ -376,15 +432,7 @@ func (f *remoteFollow) recoverBehind(ctx context.Context) error {
 	defer cancel()
 	f.view.ui.AppendNotice("fell behind the backend; caught up from the session")
 	committed := f.view.committed
-	if err := f.watch(catchupCtx, true); err != nil {
-		return err
-	}
-	lines, err := f.client.HistoryFrom(catchupCtx, f.id, committed, nil)
-	if err != nil {
-		return err
-	}
-	f.view.catchUp(committed, lines)
-	return nil
+	return f.watchAndCatchUp(catchupCtx, &committed)
 }
 
 func (f *remoteFollow) drainOrRecover(ctx context.Context) error {

@@ -2,11 +2,11 @@ package main
 
 import (
 	"os"
-	"sort"
-	"strings"
 	"time"
 
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/style"
+	tcell "github.com/gdamore/tcell/v3"
+	ui "github.com/metaspartan/gotui/v5"
 )
 
 // Theme reload: the one apply path, the file watcher behind the event loop's
@@ -175,21 +175,6 @@ func (r *managedREPL) activeThemeName() string {
 	return themeFollowFlag(r.config)
 }
 
-// themeFollowFlag is the name the watcher starts with: the --theme value, or
-// the selection's own file when a REPL was handed one without a name.
-func themeFollowFlag(config *Config) string {
-	if config == nil {
-		return themeNameDefault
-	}
-	if config.Theme != "" {
-		return config.Theme
-	}
-	if config.activeTheme.path != "" {
-		return config.activeTheme.path
-	}
-	return themeNameDefault
-}
-
 // themeWatchPath is the file to stat for a --theme value: the path itself, or
 // the user theme file a plain name resolves to before it falls back to a
 // compiled-in preset. Empty for the reserved default name, which has no user
@@ -326,32 +311,31 @@ func (r *managedREPL) reloadTheme(name string) bool {
 	return true
 }
 
-// userThemeNames lists the theme files under ~/.pollytool/themes by base name,
-// sorted. A missing directory is empty rather than an error (nothing creates it
-// but a persist), and the reserved default name is skipped because
-// resolveThemeSelection ignores a user file of that name.
-func userThemeNames() []string {
-	dir, err := themeDir()
-	if err != nil {
-		return nil
+// ThemeChanged runs on the tool goroutine that called set_theme.
+//
+// ui.StyleParserColorMap is process-global and read lock-free by gotui on the
+// draw path, so the apply is handed to the event loop rather than performed
+// here. This mirrors SessionTitleChanged in repl_session_title.go.
+//
+// The apply also records the selection as the theme the session follows, as
+// /theme does: the picker's Escape restores it rather than the theme the tool
+// replaced, and the reload watcher follows the file this name would load.
+func (t *gotuiTurnUI) ThemeChanged(selection themeSelection) {
+	if t == nil || t.repl == nil || t.repl.model == nil {
+		return
 	}
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return nil
-	}
-	var names []string
-	for _, entry := range entries {
-		if entry.IsDir() || !strings.HasSuffix(entry.Name(), themeFileNameSuffix) {
-			continue
-		}
-		name := strings.TrimSuffix(entry.Name(), themeFileNameSuffix)
-		if name == "" || name == themeNameDefault {
-			continue
-		}
-		names = append(names, name)
-	}
-	sort.Strings(names)
-	return names
+	r := t.repl
+	// The task runs in the loop's uiTasks arm, which holds no lock, while
+	// applyTheme drops the model's resolved-color caches (applyStyleEpoch), so
+	// the model lock is taken here the way reloadThemeOnLoop takes it for the
+	// reload watcher. A slash command reaches the same apply with the lock
+	// already held, which is why the apply never takes it itself.
+	r.postUI(r.work.ctx, func() {
+		r.model.mu.Lock()
+		defer r.model.mu.Unlock()
+		r.applyTheme(selection.theme)
+		r.setActiveTheme(selection.theme.Name, selection)
+	})
 }
 
 // activeThemeLine names the theme in effect and the file it came from: the line
@@ -398,4 +382,210 @@ func completeThemeCommand(_ *replCommandContext, fields []string, prefix string)
 	}
 	names := allThemeNames()
 	return matchingWords(names, prefix)
+}
+
+// themedScreen paints the theme's surface: the "background" and "foreground"
+// roles stand in wherever a cell leaves its background or foreground at the
+// terminal default. Nearly every cell polly builds does (ui.ColorClear), so the
+// substitution happens once, at the screen, instead of at each call site — the
+// buffers, the link hit test, and the wrap gutter detector keep comparing the
+// unsubstituted styles. With both roles at inherit the wrapper changes nothing.
+//
+// Every writer reaches the screen through ui.DefaultBackend.Screen (gotui's
+// render, screenCell, the hover underline), all on the event loop, which is
+// also where style.Apply rewrites the roles Surface reads.
+type themedScreen struct {
+	tcell.Screen
+}
+
+func (s themedScreen) surface(st tcell.Style) tcell.Style {
+	fg, bg := style.Surface()
+	if fg != ui.ColorClear && st.GetForeground() == tcell.ColorDefault {
+		st = st.Foreground(fg)
+	}
+	if bg != ui.ColorClear && st.GetBackground() == tcell.ColorDefault {
+		st = st.Background(bg)
+	}
+	return st
+}
+
+func (s themedScreen) SetContent(x, y int, primary rune, combining []rune, st tcell.Style) {
+	s.Screen.SetContent(x, y, primary, combining, s.surface(st))
+}
+
+func (s themedScreen) Put(x, y int, str string, st tcell.Style) (string, int) {
+	return s.Screen.Put(x, y, str, s.surface(st))
+}
+
+func (s themedScreen) PutStrStyled(x, y int, str string, st tcell.Style) {
+	s.Screen.PutStrStyled(x, y, str, s.surface(st))
+}
+
+func (s themedScreen) Fill(r rune, st tcell.Style) {
+	s.Screen.Fill(r, s.surface(st))
+}
+
+// syncSurface sets the screen's default style before each paint, including
+// the surface used by cells that inherit their colors from the terminal.
+func (s themedScreen) syncSurface() {
+	s.Screen.SetStyle(s.surface(tcell.StyleDefault))
+}
+
+// syncThemeSurface is syncSurface on the live screen; a no-op before Run
+// installs the wrapper (tests render without one).
+func syncThemeSurface() {
+	if s, ok := ui.DefaultBackend.Screen.(themedScreen); ok {
+		s.syncSurface()
+	}
+}
+
+func (s themedScreen) FillArea(x, y, w, h int, r rune, st tcell.Style) {
+	s.Screen.FillArea(x, y, w, h, r, s.surface(st))
+}
+
+// The style epoch: what a theme change must drop, and what it must leave alone.
+//
+// style.Apply re-registers every role in ui.StyleParserColorMap and bumps the
+// process-wide epoch (cmd/polly/internal/style/theme.go). Caches built from the
+// previous table keep painting the previous theme until they are dropped or
+// re-validated, and the invalidate() calls that already exist are not enough:
+// the transcript's row rebuild reuses any block whose key, text, cells, and
+// images are unchanged (repl_transcript.go), so a cache that was merely marked
+// stale comes straight back. The epoch therefore enters each cache's *reuse*
+// decision, and the caches that hold markup naming roles rather than resolved
+// cells are left alone on purpose.
+
+// applyStyleEpoch drops the resolved-color caches of the model on screen after
+// style.Apply bumped the style epoch. It is the single entry point for a theme
+// change (the reload watcher, /theme, and the set_theme tool all reach it
+// through applyTheme in repl_theme.go).
+//
+// It must run on the TUI event loop with r.model.mu held.
+// ui.StyleParserColorMap is an unsynchronized global that gotui reads lock-free
+// on the draw path while other goroutines parse cells, so an apply — and
+// therefore this call — may never run off the loop.
+//
+// Only r.model and this REPL's image layer are written here. Every other
+// model that holds resolved cells (the tabs in the background, the inspector's
+// open view, the cached child and main projections) is painted under its own
+// lock and must not have its caches written from this one: a background tab's
+// turn is appending to its model at the same time. Those need no write,
+// because each re-parses on its own next paint:
+//
+//   - transcriptVisualCache.fits compares c.epoch against style.Epoch()
+//     (repl_transcript.go), which covers every model that reaches
+//     transcriptRows — a promoted child or main projection included.
+//   - assistantTypewriter.update re-parses its cells when the epoch it recorded
+//     changed (repl_typewriter.go), so a mid-stream theme change shows on the
+//     next frame instead of waiting for another provider chunk.
+//   - agentLinkStyle resolves on every call (repl_agents.go): agentDetail finds
+//     clickable cells by exact style equality, so a cached accent would silently
+//     stop matching freshly parsed links.
+//   - The inspector frame needs nothing either: refreshChrome re-resolves every
+//     perimeter cell's base style from chromeColor on each paint
+//     (repl_chrome.go), and the scrollbar thumb does the same in its own Draw.
+//
+// epoch is the value style.Apply returned, the pinned cross-task signature of
+// the apply path. The caches compare it against style.Epoch() themselves, so it
+// is not stored here.
+func (r *managedREPL) applyStyleEpoch(epoch uint64) {
+	if r == nil || r.model == nil {
+		return
+	}
+	m := r.model
+	// invalidate() also advances the revision, so a retired main projection
+	// cannot be restored onto this tab as an unchanged revision.
+	m.visual.invalidate()
+	// Code caches hold highlighted lines, which are role-named markup and
+	// therefore epoch-safe; dropping them is cheap and keeps every derived
+	// artifact in step with the table.
+	for i := range m.transcript {
+		m.transcript[i].codeCache = nil
+	}
+	m.streamCodeCache = nil
+	// Terminal images are drawn over cells the manager locks for as long as
+	// they stay put, so an unchanged frame never repaints the background a
+	// transparent image shows through: the masthead logo would keep the
+	// previous theme's background around it. Dropping the placements makes
+	// the next frame repaint those cells and draw the images over them again.
+	r.images.Invalidate()
+}
+
+// openThemePicker is /theme with no argument: every theme /theme accepts by
+// name, the active one selected. Moving the selection previews a theme on the
+// whole screen without following it; Enter applies it to the UI and saves it
+// as the launch default, like "/theme name". Escape restores the active theme.
+//
+// It runs where /theme does — on the event loop with the model lock held — so
+// the preview may apply directly and rides the frame the key already paints.
+func (r *managedREPL) openThemePicker() {
+	if p := r.panes.floatOf(floatTheme); p != nil && !p.own {
+		if !p.popup && p.blockID != "" {
+			r.focusHostPane(p.blockID)
+		}
+		return
+	}
+	active := r.activeThemeName()
+	names := allThemeNames()
+	items := make([]replModalItem, 0, len(names))
+	selected := 0
+	for i, name := range names {
+		item := replModalItem{label: name, value: name}
+		if name == active {
+			item.label += " (active)"
+			selected = i
+		}
+		items = append(items, item)
+	}
+	m := &replModal{
+		title:    "Theme · UI + launch default",
+		width:    64,
+		hideHelp: true,
+		body: []string{
+			"Enter: apply to the UI now and save as the default",
+			"for later launches. ↑↓ previews · Esc cancels.",
+		},
+		items:    items,
+		selected: selected,
+		onSelect: func(name string) {
+			// A file that does not load previews as nothing; choosing it
+			// reports why.
+			if selection, err := resolveThemeSelection(name); err == nil {
+				r.applyTheme(selection.theme)
+			}
+		},
+		onSubmit: func(name string) {
+			lines := r.switchTheme(name)
+			if lines == nil {
+				r.restoreActiveTheme()
+			}
+			for _, line := range lines {
+				r.model.appendNoticeLine(line)
+			}
+		},
+		onCancel: r.restoreActiveTheme,
+	}
+	if !r.openDialogPanel(floatTheme, m, "polly theme", themeWant) {
+		r.openModal(m)
+	}
+}
+
+// switchTheme is a deliberate choice of theme — "/theme name" or Enter in the
+// picker: it switches the session and saves the name as the launch default in
+// ~/.pollytool/config, the line set_theme's persist writes, so the choice
+// survives a restart. It returns the lines to report, nil when the theme did
+// not load (applyThemeByName already said why).
+func (r *managedREPL) switchTheme(name string) []string {
+	if _, err := r.applyThemeByName(name); err != nil {
+		return nil
+	}
+	lines := []string{r.activeThemeLine() + " · applied to UI now"}
+	if err := saveThemeSelection(name); err != nil {
+		return append(lines, "Warning: theme not saved for later launches: "+err.Error())
+	}
+	lines[0] += " · saved as default for later launches"
+	if warning := themeShadowedWarning(name); warning != "" {
+		lines = append(lines, "Warning: "+warning)
+	}
+	return lines
 }

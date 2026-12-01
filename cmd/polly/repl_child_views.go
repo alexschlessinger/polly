@@ -10,8 +10,6 @@ import (
 	"github.com/alexschlessinger/pollytool/sessions"
 )
 
-type childViewIdentityKey struct{}
-
 type childViewNavigation struct {
 	store    sessions.SessionStore
 	target   sessions.ViewTarget

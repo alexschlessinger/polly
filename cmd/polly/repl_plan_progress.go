@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"fmt"
 	"image"
 	"slices"
@@ -12,64 +11,6 @@ import (
 	rw "github.com/mattn/go-runewidth"
 	ui "github.com/metaspartan/gotui/v5"
 )
-
-// readChecklist is inspection only. An accepted snapshot and a materialized
-// checklist are different things; never infer rows from the Markdown here.
-func readChecklist(ctx context.Context, state *conversationState) (*sessions.Plan, []sessions.PlanTodo, error) {
-	plan, err := currentPlan(ctx, state)
-	if err != nil || state == nil {
-		return nil, nil, err
-	}
-	store, ok := state.session.(sessions.TodoSession)
-	if !ok {
-		return plan, nil, nil
-	}
-	todos, err := store.GetTodos(ctx)
-	if err != nil {
-		return nil, nil, fmt.Errorf("read session todos: %w", err)
-	}
-	return plan, todos, nil
-}
-
-type planProgress struct {
-	mode           sessions.PlanMode
-	path           string
-	todos          []sessions.PlanTodo
-	count, current string
-	done, linked   int
-}
-
-func projectChecklist(plan *sessions.Plan, todos []sessions.PlanTodo) *planProgress {
-	p := &planProgress{todos: slices.Clone(todos)}
-	if plan != nil {
-		p.mode, p.path = plan.Mode, plan.Path
-	}
-	priority := 0
-	for _, step := range todos {
-		_, label, _, rank := todoAppearance(step.State)
-		if step.State == sessions.TodoDone {
-			p.done++
-		}
-		if step.PlanStep > 0 {
-			p.linked++
-		}
-		if rank > priority {
-			priority = rank
-			p.current = label + ": " + planLabel(step.Text)
-			if step.State == sessions.TodoBlocked && step.Reason != "" {
-				p.current = label + ": " + planLabel(step.Reason) + " — " + planLabel(step.Text)
-			}
-		}
-	}
-	p.count = fmt.Sprintf("%d/%d done", p.done, len(todos))
-	if p.done == len(todos) && p.done > 0 {
-		p.current = "Complete"
-		if p.mode == sessions.PlanAccepted && p.linked == 0 {
-			p.current = "Plan checklist not started"
-		}
-	}
-	return p
-}
 
 // Caller holds m.mu. Preserve panel layout on repeated snapshots. In
 // particular, neither a committed update nor a resize should open a panel.
@@ -95,23 +36,6 @@ func (t *gotuiTurnUI) TodoProgress(p *sessions.Plan, todos []sessions.PlanTodo) 
 		if t.repl != nil {
 			t.repl.wakeTabs()
 		}
-	}
-}
-
-func planLabel(s string) string { return planDisplayText(strings.Join(strings.Fields(s), " ")) }
-
-func todoAppearance(s sessions.TodoState) (mark, label, role string, priority int) {
-	switch s {
-	case sessions.TodoBlocked:
-		return "!", "Blocked", "err", 4
-	case sessions.TodoActive:
-		return "▶", "Active", "accent", 3
-	case sessions.TodoPending:
-		return "○", "Pending", "muted", 2
-	case sessions.TodoDone:
-		return "✓", "Done", "ok", 0
-	default:
-		return "?", "Unknown", "muted", 1
 	}
 }
 

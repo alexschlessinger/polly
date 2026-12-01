@@ -471,32 +471,6 @@ func (r *managedREPL) sessionsPickerItems(p *sessionsPicker) []replModalItem {
 	return items
 }
 
-// tabActivityLine is what a tab is doing, for a listing: the live activity
-// with its clock, or how its last turn ended with the time it took.
-func (r *managedREPL) tabActivityLine(tab *replTab) string {
-	activity, elapsed := r.peekTab(tab)
-	switch activity {
-	case "done", "failed", "incomplete":
-		if elapsed > 0 {
-			activity += " · " + formatElapsed(elapsed)
-		}
-	}
-	return activity
-}
-
-// peekTab samples a tab's activity and last turn time without waiting on a
-// tab that is mid-update; such a tab reports what it last said.
-func (r *managedREPL) peekTab(tab *replTab) (string, time.Duration) {
-	if tab.model == r.model {
-		return modelTabActivity(tab.model), tab.model.lastElapsed
-	}
-	if tab.model.mu.TryLock() {
-		defer tab.model.mu.Unlock()
-		return modelTabActivity(tab.model), tab.model.lastElapsed
-	}
-	return "working", 0
-}
-
 // agentsSummary counts what a workspace's agents here are doing, for the
 // row that lists them: "1 running", "2 need approval", "1 needs decision".
 func (r *managedREPL) agentsSummary(name string) string {
@@ -555,7 +529,7 @@ func (r *managedREPL) agentCountsFor(root *replTab) (running, approvals, decisio
 		switch r.peekTabActivity(child) {
 		case "approval needed":
 			approvals++
-		case "", "done", "failed", "incomplete":
+		case "", "done", "failed", "paused", "incomplete":
 			finished++
 		default:
 			running++
@@ -578,7 +552,7 @@ func (r *managedREPL) swarmListing(id, swarmID string) (p swarm.AgentPresentatio
 		if member == nil {
 			return
 		}
-		p = swarmMemberActivity(root.swarmSnapshot, member)
+		p = swarm.MemberState(root.swarmSnapshot, member)
 		approvals := func() bool {
 			m := root.model
 			if m != r.model {

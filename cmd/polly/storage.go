@@ -651,9 +651,9 @@ func checkAndPromptForMissingContext(ctx context.Context, sessionStore sessions.
 
 	// Context doesn't exist, create it
 	contextDisplay := contextName
-	// Show shortened version for long names
-	if len(contextName) > 20 {
-		contextDisplay = contextName[:8] + "..."
+	// Show shortened version for long names (rune-safe for multi-byte UTF-8).
+	if runes := []rune(contextName); len(runes) > 20 {
+		contextDisplay = string(runes[:8]) + "..."
 	}
 
 	// Get the session to create it (this will initialize the context)
@@ -668,3 +668,10 @@ func checkAndPromptForMissingContext(ctx context.Context, sessionStore sessions.
 
 	return contextName, nil
 }
+
+// Acquire context keys verified by conversationOpener before acquiring a lease,
+// so deleted, renamed, or reused session names never open an unrelated session.
+type agentSessionTargetKey struct{}
+type agentSessionTarget struct{ parent, callID string }
+type childViewIdentityKey struct{}
+type existingSessionTargetKey struct{}

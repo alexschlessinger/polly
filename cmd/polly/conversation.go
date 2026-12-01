@@ -183,6 +183,11 @@ func (s *conversationState) Close() error {
 	if err := s.sandboxProfile.Close(); err != nil {
 		errs = append(errs, err)
 	}
+	if s.remote != nil {
+		if err := s.remote.closeAttach(); err != nil {
+			errs = append(errs, err)
+		}
+	}
 	if s.session != nil {
 		if err := s.session.Close(); err != nil {
 			errs = append(errs, err)

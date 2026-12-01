@@ -118,16 +118,8 @@ func (r *managedREPL) withdrawSandboxProposal(m *replModel, d *sandboxTryDialog)
 		return
 	}
 	d.answered = true
-	switch {
-	case m.pendingModal == d.modal:
-		m.pendingModal = nil
-	case m.modal != d.modal:
+	if !r.removeModalLocked(m, d.modal, false) {
 		return
-	case m == r.model:
-		r.closeModal()
-	default:
-		d.modal.wipe()
-		m.modal, m.pendingModal = m.pendingModal, nil
 	}
 	m.appendNoticeLine("sandbox setup: the turn ended, and nothing was allowed")
 }
@@ -188,7 +180,8 @@ func (r *managedREPL) runSandboxTrial(d *sandboxTryDialog) {
 		r.postUI(r.work.ctx, func() {
 			m.mu.Lock()
 			defer m.mu.Unlock()
-			if m.modal == nil || m.modal.sandboxTry != d {
+			active := (m.modal != nil && m.modal.sandboxTry == d) || (m.pendingModal != nil && m.pendingModal.sandboxTry == d)
+			if !active {
 				return
 			}
 			d.finish(dropped, err)
@@ -343,11 +336,9 @@ func (r *managedREPL) handleSandboxTryMouse(d *sandboxTryDialog, e ui.Event) {
 		}
 		local := image.Pt(mouse.X, mouse.Y).Sub(d.modal.bounds.Min.Add(image.Pt(1, 1)))
 		if local.Y == d.buttonsY {
-			for i, span := range d.buttonsX {
-				if local.X >= span[0] && local.X < span[1] {
-					r.pressSandboxTryButton(d, i)
-					return
-				}
+			if i, ok := hitDialogButton(d.buttonsX, local.X); ok {
+				r.pressSandboxTryButton(d, i)
+				return
 			}
 		}
 		if !d.output && local.Y >= d.rowsY && local.Y < d.rowsY+d.rowsShown {
@@ -602,25 +593,13 @@ func (d *sandboxTryDialog) outputText(room, inner int) []string {
 // each button is for the mouse. The focused button is marked like the
 // model form's Apply.
 func (d *sandboxTryDialog) footer(modalWidth int) []string {
-	var buttons strings.Builder
-	d.buttonsX = d.buttonsX[:0]
-	x := 0
-	for i, label := range sandboxTryButtons {
-		marker, role, mod := "  ", "", ""
-		if i == d.focus {
-			marker, role, mod = "› ", "accent", "bold"
-		}
-		button := "[ " + label + " ]"
-		buttons.WriteString(style.Styled(marker, "accent", "bold") + style.Styled(button, role, mod))
-		x += 2
-		d.buttonsX = append(d.buttonsX, [2]int{x, x + rw.StringWidth(button)})
-		x += rw.StringWidth(button)
-	}
+	buttonRow, spans := renderDialogButtons(sandboxTryButtons, d.focus)
+	d.buttonsX = spans
 	help := "Space tick · a tick reads · ↑↓ select · Tab button · Enter press · o output · Esc cancel"
 	if d.output {
 		help = "↑↓ scroll · o or Esc back to the rows"
 	}
-	lines := []string{buttons.String(), centeredModalHelper(help, modalWidth)}
+	lines := []string{buttonRow, centeredModalHelper(help, modalWidth)}
 	if d.status != "" {
 		for _, row := range wrapModalText(d.status, max(20, modalWidth-2)) {
 			lines = append(lines, style.Styled(row, d.statusRole, ""))

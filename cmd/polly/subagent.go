@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"time"
 
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/style"
@@ -147,4 +148,29 @@ func (u *childTurnUI) CompleteTurn(completion turnCompletion) {
 	if u.activity != nil {
 		u.activity.complete(completion)
 	}
+}
+
+// spawnCallLabel extracts the sanitized display label and background flag from
+// a spawn_agent tool call's JSON arguments.
+func spawnCallLabel(call messages.ChatMessageToolCall) (label string, background bool) {
+	var args struct {
+		Label      string `json:"label"`
+		Task       string `json:"task"`
+		TaskName   string `json:"task_name"`
+		Message    string `json:"message"`
+		Background bool   `json:"background"`
+	}
+	_ = json.Unmarshal([]byte(call.Arguments), &args)
+	if args.TaskName != "" {
+		args.Background = true
+		if args.Label == "" {
+			args.Label = args.TaskName
+		}
+		args.Task = args.Message
+	}
+	label = style.SanitizeImageText(spawnLabel(args.Label, args.Task))
+	if label == "" {
+		label = "agent"
+	}
+	return label, args.Background
 }

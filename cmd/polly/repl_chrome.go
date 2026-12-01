@@ -2,7 +2,10 @@ package main
 
 import (
 	"image"
+	"strings"
 
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/style"
+	rw "github.com/mattn/go-runewidth"
 	ui "github.com/metaspartan/gotui/v5"
 )
 
@@ -450,4 +453,68 @@ func (r *managedREPL) refreshChrome(drawable ui.Drawable, l frameLayout) ui.Draw
 		layer.over = r.viewWidgets()
 	}
 	return layer
+}
+
+const composerBoundaryAccentCols = 2
+
+// composerBoundaryRole colors only the short prompt-edge segment, not the
+// whole separator. Approval is steady attention, never progress or acceptance.
+// Caller holds m.mu and supplies the loop-owned inspector focus.
+func (m *replModel) composerBoundaryRole(inspectorFocused bool) string {
+	if !m.affordancesVisible() || inspectorFocused {
+		return "muted"
+	}
+	if m.approval != nil {
+		return "active"
+	}
+	return "accent"
+}
+
+// composerBoundaryRule draws a quiet rule with a short prompt-edge cue.
+// Its absolute columns let caller-link text take precedence without moving
+// either the prompt-edge accent or the navigation hitbox.
+func (m *replModel) composerBoundaryRule(x, cols int, inspectorFocused bool) string {
+	cols = max(0, cols)
+	accent := max(0, min(cols, composerBoundaryAccentCols-x))
+	return style.Styled(strings.Repeat("─", accent), m.composerBoundaryRole(inspectorFocused), "") +
+		style.Styled(strings.Repeat("─", cols-accent), "muted", "")
+}
+
+// dividerRow is the rule above the composer. It carries the caller link on
+// the left and the compact checklist on the right when present. Hitboxes
+// follow the rule through resizes and multiline input. Caller holds m.mu.
+func (m *replModel) dividerRow(l frameLayout, inspectorFocused ...bool) string {
+	m.parentLink, m.todoLink = image.Rectangle{}, image.Rectangle{}
+	if l.dividerRows == 0 || l.width <= 0 {
+		return ""
+	}
+	inactive := len(inspectorFocused) > 0 && inspectorFocused[0]
+	rule := func(x, cols int) string { return m.composerBoundaryRule(x, cols, inactive) }
+	y := l.composerRow(0) - 1
+	row, x := "", 0
+	if m.status.parentName != "" {
+		// Inside a full-width frame the link sits past the corner glyphs.
+		col := 0
+		if l.chrome.joined && l.chrome.main.Empty() {
+			col = min(2, l.width-1)
+		}
+		label := rw.Truncate("← Back to caller", l.width-col, "…")
+		x = col + rw.StringWidth(label)
+		m.parentLink = image.Rect(col, y, x, y+1)
+		row = rule(0, col) + style.Styled(label, "accent", "")
+		if x < l.width {
+			row += " "
+			x++
+		}
+	}
+	// Keep the prompt-edge cue, a space on each side of the label, and
+	// the rightmost rule cell (the frame corner with an open inspector).
+	end := l.width - 2
+	label := m.planProgress.dividerLabel(end - max(x, composerBoundaryAccentCols) - 1)
+	if label == "" {
+		return row + rule(x, l.width-x)
+	}
+	start := end - rw.StringWidth(label)
+	m.todoLink = image.Rect(start, y, end, y+1)
+	return row + rule(x, start-x-1) + " " + style.Styled(label, "muted", "") + " " + rule(end+1, 1)
 }

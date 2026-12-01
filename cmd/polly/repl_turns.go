@@ -592,28 +592,6 @@ func (r *managedREPL) abandonCanceledTurn(tab *replTab) {
 	m.appendNoticeLine("Cancellation timed out · turn detached")
 }
 
-// turnContext parents a turn on its session's lease context, so losing the
-// lease cancels the turn with its typed cause, and bridges the run context
-// in for signals. Cancel reports context.Canceled, the user-cancel cause the
-// turn UI labels as canceled.
-func turnContext(ctx context.Context, state *conversationState) (context.Context, context.CancelFunc) {
-	turnCtx, cancel := turnContextWithCause(ctx, state)
-	return turnCtx, func() { cancel(context.Canceled) }
-}
-
-func turnContextWithCause(ctx context.Context, state *conversationState) (context.Context, context.CancelCauseFunc) {
-	parent := ctx
-	if state != nil && state.session != nil {
-		parent = state.session.Context()
-	}
-	turnCtx, cancel := context.WithCancelCause(parent)
-	stop := context.AfterFunc(ctx, func() { cancel(context.Cause(ctx)) })
-	return turnCtx, func(cause error) {
-		stop()
-		cancel(cause)
-	}
-}
-
 // handleInterrupt warns on the first Ctrl-C and cancels on the second,
 // denying any pending approval. A further Ctrl-C while cancellation winds
 // down quits. At idle it clears a draft, or quits an empty prompt after the

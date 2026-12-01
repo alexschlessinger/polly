@@ -590,25 +590,7 @@ func (a *turnAggregate) memberPauseGen(id string) {
 }
 
 func (a *turnAggregate) memberIteration(id string, in, out int, cost turnCost) {
-	if a == nil || id == "" {
-		return
-	}
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	m := a.memberLocked(id)
-	a.setGeneratingLocked(&m.generating, false)
-	m.committedIn += in
-	m.committedOut += out
-	m.committedGenOut += out
-	if cost.known {
-		m.committedCost = m.committedCost.plus(cost)
-	} else if in > 0 || out > 0 {
-		m.missingCost = true
-	}
-	m.live = false
-	m.liveIn, m.liveInReported = 0, false
-	m.liveOutReported, m.liveOutGuess = 0, 0
-	m.liveCost, m.liveCostMissing = turnCost{}, false
+	a.memberAbortAttempt(id, in, out, cost, in > 0 || out > 0)
 }
 
 func (a *turnAggregate) memberAbortAttempt(id string, in, out int, cost turnCost, missing bool) {

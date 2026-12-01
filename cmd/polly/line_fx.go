@@ -3,8 +3,6 @@ package main
 import (
 	"bytes"
 	"io"
-	"maps"
-	"slices"
 	"strings"
 	"time"
 )
@@ -20,11 +18,9 @@ type lineTerminalFX struct {
 	progressOK      bool
 	programStatusOK bool
 
-	titlePushed     bool
-	lastTitle       string
-	lastProgress    string
-	lastRootStatus  string
-	lastChildStatus map[string]string
+	titlePushed bool
+	lastTitle   string
+	osc         oscFXState
 }
 
 func newLineTerminalFX(w io.Writer, getenv func(string) string) *lineTerminalFX {
@@ -79,56 +75,11 @@ func (fx *lineTerminalFX) appendTitle(buf *bytes.Buffer, a *lineActivity, prompt
 }
 
 func (fx *lineTerminalFX) appendProgress(buf *bytes.Buffer, state string) {
-	if !fx.progressOK || state == fx.lastProgress {
-		return
-	}
-	fx.lastProgress = state
-	buf.WriteString("\x1b]9;4;")
-	buf.WriteString(state)
-	buf.WriteString("\x1b\\")
+	fx.osc.writeProgress(fx.progressOK, state, func(seq string) { buf.WriteString(seq) })
 }
 
 func (fx *lineTerminalFX) appendProgramStatus(buf *bytes.Buffer, snap programStatusSnapshot) {
-	if !fx.programStatusOK {
-		return
-	}
-	if rootSeq := formatProgramStatusOSC(snap.Root); rootSeq != "" && rootSeq != fx.lastRootStatus {
-		fx.lastRootStatus = rootSeq
-		buf.WriteString(rootSeq)
-	}
-	nextChildren := make(map[string]string, len(snap.Children))
-	for _, child := range snap.Children {
-		if child.ID == "" {
-			continue
-		}
-		seq := formatProgramStatusOSC(child)
-		if seq == "" {
-			continue
-		}
-		nextChildren[child.ID] = seq
-		if fx.lastChildStatus[child.ID] != seq {
-			buf.WriteString(seq)
-		}
-	}
-	if len(fx.lastChildStatus) > 0 {
-		stale := make([]string, 0, len(fx.lastChildStatus))
-		for id := range fx.lastChildStatus {
-			if _, ok := nextChildren[id]; !ok {
-				stale = append(stale, id)
-			}
-		}
-		slices.Sort(stale)
-		for _, id := range stale {
-			if clearSeq := formatProgramStatusOSC(programStatusRecord{ID: id, State: "clear"}); clearSeq != "" {
-				buf.WriteString(clearSeq)
-			}
-		}
-	}
-	if len(nextChildren) == 0 {
-		fx.lastChildStatus = nil
-	} else {
-		fx.lastChildStatus = maps.Clone(nextChildren)
-	}
+	fx.osc.writeProgramStatus(fx.programStatusOK, snap, func(seq string) { buf.WriteString(seq) })
 }
 
 func (fx *lineTerminalFX) shutdown() {
@@ -136,14 +87,10 @@ func (fx *lineTerminalFX) shutdown() {
 		return
 	}
 	var buf bytes.Buffer
-	if fx.progressOK && fx.lastProgress != "" && fx.lastProgress != progressNone {
+	if fx.progressOK && fx.osc.lastProgress != "" && fx.osc.lastProgress != progressNone {
 		fx.appendProgress(&buf, progressNone)
 	}
-	if fx.programStatusOK && (fx.lastRootStatus != "" || len(fx.lastChildStatus) > 0) {
-		buf.WriteString("\x1b]7501;state=clear\x1b\\")
-		fx.lastRootStatus = ""
-		fx.lastChildStatus = nil
-	}
+	fx.osc.clearProgramStatus(fx.programStatusOK, func(seq string) { buf.WriteString(seq) })
 	if fx.titlePushed {
 		buf.WriteString("\x1b[23;0t")
 		fx.titlePushed = false

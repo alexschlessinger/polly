@@ -13,7 +13,6 @@ import (
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/termimg"
 	tcell "github.com/gdamore/tcell/v3"
 	tcellcolor "github.com/gdamore/tcell/v3/color"
-	rw "github.com/mattn/go-runewidth"
 	ui "github.com/metaspartan/gotui/v5"
 )
 
@@ -42,7 +41,7 @@ func renderLineMarkdown(src, baseDir string, capabilities outputCapabilities) []
 			if !displayedImages[markerIndex] {
 				displayedImages[markerIndex] = true
 				prefix := cells[:markerCell]
-				prefixWidth := styledCellsWidth(prefix)
+				prefixWidth := style.CellsWidth(prefix)
 				if payload := lineImagePayload(images[markerIndex], capabilities, prefixWidth); len(payload) > 0 {
 					appendANSIStyledCells(&out, prefix, capabilities.lineColors())
 					out.Write(payload)
@@ -67,14 +66,6 @@ func lineImageMarker(cells []ui.Cell, imageCount int) (imageIndex, cellIndex int
 		}
 	}
 	return -1, -1
-}
-
-func styledCellsWidth(cells []ui.Cell) int {
-	width := 0
-	for _, cell := range cells {
-		width += max(0, rw.RuneWidth(cell.Rune))
-	}
-	return width
 }
 
 // appendANSIStyledCells writes cells to out. When the surface cannot show rich

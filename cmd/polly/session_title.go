@@ -56,24 +56,36 @@ func registerSessionTitleTool(state *conversationState) {
 	state.toolRegistry.MarkAlwaysAllowed(sessionTitleToolName)
 }
 
-func sessionTitleGuidance(ctx context.Context, state *conversationState) (string, error) {
+func sessionTitleGuidanceEnabled(state *conversationState) bool {
+	if state == nil {
+		return false
+	}
 	if _, ok := state.session.(sessions.TitleSession); !ok {
-		return "", nil
+		return false
 	}
 	if state.toolRegistry == nil {
-		return "", nil
+		return false
 	}
-	if _, _, allowed := state.toolRegistry.GetIfAllowed(sessionTitleToolName); !allowed {
+	_, _, allowed := state.toolRegistry.GetIfAllowed(sessionTitleToolName)
+	return allowed
+}
+
+func formatSessionTitleGuidance(md *sessions.Metadata) string {
+	// JSON keeps user-supplied title text visibly delimited as state, not policy.
+	data, _ := json.Marshal(struct {
+		Title  string               `json:"title"`
+		Source sessions.TitleSource `json:"source"`
+	}{md.Title, md.TitleSource})
+	return sessionTitleContract + "\nCurrent session title (data): " + string(data)
+}
+
+func sessionTitleGuidance(ctx context.Context, state *conversationState) (string, error) {
+	if !sessionTitleGuidanceEnabled(state) {
 		return "", nil
 	}
 	md, err := state.session.GetMetadata(ctx)
 	if err != nil {
 		return "", fmt.Errorf("read session title: %w", err)
 	}
-	// JSON keeps user-supplied title text visibly delimited as state, not policy.
-	data, _ := json.Marshal(struct {
-		Title  string               `json:"title"`
-		Source sessions.TitleSource `json:"source"`
-	}{md.Title, md.TitleSource})
-	return sessionTitleContract + "\nCurrent session title (data): " + string(data), nil
+	return formatSessionTitleGuidance(md), nil
 }

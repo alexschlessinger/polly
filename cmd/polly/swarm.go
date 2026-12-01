@@ -709,7 +709,7 @@ func swarmInspectorTextFor(s *swarm.State, parent *swarm.AgentPresentation, sect
 		if label == "" {
 			label = m.Name
 		}
-		fmt.Fprintf(&b, "%s — %s\n%s\nTask: %s\n", label, swarmMemberActivity(s, m).Display, m.ID, m.Task)
+		fmt.Fprintf(&b, "%s — %s\n%s\nTask: %s\n", label, swarm.MemberState(s, m).Display, m.ID, m.Task)
 		if e := s.Executions[m.Execution]; e != nil {
 			fmt.Fprintf(&b, "Execution: %s\nModel calls: %d / %d\n", e.Status, e.Iterations, e.Request.MaxIterations)
 			if e.Error != "" {
@@ -758,4 +758,22 @@ func clipSwarmMessage(text string) string {
 		end--
 	}
 	return text[:end] + fmt.Sprintf("… (%d bytes; swarm_read view=messages with id selects the full message)", len(text))
+}
+
+// Projected launches have no spawn tool row to supply the task brief.
+// Recover it from coordination state and use the same label fallback.
+func swarmMemberLabel(s *swarm.State, member *swarm.Member) string {
+	brief := ""
+	if execution := s.Executions[member.Execution]; execution != nil {
+		brief = execution.Request.Task
+	}
+	if brief == "" {
+		if task := s.Tasks[member.Task]; task != nil {
+			brief = task.Description
+		}
+	}
+	if brief == "" {
+		brief = member.Name
+	}
+	return spawnLabel(member.Label, brief)
 }

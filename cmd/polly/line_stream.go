@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/markdown"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/style"
 	rw "github.com/mattn/go-runewidth"
 	cellui "github.com/metaspartan/gotui/v5"
 	"golang.org/x/term"
@@ -231,7 +232,7 @@ func (s *lineStream) emit(ui *lineTurnUI, doc *markdown.Document, start, end, wi
 			key := doc.ImagePositions[index]
 			if !s.displayedImages[key] {
 				s.displayedImages[key] = true
-				if payload := lineImagePayload(images[index], ui.capabilities, styledCellsWidth(cells[:prefix])); len(payload) > 0 {
+				if payload := lineImagePayload(images[index], ui.capabilities, style.CellsWidth(cells[:prefix])); len(payload) > 0 {
 					_, _ = ui.writer.Write(payload)
 				}
 			}

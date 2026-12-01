@@ -164,13 +164,6 @@ func (s *sessionStatus) resizeContext(budget *contextBudgetDetails) {
 	s.seedContextUsage(s.contextUsed, s.contextUsed > 0, budget)
 }
 
-// shortModelName trims a provider-qualified model to its display form:
-// everything after the last slash ("openai/gpt-5.4" → "gpt-5.4"). A model
-// with no slash passes through unchanged.
-func shortModelName(model string) string {
-	return llm.BareModelName(model)
-}
-
 // statusRow renders session context. Detailed turn activity and completion
 // metrics live in the transcript.
 func (m *replModel) statusRow(width int) string {
@@ -220,7 +213,7 @@ func (m *replModel) statusRow(width int) string {
 		// Show the bare model name; the provider prefix is redundant once
 		// you know which model you're talking to ("gpt-5.4", not
 		// "openai/gpt-5.4").
-		model := shortModelName(m.status.modelName)
+		model := llm.BareModelName(m.status.modelName)
 		if m.status.modelSpeed != "" {
 			model += " [" + m.status.modelSpeed + "]"
 		}
@@ -394,32 +387,6 @@ func compactQueuePreview(text string) string {
 	return style.Truncate(strings.Join(strings.Fields(text), " "), 36)
 }
 
-func humanizeTokens(n int) string {
-	switch {
-	case n < 1000:
-		return fmt.Sprintf("%d", n)
-	case n < 100_000:
-		whole := n / 1000
-		frac := (n % 1000) / 100
-		return fmt.Sprintf("%d.%dk", whole, frac)
-	case n < 1_000_000:
-		return fmt.Sprintf("%dk", n/1000)
-	default:
-		whole := n / 1_000_000
-		frac := (n % 1_000_000) / 100_000
-		return fmt.Sprintf("%d.%dM", whole, frac)
-	}
-}
-
-func formatElapsed(d time.Duration) string {
-	if d < time.Minute {
-		return fmt.Sprintf("%.1fs", d.Seconds())
-	}
-	m := int(d / time.Minute)
-	s := int((d % time.Minute) / time.Second)
-	return fmt.Sprintf("%dm%02ds", m, s)
-}
-
 // frameTitle is the desired terminal window title: app · context, then the
 // live turn state so progress is readable from another window or the tab bar.
 // Caller must hold m.mu.
@@ -559,15 +526,6 @@ func (m *replModel) frameProgramStatus() programStatusSnapshot {
 	return programStatusSnapshot{Root: root, Children: children}
 }
 
-// coarseElapsed formats a duration at whole-second granularity for surfaces
-// that shouldn't churn ten times a second (window title, notifications).
-func coarseElapsed(d time.Duration) string {
-	if d < time.Minute {
-		return fmt.Sprintf("%ds", int(d.Seconds()))
-	}
-	return formatElapsed(d)
-}
-
 // notifyMinTurn is the shortest turn whose completion is worth a desktop
 // notification; anything quicker, the user never had time to look away.
 const notifyMinTurn = 10 * time.Second
@@ -592,4 +550,15 @@ func (m *replModel) takeNotices() []string {
 		return nil
 	}
 	return out
+}
+
+func (r *managedREPL) refreshStatusSpeed() {
+	// Metadata can arrive after the session's first frame. Resolve at paint
+	// time so the label follows the current route and cached catalog.
+	ctx := replCommandContext{config: r.config, state: r.state}
+	name, usable, _ := paidSpeed(&ctx, r.sessionSettings())
+	r.model.status.modelSpeed = ""
+	if usable {
+		r.model.status.modelSpeed = name
+	}
 }

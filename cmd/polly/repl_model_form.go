@@ -565,10 +565,6 @@ func (r *managedREPL) fetchFormDetails(f *modelForm, force bool) {
 	}
 }
 
-func (r *managedREPL) handleModelFormEvent(f *modelForm, e ui.Event) bool {
-	return r.handleModelFormEventFor(f, e, false)
-}
-
 func (r *managedREPL) handleModelFormEventFor(f *modelForm, e ui.Event, hosted bool) bool {
 	// gotui does not name legacy Backtab events; advanced terminals report Shift-Tab.
 	if key, ok := e.Payload.(*tcell.EventKey); ok && (key.Key() == tcell.KeyBacktab || key.Key() == tcell.KeyTab && key.Modifiers()&tcell.ModShift != 0) {
@@ -859,6 +855,10 @@ func (f *modelForm) setupDefaults(model, host string) setupDefaults {
 }
 
 func (r *managedREPL) applyModelForm(f *modelForm) {
+	if r.model.busy || r.runningTurns() > 0 {
+		f.err = "Wait for active turns to finish before applying setup"
+		return
+	}
 	model, host, err := f.route()
 	if err != nil {
 		f.err = err.Error()

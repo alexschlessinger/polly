@@ -8,6 +8,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/panes"
 	"github.com/alexschlessinger/pollytool/internal/log"
 	"github.com/alexschlessinger/pollytool/messages"
 	"github.com/alexschlessinger/pollytool/sessions"
@@ -515,4 +516,31 @@ func validateREPLConfig(config *Config) error {
 	}
 
 	return fmt.Errorf("%s %s -p or stdin; bare polly starts a text-only REPL", strings.Join(rejected, " and "), verb)
+}
+
+// paneCommand is the proxy half. The owning polly starts it in the pane it
+// opens; it is not something a person runs, so it stays out of the help.
+func paneCommand() *cli.Command {
+	return &cli.Command{
+		Name:            "pane",
+		Usage:           "Serve this terminal to the polly that opened it",
+		ArgsUsage:       "<socket> <token>",
+		Hidden:          true,
+		SkipFlagParsing: true,
+		Action: func(_ context.Context, cmd *cli.Command) error {
+			if cmd.Args().Len() != 2 {
+				return errors.New("polly pane is started by polly for a pane it opens")
+			}
+			return runPaneProxy(cmd.Args().Get(0), cmd.Args().Get(1))
+		},
+	}
+}
+
+func runPaneProxy(socket, token string) error {
+	err := panes.RunProxy(socket, token)
+	var se *panes.SignalError
+	if errors.As(err, &se) {
+		return &shutdownSignal{signal: se.Signal}
+	}
+	return err
 }

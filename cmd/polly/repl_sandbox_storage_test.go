@@ -122,7 +122,7 @@ func TestSandboxPrepareRollsBackFactoryAndPersistenceFailures(t *testing.T) {
 func TestSandboxExplicitManagedCachePreservesLegacyMeaning(t *testing.T) {
 	state := preparedState(t)
 	ws := state.sandboxProfile.WS
-	manual, err := parseSandboxProfileItem(ws, []string{"env", "BUILD_CACHE=@cache/build"})
+	manual, err := sandboxprofile.ParseItem(ws, []string{"env", "BUILD_CACHE=@cache/build"})
 	if err != nil || !manual.Managed || manual.Automatic {
 		t.Fatalf("manual: %+v %v", manual, err)
 	}

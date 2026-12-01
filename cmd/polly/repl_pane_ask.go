@@ -83,14 +83,6 @@ func (r *managedREPL) hostAsking(about any) bool {
 	return r.panes.asked != nil && r.panes.asked.about == about
 }
 
-// withdrawHostAsk takes the question about down, answered somewhere else.
-// Its answered func still runs, with no answer given.
-func (r *managedREPL) withdrawHostAsk(about any) {
-	if r.hostAsking(about) {
-		r.panes.asked.cancel()
-	}
-}
-
 // ownListWidth is how wide polly draws a list of its own.
 const ownListWidth = 76
 

@@ -2,175 +2,23 @@ package main
 
 import (
 	"fmt"
+	"image"
 	"slices"
 	"strings"
 	"time"
 
-	rw "github.com/mattn/go-runewidth"
-	ui "github.com/metaspartan/gotui/v5"
-
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/style"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/termimg"
+	ui "github.com/metaspartan/gotui/v5"
 )
 
-// Inline activity: reasoning, tool, and image fields laid out within the transcript.
-
-func (m *replModel) inlineReasoningField(ids []int64) (turnDockField, bool) {
-	var elapsed time.Duration
-	active, unsaved, expanded, found := false, false, false, false
-	for _, id := range ids {
-		record := m.reasoningRecords.get(id)
-		if record == nil {
-			continue
-		}
-		found = true
-		elapsed += record.elapsed
-		if record.active && !m.thinkingSegmentStart.IsZero() && record.id == m.turnReasoningID {
-			elapsed += time.Since(m.thinkingSegmentStart)
-		}
-		active = active || record.active
-		unsaved = unsaved || record.unsaved
-		expanded = expanded || record.anyOpen()
-	}
-	if !found {
-		return turnDockField{}, false
-	}
-	return activityField(reasoningDisclosureLabel(active, unsaved, elapsed), activityThought, expanded), true
-}
-
-// inlineToolFields counts the ordinary tool rows, including hidden, running,
-// and unsuccessful calls, names the files edited (distinct paths, with their
-// line counts), and ends with the latest call, which takes the row under a
-// folded line with callWidth columns to itself; an open line leaves the
-// latest call to its rows. Agent rows have their own field. Every field is
-// the Tools disclosure; expanded is whether any of the line's tool
-// disclosures is open.
-func (m *replModel) inlineToolFields(ids []int64, expanded bool, callWidth int) []turnDockField {
-	edits := map[string]bool{}
-	calls, adds, dels := 0, 0, 0
-	// latest is the call the line names at its end: the first still
-	// running, so a parallel batch shows each call in turn, else the last
-	// one settled.
-	var latest, running *toolDisclosureRow
-	for _, id := range ids {
-		record := m.toolDisclosures.get(id)
-		if record == nil {
-			continue
-		}
-		rows := ordinaryToolRows(record.rows)
-		for i := range rows {
-			row := rows[i]
-			if row.line == "" {
-				continue
-			}
-			calls++
-			// Image calls still own tool rows, but their viewed images have
-			// a separate field instead of a latest-call label.
-			if len(row.inspectionImages) > 0 {
-				continue
-			}
-			latest = &rows[i]
-			if !row.settled {
-				if running == nil {
-					running = &rows[i]
-				}
-				continue
-			}
-			// A file is counted once however often it was edited; a call
-			// that named no file counts on its own.
-			switch compactToolName(row.toolName) {
-			case "edit", "write":
-				key := row.callID
-				if row.file != nil {
-					key = row.file.path
-				}
-				edits[key] = true
-				a, d := row.pres.changes.totals()
-				adds, dels = adds+a, dels+d
-			}
-		}
-	}
-	var fields []turnDockField
-	add := func(raw, rendered string) {
-		field := activityField(raw, activityTools, expanded)
-		if rendered != "" {
-			field.rendered = rendered
-		}
-		fields = append(fields, field)
-	}
-	if calls > 0 {
-		add(countNoun(calls, "tool call"), "")
-	}
-	if n := len(edits); n > 0 {
-		raw, styled := changeTotalsText(adds, dels)
-		label := "edited " + countNoun(n, "file")
-		if raw != "" {
-			add(label+" "+raw, style.Styled(label, "muted", "")+" "+styled)
-		} else {
-			add(label, "")
-		}
-	}
-	if running != nil {
-		latest = running
-	}
-	if latest != nil && !expanded {
-		fields = append(fields, m.latestToolField(*latest, callWidth))
-	}
-	return fields
-}
-
-// latestToolField is the line's last call as it stands: swept and bright
-// while it runs, then behind its outcome glyph until the next call takes
-// its place, so a call too quick to watch still shows what it was and how
-// it ended. The label fits width columns.
-func (m *replModel) latestToolField(row toolDisclosureRow, width int) turnDockField {
-	label := style.StripImageMarkers(m.latestToolLabel(row, width-2))
-	var field turnDockField
-	if !row.settled {
-		field = activityField(label, activityRunning, false)
-		field.rendered = style.Styled(label, "", "")
-	} else {
-		glyph, color := "✓", "ok"
-		if row.pres.outcome != toolOutcomeOK {
-			glyph, color = "✗", "err"
-		}
-		field = activityField(glyph+" "+label, activityTools, false)
-		field.rendered = style.Styled(glyph, color, "bold") + " " + style.Styled(label, "muted", "")
-	}
-	field.latest = true
-	return field
-}
-
-// latestToolLabel names a call for the activity line: the command, the
-// file, or the tool, fit to width columns.
-func (m *replModel) latestToolLabel(row toolDisclosureRow, width int) string {
-	switch {
-	case row.bash != nil:
-		return "$ " + row.bash.fit(max(8, width-2))
-	case row.file != nil:
-		name := compactToolName(row.toolName)
-		return name + " " + fitToolPath(relativeToolPath(row.file.path, m.toolBaseDir), max(8, width-rw.StringWidth(name)-1))
-	default:
-		if row.toolName == "" {
-			return row.label
-		}
-		return compactToolName(row.toolName)
-	}
-}
+// Inline activity: chunk-based reasoning, tool, and image layout within the transcript.
 
 func countNoun(n int, noun string) string {
 	if n == 1 {
 		return "1 " + noun
 	}
 	return fmt.Sprintf("%d %ss", n, noun)
-}
-
-func (m *replModel) inlineImageField(ids []int64, expanded bool) (turnDockField, []style.Image, bool) {
-	images := m.toolInspectionImages(ids)
-	if len(images) == 0 {
-		return turnDockField{}, nil, false
-	}
-	return activityField(turnImageLabel(len(images)), activityImages, expanded), images, true
 }
 
 // renderInspectionImages lays viewed images out in horizontal strips when
@@ -527,4 +375,113 @@ func indentLines(detail string) string {
 		b.WriteString(strings.TrimPrefix(line, activityIndent))
 	}
 	return b.String()
+}
+
+// Main-conversation disclosures and output controls use the agent panel's
+// existing Shift-Tab action convention, without opening another view. Only
+// painted targets participate; paging the transcript exposes older actions.
+func (r *managedREPL) inlineKeyboardActions() []inspectorKeyboardAction {
+	var actions []inspectorKeyboardAction
+	seen := map[string]bool{}
+	addMarked := func(key string, rect, mark image.Rectangle) {
+		// A keyboard stop is a semantic action, not a screen position.
+		if !rect.Empty() && !seen[key] {
+			seen[key] = true
+			actions = append(actions, inspectorKeyboardAction{key: key, rect: rect, mark: mark})
+		}
+	}
+	add := func(key string, rect image.Rectangle) { addMarked(key, rect, rect) }
+	add("todo", r.model.todoLink)
+	if r.workspace().inspector.open && r.chrome.main.Empty() {
+		return actions // The composer divider remains visible.
+	}
+	for _, kind := range disclosureKinds {
+		for _, p := range r.model.disclosurePlacements[kind] {
+			addMarked(p.keyboardKey(), p.rect(0), p.mark(0))
+		}
+	}
+	for _, link := range r.model.toolOutputLinks {
+		add(link.keyboardKey(), link.rect())
+	}
+	slices.SortStableFunc(actions, func(a, b inspectorKeyboardAction) int {
+		if a.rect.Min.Y != b.rect.Min.Y {
+			return a.rect.Min.Y - b.rect.Min.Y
+		}
+		return a.rect.Min.X - b.rect.Min.X
+	})
+	return actions
+}
+
+func (l toolOutputLink) keyboardKey() string {
+	return "tool-output:" + l.key + ":" + l.action
+}
+
+func (r *managedREPL) selectedInlineAction() (inspectorKeyboardAction, bool) {
+	if !r.inspectorFocused() {
+		for _, action := range r.inlineKeyboardActions() {
+			if action.key == r.model.inlineKeyboardAction {
+				return action, true
+			}
+		}
+	}
+	return inspectorKeyboardAction{}, false
+}
+
+func (r *managedREPL) handleInlineActionKey(e ui.Event) bool {
+	m := r.model
+	if r.inspectorFocused() || r.frameSearching() || m.pasting || m.hist.searching || m.approval != nil || e.Type != ui.KeyboardEvent {
+		m.inlineKeyboardAction = ""
+		return false
+	}
+	selecting := m.inlineKeyboardAction != ""
+	if e.ID != "<S-Tab>" && e.ID != "<Backtab>" && !selecting {
+		return false
+	}
+	switch e.ID {
+	case "<S-Tab>", "<Backtab>", "<Left>", "<Right>", "<Enter>":
+	case "<Escape>":
+		m.inlineKeyboardAction = ""
+		return true
+	default:
+		m.inlineKeyboardAction = ""
+		return false
+	}
+	actions := r.inlineKeyboardActions()
+	index := -1
+	for n, action := range actions {
+		if action.key == m.inlineKeyboardAction {
+			index = n
+			break
+		}
+	}
+	if e.ID == "<Enter>" {
+		// A disappeared row must never redirect Enter to the draft or another
+		// tool. Resolve identity against this frame, just as the panel does.
+		if index >= 0 {
+			point := actions[index].rect.Min
+			switch actions[index].key {
+			case "todo":
+				r.openTodoPanel()
+			default:
+				if !r.toggleToolOutputAt(m, point, nil) {
+					m.toggleDisclosureAt(point.X, point.Y, m.disclosureLayoutWidth(0))
+				}
+			}
+		}
+		m.inlineKeyboardAction = ""
+		return true
+	}
+	if len(actions) == 0 {
+		m.inlineKeyboardAction = ""
+		return true
+	}
+	if index < 0 {
+		index = 0
+	} else if e.ID == "<Left>" {
+		index = (index + len(actions) - 1) % len(actions)
+	} else {
+		index = (index + 1) % len(actions)
+	}
+	m.inlineKeyboardAction = actions[index].key
+	return true
 }

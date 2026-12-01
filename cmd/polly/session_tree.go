@@ -1,6 +1,9 @@
 package main
 
 import (
+	"context"
+	"errors"
+	"fmt"
 	"sort"
 
 	"github.com/alexschlessinger/pollytool/sessions"
@@ -117,4 +120,44 @@ func orderSessionGroups(nodes []sessionTreeNode, workspaceIndex func(sessionTree
 		out = append(out, g.nodes...)
 	}
 	return out
+}
+
+type workspaceEntry struct {
+	root, selected *sessions.SessionView
+	orphan         bool
+}
+
+// Follow stored parent identities, never a last-known display name. Missing
+// ancestors leave the highest surviving conversation as a standalone root.
+func resolveWorkspaceEntry(ctx context.Context, store sessions.ViewStore, name string) (*workspaceEntry, error) {
+	return resolveWorkspaceTarget(ctx, store, sessions.ViewTarget{Name: name})
+}
+
+func resolveWorkspaceTarget(ctx context.Context, store sessions.ViewStore, target sessions.ViewTarget) (*workspaceEntry, error) {
+	selected, err := store.ReadView(ctx, target, "")
+	if err != nil {
+		return nil, err
+	}
+	e := &workspaceEntry{root: selected, selected: selected}
+	seen := map[string]bool{selected.ID: true}
+	for e.root.Metadata.Parent != "" {
+		if e.root.ParentID == "" {
+			e.orphan = true
+			break
+		}
+		parent, err := store.ReadView(ctx, sessions.ViewTarget{ID: e.root.ParentID}, "")
+		if errors.Is(err, sessions.ErrSessionNotFound) {
+			e.orphan = true
+			break
+		}
+		if err != nil {
+			return nil, err
+		}
+		if seen[parent.ID] {
+			return nil, fmt.Errorf("session ancestry contains a cycle")
+		}
+		seen[parent.ID] = true
+		e.root = parent
+	}
+	return e, nil
 }

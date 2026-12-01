@@ -765,3 +765,10 @@ func recentFailedCommands(ctx context.Context, state *conversationState) ([]stri
 	}
 	return offered, nil
 }
+
+func membersToo(item sandboxprofile.Item) string {
+	if item.Members {
+		return " and swarm members"
+	}
+	return ""
+}

@@ -1,10 +1,13 @@
 package main
 
 import (
+	"cmp"
+	"context"
 	"fmt"
 	"slices"
 	"strings"
 
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/style"
 	"github.com/alexschlessinger/pollytool/sessions"
 	"github.com/alexschlessinger/pollytool/swarm"
 )
@@ -77,15 +80,21 @@ func parentInformative(p swarm.AgentPresentation) bool {
 // tabActivityBusy reads the tab vocabulary: anything but idle and the settled
 // outcomes means a turn is in progress.
 func tabActivityBusy(status string) bool {
-	return status != "" && status != "done" && status != "failed" && status != "incomplete"
+	return status != "" && status != "done" && status != "failed" && status != "paused" && status != "incomplete"
 }
 
 // peekTabActivity reads what a tab's turn is doing without blocking: the
 // visible model is already locked by the caller, and another runtime that is
 // busy under its own lock reports a generic activity label.
 func (r *managedREPL) peekTabActivity(tab *replTab) string {
-	activity, _ := r.peekTab(tab)
-	return activity
+	if tab.model == r.model {
+		return modelTabActivity(tab.model)
+	}
+	if tab.model.mu.TryLock() {
+		defer tab.model.mu.Unlock()
+		return modelTabActivity(tab.model)
+	}
+	return "working"
 }
 
 // workspaceActivity describes a workspace for the sessions picker: its own
@@ -196,4 +205,218 @@ func (r *managedREPL) inspectAgent(source *replModel, parent viewTarget, link ag
 	target := viewTarget{session: sessions.ViewTarget{ID: row.agent.viewID, Name: row.agent.session, Parent: parent.session.Name, SpawnCallID: row.callID}}
 	r.inspect(target)
 	return true
+}
+
+func (r *managedREPL) beginWorkspaceTarget(target sessions.ViewTarget) bool {
+	name := target.Name
+	if r.state == nil || r.opener == nil {
+		return false
+	}
+	sessionStore := r.state.sessionStore
+	store, ok := sessionStore.(sessions.ViewStore)
+	if !ok {
+		return false
+	}
+	if !r.canOpenLocked() {
+		return true
+	}
+	r.opening = cmp.Or(name, target.ID, "session")
+	ctx, cancel := context.WithCancel(r.runCtx)
+	r.openCancel = cancel
+	opener := r.opener
+	// Snapshot the local runtime IDs before leaving the event loop.
+	local := make(map[string]bool)
+	for _, tab := range r.tabs {
+		local[tab.viewID()] = true
+	}
+	go func() {
+		e, err := resolveWorkspaceTarget(ctx, store, target)
+		res := openResult{name: name, err: err, workspaceEntry: e, store: sessionStore}
+		if err == nil {
+			res.name = e.root.Metadata.Name
+			if !local[e.root.ID] && !e.root.InUse {
+				openCtx := context.WithValue(ctx, childViewIdentityKey{}, e.root.ID)
+				_, settings, prepareErr := opener.prepare(openCtx, res.name, func(notice string) { res.notices = append(res.notices, notice) })
+				res.err = prepareErr
+				if res.err == nil {
+					res.state, res.err = opener.open(openCtx, res.name, settings, false)
+				}
+			}
+		}
+		if res.err == nil && !local[e.root.ID] {
+			if res.state != nil {
+				res.name, res.display, res.err = r.newTabModelContext(ctx, res.state)
+				if res.err != nil {
+					_ = res.state.Close()
+					res.state = nil
+				}
+			} else {
+				res.display = prepareChildDisplay(e.root, r.config, 80)
+			}
+		}
+		r.openDone <- res
+	}()
+	return true
+}
+
+func (r *managedREPL) addReadOnlyWorkspace(info *sessions.SessionView, store sessions.SessionStore, prepared ...*replModel) *replTab {
+	var m *replModel
+	if len(prepared) > 0 {
+		m = prepared[0]
+	}
+	if m == nil {
+		m = prepareChildDisplay(info, r.config, 80)
+	}
+	infoCopy := *info
+	infoCopy.History = nil
+	info = &infoCopy
+	m.appendNoticeLine("Read-only · open in another polly · sending requires its session lease")
+	tab := &replTab{name: info.Metadata.Name, model: m, childView: info, viewTarget: sessions.ViewTarget{ID: info.ID}, state: r.childViewState(store, info), detachedWorkspace: true}
+	tab.workspaceRoot = true
+	if len(r.tabs) == 1 && r.tabs[0].state == nil {
+		r.tabs[0] = tab
+	} else {
+		r.tabs = append(r.tabs, tab)
+	}
+	r.showTab(r.tabIndexOfModel(m))
+	return tab
+}
+
+// finishWorkspaceOpen lands a resolved workspace: the root becomes a tab
+// (live on res.state, or read-only when another polly holds it), an orphaned
+// root is announced, and a selected descendant opens in the inspector. It
+// serves the first session of a run and every later open alike.
+func (r *managedREPL) finishWorkspaceOpen(res openResult) error {
+	e := res.workspaceEntry
+	var root *replTab
+	for _, t := range r.tabs {
+		if t.viewID() == e.root.ID {
+			root = t
+			break
+		}
+	}
+	if root != nil {
+		if res.state != nil {
+			_ = res.state.Close()
+		}
+		r.showTab(r.tabIndexOfModel(root.model))
+	} else if res.state != nil {
+		var err error
+		if res.display != nil {
+			err = r.addPreparedTab(res.state, res.name, res.display, e.orphan)
+		} else {
+			err = r.addWorkspaceTab(res.state, e.orphan)
+		}
+		if err != nil {
+			_ = res.state.Close()
+			return err
+		}
+		root = r.visibleTab()
+	} else {
+		root = r.addReadOnlyWorkspace(e.root, res.store, res.display)
+	}
+	if e.orphan {
+		root.model.mu.Lock()
+		root.model.appendNoticeLine("Parent unavailable")
+		root.model.mu.Unlock()
+	}
+	if e.selected.ID != e.root.ID {
+		r.inspect(viewTarget{session: sessions.ViewTarget{ID: e.selected.ID, Name: e.selected.Metadata.Name}})
+	}
+	return nil
+}
+
+// Signals from hidden tabs. A tab off screen still settles turns and asks
+// for tool approvals; the visible transcript gets one notice line per
+// event, named after the tab, and the sessions picker (Ctrl-G) shows what
+// each hidden tab is up to. Signals are keyed on the tab's screen model, so a tab that is not a
+// session of its own (a subagent's, say) signals the same way.
+
+type tabSignalKind int
+
+const (
+	signalTurnDone tabSignalKind = iota
+	signalTurnFailed
+	signalTurnIncomplete
+	signalTurnPaused
+	signalApprovalNeeded
+)
+
+// tabSignal is one event on a hidden tab, awaiting relay into the visible
+// transcript. detail is the elapsed time, the error, or the tool label.
+type tabSignal struct {
+	kind   tabSignalKind
+	detail string
+}
+
+// signalHiddenLocked records an event for relay when the tab is hidden; a
+// visible tab shows the event itself. Caller must hold m.mu.
+func (m *replModel) signalHiddenLocked(kind tabSignalKind, detail string) {
+	if !m.hidden {
+		return
+	}
+	m.notificationMu.Lock()
+	defer m.notificationMu.Unlock()
+	m.signals = append(m.signals, tabSignal{kind: kind, detail: detail})
+}
+
+// formatTabSignal is the notice line for a signal from tab.
+func formatTabSignal(tab *replTab, s tabSignal) string {
+	name := tab.signalName()
+	switch s.kind {
+	case signalTurnDone:
+		return name + " done · " + s.detail
+	case signalTurnFailed:
+		return name + " failed · " + s.detail
+	case signalTurnPaused:
+		return name + " " + retryPausedLabel + " · " + s.detail
+	case signalTurnIncomplete:
+		return name + " incomplete · " + s.detail
+	case signalApprovalNeeded:
+		return name + " needs approval · " + s.detail + " · Ctrl-G"
+	}
+	return name + ": " + s.detail
+}
+
+// relayTabSignals moves hidden tabs' signals into the visible transcript as
+// notice lines. News of a settled turn waits while the visible tab's own
+// turn runs, so it never lands inside streaming output; a request for
+// approval cannot wait, since the turn behind it is stalled until someone
+// answers. Runs on the event loop with no model lock held.
+func (r *managedREPL) relayTabSignals() {
+	r.model.mu.Lock()
+	busy := r.model.busy
+	r.model.mu.Unlock()
+	var lines []string
+	var failures []bool
+	for _, tab := range r.tabs {
+		m := tab.model
+		if m == r.model {
+			continue
+		}
+		m.notificationMu.Lock()
+		var kept []tabSignal
+		for _, s := range m.signals {
+			if busy && s.kind != signalApprovalNeeded {
+				kept = append(kept, s)
+				continue
+			}
+			lines = append(lines, formatTabSignal(tab, s))
+			failures = append(failures, s.kind == signalTurnFailed)
+		}
+		m.signals = kept
+		m.notificationMu.Unlock()
+	}
+	if len(lines) == 0 {
+		return
+	}
+	r.model.mu.Lock()
+	defer r.model.mu.Unlock()
+	for i, line := range lines {
+		if failures[i] {
+			r.model.appendLine(style.Styled(line, "err", ""))
+		} else {
+			r.model.appendNoticeLine(line)
+		}
+	}
 }

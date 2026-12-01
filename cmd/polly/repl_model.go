@@ -17,36 +17,6 @@ import (
 	ui "github.com/metaspartan/gotui/v5"
 )
 
-// turnState describes what the agent is currently doing for the terminal title,
-// quiet-mode fallback, and scrolled-up activity ticker.
-type turnState int
-
-const (
-	turnStateIdle turnState = iota
-	turnStateWaiting
-	turnStateThinking
-	turnStateStreaming
-	turnStateWriting
-	turnStateTool
-	turnStateError
-)
-
-// turnOutcome is the last settled result shown in the fixed turn dock and
-// terminal title. Completing a turn must not append chrome that shifts the
-// answer vertically.
-type turnOutcome int
-
-const (
-	turnOutcomeNone turnOutcome = iota
-	turnOutcomeDone
-	turnOutcomeFailed
-	turnOutcomeCanceled
-	// turnOutcomeIncomplete marks a turn cut short by a token or iteration cap.
-	turnOutcomeIncomplete
-	// turnOutcomePaused preserves an explicit recoverable retry-budget stop.
-	turnOutcomePaused
-)
-
 // transcriptEntry is one transcript block: its rendered text and the explicit
 // local image references it carries (nil when none), kept in one value so the
 // two cannot drift apart.

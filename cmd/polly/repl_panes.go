@@ -6,7 +6,6 @@ import (
 	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"image"
 	"net"
@@ -20,7 +19,6 @@ import (
 	"github.com/alexschlessinger/pollytool/internal/scratch"
 	"github.com/gdamore/tcell/v3"
 	ui "github.com/metaspartan/gotui/v5"
-	"github.com/urfave/cli/v3"
 )
 
 // Panes. Inside Rex, tmux, or Zellij, the inspected view opens in a host pane
@@ -35,33 +33,6 @@ import (
 // One pane exists at a time and it follows the visible workspace: it is open
 // exactly while that workspace's view is. The event loop owns every field
 // below except the token the listener checks.
-
-// paneCommand is the proxy half. The owning polly starts it in the pane it
-// opens; it is not something a person runs, so it stays out of the help.
-func paneCommand() *cli.Command {
-	return &cli.Command{
-		Name:            "pane",
-		Usage:           "Serve this terminal to the polly that opened it",
-		ArgsUsage:       "<socket> <token>",
-		Hidden:          true,
-		SkipFlagParsing: true,
-		Action: func(_ context.Context, cmd *cli.Command) error {
-			if cmd.Args().Len() != 2 {
-				return errors.New("polly pane is started by polly for a pane it opens")
-			}
-			return runPaneProxy(cmd.Args().Get(0), cmd.Args().Get(1))
-		},
-	}
-}
-
-func runPaneProxy(socket, token string) error {
-	err := panes.RunProxy(socket, token)
-	var se *panes.SignalError
-	if errors.As(err, &se) {
-		return &shutdownSignal{signal: se.Signal}
-	}
-	return err
-}
 
 type paneHost struct {
 	// opener is set by an interactive Run inside Rex, tmux, or Zellij; without
@@ -607,20 +578,16 @@ func (r *managedREPL) launch(x panes.Exec, place panes.Place, label string, done
 	if h.opener == nil || place == panes.PlaceTab && h.tabless {
 		return false
 	}
-	exe, err := os.Executable()
+	token, err := newPaneToken()
+	var argv []string
 	if err == nil {
-		err = r.listenPanes()
-	}
-	var raw [16]byte
-	if err == nil {
-		_, err = rand.Read(raw[:])
+		argv, err = r.paneProxyArgv(token)
 	}
 	if err != nil {
 		return false
 	}
-	token := hex.EncodeToString(raw[:])
 	h.setExec(token, x)
-	opener, argv := h.opener, []string{exe, "pane", h.socket, token}
+	opener := h.opener
 	if !r.background(func() {
 		ctx, cancel := context.WithTimeout(r.work.ctx, panes.OpenTimeout)
 		defer cancel()
@@ -678,27 +645,43 @@ func (s *viewSurface) fill(screen tcell.Screen) {
 	s.place(inner, track)
 }
 
+func newPaneToken() (string, error) {
+	var raw [16]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(raw[:]), nil
+}
+
+func (r *managedREPL) paneProxyArgv(token string) ([]string, error) {
+	exe, err := os.Executable()
+	if err != nil {
+		return nil, err
+	}
+	if err := r.listenPanes(); err != nil {
+		return nil, err
+	}
+	return []string{exe, "pane", r.panes.socket, token}, nil
+}
+
 // openPane asks the host for a terminal running the proxy. The answer and the
 // proxy's connection both land later, on the event loop.
 func (r *managedREPL) openPane() {
 	h := &r.panes
-	exe, err := os.Executable()
+	token, err := newPaneToken()
+	var argv []string
 	if err == nil {
-		err = r.listenPanes()
-	}
-	var token [16]byte
-	if err == nil {
-		_, err = rand.Read(token[:])
+		argv, err = r.paneProxyArgv(token)
 	}
 	if err != nil {
 		r.failPane(nil, err)
 		return
 	}
-	p := newSatellitePane(hex.EncodeToString(token[:]))
+	p := newSatellitePane(token)
 	p.want = viewWant
 	h.pane = p
 	h.await(p.token)
-	if !r.hostWindow(p, []string{exe, "pane", h.socket, p.token}, panelSpecs[floatView].label, func(id string, err error) {
+	if !r.hostWindow(p, argv, panelSpecs[floatView].label, func(id string, err error) {
 		if err != nil {
 			r.failPane(p, err)
 			return

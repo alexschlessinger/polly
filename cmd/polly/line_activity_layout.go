@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/style"
+	"github.com/alexschlessinger/pollytool/llm"
 	rw "github.com/mattn/go-runewidth"
 )
 
@@ -15,7 +16,7 @@ func formatStatusModel(model, speed string) string {
 	if model == "" {
 		return ""
 	}
-	name := shortModelName(model)
+	name := llm.BareModelName(model)
 	if speed != "" {
 		name += " [" + speed + "]"
 	}
@@ -203,43 +204,17 @@ func formatLiveStatusRow(left, right []liveStatusField, width int, color bool) s
 	if maxLeft := width - indentW - minGap - 6; maxLeft < reservedLeft {
 		reservedLeft = max(0, maxLeft)
 	}
-	for indentW+reservedLeft+minGap+liveFieldGroupWidth(right) > width {
-		pick, bestDrop := -1, 0
-		for i := len(right) - 1; i >= 0; i-- {
-			if right[i].drop > bestDrop {
-				bestDrop, pick = right[i].drop, i
-			}
-		}
-		if pick < 0 {
-			break
-		}
-		right = append(right[:pick], right[pick+1:]...)
-	}
+	right = dropLiveFieldsToFit(right, width-indentW-reservedLeft-minGap)
 	// When only elapsed remains on a very narrow terminal, drop its fixed
 	// left-padding so the state label keeps those columns.
-	if len(right) == 1 && right[0].drop == 0 {
-		right[0].text = strings.TrimLeft(right[0].text, " ")
-	}
+	trimSoloProtectedField(right)
 
 	// Fit the left group into whatever space remains to the left of right.
 	// An active notice/warning on left[1] may reclaim space from optional
 	// right fields, whereas left[0] alone never evicts right columns.
 	if len(left) > 1 {
-		for indentW+liveFieldGroupWidth(left)+minGap+liveFieldGroupWidth(right) > width {
-			pick, bestDrop := -1, 0
-			for i := len(right) - 1; i >= 0; i-- {
-				if right[i].drop > bestDrop {
-					bestDrop, pick = right[i].drop, i
-				}
-			}
-			if pick < 0 {
-				break
-			}
-			right = append(right[:pick], right[pick+1:]...)
-		}
-		if len(right) == 1 && right[0].drop == 0 {
-			right[0].text = strings.TrimLeft(right[0].text, " ")
-		}
+		right = dropLiveFieldsToFit(right, width-indentW-liveFieldGroupWidth(left)-minGap)
+		trimSoloProtectedField(right)
 	}
 	rightW := liveFieldGroupWidth(right)
 	gap := minGap
@@ -247,18 +222,7 @@ func formatLiveStatusRow(left, right []liveStatusField, width int, color bool) s
 	if rightW > 0 {
 		availLeft -= gap
 	}
-	for liveFieldGroupWidth(left) > availLeft {
-		pick, bestDrop := -1, 0
-		for i := len(left) - 1; i >= 0; i-- {
-			if left[i].drop > bestDrop {
-				bestDrop, pick = left[i].drop, i
-			}
-		}
-		if pick < 0 {
-			break
-		}
-		left = append(left[:pick], left[pick+1:]...)
-	}
+	left = dropLiveFieldsToFit(left, availLeft)
 	if liveFieldGroupWidth(left) > availLeft && rightW > 0 && gap > 1 {
 		gap = 1
 		availLeft++
@@ -440,4 +404,26 @@ func (ui *lineTurnUI) activityRowsLocked(settled bool) []string {
 		}
 	}
 	return rows
+}
+
+func dropLiveFieldsToFit(fields []liveStatusField, maxWidth int) []liveStatusField {
+	for liveFieldGroupWidth(fields) > maxWidth {
+		pick, bestDrop := -1, 0
+		for i := len(fields) - 1; i >= 0; i-- {
+			if fields[i].drop > bestDrop {
+				bestDrop, pick = fields[i].drop, i
+			}
+		}
+		if pick < 0 {
+			break
+		}
+		fields = append(fields[:pick], fields[pick+1:]...)
+	}
+	return fields
+}
+
+func trimSoloProtectedField(fields []liveStatusField) {
+	if len(fields) == 1 && fields[0].drop == 0 {
+		fields[0].text = strings.TrimLeft(fields[0].text, " ")
+	}
 }
