@@ -11,6 +11,8 @@ import (
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/termimg"
 	"github.com/alexschlessinger/pollytool/control"
 	"github.com/alexschlessinger/pollytool/sessions"
+	"github.com/alexschlessinger/pollytool/tools"
+	"github.com/alexschlessinger/pollytool/tools/sandbox"
 	tcell "github.com/gdamore/tcell/v3"
 	ui "github.com/metaspartan/gotui/v5"
 )
@@ -140,29 +142,46 @@ func TestApplyModelFormRefusesWhileBusy(t *testing.T) {
 }
 
 func TestParkedSandboxTryDialogReceivesTrialCompletion(t *testing.T) {
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
-	m := r.model
-	d := &sandboxTryDialog{
-		try:     &sandboxTry{},
-		review:  make(chan sandboxReview, 1),
-		running: true,
+	profileTestHome(t)
+	r := sandboxCommandREPL(t, &Config{})
+	try, err := newSandboxTry(r.state, "make")
+	if err != nil {
+		t.Fatal(err)
 	}
-	d.modal = &replModal{title: "Sandbox", sandboxTry: d}
-	// Park the awaited sandbox dialog under another modal.
-	r.openModal(d.modal)
+	started := make(chan struct{})
+	release := make(chan struct{})
+	try.run = func(_ context.Context, _ string, _ sandbox.Config) (tools.TrialResult, error) {
+		close(started)
+		<-release
+		return tools.TrialResult{Output: "built"}, nil
+	}
+
+	r.model.mu.Lock()
+	d := r.openSandboxProposal(r.model, try, make(chan sandboxReview, 1))
+	r.runSandboxTrial(d)
+	r.model.mu.Unlock()
+	<-started
+
+	// Park the running sandbox try dialog under another modal before the trial finishes.
+	r.model.mu.Lock()
 	r.openModal(&replModal{title: "Help"})
-	if m.pendingModal != d.modal {
+	parked := r.model.pendingModal
+	r.model.mu.Unlock()
+	if parked != d.modal {
 		t.Fatal("expected sandboxTry modal parked in pendingModal")
 	}
 
-	// Verify the active check matches pendingModal and finishes the trial.
-	active := (m.modal != nil && m.modal.sandboxTry == d) || (m.pendingModal != nil && m.pendingModal.sandboxTry == d)
-	if !active {
-		t.Fatal("parked sandboxTryDialog should be considered active")
+	close(release)
+	runUITask(t, r)
+
+	r.model.mu.Lock()
+	running := d.running
+	r.model.mu.Unlock()
+	if running {
+		t.Fatal("d.running stayed true after parked trial completion")
 	}
-	d.finish(nil, nil)
-	if d.running {
-		t.Fatal("d.running stayed true after finish")
+	if len(try.trials) != 1 {
+		t.Fatalf("len(try.trials) = %d, want 1", len(try.trials))
 	}
 }
 
