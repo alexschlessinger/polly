@@ -4,8 +4,10 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -56,8 +58,10 @@ type ToolRegistry struct {
 	// constructors through its parent without carrying a table of its own.
 	nativeTools map[string]func(*ToolRegistry) (Tool, error) // toolName -> constructor
 	// native marks a registry set up for native tools; only such a registry
-	// binds execution contexts.
-	native bool
+	// binds execution contexts. nativeOptIn records WithNativeToolsOptIn so
+	// BindExecutionContext preserves opt-in behavior without adding view_image.
+	native      bool
+	nativeOptIn bool
 	// builtinTools names the tools that stay visible through every derived
 	// view's allow-list and every execution binding, whatever they select of
 	// the other tools (view_image, say). Built-ins are always allowed too.
@@ -538,9 +542,16 @@ func (r *ToolRegistry) LoadToolAuto(pathOrServer string) (LoadResult, error) {
 // LoadToolAutoChecked stages a native, shell, or MCP tool (including
 // "path.json#servername" specs) without mutating the registry or retiring any
 // existing MCP clients, invokes check on a derived preview registry carrying
-// the staged tools, and commits only if check returns nil. If check fails, any
-// staged MCP clients are closed and the registry remains unchanged.
+// the staged tools under this registry's effective filters, and commits only
+// if check returns nil and ctx has not been canceled. If check fails or ctx is
+// canceled, any staged MCP clients are closed and the registry remains unchanged.
 func (r *ToolRegistry) LoadToolAutoChecked(ctx context.Context, pathOrServer string, check func(preview *ToolRegistry) error) (LoadResult, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return LoadResult{}, err
+	}
 	if factory, isNative := r.nativeFactory(pathOrServer); isNative {
 		tool, err := factory()
 		if err != nil {
@@ -548,6 +559,9 @@ func (r *ToolRegistry) LoadToolAutoChecked(ctx context.Context, pathOrServer str
 		}
 		record := stagedToolRecord{name: registeredName(tool), tool: tool}
 		if err := r.checkStagedPreview([]stagedToolRecord{record}, check); err != nil {
+			return LoadResult{}, err
+		}
+		if err := ctx.Err(); err != nil {
 			return LoadResult{}, err
 		}
 		r.installStaged([]stagedToolRecord{record})
@@ -578,6 +592,10 @@ func (r *ToolRegistry) LoadToolAutoChecked(ctx context.Context, pathOrServer str
 		if err != nil {
 			return LoadResult{}, err
 		}
+		if err := ctx.Err(); err != nil {
+			closeStagedToolRecords(records)
+			return LoadResult{}, err
+		}
 		if err := r.checkStagedPreview(records, check); err != nil {
 			closeStagedToolRecords(records)
 			return LoadResult{}, err
@@ -594,7 +612,13 @@ func (r *ToolRegistry) LoadToolAutoChecked(ctx context.Context, pathOrServer str
 	if err != nil {
 		return LoadResult{}, err
 	}
+	if err := ctx.Err(); err != nil {
+		return LoadResult{}, err
+	}
 	if err := r.checkStagedPreview([]stagedToolRecord{record}, check); err != nil {
+		return LoadResult{}, err
+	}
+	if err := ctx.Err(); err != nil {
 		return LoadResult{}, err
 	}
 	r.installStaged([]stagedToolRecord{record})
@@ -607,6 +631,26 @@ func (r *ToolRegistry) checkStagedPreview(records []stagedToolRecord, check func
 	}
 	preview := r.Derive()
 	defer preview.Close()
+	// Mirror the live registry's effective view filters and skill allowlist so
+	// staged tools appear in preview only when they would be visible on r.
+	r.mu.RLock()
+	preview.viewAllowed = r.viewAllowed
+	preview.denyParentOnly = r.denyParentOnly
+	preview.policyActive = r.policyActive
+	preview.allowedPatterns = slices.Clone(r.allowedPatterns)
+	preview.autoAllowedTools = maps.Clone(r.autoAllowedTools)
+	preview.alwaysAllowedTools = maps.Clone(r.alwaysAllowedTools)
+	preview.builtinTools = maps.Clone(r.builtinTools)
+	r.mu.RUnlock()
+	if preview.autoAllowedTools == nil {
+		preview.autoAllowedTools = make(map[string]bool)
+	}
+	if preview.alwaysAllowedTools == nil {
+		preview.alwaysAllowedTools = make(map[string]bool)
+	}
+	if preview.builtinTools == nil {
+		preview.builtinTools = make(map[string]bool)
+	}
 	for _, record := range records {
 		if record.tool != nil {
 			preview.Register(record.tool)

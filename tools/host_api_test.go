@@ -128,3 +128,159 @@ func TestLoadToolAutoCheckedStagesAndRollsBack(t *testing.T) {
 		t.Fatalf("LoadToolAuto(#missing) err = %v, want MCP server lookup error (not file not found)", err)
 	}
 }
+
+func TestWithNativeToolsOptInPreservedByBindExecutionContext(t *testing.T) {
+	root := t.TempDir()
+	source := NewToolRegistry(nil, WithNativeToolsOptIn(), WithUnsafeNoSandbox())
+	defer source.Close()
+
+	ec, err := source.ExecutionPolicy(root, ExecutionGrant{ReadOnly: true})
+	if err != nil {
+		t.Fatalf("ExecutionPolicy: %v", err)
+	}
+
+	// Unselected source with zero loaded tools must not gain view_image on bind.
+	boundEmpty, _, err := source.BindExecutionContext(ec, nil)
+	if err != nil {
+		t.Fatalf("BindExecutionContext(nil): %v", err)
+	}
+	defer boundEmpty.Close()
+	if got := toolNames(boundEmpty.All()); len(got) != 0 {
+		t.Fatalf("bound opt-in registry with no tools = %v, want none", got)
+	}
+
+	// Explicitly loaded view_image is rebound when selected and excluded when not.
+	if _, err := source.LoadToolAuto("read_file"); err != nil {
+		t.Fatalf("LoadToolAuto(read_file): %v", err)
+	}
+	if _, err := source.LoadToolAuto("view_image"); err != nil {
+		t.Fatalf("LoadToolAuto(view_image): %v", err)
+	}
+	boundNone, _, err := source.BindExecutionContext(ec, []string{})
+	if err != nil {
+		t.Fatalf("BindExecutionContext([]): %v", err)
+	}
+	defer boundNone.Close()
+	if got := toolNames(boundNone.All()); len(got) != 0 {
+		t.Fatalf("bound opt-in registry with empty selection = %v, want none", got)
+	}
+	boundExcluded, _, err := source.BindExecutionContext(ec, []string{"read_file"})
+	if err != nil {
+		t.Fatalf("BindExecutionContext([read_file]): %v", err)
+	}
+	defer boundExcluded.Close()
+	if got := toolNames(boundExcluded.All()); !slices.Equal(got, []string{"read_file"}) {
+		t.Fatalf("bound opt-in registry selecting read_file = %v, want [read_file]", got)
+	}
+	boundIncluded, _, err := source.BindExecutionContext(ec, []string{"view_image"})
+	if err != nil {
+		t.Fatalf("BindExecutionContext([view_image]): %v", err)
+	}
+	defer boundIncluded.Close()
+	if got := toolNames(boundIncluded.All()); !slices.Equal(got, []string{"view_image"}) {
+		t.Fatalf("bound opt-in registry selecting view_image = %v, want [view_image]", got)
+	}
+}
+
+func TestLoadToolAutoCheckedPreviewMirrorsFilters(t *testing.T) {
+	t.Run("derived AllowNone hides staged tool in preview", func(t *testing.T) {
+		parent := NewToolRegistry(nil, WithNativeToolsOptIn(), WithUnsafeNoSandbox())
+		defer parent.Close()
+		derived := parent.Derive(AllowNone(), ExcludeBuiltins())
+		defer derived.Close()
+
+		var previewSawReadFile bool
+		if _, err := derived.LoadToolAutoChecked(context.Background(), "read_file", func(preview *ToolRegistry) error {
+			_, previewSawReadFile = preview.Get("read_file")
+			return nil
+		}); err != nil {
+			t.Fatalf("LoadToolAutoChecked: %v", err)
+		}
+		_, liveSawReadFile := derived.Get("read_file")
+		if previewSawReadFile != liveSawReadFile || previewSawReadFile {
+			t.Fatalf("preview saw read_file=%v, live saw read_file=%v; want both false", previewSawReadFile, liveSawReadFile)
+		}
+	})
+
+	t.Run("active skill allowlist filters staged tool in preview", func(t *testing.T) {
+		reg := NewToolRegistry(nil, WithNativeToolsOptIn(), WithUnsafeNoSandbox())
+		defer reg.Close()
+		reg.stageSkillAllowance([]string{"list_*"}, nil)
+		reg.CommitPendingChanges()
+
+		var previewSawReadFile bool
+		if _, err := reg.LoadToolAutoChecked(context.Background(), "read_file", func(preview *ToolRegistry) error {
+			_, previewSawReadFile = preview.Get("read_file")
+			return nil
+		}); err != nil {
+			t.Fatalf("LoadToolAutoChecked(read_file): %v", err)
+		}
+		_, liveSawReadFile := reg.Get("read_file")
+		if previewSawReadFile != liveSawReadFile || previewSawReadFile {
+			t.Fatalf("disallowed tool: preview=%v live=%v, want both false", previewSawReadFile, liveSawReadFile)
+		}
+
+		var previewSawListDir bool
+		if _, err := reg.LoadToolAutoChecked(context.Background(), "list_dir", func(preview *ToolRegistry) error {
+			_, previewSawListDir = preview.Get("list_dir")
+			return nil
+		}); err != nil {
+			t.Fatalf("LoadToolAutoChecked(list_dir): %v", err)
+		}
+		_, liveSawListDir := reg.Get("list_dir")
+		if previewSawListDir != liveSawListDir || !previewSawListDir {
+			t.Fatalf("allowed tool: preview=%v live=%v, want both true", previewSawListDir, liveSawListDir)
+		}
+	})
+}
+
+func TestLoadToolAutoCheckedHonorsCancellation(t *testing.T) {
+	reg := NewToolRegistry(nil, WithNativeToolsOptIn(), WithUnsafeNoSandbox())
+	defer reg.Close()
+
+	// Pre-canceled context aborts native load before calling check.
+	preCanceled, cancelPre := context.WithCancel(context.Background())
+	cancelPre()
+	checkCalled := false
+	if _, err := reg.LoadToolAutoChecked(preCanceled, "read_file", func(*ToolRegistry) error {
+		checkCalled = true
+		return nil
+	}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("pre-canceled native load err = %v, want context.Canceled", err)
+	}
+	if checkCalled {
+		t.Fatal("check was called despite pre-canceled context")
+	}
+	if _, ok := reg.Get("read_file"); ok {
+		t.Fatal("pre-canceled native tool was installed")
+	}
+
+	// Canceling context during check prevents committing native load.
+	ctx, cancel := context.WithCancel(context.Background())
+	if _, err := reg.LoadToolAutoChecked(ctx, "read_file", func(*ToolRegistry) error {
+		cancel()
+		return nil
+	}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled-during-check native load err = %v, want context.Canceled", err)
+	}
+	if _, ok := reg.Get("read_file"); ok {
+		t.Fatal("canceled native tool was committed")
+	}
+
+	// Canceling context during check prevents committing shell tool load.
+	scriptPath := filepath.Join(t.TempDir(), "echo_tool.sh")
+	script := "#!/bin/sh\nif [ \"$1\" = \"--schema\" ]; then echo '{\"title\":\"ping\",\"description\":\"ping\",\"type\":\"object\",\"properties\":{}}'; exit 0; fi\necho ok\n"
+	if err := os.WriteFile(scriptPath, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	shellCtx, cancelShell := context.WithCancel(context.Background())
+	if _, err := reg.LoadToolAutoChecked(shellCtx, scriptPath, func(*ToolRegistry) error {
+		cancelShell()
+		return nil
+	}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled-during-check shell load err = %v, want context.Canceled", err)
+	}
+	if _, ok := reg.Get("echo_tool__ping"); ok {
+		t.Fatal("canceled shell tool was committed")
+	}
+}

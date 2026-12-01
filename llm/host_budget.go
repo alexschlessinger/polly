@@ -96,56 +96,125 @@ func EstimateContextFloor(opts ContextFloorOptions) (int, error) {
 
 // BoundMessage replaces a message whose estimated token size exceeds maxTokens
 // with a UTF-8-safe head/tail preview backed by an artifact stored in store.
-// When readable is true, the receipt tells the model how to inspect the full
-// content with read_artifact; when false (for turns without recall tools), it
-// omits the tool instruction while still attaching the artifact reference for
-// later tool-enabled turns.
+// Original text parts are replaced while non-text parts (images, files, prior
+// artifacts) are preserved. When readable is true, the receipt tells the model
+// how to inspect the full content with read_artifact; when false (for turns
+// without recall tools), it omits the tool instruction while still attaching
+// the artifact reference for later tool-enabled turns. Returns an error without
+// writing to store if maxTokens is too small to hold even the artifact receipt.
 func BoundMessage(ctx context.Context, store artifacts.Store, msg messages.ChatMessage, maxTokens int, readable bool) (messages.ChatMessage, error) {
 	if store == nil || maxTokens <= 0 || EstimateMessageTokens(msg) <= maxTokens {
 		return msg, nil
 	}
-	text := msg.GetContent()
+	bounded := msg
+	bounded.FlattenAssistantText()
+
+	var textBuf strings.Builder
+	if bounded.Content != "" {
+		textBuf.WriteString(bounded.Content)
+	}
+	hadTextPart := false
+	hasNonArtifactPart := false
+	nonTextParts := make([]messages.ContentPart, 0, len(bounded.Parts))
+	for _, part := range bounded.Parts {
+		if part.Type == "text" {
+			hadTextPart = true
+			if part.Text != "" {
+				if textBuf.Len() > 0 {
+					textBuf.WriteByte('\n')
+				}
+				textBuf.WriteString(part.Text)
+			}
+			continue
+		}
+		if part.Type != "artifact" {
+			hasNonArtifactPart = true
+		}
+		nonTextParts = append(nonTextParts, part)
+	}
+	text := textBuf.String()
 	if text == "" {
 		return msg, nil
 	}
-	ref, err := store.Put(ctx, artifacts.Blob{
+
+	blob := artifacts.Blob{
 		Kind:     artifacts.KindText,
 		MIMEType: "text/plain",
 		Name:     "message.txt",
 		Data:     []byte(text),
-	})
+	}
+	useTextPart := hadTextPart || hasNonArtifactPart
+	buildBounded := func(ref artifacts.Ref) (messages.ChatMessage, error) {
+		var receipt string
+		if readable {
+			receipt = fmt.Sprintf("[Full message stored as artifact %s (%d bytes). Use %s with id=%q to read the omitted middle.]",
+				ref.ID, ref.Bytes, BuiltinReadArtifact, ref.ID)
+		} else {
+			receipt = fmt.Sprintf("[Full message stored as artifact %s (%d bytes). Only the start and end are shown here.]",
+				ref.ID, ref.Bytes)
+		}
+		artifactPart := messages.ContentPart{
+			Type:     "artifact",
+			Artifact: &ref,
+			MimeType: ref.MIMEType,
+			FileName: ref.Name,
+		}
+		withText := func(s string) messages.ChatMessage {
+			out := bounded
+			if useTextPart {
+				out.Content = ""
+				parts := make([]messages.ContentPart, 0, len(nonTextParts)+2)
+				parts = append(parts, messages.ContentPart{Type: "text", Text: s})
+				parts = append(parts, nonTextParts...)
+				parts = append(parts, artifactPart)
+				out.Parts = parts
+			} else {
+				out.Content = s
+				parts := make([]messages.ContentPart, 0, len(nonTextParts)+1)
+				parts = append(parts, nonTextParts...)
+				parts = append(parts, artifactPart)
+				out.Parts = parts
+			}
+			return out
+		}
+
+		receiptOnly := withText(receipt)
+		if receiptTokens := EstimateMessageTokens(receiptOnly); receiptTokens > maxTokens {
+			return msg, fmt.Errorf("message budget %d tokens cannot fit artifact receipt (%d tokens)", maxTokens, receiptTokens)
+		}
+
+		const sep = "\n...\n"
+		baseTokens := EstimateMessageTokens(withText(sep + "\n" + receipt))
+		budgetBytes := (maxTokens - baseTokens) * 4
+		if budgetBytes <= 0 {
+			return receiptOnly, nil
+		}
+		head := sliceUTF8Head(text, budgetBytes/2)
+		tail := sliceUTF8Tail(text, budgetBytes-len(head))
+		candidate := withText(head + sep + tail + "\n" + receipt)
+		// Guard against rounding up by 1 token at boundary byte counts.
+		for EstimateMessageTokens(candidate) > maxTokens && budgetBytes > 0 {
+			budgetBytes = max(0, budgetBytes-4)
+			if budgetBytes == 0 {
+				return receiptOnly, nil
+			}
+			head = sliceUTF8Head(text, budgetBytes/2)
+			tail = sliceUTF8Tail(text, budgetBytes-len(head))
+			candidate = withText(head + sep + tail + "\n" + receipt)
+		}
+		return candidate, nil
+	}
+
+	// Pre-flight with deterministic RefForBlob so an impossibly tight budget
+	// fails cleanly without leaving an orphaned blob in store.
+	if _, err := buildBounded(artifacts.RefForBlob(blob)); err != nil {
+		return msg, err
+	}
+	ref, err := store.Put(ctx, blob)
 	if err != nil {
 		return msg, err
 	}
-	var receipt string
-	if readable {
-		receipt = fmt.Sprintf("[Full message stored as artifact %s (%d bytes). Use %s with id=%q to read the omitted middle.]",
-			ref.ID, ref.Bytes, BuiltinReadArtifact, ref.ID)
-	} else {
-		receipt = fmt.Sprintf("[Full message stored as artifact %s (%d bytes). Only the start and end are shown here.]",
-			ref.ID, ref.Bytes)
-	}
-	const sep = "\n...\n"
-	msg.Parts = append(append([]messages.ContentPart(nil), msg.Parts...), messages.ContentPart{
-		Type:     "artifact",
-		Artifact: &ref,
-		MimeType: ref.MIMEType,
-		FileName: ref.Name,
-	})
-	// Account for per-message framing and the receipt/separator so
-	// EstimateMessageTokens(bounded) stays strictly within maxTokens.
-	base := msg
-	base.Content = sep + "\n" + receipt
-	remainingTokens := maxTokens - EstimateMessageTokens(base)
-	budgetBytes := remainingTokens * 4
-	if budgetBytes <= 0 {
-		msg.Content = receipt
-	} else {
-		head := sliceUTF8Head(text, budgetBytes/2)
-		tail := sliceUTF8Tail(text, budgetBytes-len(head))
-		msg.Content = head + sep + tail + "\n" + receipt
-	}
-	return msg, nil
+	return buildBounded(ref)
 }
 
 func sliceUTF8Head(s string, maxBytes int) string {

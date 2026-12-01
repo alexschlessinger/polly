@@ -142,6 +142,73 @@ func TestBoundMessageStoresArtifactAndRespectsReadable(t *testing.T) {
 	}
 }
 
+func TestBoundMessageReplacesTextPartsAndRejectsTinyBudgets(t *testing.T) {
+	t.Run("replaces original text parts while preserving non-text parts", func(t *testing.T) {
+		store := newTestArtifactStore()
+		big := strings.Repeat("multimodal-body ", 500)
+		msg := messages.ChatMessage{
+			Role: messages.MessageRoleUser,
+			Parts: []messages.ContentPart{
+				{Type: "text", Text: big},
+				{Type: "image_base64", ImageData: "cG5n", MimeType: "image/png"},
+			},
+		}
+		// Include image tokens (~256) + bounded text (~120).
+		const limit = messages.EstimatedImageTokens + 140
+		bounded, err := BoundMessage(context.Background(), store, msg, limit, true)
+		if err != nil {
+			t.Fatalf("BoundMessage(multimodal): %v", err)
+		}
+		if got := EstimateMessageTokens(bounded); got > limit {
+			t.Fatalf("bounded multimodal tokens = %d, want <= %d", got, limit)
+		}
+		if bounded.Content != "" {
+			t.Fatalf("multimodal bounded.Content = %q, want empty (text stored in text part)", bounded.Content)
+		}
+		var textParts, imageParts, artifactParts int
+		for _, p := range bounded.Parts {
+			switch p.Type {
+			case "text":
+				textParts++
+				if strings.Contains(p.Text, strings.Repeat("multimodal-body ", 100)) {
+					t.Fatal("original full text remained in text part")
+				}
+				if !strings.Contains(p.Text, BuiltinReadArtifact) {
+					t.Fatalf("bounded text part missing receipt: %q", p.Text)
+				}
+			case "image_base64":
+				imageParts++
+			case "artifact":
+				artifactParts++
+				rc, err := store.Open(context.Background(), p.Artifact.ID)
+				if err != nil {
+					t.Fatalf("open stored artifact: %v", err)
+				}
+				raw, _ := io.ReadAll(rc)
+				_ = rc.Close()
+				if string(raw) != big {
+					t.Fatal("stored artifact did not preserve full text part")
+				}
+			}
+		}
+		if textParts != 1 || imageParts != 1 || artifactParts != 1 {
+			t.Fatalf("parts counts = text:%d image:%d artifact:%d, want 1/1/1", textParts, imageParts, artifactParts)
+		}
+	})
+
+	t.Run("errors without storing when budget cannot fit receipt", func(t *testing.T) {
+		store := newTestArtifactStore()
+		msg := messages.ChatMessage{Role: messages.MessageRoleUser, Content: strings.Repeat("x", 1000)}
+		got, err := BoundMessage(context.Background(), store, msg, 10, true)
+		if err == nil {
+			t.Fatalf("expected error for maxTokens=10, got bounded message (%d tokens): %q", EstimateMessageTokens(got), got.Content)
+		}
+		if len(store.blobs) != 0 {
+			t.Fatalf("store received %d blobs despite budget error", len(store.blobs))
+		}
+	})
+}
+
 func TestDisableToolsFlattensPriorToolBlocksAfterCompaction(t *testing.T) {
 	var sent []messages.ChatMessage
 	client := ownershipLLM(func(_ context.Context, req *CompletionRequest) messages.ChatMessage {

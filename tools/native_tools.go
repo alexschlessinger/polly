@@ -35,6 +35,7 @@ func WithNativeToolsOptIn() RegistryOption {
 // installNativeTools is the one place native tools enter a registry.
 func installNativeTools(r *ToolRegistry, optIn bool) {
 	r.native = true
+	r.nativeOptIn = optIn
 
 	r.nativeTools["bash"] = func(registry *ToolRegistry) (Tool, error) {
 		bt := newBashTool(registry.executionRoot)
