@@ -322,17 +322,23 @@ func TestLoadToolAutoCheckedPreviewUpdatesBashSchema(t *testing.T) {
 		t.Fatalf("live bash schema mutated after rejected load: %q", afterReject[0].Description())
 	}
 
-	// Accepted load: preview bash schema matches post-commit live bash schema.
+	// Accepted load: preview bash schema matches post-commit live bash schema,
+	// and preview.OwnTools() contains only the staged tool.
 	var acceptedPreviewDesc string
+	var previewOwnNames []string
 	if _, err := reg.LoadToolAutoChecked(context.Background(), "read_file", func(preview *ToolRegistry) error {
 		bt, ok := preview.Get("bash")
 		if !ok {
 			t.Fatal("preview missing bash")
 		}
 		acceptedPreviewDesc = bt.GetSchema().Description()
+		previewOwnNames = toolNames(preview.OwnTools())
 		return nil
 	}); err != nil {
 		t.Fatalf("accepted read_file load: %v", err)
+	}
+	if !slices.Equal(previewOwnNames, []string{"read_file"}) {
+		t.Fatalf("preview.OwnTools() = %v, want [read_file]", previewOwnNames)
 	}
 	bashAfter, ok := reg.Get("bash")
 	if !ok {
@@ -341,6 +347,116 @@ func TestLoadToolAutoCheckedPreviewUpdatesBashSchema(t *testing.T) {
 	if got := bashAfter.GetSchema().Description(); acceptedPreviewDesc != got {
 		t.Fatalf("preview bash schema != live post-commit schema:\npreview: %q\nlive:    %q", acceptedPreviewDesc, got)
 	}
+}
+
+func TestLoadToolAutoCheckedPreviewBashSchemaDerivedAndStandalone(t *testing.T) {
+	t.Run("derived registry hiding read_file keeps bash schema free of read_file in preview and post-commit", func(t *testing.T) {
+		parent := NewToolRegistry(nil, WithNativeToolsOptIn(), WithUnsafeNoSandbox())
+		defer parent.Close()
+		if _, err := parent.LoadToolAuto("bash"); err != nil {
+			t.Fatalf("parent LoadToolAuto(bash): %v", err)
+		}
+		if _, err := parent.LoadToolAuto("read_file"); err != nil {
+			t.Fatalf("parent LoadToolAuto(read_file): %v", err)
+		}
+		child := parent.Derive(DenyTools("read_file"))
+		defer child.Close()
+
+		var previewDesc string
+		if _, err := child.LoadToolAutoChecked(context.Background(), "view_image", func(preview *ToolRegistry) error {
+			bt, ok := preview.Get("bash")
+			if !ok {
+				t.Fatal("preview missing bash")
+			}
+			previewDesc = bt.GetSchema().Description()
+			return nil
+		}); err != nil {
+			t.Fatalf("child LoadToolAutoChecked(view_image): %v", err)
+		}
+		if strings.Contains(previewDesc, "read_file") {
+			t.Fatalf("preview bash schema unexpectedly mentioned hidden read_file: %q", previewDesc)
+		}
+		childBash, ok := child.Get("bash")
+		if !ok {
+			t.Fatal("child missing bash after commit")
+		}
+		if got := childBash.GetSchema().Description(); previewDesc != got {
+			t.Fatalf("preview bash schema != live post-commit child schema:\npreview: %q\nlive:    %q", previewDesc, got)
+		}
+		parentBash, ok := parent.Get("bash")
+		if !ok {
+			t.Fatal("parent missing bash")
+		}
+		if !strings.Contains(parentBash.GetSchema().Description(), "read_file") {
+			t.Fatalf("parent bash schema unexpectedly lost read_file: %q", parentBash.GetSchema().Description())
+		}
+	})
+
+	t.Run("derived registry loading read_file updates child bash schema without mutating parent", func(t *testing.T) {
+		parent := NewToolRegistry(nil, WithNativeToolsOptIn(), WithUnsafeNoSandbox())
+		defer parent.Close()
+		if _, err := parent.LoadToolAuto("bash"); err != nil {
+			t.Fatalf("parent LoadToolAuto(bash): %v", err)
+		}
+		child := parent.Derive()
+		defer child.Close()
+
+		var previewDesc string
+		if _, err := child.LoadToolAutoChecked(context.Background(), "read_file", func(preview *ToolRegistry) error {
+			bt, ok := preview.Get("bash")
+			if !ok {
+				t.Fatal("preview missing bash")
+			}
+			previewDesc = bt.GetSchema().Description()
+			return nil
+		}); err != nil {
+			t.Fatalf("child LoadToolAutoChecked(read_file): %v", err)
+		}
+		if !strings.Contains(previewDesc, "read_file") {
+			t.Fatalf("preview bash schema did not reflect staged read_file: %q", previewDesc)
+		}
+		childBash, ok := child.Get("bash")
+		if !ok {
+			t.Fatal("child missing bash after commit")
+		}
+		if got := childBash.GetSchema().Description(); previewDesc != got {
+			t.Fatalf("preview bash schema != live post-commit child schema:\npreview: %q\nlive:    %q", previewDesc, got)
+		}
+		parentBash, ok := parent.Get("bash")
+		if !ok {
+			t.Fatal("parent missing bash")
+		}
+		if strings.Contains(parentBash.GetSchema().Description(), "read_file") {
+			t.Fatalf("parent bash schema unexpectedly gained child-only read_file: %q", parentBash.GetSchema().Description())
+		}
+	})
+
+	t.Run("standalone NewUnsafeBashTool omits sibling steering in preview and post-commit", func(t *testing.T) {
+		reg := NewToolRegistry([]Tool{NewUnsafeBashTool("")}, WithNativeToolsOptIn(), WithUnsafeNoSandbox())
+		defer reg.Close()
+
+		var previewDesc string
+		if _, err := reg.LoadToolAutoChecked(context.Background(), "read_file", func(preview *ToolRegistry) error {
+			bt, ok := preview.Get("bash")
+			if !ok {
+				t.Fatal("preview missing bash")
+			}
+			previewDesc = bt.GetSchema().Description()
+			return nil
+		}); err != nil {
+			t.Fatalf("LoadToolAutoChecked(read_file): %v", err)
+		}
+		if strings.Contains(previewDesc, "read_file") {
+			t.Fatalf("standalone bash preview unexpectedly gained read_file steering: %q", previewDesc)
+		}
+		liveBash, ok := reg.Get("bash")
+		if !ok {
+			t.Fatal("live registry missing bash")
+		}
+		if got := liveBash.GetSchema().Description(); previewDesc != got {
+			t.Fatalf("standalone preview bash schema != live post-commit schema:\npreview: %q\nlive:    %q", previewDesc, got)
+		}
+	})
 }
 
 func TestLoadToolAutoCheckedFencesAgainstClose(t *testing.T) {

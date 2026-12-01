@@ -285,7 +285,7 @@ func (r *ToolRegistry) registeredTool(name string) (Tool, bool) {
 // model can see and call it. Bash consults this from GetSchema to steer file
 // work toward dedicated tools, so it must never be called with r.mu held.
 func (r *ToolRegistry) hasVisibleTool(name string) bool {
-	_, _, allowed := r.GetIfAllowed(name)
+	_, _, _, _, allowed := r.resolveTool(name)
 	return allowed
 }
 
@@ -661,14 +661,11 @@ func (r *ToolRegistry) checkStagedPreview(records []stagedToolRecord, check func
 	}
 	for _, record := range records {
 		if record.tool != nil {
-			preview.Register(record.tool)
-		}
-	}
-	// Rebind any visible BashTool onto preview so GetSchema reflects newly
-	// staged sibling file tools (read_file, list_dir, write_file, edit_file).
-	if tool, ok := preview.Get("bash"); ok {
-		if bt, ok := tool.(*BashTool); ok {
-			preview.Register(bt.withSiblingLoaded(preview.hasVisibleTool))
+			tool := record.tool
+			if bt, ok := tool.(*BashTool); ok && bt.siblingLoaded != nil {
+				tool = bt.withSiblingLoaded(preview.hasVisibleTool)
+			}
+			preview.Register(tool)
 		}
 	}
 	return check(preview)

@@ -253,12 +253,23 @@ func (r *ToolRegistry) Get(name string) (Tool, bool) {
 	return tool, true
 }
 
+func (r *ToolRegistry) adaptInheritedTool(tool Tool) Tool {
+	if bt, ok := tool.(*BashTool); ok && bt.siblingLoaded != nil {
+		return bt.withSiblingLoaded(r.hasVisibleTool)
+	}
+	return tool
+}
+
 // GetIfAllowed retrieves a tool by name, returning existence and allowance
 // in a single lock acquisition. A derived registry's own tools come first;
 // a parent's tool must pass the parent's policy, then this registry's
 // allow-list and policy.
 func (r *ToolRegistry) GetIfAllowed(name string) (tool Tool, exists bool, allowed bool) {
-	tool, _, _, exists, allowed = r.resolveTool(name)
+	var owner *ToolRegistry
+	tool, owner, _, exists, allowed = r.resolveTool(name)
+	if allowed && owner != r {
+		tool = r.adaptInheritedTool(tool)
+	}
 	return tool, exists, allowed
 }
 
@@ -305,8 +316,12 @@ func (r *ToolRegistry) All() []Tool {
 	names := r.allowedToolNamesLocked()
 	tools := make([]Tool, 0, len(names))
 	for _, name := range names {
-		if tool, ok := r.lookupLocked(name); ok {
+		if tool, ok := r.tools[name]; ok {
 			tools = append(tools, tool)
+		} else if r.parent != nil {
+			if tool, ok := r.parent.registeredTool(name); ok {
+				tools = append(tools, r.adaptInheritedTool(tool))
+			}
 		}
 	}
 	return tools

@@ -270,3 +270,96 @@ func TestDisableToolsFlattensPriorToolBlocksAfterCompaction(t *testing.T) {
 		t.Fatalf("unexpected ReadOnlyBuiltinNames: %v", ReadOnlyBuiltinNames())
 	}
 }
+
+func TestEstimateContextFloorMatchesPreviewAcrossBashSchemaChange(t *testing.T) {
+	const model = "openai/gpt-5.4"
+	const prompt = "You are a concise assistant."
+
+	t.Run("root registry loading read_file after bash", func(t *testing.T) {
+		reg := tools.NewToolRegistry(nil, tools.WithNativeToolsOptIn(), tools.WithUnsafeNoSandbox())
+		defer reg.Close()
+		if _, err := reg.LoadToolAuto("bash"); err != nil {
+			t.Fatalf("LoadToolAuto(bash): %v", err)
+		}
+
+		beforeFloor, err := EstimateContextFloor(ContextFloorOptions{
+			Registry:     reg,
+			Builtins:     []string{},
+			Model:        model,
+			SystemPrompt: prompt,
+		})
+		if err != nil {
+			t.Fatalf("EstimateContextFloor(before): %v", err)
+		}
+
+		var previewFloor int
+		if _, err := reg.LoadToolAutoChecked(context.Background(), "read_file", func(preview *tools.ToolRegistry) error {
+			var err error
+			previewFloor, err = EstimateContextFloor(ContextFloorOptions{
+				Registry:     preview,
+				Builtins:     []string{},
+				Model:        model,
+				SystemPrompt: prompt,
+			})
+			return err
+		}); err != nil {
+			t.Fatalf("LoadToolAutoChecked(read_file): %v", err)
+		}
+
+		afterFloor, err := EstimateContextFloor(ContextFloorOptions{
+			Registry:     reg,
+			Builtins:     []string{},
+			Model:        model,
+			SystemPrompt: prompt,
+		})
+		if err != nil {
+			t.Fatalf("EstimateContextFloor(after): %v", err)
+		}
+		if previewFloor <= beforeFloor {
+			t.Fatalf("previewFloor = %d, want > beforeFloor %d", previewFloor, beforeFloor)
+		}
+		if previewFloor != afterFloor {
+			t.Fatalf("previewFloor = %d, want exact post-commit afterFloor %d", previewFloor, afterFloor)
+		}
+	})
+
+	t.Run("derived registry hiding read_file loading view_image", func(t *testing.T) {
+		parent := tools.NewToolRegistry(nil, tools.WithNativeToolsOptIn(), tools.WithUnsafeNoSandbox())
+		defer parent.Close()
+		if _, err := parent.LoadToolAuto("bash"); err != nil {
+			t.Fatalf("parent LoadToolAuto(bash): %v", err)
+		}
+		if _, err := parent.LoadToolAuto("read_file"); err != nil {
+			t.Fatalf("parent LoadToolAuto(read_file): %v", err)
+		}
+		child := parent.Derive(tools.DenyTools("read_file"))
+		defer child.Close()
+
+		var previewFloor int
+		if _, err := child.LoadToolAutoChecked(context.Background(), "view_image", func(preview *tools.ToolRegistry) error {
+			var err error
+			previewFloor, err = EstimateContextFloor(ContextFloorOptions{
+				Registry:     preview,
+				Builtins:     []string{},
+				Model:        model,
+				SystemPrompt: prompt,
+			})
+			return err
+		}); err != nil {
+			t.Fatalf("child LoadToolAutoChecked(view_image): %v", err)
+		}
+
+		afterFloor, err := EstimateContextFloor(ContextFloorOptions{
+			Registry:     child,
+			Builtins:     []string{},
+			Model:        model,
+			SystemPrompt: prompt,
+		})
+		if err != nil {
+			t.Fatalf("EstimateContextFloor(child after): %v", err)
+		}
+		if previewFloor != afterFloor {
+			t.Fatalf("previewFloor = %d, want exact post-commit child afterFloor %d", previewFloor, afterFloor)
+		}
+	})
+}
