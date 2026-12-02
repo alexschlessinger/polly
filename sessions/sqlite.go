@@ -555,6 +555,13 @@ func (s *SQLiteStore) Sync(ctx context.Context) error {
 		if busy == 0 || logged >= 0 {
 			break
 		}
+		// The other checkpoint may be a long one, and the wait for it keeps
+		// the turn at the connection and the gate, both of which a store that
+		// closes needs. Close flips closed before anything of its own waits
+		// for either, and may cancel the store's context only after.
+		if err := s.ensureOpen(); err != nil {
+			return fmt.Errorf("sync session database: %w", err)
+		}
 		if err := sleepContext(ctx, 10*time.Millisecond); err != nil {
 			return fmt.Errorf("sync session database: %w", err)
 		}

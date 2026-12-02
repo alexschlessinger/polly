@@ -306,3 +306,48 @@ func TestKeptLeaseTakenElsewhereIsNotHandedOut(t *testing.T) {
 		t.Fatalf("acquiring a session leased elsewhere = %v", err)
 	}
 }
+
+// A session whose lease ran out can be acquired again in the store that still
+// has a handle on it. The store then knows the session by the newer handle.
+// The older one is still open, and has lost its lease like a handle whose
+// session another store took: the next renewal tells it so.
+func TestRenewalTellsAHandleANewerOneInItsStoreReplaced(t *testing.T) {
+	// No heartbeat of the store's own: the renewal is the one asked for below.
+	overrideLeaseTiming(t, time.Hour, leaseStaleAfter)
+	ctx := context.Background()
+	for kind, mode := range map[string]StoreMode{"memory": ModeMemory, "disk": ModeDisk} {
+		t.Run(kind, func(t *testing.T) {
+			store, _ := openTestStore(t, mode, nil, 0)
+			older := acquireNamed(t, store, "shared").(*sqliteSession)
+			if _, err := store.db.ExecContext(ctx,
+				"UPDATE session_leases SET expires_ns = ? WHERE session_id = ?", time.Now().Add(-time.Second).UnixNano(), older.id); err != nil {
+				t.Fatal(err)
+			}
+			acquired, err := store.Acquire(ctx, "shared", AcquireOptions{ExistingOnly: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer acquired.Close()
+			newer := acquired.(*sqliteSession)
+			if !bytes.Equal(newer.id, older.id) || store.handle(string(older.id)) != newer {
+				t.Fatal("the store does not know the session by its newer handle")
+			}
+			// Nothing has told the older handle yet.
+			if cause := context.Cause(older.Context()); cause != nil {
+				t.Fatalf("the older handle's context ended before any renewal: %v", cause)
+			}
+
+			store.renewLeases()
+
+			if cause := context.Cause(older.Context()); !errors.Is(cause, ErrSessionLeaseLost) {
+				t.Fatalf("the replaced handle's context after a renewal = %v, want ErrSessionLeaseLost", cause)
+			}
+			if cause := context.Cause(newer.Context()); cause != nil {
+				t.Fatalf("the renewal ended the context of the handle that holds the lease: %v", cause)
+			}
+			if owner, _ := storedLease(t, store, older.id); !bytes.Equal(owner, newer.ownerToken) {
+				t.Fatalf("the lease is %x's after the renewal, want the newer handle's", owner)
+			}
+		})
+	}
+}

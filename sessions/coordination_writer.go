@@ -646,15 +646,17 @@ func (w *coordinationWriter) pendingView(id []byte) (pendingSessionView, bool) {
 }
 
 // pendingIdentity returns the transcript identity, last-used time and spawn
-// outcome that pending updates under lease token give the session id.
-func (w *coordinationWriter) pendingIdentity(id, token []byte) (identity *TranscriptIdentity, usedNS int64, outcome ReportStatus) {
+// outcome that pending updates under lease token give the session id, and
+// the session's current reset generation.
+func (w *coordinationWriter) pendingIdentity(id, token []byte) (identity *TranscriptIdentity, usedNS int64, outcome ReportStatus, resetGen uint64) {
 	if w == nil {
-		return nil, 0, ""
+		return nil, 0, "", 0
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	resetGen = w.resetGens[string(id)]
 	if _, lost := w.lost[string(token)]; lost {
-		return nil, 0, ""
+		return nil, 0, "", resetGen
 	}
 	for _, window := range w.windowsLocked() {
 		if window == nil {
@@ -672,7 +674,7 @@ func (w *coordinationWriter) pendingIdentity(id, token []byte) (identity *Transc
 			outcome = session.outcome
 		}
 	}
-	return identity, usedNS, outcome
+	return identity, usedNS, outcome, resetGen
 }
 
 // close writes what is pending to the database and stops the writer.

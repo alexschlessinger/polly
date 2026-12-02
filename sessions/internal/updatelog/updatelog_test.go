@@ -1,11 +1,15 @@
 package updatelog
 
 import (
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
 	"testing"
+
+	"github.com/alexschlessinger/pollytool/internal/filelock"
 )
 
 func testRecord(n byte) Record {
@@ -90,5 +94,100 @@ func TestUpdateLogReadsWhatWasAppendedUpToDamage(t *testing.T) {
 	}
 	if _, _, err := ReadFile(whole[:10]); err == nil {
 		t.Fatal("a file without a header was read as a log")
+	}
+}
+
+// logDirNames lists what the update log directory beside path holds.
+func logDirNames(t *testing.T, path string) []string {
+	t.Helper()
+	entries, err := os.ReadDir(Dir(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, entry := range entries {
+		names = append(names, entry.Name())
+	}
+	return names
+}
+
+// A store that recovers the logs of owners that are gone locks every lock
+// file it finds, and removes one that has no logs. It can come by between a
+// new owner creating its lock file and locking it. The lock is then held,
+// which a platform that cannot lock would not be: the owner starts over under
+// another name.
+func TestOpenStartsOverWhenItsLockFileIsHeld(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "polly.db")
+	var first string
+	var recovering *os.File
+	log, err := open(path, func(lock *os.File) error {
+		if recovering == nil {
+			// The recovering store gets to the new file first.
+			first = lock.Name()
+			var err error
+			if recovering, err = os.OpenFile(first, os.O_RDWR, 0); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = recovering.Close() })
+			if err := filelock.TryLock(recovering); err != nil {
+				if errors.Is(err, filelock.ErrUnsupported) {
+					t.Skip("file locking unsupported on this platform")
+				}
+				t.Fatal(err)
+			}
+		}
+		return filelock.TryLock(lock)
+	})
+	if err != nil {
+		t.Fatalf("opening a log whose lock file a recovering store held: %v", err)
+	}
+	// The recovering store found no logs under the name, and ends as
+	// recoverOwner does.
+	if err := errors.Join(recovering.Close(), RemoveIfPresent(first)); err != nil {
+		t.Fatal(err)
+	}
+	own := LockPath(Dir(path), log.Owner())
+	if own == first {
+		t.Fatal("the log kept the name whose lock file was held")
+	}
+	if names := logDirNames(t, path); len(names) != 1 || names[0] != hex.EncodeToString(log.Owner())+".lock" {
+		t.Fatalf("the log directory holds %v, want the owner's lock file alone", names)
+	}
+	// The owner holds the lock on the file it ended up with.
+	other, err := os.OpenFile(own, os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+	if held, err := TryLock(other); err != nil || held {
+		t.Fatalf("locking the owner's lock file again = %v, %v", held, err)
+	}
+	rec := testRecord(1)
+	encoded, err := AppendRecord(nil, &rec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := log.Append(1, 1, encoded); err != nil {
+		t.Fatal(err)
+	}
+	if err := log.Close(false); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Where files cannot be locked there is no log to be had under any name:
+// Open says so at the first try and leaves nothing behind.
+func TestOpenFailsWhereFilesCannotBeLocked(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "polly.db")
+	tries := 0
+	log, err := open(path, func(*os.File) error {
+		tries++
+		return filelock.ErrUnsupported
+	})
+	if log != nil || !errors.Is(err, filelock.ErrUnsupported) || tries != 1 {
+		t.Fatalf("opening a log where files cannot be locked = %v after %d tries", err, tries)
+	}
+	if names := logDirNames(t, path); len(names) != 0 {
+		t.Fatalf("a log that could not be locked left %v", names)
 	}
 }

@@ -105,11 +105,14 @@ func (s *sqliteSession) advanceCoordHistory(seq, next int64, appended [][]byte) 
 	s.coordMu.Unlock()
 }
 
+// maxResetAttempts is how many times a read of a session's row and of what is
+// pending for it starts over because a Clear or Reset came between the two.
+const maxResetAttempts = 4
+
 func (s *sqliteSession) GetHistory(ctx context.Context) ([]messages.ChatMessage, error) {
 	if history, ok, err := s.cachedHistory(ctx); ok || err != nil {
 		return history, err
 	}
-	const maxResetAttempts = 4
 	var payloads [][]byte
 	var coordGen uint64
 	var resetChanged bool

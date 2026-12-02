@@ -138,6 +138,12 @@ func OwnerFiles(dir string, owner []byte) ([]string, error) {
 
 // Open creates a new owner's part of the log beside the database.
 func Open(databasePath string) (*Log, error) {
+	return open(databasePath, filelock.TryLock)
+}
+
+// open is Open with the call that locks a file given, which a test replaces
+// to put Open where a lock held elsewhere, or a platform without locks, does.
+func open(databasePath string, tryLock func(*os.File) error) (*Log, error) {
 	dir := Dir(databasePath)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, fmt.Errorf("create update log directory: %w", err)
@@ -152,10 +158,21 @@ func Open(databasePath string) (*Log, error) {
 		if err != nil {
 			return nil, fmt.Errorf("create update log lock: %w", err)
 		}
-		if held, err := TryLock(lock); err != nil || !held {
-			if err == nil {
-				err = errors.New("this platform cannot lock it")
-			}
+		err = tryLock(lock)
+		if errors.Is(err, filelock.ErrLocked) {
+			// Only a store recovering the logs of owners that are gone locks
+			// a file it did not create, and it removes one that has no logs.
+			// This one came between OpenFile and the lock: retry with a fresh
+			// owner ID, as below. Waiting for the lock instead would win a
+			// file about to be unlinked. Whoever holds the file open may keep
+			// it from being removed here; a recovery removes it then.
+			_ = lock.Close()
+			_ = RemoveIfPresent(lockPath)
+			continue
+		}
+		if err != nil {
+			// Not held but unavailable, as where the platform has no file
+			// locks: no other name fares better.
 			return nil, fmt.Errorf("lock update log: %w", errors.Join(err, lock.Close(), RemoveIfPresent(lockPath)))
 		}
 		// Confirm a concurrent recoverer did not unlink lockPath between
@@ -170,7 +187,7 @@ func Open(databasePath string) (*Log, error) {
 		}
 		return &Log{dir: dir, owner: owner, lock: lock}, nil
 	}
-	return nil, errors.New("lock update log: lock file unlinked during creation")
+	return nil, errors.New("lock update log: lock file held or unlinked during creation")
 }
 
 // Owner returns the 16-byte owner ID for this log handle.
