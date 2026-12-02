@@ -115,8 +115,10 @@ func (r *managedREPL) Run(ctx context.Context, runTurn turnRunner) error {
 	// plays on its own goroutine: its keys arrive here as the events a terminal
 	// would deliver, and its other steps ride uiTasks (see repl_headless.go).
 	var events <-chan ui.Event
+	eventsDone := make(chan struct{})
+	defer close(eventsDone)
 	if r.headless == nil {
-		events = pollManagedEvents(ui.DefaultBackend.Screen)
+		events = pollManagedEvents(ui.DefaultBackend.Screen, eventsDone)
 	} else {
 		events = r.headless.keys
 		go r.headless.play(ctx, r)
@@ -172,13 +174,14 @@ func (r *managedREPL) Run(ctx context.Context, runTurn turnRunner) error {
 			r.render()
 		case <-ticker.C:
 			visibleWarned := r.drainAllTabSandboxWarnings()
+			workspaceChanged := false
 			for _, tab := range r.tabs {
 				if tab.state.finishWorkspaceChanges(ctx) {
 					tab.model.mu.Lock()
 					tab.model.setWorkspaceChanges(workspaceChangesPresentation(tab.state.workspaceChanges.currentReport()))
 					tab.model.mu.Unlock()
 					r.startQueued(ctx, tab, runTurn)
-					r.render()
+					workspaceChanged = true
 				}
 			}
 			// A theme edit is applied here and repaints on its own: needsTick()
@@ -186,14 +189,18 @@ func (r *managedREPL) Run(ctx context.Context, runTurn turnRunner) error {
 			// or the new colors would wait for the next keystroke.
 			now := time.Now()
 			themed := r.pollTheme(now)
-			if visibleWarned || themed || r.needsTick() {
+			if visibleWarned || themed || workspaceChanged || r.needsTick() {
 				r.render()
 			} else {
 				r.tickAffordances(now)
 			}
 		case <-r.wheelPaintC:
 			r.render()
-		case ev := <-events:
+		case ev, ok := <-events:
+			if !ok {
+				events = nil
+				continue
+			}
 			if r.handlePaintEvent(ev) {
 				if r.beginQuit() {
 					return nil
@@ -348,7 +355,8 @@ func (r *managedREPL) viewNeedsTick() bool {
 	if v != nil && !v.loading && !v.unavailable && v.failures > 0 && !time.Now().Before(v.retryAt) {
 		return true
 	}
-	if tab := r.inspectionTab(i.target); tab != nil {
+	tab := r.inspectionTab(i.target)
+	if tab != nil {
 		tab.model.mu.Lock()
 		busy := tab.model.busy
 		tab.model.mu.Unlock()
@@ -356,7 +364,7 @@ func (r *managedREPL) viewNeedsTick() bool {
 			return true
 		}
 	}
-	if (i.target.kind == agentsViewKind || r.inspectionTab(i.target) == nil || v != nil && v.saved != nil) && (v == nil || !v.loading && !v.unavailable && v.failures == 0) && time.Since(i.refreshAt) >= r.inspectorRefreshInterval(i.target) {
+	if (i.target.kind == agentsViewKind || tab == nil || v != nil && v.saved != nil) && (v == nil || !v.loading && !v.unavailable && v.failures == 0) && time.Since(i.refreshAt) >= r.inspectorRefreshInterval(i.target) {
 		return true
 	}
 	return false

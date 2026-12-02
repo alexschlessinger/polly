@@ -2,11 +2,8 @@ package main
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"errors"
 	"image"
-	"os"
 	"slices"
 	"strings"
 	"time"
@@ -468,9 +465,8 @@ func (r *managedREPL) closeFloats() {
 // visible model's lock.
 func (r *managedREPL) floatModal(kind floatKind, modal *replModal, label string, want floatWant) {
 	h := &r.panes
-	var token [16]byte
-	_, err := rand.Read(token[:])
-	p := newSatellitePane(hex.EncodeToString(token[:]))
+	token, err := newPaneToken()
+	p := newSatellitePane(token)
 	page := newModalParagraph()
 	noBorder(&page.Block)
 	p.panel, p.want = &floatPanel{kind: kind, modal: modal, owner: r.model, page: page}, want
@@ -508,14 +504,7 @@ func (r *managedREPL) swapDialogModal(p *satellitePane, modal *replModal) {
 func (r *managedREPL) openDialogPanel(kind floatKind, modal *replModal, label string, want floatWant) bool {
 	h := &r.panes
 	if p := h.floatOf(kind); p != nil && !p.own {
-		if p.panel.modal != modal {
-			p.panel.modal.wipe()
-			p.panel.modal = modal
-			p.panel.owner = r.model
-		}
-		if modal.sessions != nil {
-			modal.sessions.external = !p.popup
-		}
+		r.swapDialogModal(p, modal)
 		if !p.docked {
 			p.want = want
 		}
@@ -537,11 +526,11 @@ func (r *managedREPL) openDialogPanel(kind floatKind, modal *replModal, label st
 	if !useDock && !useFloat && !usePopup {
 		return false
 	}
-	var token [16]byte
-	if _, err := rand.Read(token[:]); err != nil {
+	token, err := newPaneToken()
+	if err != nil {
 		return false
 	}
-	p := newSatellitePane(hex.EncodeToString(token[:]))
+	p := newSatellitePane(token)
 	page := newModalParagraph()
 	noBorder(&page.Block)
 	if useDock {
@@ -577,10 +566,7 @@ func (r *managedREPL) hostPopup(p *satellitePane, label string) bool {
 	if !ok || r.work == nil {
 		return false
 	}
-	exe, err := os.Executable()
-	if err == nil {
-		err = r.listenPanes()
-	}
+	argv, err := r.paneProxyArgv(p.token)
 	if err != nil {
 		return false
 	}
@@ -588,7 +574,6 @@ func (r *managedREPL) hostPopup(p *satellitePane, label string) bool {
 	ctx, cancel := context.WithCancel(r.work.ctx)
 	p.popup, p.popupCancel = true, cancel
 	h.await(p.token)
-	argv := []string{exe, "pane", h.socket, p.token}
 	if !r.background(func() {
 		defer cancel()
 		err := popups.Popup(ctx, argv, label, spot)
@@ -632,15 +617,12 @@ func discardDialog(m *replModal) {
 // it has none to give.
 func (r *managedREPL) hostFloat(p *satellitePane, label string) bool {
 	h := &r.panes
-	exe, err := os.Executable()
-	if err == nil {
-		err = r.listenPanes()
-	}
+	argv, err := r.paneProxyArgv(p.token)
 	if err != nil {
 		return false
 	}
 	h.await(p.token)
-	if !r.hostWindow(p, []string{exe, "pane", h.socket, p.token}, label, func(id string, err error) {
+	if !r.hostWindow(p, argv, label, func(id string, err error) {
 		if err != nil {
 			r.failFloat(p, err)
 			return

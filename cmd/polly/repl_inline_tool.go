@@ -10,6 +10,11 @@ import (
 	rw "github.com/mattn/go-runewidth"
 )
 
+// inline is the transcript row's width-budget carrier for this result.
+func (p toolPresentation) inline() inlineToolLine {
+	return inlineToolLine{glyph: p.glyph(), tone: p.tone(), modifier: "bold", meta: p.meta(), duration: p.elapsed(), elapsed: p.duration, counts: p.counts}
+}
+
 // toolRowChunk is one call as an open activity line shows it: its row, then
 // whatever is open under it (the command, the output, the recorded diff),
 // with the targets that make those clickable at line offsets within the

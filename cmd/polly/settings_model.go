@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"strings"
+	"unicode"
 
 	"github.com/alexschlessinger/pollytool/llm"
 )
@@ -93,13 +94,64 @@ func validateSpeed(ctx *replCommandContext, value string) error {
 	return llm.ServiceTierFor(s.Model, ctx.configOrDefault().BaseURL, caps, tier)
 }
 
-func (r *managedREPL) refreshStatusSpeed() {
-	// Metadata can arrive after the session's first frame. Resolve at paint
-	// time so the label follows the current route and cached catalog.
-	ctx := replCommandContext{config: r.config, state: r.state}
-	name, usable, _ := paidSpeed(&ctx, r.sessionSettings())
-	r.model.status.modelSpeed = ""
-	if usable {
-		r.model.status.modelSpeed = name
+// cachedCapabilities returns what the session already knows about the
+// settings' model and route, without network work: the zero value when
+// nothing is cached, which every caller reads as "unknown".
+func cachedCapabilities(ctx *replCommandContext, settings *Settings) llm.ModelCapabilities {
+	if settings == nil || ctx == nil || ctx.state == nil || ctx.state.agent == nil {
+		return llm.ModelCapabilities{}
 	}
+	provider, model, _ := strings.Cut(settings.Model, "/")
+	target := llm.ModelTarget{Provider: provider, Model: model, Host: settings.ModelHost}
+	if ctx.config != nil {
+		target.BaseURL = ctx.config.BaseURL
+	}
+	if info := ctx.state.agent.CachedModelInfo(target); info != nil {
+		return info.EffectiveCapabilities(settings.ModelHost)
+	}
+	return llm.ModelCapabilities{}
+}
+
+// thinkingEffortDisplay renders the saved effort as the model's provider
+// resolves it: an empty string when the provider has nothing to add, and the
+// reason when it would reject the effort outright.
+func thinkingEffortDisplay(ctx *replCommandContext, settings *Settings) (string, error) {
+	if settings == nil {
+		return "", nil
+	}
+	effort, err := llm.ParseThinkingEffort(settings.ThinkingEffort)
+	if err != nil {
+		return "", err
+	}
+	return llm.ResolveThinkingFor(settings.Model, effort, cachedCapabilities(ctx, settings))
+}
+
+// validateThinkingEffort rejects an effort the session's model would refuse,
+// the check /set runs before storing one and the setup form runs before
+// saving one.
+func validateThinkingEffort(ctx *replCommandContext, value string) error {
+	if ctx == nil || ctx.settings == nil {
+		return nil
+	}
+	effort, err := llm.ParseThinkingEffort(value)
+	if err != nil {
+		return err
+	}
+	_, err = llm.ResolveThinkingFor(ctx.settings.Model, effort, cachedCapabilities(ctx, ctx.settings))
+	return err
+}
+
+func metadataDisplayText(s string, multiline bool) string {
+	return strings.Map(func(r rune) rune {
+		if r == '\n' || r == '\t' {
+			if multiline {
+				return r
+			}
+			return ' '
+		}
+		if unicode.IsControl(r) {
+			return -1
+		}
+		return r
+	}, s)
 }

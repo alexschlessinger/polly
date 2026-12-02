@@ -3,7 +3,11 @@ package main
 import (
 	"context"
 	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/alexschlessinger/pollytool/messages"
@@ -116,4 +120,115 @@ func (r *acceptedPlanReader) Execute(ctx context.Context, raw map[string]any) (s
 		return "", tools.NewToolError("Page budget is too small to read the accepted plan", "PLAN_READ_BUDGET")
 	}
 	return tools.PageByteWindow(ctx, strings.NewReader(read.text), "accepted plan", read.revision, int64(len(read.text)), int64(offset))
+}
+
+// readChecklist is inspection only. An accepted snapshot and a materialized
+// checklist are different things; never infer rows from the Markdown here.
+func readChecklist(ctx context.Context, state *conversationState) (*sessions.Plan, []sessions.PlanTodo, error) {
+	plan, err := currentPlan(ctx, state)
+	if err != nil || state == nil {
+		return nil, nil, err
+	}
+	store, ok := state.session.(sessions.TodoSession)
+	if !ok {
+		return plan, nil, nil
+	}
+	todos, err := store.GetTodos(ctx)
+	if err != nil {
+		return nil, nil, fmt.Errorf("read session todos: %w", err)
+	}
+	return plan, todos, nil
+}
+
+type planProgress struct {
+	mode           sessions.PlanMode
+	path           string
+	todos          []sessions.PlanTodo
+	count, current string
+	done, linked   int
+}
+
+func projectChecklist(plan *sessions.Plan, todos []sessions.PlanTodo) *planProgress {
+	p := &planProgress{todos: slices.Clone(todos)}
+	if plan != nil {
+		p.mode, p.path = plan.Mode, plan.Path
+	}
+	priority := 0
+	for _, step := range todos {
+		_, label, _, rank := todoAppearance(step.State)
+		if step.State == sessions.TodoDone {
+			p.done++
+		}
+		if step.PlanStep > 0 {
+			p.linked++
+		}
+		if rank > priority {
+			priority = rank
+			p.current = label + ": " + planLabel(step.Text)
+			if step.State == sessions.TodoBlocked && step.Reason != "" {
+				p.current = label + ": " + planLabel(step.Reason) + " — " + planLabel(step.Text)
+			}
+		}
+	}
+	p.count = fmt.Sprintf("%d/%d done", p.done, len(todos))
+	if p.done == len(todos) && p.done > 0 {
+		p.current = "Complete"
+		if p.mode == sessions.PlanAccepted && p.linked == 0 {
+			p.current = "Plan checklist not started"
+		}
+	}
+	return p
+}
+
+func planLabel(s string) string { return planDisplayText(strings.Join(strings.Fields(s), " ")) }
+
+func todoAppearance(s sessions.TodoState) (mark, label, role string, priority int) {
+	switch s {
+	case sessions.TodoBlocked:
+		return "!", "Blocked", "err", 4
+	case sessions.TodoActive:
+		return "▶", "Active", "accent", 3
+	case sessions.TodoPending:
+		return "○", "Pending", "muted", 2
+	case sessions.TodoDone:
+		return "✓", "Done", "ok", 0
+	default:
+		return "?", "Unknown", "muted", 1
+	}
+}
+
+func planDraftNotice(path string) string {
+	return "PLAN · Draft: " + planDisplayText(path) + " · /plan review"
+}
+
+// Display control characters explicitly rather than letting user-edited Markdown
+// move the terminal cursor or hide text at the approval boundary.
+func planDisplayText(s string) string {
+	return strings.Map(func(r rune) rune {
+		if r != '\t' && (unicode.IsControl(r) || unicode.Is(unicode.Cf, r)) {
+			return '\uFFFD'
+		}
+		return r
+	}, s)
+}
+
+// A session can be reopened from another directory. Viewing it there is fine;
+// approval for one workspace is not approval to implement in a different one.
+func planWorkspace() (string, error) {
+	wd, err := os.Getwd()
+	if err != nil {
+		return "", err
+	}
+	return filepath.EvalSymlinks(wd)
+}
+
+func verifyPlanWorkspace(base string) error {
+	wd, err := planWorkspace()
+	if err != nil {
+		return err
+	}
+	if wd != base {
+		return fmt.Errorf("reopen this session from its plan workspace %q to work on the plan", base)
+	}
+	return nil
 }

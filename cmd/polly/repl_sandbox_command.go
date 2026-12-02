@@ -11,7 +11,6 @@ import (
 
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/sandboxprofile"
 	"github.com/alexschlessinger/pollytool/internal/envstorage"
-	"github.com/alexschlessinger/pollytool/tools/sandbox"
 )
 
 const sandboxCommandUsage = "usage: /sandbox [show] | storage | clean caches | reset environment | try [command] | allow read|write <path> | allow env NAME=VALUE | allow passenv NAME [--members] | forget <n|path|NAME|all>"
@@ -151,7 +150,10 @@ func sandboxProfileAllow(ctx *replCommandContext, args []string) string {
 	if profile == nil {
 		return why
 	}
-	item, err := parseSandboxProfileItem(profile.WS, args)
+	item, err := sandboxprofile.ParseItem(profile.WS, args)
+	if errors.Is(err, sandboxprofile.ErrUsage) {
+		return "sandbox profile: " + sandboxCommandUsage
+	}
 	if err != nil {
 		return "sandbox profile: " + err.Error()
 	}
@@ -198,13 +200,6 @@ func sandboxProfileAllow(ctx *replCommandContext, args []string) string {
 		}
 	}
 	return reply
-}
-
-func membersToo(item sandboxprofile.Item) string {
-	if item.Members {
-		return " and swarm members"
-	}
-	return ""
 }
 
 // sandboxProfileForget removes the items a selector names: a number from
@@ -297,73 +292,6 @@ func sandboxProfileForget(ctx *replCommandContext, args []string) string {
 		names[i] = item.String()
 	}
 	return "sandbox profile: forgot " + strings.Join(names, ", ") + scope
-}
-
-// parseSandboxProfileItem reads the item /sandbox allow names. A path is
-// taken from the working directory with ~ expanded and must exist; the home
-// directory is spelled ~ in the profile. An env value that names a path
-// inside the workspace or its cache directory is stored as @workspace or
-// @cache.
-func parseSandboxProfileItem(ws sandboxprofile.Workspace, args []string) (sandboxprofile.Item, error) {
-	if len(args) < 2 {
-		return sandboxprofile.Item{}, errors.New(sandboxCommandUsage)
-	}
-	kind, rest := args[0], strings.Join(args[1:], " ")
-	switch kind {
-	case sandboxprofile.KindRead, sandboxprofile.KindWrite:
-		path := sandboxprofile.ExpandHome(rest)
-		if !filepath.IsAbs(path) {
-			path = filepath.Join(ws.Dir, path)
-		}
-		path = filepath.Clean(path)
-		if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
-			return sandboxprofile.Item{}, fmt.Errorf("%s does not exist", sandboxprofile.HomeRelativePath(path))
-		} else if err != nil {
-			return sandboxprofile.Item{}, err
-		}
-		return sandboxprofile.Item{Kind: kind, Path: sandboxprofile.HomeRelativePath(path)}, nil
-	case sandboxprofile.KindEnv:
-		name, value, ok := strings.Cut(rest, "=")
-		if !ok || name == "" || value == "" {
-			return sandboxprofile.Item{}, errors.New("usage: /sandbox allow env NAME=VALUE, with a VALUE under @workspace, @cache, @state or @config")
-		}
-		value = profileEnvValue(ws, value)
-		_, _, managedErr := ws.Storage.Active().Lookup(value)
-		return sandboxprofile.Item{Kind: kind, Name: name, Value: value, Managed: managedErr == nil}, nil
-	case sandboxprofile.KindPassEnv:
-		names := slices.DeleteFunc(slices.Clone(args[1:]), func(arg string) bool { return arg == "--members" })
-		if len(names) != 1 {
-			return sandboxprofile.Item{}, errors.New("usage: /sandbox allow passenv NAME [--members]")
-		}
-		return sandboxprofile.Item{Kind: kind, Name: names[0], Members: len(names) < len(args)-1}, nil
-	}
-	return sandboxprofile.Item{}, errors.New(sandboxCommandUsage)
-}
-
-// profileEnvValue spells an env value the way the profile stores it: a path
-// inside the workspace's cache directory or the workspace from @cache or
-// @workspace, anything else as given for the judge to refuse.
-func profileEnvValue(ws sandboxprofile.Workspace, value string) string {
-	if strings.HasPrefix(value, "@") {
-		return value
-	}
-	path := sandboxprofile.ExpandHome(value)
-	if !filepath.IsAbs(path) {
-		path = filepath.Join(ws.Dir, path)
-	}
-	for _, root := range []struct{ name, path string }{{sandboxprofile.CacheVar, ws.Cache}, {sandboxprofile.WorkspaceVar, ws.Dir}} {
-		for _, spelling := range sandboxprofile.PathSpellings(path) {
-			if !sandbox.PathWithin(spelling, root.path) {
-				continue
-			}
-			rel, _ := filepath.Rel(root.path, spelling)
-			if rel == "." {
-				return root.name
-			}
-			return root.name + "/" + filepath.ToSlash(rel)
-		}
-	}
-	return value
 }
 
 // notifySandboxChanged lets the interactive REPL refresh what shows the

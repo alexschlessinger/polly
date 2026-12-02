@@ -120,6 +120,13 @@ func sandboxStorageLines(ctx context.Context, roots envstorage.Roots, file sandb
 
 // Runs outside the model lock and stays attached to the originating tab.
 func (r *managedREPL) startSandboxStorageWork(label string, run func(context.Context) ([]string, error)) error {
+	return r.startSessionBackgroundWork(label, run)
+}
+
+// startSessionBackgroundWork runs a session-scoped background task outside the
+// model lock, attaches cancellation to both the session lease and REPL work
+// shutdown, and posts result notices back to the originating tab.
+func (r *managedREPL) startSessionBackgroundWork(label string, run func(context.Context) ([]string, error)) error {
 	m, tab := r.model, r.visibleTab()
 	parent := context.Background()
 	if r.state != nil && r.state.session != nil {

@@ -126,9 +126,6 @@ type managedREPL struct {
 	// spawnRequests are the /spawn commands recorded by handlers for the
 	// event loop to apply.
 	spawnRequests []spawnRequest
-	// pickerExpanded names the sessions whose agents the resume picker
-	// lists; the picker shares the map so the choice outlives a modal.
-	pickerExpanded map[string]bool
 	// sessionsPicker is the most recently opened sessions picker; it is live
 	// while its modal is the visible model's.
 	sessionsPicker *sessionsPicker

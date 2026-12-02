@@ -72,7 +72,7 @@ type conversationState struct {
 	// shown, so a persistent problem is reported once rather than every turn.
 	instructionWarnings []string
 	// displayContract is composed into the request's system message each turn;
-	// it is capability-specific and never persisted (see display_contract.go).
+	// it is capability-specific and never persisted (see contracts.go).
 	displayContract string
 	// outputCapabilities is resolved once per process run so the model-facing
 	// contract and the concrete line renderer cannot disagree.
@@ -183,6 +183,11 @@ func (s *conversationState) Close() error {
 	if err := s.sandboxProfile.Close(); err != nil {
 		errs = append(errs, err)
 	}
+	if s.remote != nil {
+		if err := s.remote.closeAttach(); err != nil {
+			errs = append(errs, err)
+		}
+	}
 	if s.session != nil {
 		if err := s.session.Close(); err != nil {
 			errs = append(errs, err)
@@ -251,7 +256,7 @@ type conversationOpener struct {
 	sessionStore sessions.SessionStore
 	cmd          *cli.Command
 	// displayContract and outputCapabilities describe the run's fixed output
-	// surface (see display_contract.go); every opened state carries them.
+	// surface (see contracts.go); every opened state carries them.
 	displayContract    string
 	outputCapabilities outputCapabilities
 	// backend, when set, opens every session on a control backend.

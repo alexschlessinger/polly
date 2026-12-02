@@ -17,17 +17,6 @@ func currentAgentActivity(s *swarm.State, m *swarm.Member, a swarm.LiveActivity)
 	return e != nil && e.ID == a.Execution && e.Generation == a.Generation && (e.Status == "running" || e.Status == "queued" || e.Status == "waiting")
 }
 
-func activityElapsed(d time.Duration) string {
-	d = max(0, d).Truncate(time.Second)
-	if d < time.Minute {
-		return fmt.Sprintf("%ds", int(d/time.Second))
-	}
-	if d >= time.Hour {
-		return fmt.Sprintf("%dh%02dm%02ds", int(d/time.Hour), int(d/time.Minute)%60, int(d/time.Second)%60)
-	}
-	return formatElapsed(d)
-}
-
 func agentExecutionBusy(s *swarm.State, m *swarm.Member) bool {
 	e := s.Executions[m.Execution]
 	return e != nil && (e.Status == "running" || e.Status == "queued" || e.Status == "waiting")
@@ -70,17 +59,22 @@ func agentRowStatus(s *swarm.State, m *swarm.Member, a swarm.LiveActivity, now t
 	if word == "" {
 		return "", false
 	}
-	clock := ""
-	if a.RetryCount > 0 {
-		clock = formatCompactDuration(max(0, a.NextRetryAt.Sub(now)) + time.Second - 1)
-	} else if !a.Since.IsZero() {
-		d := max(0, now.Sub(a.Since))
-		clock = formatCompactDuration(d)
-		if d < time.Minute {
-			clock = fmt.Sprintf("%ds", int(d/time.Second))
-		}
-	}
+	clock := agentLiveClock(a, now)
 	return fmt.Sprintf("%-8s  %3s", word, clock), agentLiveExtras(a, now) != ""
+}
+
+func agentLiveClock(a swarm.LiveActivity, now time.Time) string {
+	if a.RetryCount > 0 {
+		return formatCompactDuration(max(0, a.NextRetryAt.Sub(now)) + time.Second - 1)
+	}
+	if !a.Since.IsZero() {
+		d := max(0, now.Sub(a.Since))
+		if d < time.Minute {
+			return fmt.Sprintf("%ds", int(d/time.Second))
+		}
+		return formatCompactDuration(d)
+	}
+	return ""
 }
 
 // agentLiveExtras spells out what a warned clock stands for: a retry and the
@@ -139,18 +133,6 @@ func requestLimitLeft(a swarm.LiveActivity, now time.Time) (left time.Duration, 
 	consider(a.StallTimeout, last)
 	consider(a.Deadline, a.RequestStarted)
 	return left, limit > 0 && left < limit/4
-}
-
-// agentListStatus is the one status every listing of an agent shows: its
-// presentation's words, or the live phase and clock while it works. An
-// approval outranks the live phase. warn colors the clock (see agentRowStatus).
-// It reads cached snapshots only, never the child's session.
-func agentListStatus(s *swarm.State, m *swarm.Member, p swarm.AgentPresentation, a swarm.LiveActivity, approval bool, now time.Time) (status string, warn bool) {
-	status = listingLabel(p, approval)
-	if live, liveWarn := agentRowStatus(s, m, a, now); live != "" && !approval {
-		status, warn = live, liveWarn
-	}
-	return status, warn
 }
 
 // agentFailureReason is the one line a paused or failed execution adds under
@@ -234,16 +216,7 @@ func agentPanelLiveStatus(s *swarm.State, m *swarm.Member, a swarm.LiveActivity,
 			word = name
 		}
 	}
-	clock := ""
-	if a.RetryCount > 0 {
-		clock = formatCompactDuration(max(0, a.NextRetryAt.Sub(now)) + time.Second - 1)
-	} else if !a.Since.IsZero() {
-		d := max(0, now.Sub(a.Since))
-		clock = formatCompactDuration(d)
-		if d < time.Minute {
-			clock = fmt.Sprintf("%ds", int(d/time.Second))
-		}
-	}
+	clock := agentLiveClock(a, now)
 	if clock == "" {
 		return word, agentLiveExtras(a, now) != ""
 	}

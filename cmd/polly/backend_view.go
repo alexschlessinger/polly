@@ -122,6 +122,22 @@ func (v *remoteTurnView) event(ev control.Event) {
 	}
 }
 
+// freshDeltaText returns the portion of d.Text beyond what seen[d.Kind] has
+// already observed, advancing seen[d.Kind]. It returns ok=false when the
+// entire delta was already covered by earlier offsets.
+func freshDeltaText(seen map[string]uint64, d control.Delta) (string, bool) {
+	text := d.Text
+	if at := seen[d.Kind]; d.At < at {
+		skip := at - d.At
+		if skip >= uint64(len(text)) {
+			return "", false
+		}
+		text = text[skip:]
+	}
+	seen[d.Kind] = max(seen[d.Kind], d.At+uint64(len(d.Text)))
+	return text, true
+}
+
 func (v *remoteTurnView) delta(d control.Delta) {
 	if d.Last {
 		// The reply's text has ended: the next reply's text starts at 0.
@@ -129,17 +145,10 @@ func (v *remoteTurnView) delta(d control.Delta) {
 		v.agg.parentGeneratingPause()
 		return
 	}
-	text := d.Text
-	if seen := v.seen[d.Kind]; d.At < seen {
-		// Told before (a watcher that came late is told from where it
-		// was): only what is past it is new.
-		skip := seen - d.At
-		if skip >= uint64(len(text)) {
-			return
-		}
-		text = text[skip:]
+	text, ok := freshDeltaText(v.seen, d)
+	if !ok {
+		return
 	}
-	v.seen[d.Kind] = max(v.seen[d.Kind], d.At+uint64(len(d.Text)))
 	if text != "" {
 		v.liveOutGuess += messages.EstimatedStringTokens(text)
 		v.agg.parentGeneratingStart()

@@ -124,15 +124,27 @@ func composeSessionContracts(ctx context.Context, state *conversationState, sett
 	if authorship := authorshipGuidance(settings); authorship != "" {
 		contract = authorship + "\n\n" + contract
 	}
-	titleGuidance, err := sessionTitleGuidance(ctx, state)
-	if err != nil {
-		return nil, nil, err
+	needTitle := sessionTitleGuidanceEnabled(state)
+	needExtraDirs := settings.SystemPrompt == ""
+	var md *sessions.Metadata
+	var mdErr error
+	if (needTitle || needExtraDirs) && state != nil && state.session != nil {
+		md, mdErr = state.session.GetMetadata(ctx)
+	}
+	titleGuidance := ""
+	if needTitle {
+		if mdErr != nil {
+			return nil, nil, fmt.Errorf("read session title: %w", mdErr)
+		}
+		titleGuidance = formatSessionTitleGuidance(md)
 	}
 	var warnings []string
-	if settings.SystemPrompt == "" {
-		extraDirs, err := sessionExtraReadDirs(ctx, state)
-		if err != nil {
-			warnings = append(warnings, fmt.Sprintf("extra read-only paths not listed: %v", err))
+	if needExtraDirs {
+		var extraDirs []string
+		if mdErr != nil {
+			warnings = append(warnings, fmt.Sprintf("extra read-only paths not listed: %v", fmt.Errorf("read session metadata: %w", mdErr)))
+		} else if md != nil {
+			extraDirs = md.ExtraReadDirs
 		}
 		var instructions string
 		var instructionWarnings []string
@@ -150,22 +162,6 @@ func composeSessionContracts(ctx context.Context, state *conversationState, sett
 		contract += "\n\n" + titleGuidance
 	}
 	return applyDisplayContract(requestMessages, contract), warnings, nil
-}
-
-// sessionExtraReadDirs reads the extra read-only directories granted to the
-// session from its record, the same source of truth resume and the /add-dir
-// command write. Re-read per call: a mid-session add shows up on the next
-// composed contract without caching. A session without a store-backed
-// record has no extra dirs.
-func sessionExtraReadDirs(ctx context.Context, state *conversationState) ([]string, error) {
-	if state == nil || state.session == nil {
-		return nil, nil
-	}
-	md, err := state.session.GetMetadata(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("read session metadata: %w", err)
-	}
-	return md.ExtraReadDirs, nil
 }
 
 // completionRequest resolves the session's request settings, model capacity,
@@ -560,7 +556,8 @@ func executeTurnWithUserMessage(ctx context.Context, config *Config, state *conv
 	if initRun {
 		ctx = llm.WithIterationLimit(ctx, sandboxInitIterations)
 	}
-	t := &turnExecution{ctx: ctx, config: config, state: state, settings: &state.settings, schema: schema, userMsg: userMsg, reuseUser: reuseUser}
+	settings := state.settings.clone()
+	t := &turnExecution{ctx: ctx, config: config, state: state, settings: &settings, schema: schema, userMsg: userMsg, reuseUser: reuseUser}
 	closePlan, err := t.bindPlan()
 	if err != nil {
 		return 1, err
@@ -706,4 +703,26 @@ func executeTurnWithUserMessage(ctx context.Context, config *Config, state *conv
 		writeMetadata(os.Stderr, buildMetadata(stopReason, resp, runErr, t.settings.Model, &t.stats, metaIn, metaOut, metaCost, aggSnap.throughput, time.Since(turnStart).Milliseconds()))
 	}
 	return code, runErr
+}
+
+// turnContext parents a turn on its session's lease context, so losing the
+// lease cancels the turn with its typed cause, and bridges the run context
+// in for signals. Cancel reports context.Canceled, the user-cancel cause the
+// turn UI labels as canceled.
+func turnContext(ctx context.Context, state *conversationState) (context.Context, context.CancelFunc) {
+	turnCtx, cancel := turnContextWithCause(ctx, state)
+	return turnCtx, func() { cancel(context.Canceled) }
+}
+
+func turnContextWithCause(ctx context.Context, state *conversationState) (context.Context, context.CancelCauseFunc) {
+	parent := ctx
+	if state != nil && state.session != nil {
+		parent = state.session.Context()
+	}
+	turnCtx, cancel := context.WithCancelCause(parent)
+	stop := context.AfterFunc(ctx, func() { cancel(context.Cause(ctx)) })
+	return turnCtx, func(cause error) {
+		stop()
+		cancel(cause)
+	}
 }

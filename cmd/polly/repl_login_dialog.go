@@ -171,12 +171,7 @@ func (r *managedREPL) finishLogin(m *replModel, d *loginDialog, acct llm.Account
 		d.setStatus("sign-in failed: "+err.Error(), "err")
 		return
 	}
-	if r.modalActive(d.modal) {
-		r.closeDialog(d.modal, true)
-	} else if m.modal == d.modal {
-		d.modal.wipe()
-		m.modal, m.pendingModal = m.pendingModal, nil
-	}
+	r.removeModalLocked(m, d.modal, true)
 	m.appendNoticeLine(signedInNotice(d.provider, acct))
 }
 
@@ -202,11 +197,6 @@ func (d *loginDialog) buttons() []string {
 		return []string{loginSwitchBrowser, loginCancelButton}
 	}
 	return []string{loginBrowserButton, loginDeviceButton, loginCancelButton}
-}
-
-// handleLoginEvent is the dialog's input.
-func (r *managedREPL) handleLoginEvent(d *loginDialog, e ui.Event) bool {
-	return r.handleLoginEventFor(d, e, false)
 }
 
 func (r *managedREPL) handleLoginEventFor(d *loginDialog, e ui.Event, hosted bool) bool {
@@ -301,14 +291,11 @@ func (r *managedREPL) handleLoginMouse(d *loginDialog, e ui.Event, hosted bool) 
 	if local.Y != d.buttonsY {
 		return
 	}
-	for i, span := range d.buttonsX {
-		if local.X >= span[0] && local.X < span[1] {
-			buttons := d.buttons()
-			if i < len(buttons) {
-				d.focus = i
-				r.pressLoginButton(d, buttons[i], hosted)
-			}
-			return
+	if i, ok := hitDialogButton(d.buttonsX, local.X); ok {
+		buttons := d.buttons()
+		if i < len(buttons) {
+			d.focus = i
+			r.pressLoginButton(d, buttons[i], hosted)
 		}
 	}
 }
@@ -416,19 +403,7 @@ func (d *loginDialog) text(maxRows, modalWidth int) string {
 
 // buttonRow draws the buttons and records where for the mouse.
 func (d *loginDialog) buttonRow() string {
-	var buttons strings.Builder
-	d.buttonsX = d.buttonsX[:0]
-	x := 0
-	for i, label := range d.buttons() {
-		marker, role, mod := "  ", "", ""
-		if i == d.focus {
-			marker, role, mod = "› ", "accent", "bold"
-		}
-		button := "[ " + label + " ]"
-		buttons.WriteString(style.Styled(marker, "accent", "bold") + style.Styled(button, role, mod))
-		x += 2
-		d.buttonsX = append(d.buttonsX, [2]int{x, x + rw.StringWidth(button)})
-		x += rw.StringWidth(button)
-	}
-	return buttons.String()
+	row, spans := renderDialogButtons(d.buttons(), d.focus)
+	d.buttonsX = spans
+	return row
 }

@@ -4,10 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 	"strings"
-	"unicode"
 
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/plandraft"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/style"
@@ -91,20 +88,6 @@ func (c *replCommandContext) refreshChecklist(ctx context.Context) error {
 	return nil
 }
 
-func planDraftNotice(path string) string {
-	return "PLAN · Draft: " + planDisplayText(path) + " · /plan review"
-}
-
-// Display control characters explicitly rather than letting user-edited Markdown
-// move the terminal cursor or hide text at the approval boundary.
-func planDisplayText(s string) string {
-	return strings.Map(func(r rune) rune {
-		if r != '\t' && (unicode.IsControl(r) || unicode.Is(unicode.Cf, r)) {
-			return '\uFFFD'
-		}
-		return r
-	}, s)
-}
 func planTextLines(s string) []string {
 	lines := strings.Split(s, "\n")
 	for i, line := range lines {
@@ -237,27 +220,6 @@ func (c *replCommandContext) planCommand(args []string) error {
 		return nil
 	}
 	return c.reviewOrAcceptPlan(ctx, ps, p, action == "accept")
-}
-
-// A session can be reopened from another directory. Viewing it there is fine;
-// approval for one workspace is not approval to implement in a different one.
-func planWorkspace() (string, error) {
-	wd, err := os.Getwd()
-	if err != nil {
-		return "", err
-	}
-	return filepath.EvalSymlinks(wd)
-}
-
-func verifyPlanWorkspace(base string) error {
-	wd, err := planWorkspace()
-	if err != nil {
-		return err
-	}
-	if wd != base {
-		return fmt.Errorf("reopen this session from its plan workspace %q to work on the plan", base)
-	}
-	return nil
 }
 
 func (c *replCommandContext) enterPlan(ctx context.Context, ps sessions.PlanSession, p *sessions.Plan, goal string) error {

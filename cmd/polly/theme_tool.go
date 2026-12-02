@@ -117,34 +117,6 @@ func registerThemeTool(state *conversationState) {
 // theme was persisted to, or none for a session-only apply.
 type themeUI interface{ ThemeChanged(themeSelection) }
 
-// ThemeChanged runs on the tool goroutine that called set_theme.
-//
-// ui.StyleParserColorMap is process-global and read lock-free by gotui on the
-// draw path, so the apply is handed to the event loop rather than performed
-// here. This mirrors
-// SessionTitleChanged in repl_session_title.go.
-//
-// The apply also records the selection as the theme the session follows, as
-// /theme does: the picker's Escape restores it rather than the theme the tool
-// replaced, and the reload watcher follows the file this name would load.
-func (t *gotuiTurnUI) ThemeChanged(selection themeSelection) {
-	if t == nil || t.repl == nil || t.repl.model == nil {
-		return
-	}
-	r := t.repl
-	// The task runs in the loop's uiTasks arm, which holds no lock, while
-	// applyTheme drops the model's resolved-color caches (applyStyleEpoch), so
-	// the model lock is taken here the way reloadThemeOnLoop takes it for the
-	// reload watcher. A slash command reaches the same apply with the lock
-	// already held, which is why the apply never takes it itself.
-	r.postUI(r.work.ctx, func() {
-		r.model.mu.Lock()
-		defer r.model.mu.Unlock()
-		r.applyTheme(selection.theme)
-		r.setActiveTheme(selection.theme.Name, selection)
-	})
-}
-
 // runSetTheme is the tool body. It runs on a worker goroutine, so it does no
 // more than validate, write files, and post the apply.
 func runSetTheme(ctx context.Context, args tools.Args) (string, error) {

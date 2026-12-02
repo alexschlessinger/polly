@@ -101,7 +101,10 @@ func cleanInlineToolOutput(body string) string {
 }
 
 func formatInlineToolOutput(body, language string) string {
-	body = cleanInlineToolOutput(body)
+	return formatCleanedInlineToolOutput(cleanInlineToolOutput(body), language)
+}
+
+func formatCleanedInlineToolOutput(body, language string) string {
 	if json.Valid([]byte(body)) {
 		var text string
 		if json.Unmarshal([]byte(body), &text) == nil {
@@ -227,7 +230,8 @@ func (o *inlineToolOutput) setPage(body string) {
 	o.end, o.more = o.offset+int64(end), end < len(body)
 	page, language := body[:end], o.language
 	o.page = sync.OnceValues(func() (string, bool) {
-		return formatInlineToolOutput(page, language), strings.TrimSpace(cleanInlineToolOutput(page)) == ""
+		cleaned := cleanInlineToolOutput(page)
+		return formatCleanedInlineToolOutput(cleaned, language), strings.TrimSpace(cleaned) == ""
 	})
 	o.notice = ""
 }

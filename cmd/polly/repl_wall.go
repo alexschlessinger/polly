@@ -3,10 +3,7 @@ package main
 import (
 	"cmp"
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"fmt"
-	"os"
 	"slices"
 
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/panes"
@@ -172,22 +169,19 @@ func (r *managedREPL) showInPane(p *satellitePane, a wallAgent) {
 
 // newWallPane makes a pane for an agent and the command its terminal runs.
 func (r *managedREPL) newWallPane(a wallAgent) (*satellitePane, []string, error) {
-	exe, err := os.Executable()
-	if err == nil {
-		err = r.listenPanes()
-	}
-	var token [16]byte
-	if err == nil {
-		_, err = rand.Read(token[:])
-	}
+	token, err := newPaneToken()
 	if err != nil {
 		return nil, nil, err
 	}
-	p := newSatellitePane(hex.EncodeToString(token[:]))
+	argv, err := r.paneProxyArgv(token)
+	if err != nil {
+		return nil, nil, err
+	}
+	p := newSatellitePane(token)
 	p.view, p.surface = &sessionWorkspace{}, newViewSurface()
 	r.showInPane(p, a)
 	r.panes.await(p.token)
-	return p, []string{exe, "pane", r.panes.socket, p.token}, nil
+	return p, argv, nil
 }
 
 // openWall asks the host for a tab tiled with a pane per running agent. The

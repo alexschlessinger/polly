@@ -82,12 +82,6 @@ func matchActivityGroup(thoughtIDs, toolIDs []int64) func(*transcriptVisualBlock
 	}
 }
 
-func matchTurnTrailerBlock(recordID int64) func(*transcriptVisualBlock) bool {
-	return func(block *transcriptVisualBlock) bool {
-		return block.turnTrailerID == recordID
-	}
-}
-
 func (m *replModel) entryVisualLineCount(index, width int) int {
 	if index < 0 || index >= len(m.transcript) {
 		return 0

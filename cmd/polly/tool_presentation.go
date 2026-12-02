@@ -168,7 +168,118 @@ func (p toolPresentation) elapsed() string {
 	return formatElapsed(p.duration)
 }
 
-// inline is the transcript row's width-budget carrier for this result.
-func (p toolPresentation) inline() inlineToolLine {
-	return inlineToolLine{glyph: p.glyph(), tone: p.tone(), modifier: "bold", meta: p.meta(), duration: p.elapsed(), elapsed: p.duration, counts: p.counts}
+// File changes: what edit_file, write_file and bash report having changed,
+// decoded from the tool result's durable metadata and rendered as counts on
+// the tool row and the full recorded diff under it. Recording bounds the diff;
+// the display must not silently impose another, unreachable tail.
+
+type fileChange struct {
+	path, kind           string
+	additions, deletions int
+	diff                 string
+	truncated, binary    bool
+	countsUnknown        bool
+}
+
+type fileChanges struct {
+	observedAt time.Time
+	root       string
+	changes    []fileChange
+	tracked    bool
+	reason     string
+	truncated  bool
+	omitted    int
+}
+
+// fileChangesFromResult decodes the FileChanges a tool stored as tool_data:
+// the whole payload for edit_file and write_file, the "changes" member of a
+// bash CommandResult. Only those tools' results are read. Another tool's data
+// is its own, whatever its shape, and is never shown as recorded changes.
+// Values arrive JSON-decoded, so every field is read generically; anything
+// else yields nil.
+func fileChangesFromResult(msg messages.ChatMessage) *fileChanges {
+	data, ok := msg.Metadata["tool_data"].(map[string]any)
+	if !ok {
+		return nil
+	}
+	switch msg.ToolName {
+	case "edit_file", "write_file":
+		if _, ok := data["tracked"]; ok {
+			return decodeFileChanges(data)
+		}
+	case "bash":
+		if nested, ok := data["changes"].(map[string]any); ok {
+			return decodeFileChanges(nested)
+		}
+	}
+	return nil
+}
+
+// exitCodeFromResult is the exit code a bash command stored in its result, so
+// a hydrated failure can name it without the live error chain. No other
+// tool's data is read as an exit code.
+func exitCodeFromResult(msg messages.ChatMessage) int {
+	if msg.ToolName != "bash" {
+		return 0
+	}
+	data, ok := msg.Metadata["tool_data"].(map[string]any)
+	if !ok {
+		return 0
+	}
+	return jsonInt(data["exitCode"])
+}
+
+func decodeFileChanges(data map[string]any) *fileChanges {
+	c := &fileChanges{}
+	c.root, _ = data["root"].(string)
+	c.tracked, _ = data["tracked"].(bool)
+	c.reason, _ = data["reason"].(string)
+	c.truncated, _ = data["truncated"].(bool)
+	c.omitted = jsonInt(data["omitted"])
+	if list, ok := data["changes"].([]any); ok {
+		for _, item := range list {
+			entry, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			change := fileChange{additions: jsonInt(entry["additions"]), deletions: jsonInt(entry["deletions"])}
+			change.path, _ = entry["path"].(string)
+			change.kind, _ = entry["kind"].(string)
+			change.diff, _ = entry["diff"].(string)
+			change.truncated, _ = entry["truncated"].(bool)
+			change.binary, _ = entry["binary"].(bool)
+			change.countsUnknown, _ = entry["counts_unknown"].(bool)
+			c.changes = append(c.changes, change)
+		}
+	}
+	return c
+}
+
+func jsonInt(v any) int {
+	switch n := v.(type) {
+	case float64:
+		return int(n)
+	case int:
+		return n
+	}
+	return 0
+}
+
+func (c *fileChanges) totals() (adds, dels int) {
+	if c == nil {
+		return 0, 0
+	}
+	for _, change := range c.changes {
+		adds += change.additions
+		dels += change.deletions
+	}
+	return adds, dels
+}
+
+// single returns the one changed file, or nil for none or several.
+func (c *fileChanges) single() *fileChange {
+	if c == nil || len(c.changes) != 1 {
+		return nil
+	}
+	return &c.changes[0]
 }

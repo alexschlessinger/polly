@@ -128,45 +128,6 @@ func TestInlineActivityHeadersShareOneShape(t *testing.T) {
 	if text, _, _ := renderChunkHeader(live, 80, true); text != style.Styled("▾", "accent", "bold")+" "+style.Styled("Reading x.go", "active", "bold") {
 		t.Fatalf("live chunk header = %q", text)
 	}
-	row, placements, labels := renderActivityRow([]turnDockField{
-		activityField("thought 0.7s", activityThought, false),
-		activityField("2 tools", activityTools, true),
-	}, turnDockField{}, 80)
-	// One triangle for the line, down while any of its disclosures is open;
-	// the fields follow it joined by dots.
-	if want := activityRowHeader("▾", "thought 0.7s") + style.Styled(" · ", "muted", "") + style.Styled("2 tools", "muted", ""); row != want {
-		t.Fatalf("two-field row = %q, want %q", row, want)
-	}
-	// The whole line is one hitbox; the labels keep their own geometry for
-	// painting.
-	if len(placements) != 1 || placements[0] != (turnDockPlacement{kind: activityAll, X: 0, Cols: 24}) {
-		t.Fatalf("two-field placements = %#v", placements)
-	}
-	if len(labels) != 2 || labels[0] != (turnDockPlacement{kind: activityThought, X: 2, Cols: 12}) || labels[1] != (turnDockPlacement{kind: activityTools, X: 17, Cols: 7}) {
-		t.Fatalf("two-field labels = %#v", labels)
-	}
-	// The right field sits against the right edge, two columns clear.
-	row, placements, _ = renderActivityRow([]turnDockField{
-		activityField("thought 0.7s", activityThought, false),
-	}, turnDockField{raw: "34.0s", rendered: style.Styled("34.0s", "muted", "")}, 40)
-	if plain := plainStyledText(row); plain != "▸ thought 0.7s"+strings.Repeat(" ", 21)+"34.0s" {
-		t.Fatalf("row with right field = %q", plain)
-	}
-	if len(placements) != 1 || placements[0] != (turnDockPlacement{kind: activityAll, X: 0, Cols: 14}) {
-		t.Fatalf("right-field placements = %#v", placements)
-	}
-	// A clipped line keeps its triangle and the right field, and its hitbox
-	// stops at the ellipsis.
-	row, placements, _ = renderActivityRow([]turnDockField{
-		activityField("thought 0.7s", activityThought, false),
-		activityField("2 tools", activityTools, false),
-	}, turnDockField{raw: "1m 2s", rendered: style.Styled("1m 2s", "muted", "")}, 30)
-	if plain := plainStyledText(row); plain != "▸ thought 0.7s · 2 too…  1m 2s" || !strings.Contains(row, style.Styled("▸", "accent", "bold")) {
-		t.Fatalf("clipped row = %q (%q)", plain, row)
-	}
-	if len(placements) != 1 || placements[0] != (turnDockPlacement{kind: activityAll, X: 0, Cols: 23}) {
-		t.Fatalf("clipped placements = %#v", placements)
-	}
 }
 
 func TestInlineActivityRunningLabelsPreserveLiteralText(t *testing.T) {

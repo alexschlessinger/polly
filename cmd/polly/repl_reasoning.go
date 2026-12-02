@@ -241,14 +241,22 @@ func (m *replModel) refreshReasoningRecords(width int) {
 	}
 	// A settled record can still be dirty, including an older disclosure a
 	// projection re-expanded or an aborted attempt restored to its prefix.
+	layoutWidth := m.disclosureLayoutWidth(width)
+	contentWidth := layoutWidth - rw.StringWidth(reasoningBlockIndent) - toolBodyCols
 	for _, id := range m.reasoningOrder {
 		record := m.reasoningRecords.get(id)
 		if record == nil || !(widthChanged || record.active || record.dirty) {
 			continue
 		}
+		needsPreview := record.anyOpen() && contentWidth >= 2 && (record.previewWidth != contentWidth || record.previewVersion != record.tailVersion || record.previewActive != record.active)
+		textChanged := record.transcriptIndex >= 0 && record.transcriptIndex < len(m.transcript) && m.transcript[record.transcriptIndex].text != m.reasoningRecordText(record, layoutWidth)
+		if !needsPreview && !textChanged {
+			record.dirty = false
+			continue
+		}
 		// The activity line lays the preview rows out straight from the
 		// record, so a held viewport is measured before they re-render.
-		m.mutateAnchored(m.disclosureLayoutWidth(width), matchReasoningGroup([]int64{record.id}), func(bool) {
+		m.mutateAnchored(layoutWidth, matchReasoningGroup([]int64{record.id}), func(bool) {
 			m.renderReasoningPreview(record, width)
 			m.refreshReasoningRecordWithAnchor(record, width, false)
 		})
@@ -363,21 +371,6 @@ func (m *replModel) reasoningRecordText(record *reasoningRecord, width int) stri
 		b.WriteString(line)
 	}
 	return b.String()
-}
-
-func reasoningDisclosureLabel(active, unsaved bool, elapsed time.Duration) string {
-	// A paused segment (tool phase mid-run) reads "Thought" like a settled
-	// one; the header styling, not the label, distinguishes live from done.
-	// The label itself never flips to "thinking…": the elapsed timer keeps
-	// ticking up in place, which already signals live activity.
-	label := "thought"
-	if elapsed > 0 {
-		label += " " + formatElapsed(elapsed)
-	}
-	if unsaved {
-		label += " · not saved"
-	}
-	return label
 }
 
 // reasoningTailLines renders the retained Markdown with the response layout,

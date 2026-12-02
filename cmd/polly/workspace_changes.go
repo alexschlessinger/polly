@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"sync"
@@ -177,22 +178,30 @@ func (s *conversationState) prepareWorkspaceBaseline(ctx context.Context, tracke
 			state.reason = "saved baseline unavailable: " + err.Error()
 		}
 	} else {
-		baseline, reason, err := tracker.CaptureBaseline(ctx, s.toolRegistry.ExecutionRoot())
-		if err != nil {
-			state.reason = err.Error()
-			return
-		}
+		baseline, reason := s.captureAndStoreBaseline(ctx, tracker)
 		if reason != "" {
 			state.reason = reason
 			return
 		}
-		ref, err := s.artifactStore.Put(ctx, artifacts.Blob{Kind: artifacts.KindBinary, MIMEType: "application/x-git-packed-objects", Name: "workspace-baseline.pack", Data: baseline.Pack})
-		if err != nil {
-			state.reason = err.Error()
-			return
-		}
-		state.baseline = &sessions.WorkspaceBaseline{Root: baseline.Root, Tree: baseline.Tree, Pack: ref}
+		state.baseline = baseline
 	}
+}
+
+// captureAndStoreBaseline snapshots the execution root and persists the pack
+// artifact. On failure or untracked root it returns a non-empty reason string.
+func (s *conversationState) captureAndStoreBaseline(ctx context.Context, tracker *worktree.ChangeTracker) (*sessions.WorkspaceBaseline, string) {
+	baseline, reason, err := tracker.CaptureBaseline(ctx, s.toolRegistry.ExecutionRoot())
+	if err != nil {
+		return nil, err.Error()
+	}
+	if reason != "" {
+		return nil, reason
+	}
+	ref, err := s.artifactStore.Put(ctx, artifacts.Blob{Kind: artifacts.KindBinary, MIMEType: "application/x-git-packed-objects", Name: "workspace-baseline.pack", Data: baseline.Pack})
+	if err != nil {
+		return nil, err.Error()
+	}
+	return &sessions.WorkspaceBaseline{Root: baseline.Root, Tree: baseline.Tree, Pack: ref}, ""
 }
 
 // refreshWorkspaceChanges also runs after cancellation: files written before
@@ -252,21 +261,11 @@ func (s *conversationState) refreshWorkspaceChanges(ctx context.Context) *tools.
 // reported from that point on. The caller holds state.mu.
 func (s *conversationState) adoptWorkspaceBaseline(ctx context.Context) {
 	state := s.workspaceChanges
-	baseline, reason, err := state.tracker.CaptureBaseline(ctx, s.toolRegistry.ExecutionRoot())
-	if err != nil {
-		state.reason = err.Error()
-		return
-	}
+	saved, reason := s.captureAndStoreBaseline(ctx, state.tracker)
 	if reason != "" {
 		state.reason = reason
 		return
 	}
-	ref, err := s.artifactStore.Put(ctx, artifacts.Blob{Kind: artifacts.KindBinary, MIMEType: "application/x-git-packed-objects", Name: "workspace-baseline.pack", Data: baseline.Pack})
-	if err != nil {
-		state.reason = err.Error()
-		return
-	}
-	saved := &sessions.WorkspaceBaseline{Root: baseline.Root, Tree: baseline.Tree, Pack: ref}
 	if err := updateMetadata(ctx, s.session, func(md *sessions.Metadata) { md.ChangeBaseline = saved }); err != nil {
 		state.reason = "could not save workspace baseline: " + err.Error()
 		return
@@ -308,24 +307,10 @@ func workspaceChangesPresentation(report *tools.FileChanges) *fileChanges {
 	return changes
 }
 
-func (m *replModel) setWorkspaceChanges(changes *fileChanges) {
-	if changes == nil {
-		return
-	}
-	if m.workspaceChanges != nil && !changes.observedAt.IsZero() && !changes.observedAt.After(m.workspaceChanges.observedAt) {
-		return
-	}
-	m.workspaceChanges = changes
-	m.displayCatalog.version++
-	m.visual.invalidate()
-}
-
-func (t *gotuiTurnUI) RecordWorkspaceChanges(report *tools.FileChanges) {
-	t.model.mu.Lock()
-	defer t.model.mu.Unlock()
-	if t.activeLocked() {
-		t.model.setWorkspaceChanges(workspaceChangesPresentation(report))
-	}
+// workspaceChangesUI is the optional TurnUI capability for receiving net
+// workspace change reports at turn boundaries.
+type workspaceChangesUI interface {
+	RecordWorkspaceChanges(*tools.FileChanges)
 }
 
 // noteWorkspaceWriter records a call that may change the workspace. A tool
@@ -345,7 +330,7 @@ func (t *turnExecution) refreshWorkspaceChanges() {
 		return
 	}
 	report := t.state.refreshWorkspaceChanges(t.ctx)
-	if ui, ok := t.turnUI.(interface{ RecordWorkspaceChanges(*tools.FileChanges) }); ok && report != nil {
+	if ui, ok := t.turnUI.(workspaceChangesUI); ok && report != nil {
 		ui.RecordWorkspaceChanges(report)
 	}
 }
@@ -377,4 +362,24 @@ func (state *workspaceChangeState) currentReport() *tools.FileChanges {
 	state.mu.Lock()
 	defer state.mu.Unlock()
 	return state.lastReport
+}
+
+// installChangeTracker builds the session's workspace observer: Git snapshots
+// kept under ~/.pollytool/changes. The tracker is deliberately not attached to
+// the registry, so no tool takes a before/after snapshot of its own; the
+// conversation reports the net workspace state once per turn instead. A
+// tracker that cannot be built only costs the report, so failures are logged
+// and the conversation opens without one.
+func installChangeTracker(registry *tools.ToolRegistry, privatePaths []string) *worktree.ChangeTracker {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		slog.Debug("change tracking disabled", "error", err)
+		return nil
+	}
+	tracker, err := worktree.NewChangeTracker(registry, filepath.Join(home, ".pollytool", "changes"), privatePaths, worktree.ChangeLimits{})
+	if err != nil {
+		slog.Debug("change tracking disabled", "error", err)
+		return nil
+	}
+	return tracker
 }

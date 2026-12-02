@@ -287,7 +287,7 @@ func TestSwarmTaskProgressAcrossViews(t *testing.T) {
 				t.Fatalf("status row = %q, want %q", agents, tc.agents)
 			}
 			header := r.inspectorHeader(180, 20, 0, 0)
-			wantShort := agentShortPresentationStatus(swarmMemberActivity(s, member), false)
+			wantShort := agentShortPresentationStatus(swarm.MemberState(s, member), false)
 			if !strings.HasSuffix(headerTitle(header.text), "  "+wantShort) || !headerButton(header.buttons, "stop").Empty() != tc.active {
 				t.Fatalf("inspector projection: %s", header.text)
 			}

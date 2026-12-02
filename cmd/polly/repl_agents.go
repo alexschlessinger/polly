@@ -3,9 +3,12 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
+	"time"
 
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/style"
+	"github.com/alexschlessinger/pollytool/control"
 	"github.com/alexschlessinger/pollytool/messages"
 	"github.com/alexschlessinger/pollytool/sessions"
 	"github.com/alexschlessinger/pollytool/subagent"
@@ -84,26 +87,8 @@ func (row *toolDisclosureRow) setCall(call messages.ChatMessageToolCall) {
 	if call.Name != subagent.ToolName || row.agent != nil {
 		return
 	}
-	var args struct {
-		Label      string `json:"label"`
-		Task       string `json:"task"`
-		TaskName   string `json:"task_name"`
-		Message    string `json:"message"`
-		Background bool   `json:"background"`
-	}
-	_ = json.Unmarshal([]byte(call.Arguments), &args)
-	if args.TaskName != "" {
-		args.Background = true
-		if args.Label == "" {
-			args.Label = args.TaskName
-		}
-		args.Task = args.Message
-	}
-	label := style.SanitizeImageText(spawnLabel(args.Label, args.Task))
-	if label == "" {
-		label = "agent"
-	}
-	row.agent = &agentActivity{label: label, background: args.Background}
+	label, background := spawnCallLabel(call)
+	row.agent = &agentActivity{label: label, background: background}
 	row.agent.setLocal("starting", true)
 }
 
@@ -208,13 +193,6 @@ func (row *toolDisclosureRow) hydrateAgentResult(msg messages.ChatMessage) {
 	a.setLocal(word, false)
 }
 
-func turnAgentLabel(n int) string {
-	if n == 1 {
-		return "1 agent"
-	}
-	return fmt.Sprintf("%d agents", n)
-}
-
 // agentCounts tallies the agent rows behind a set of tool disclosures; the
 // launch row's Agents disclosure reports them, running ones first, for as
 // long as any child runs.
@@ -241,41 +219,6 @@ func (m *replModel) agentCounts(ids []int64) activityAgentCounts {
 		}
 	}
 	return counts
-}
-
-func (m *replModel) agentField(ids []int64, expanded bool) (turnDockField, bool) {
-	c := m.agentCounts(ids)
-	if c.Total == 0 {
-		return turnDockField{}, false
-	}
-	return activityField(turnAgentSummaryLabel(c.Total, c.Running, c.Failed, c.Canceled, c.Paused, c.Deferred), activityAgents, expanded), true
-}
-
-// turnAgentSummaryLabel composes the agent field's label from its counts,
-// shared by the TUI launch row and the one-shot summary. Running agents lead
-// while any child runs; afterwards one total with its failed and canceled
-// tails.
-func turnAgentSummaryLabel(total, running, failed, canceled, paused int, deferred ...int) string {
-	label := turnAgentLabel(total)
-	if running > 0 {
-		label = turnAgentLabel(running) + " running"
-		if completed := total - running - failed - canceled - paused; completed > 0 {
-			label += fmt.Sprintf(", %d completed", completed)
-		}
-	}
-	if failed > 0 {
-		label += fmt.Sprintf(", %d failed", failed)
-	}
-	if canceled > 0 {
-		label += fmt.Sprintf(", %d canceled", canceled)
-	}
-	if paused > 0 {
-		label += fmt.Sprintf(", %d paused", paused)
-	}
-	if len(deferred) > 0 && deferred[0] > 0 {
-		label += fmt.Sprintf(", %d deferred", deferred[0])
-	}
-	return label
 }
 
 func (m *replModel) hasAgentRows() bool {
@@ -313,7 +256,7 @@ func agentActivityLine(a *agentActivity, labelWidth int) string {
 // agentLinkStyle is the cell style style.Link renders with. The agent detail
 // renderer uses it to find clickable cells. Resolve it on every call: caching
 // a ui.Color would stop matching freshly parsed links after a theme change
-// (see applyStyleEpoch in repl_theme_epoch.go).
+// (see applyStyleEpoch in repl_theme.go).
 func agentLinkStyle() ui.Style {
 	return style.ParseCells(style.Link("x"), ui.StyleClear)[0].Style
 }
@@ -558,7 +501,109 @@ func (r *managedREPL) openAgentAt(x, y int) bool {
 	return false
 }
 
-// The lease acquisition checks the identity again after the asynchronous
-// picker lookup. A deleted or reused name must not open a fresh conversation.
-type agentSessionTargetKey struct{}
-type agentSessionTarget struct{ parent, callID string }
+// refreshRemoteAgents asks the backend for each backend root tab's children,
+// as often as they may be moving.
+func (r *managedREPL) refreshRemoteAgents() {
+	if r.work == nil {
+		return
+	}
+	for _, tab := range r.tabs {
+		if tab.state == nil || tab.state.remote == nil || r.rootTab(tab) != tab {
+			continue
+		}
+		roster := tab.remoteAgents
+		if roster == nil {
+			roster = &remoteAgentRoster{rows: map[control.ID]control.Row{}, finals: map[control.ID]bool{}}
+			tab.remoteAgents = roster
+		}
+		if roster.loading || time.Now().Before(roster.refreshAt) || tab.state.remote.session.Pending() {
+			continue
+		}
+		tab.model.mu.Lock()
+		busy := tab.model.busy
+		tab.model.mu.Unlock()
+		if i := r.workspace().inspector; i.open && i.target.kind == agentsViewKind {
+			busy = true
+		}
+		busy = busy || roster.running()
+		every := remoteRosterIdle
+		if busy {
+			every = remoteRosterEvery
+		}
+		roster.loading = true
+		roster.refreshAt = time.Now().Add(every)
+		state, id, since := tab.state, tab.state.remote.session.ID(), roster.since
+		var finals []control.ID
+		for _, childID := range roster.order {
+			if row, ok := roster.rows[childID]; (!ok || row.Running()) && !roster.finals[childID] {
+				finals = append(finals, childID)
+			}
+		}
+		if !r.background(func() {
+			rows, over, err := state.remote.backend.childRows(r.work.ctx, id, since, finals)
+			r.postUI(r.work.ctx, func() {
+				roster.loading = false
+				if err != nil || !slices.Contains(r.tabs, tab) || tab.state != state {
+					return
+				}
+				roster.since = rows.Ver
+				if len(rows.IDs) > 0 {
+					roster.order = rows.IDs
+				}
+				for _, row := range rows.Rows {
+					roster.rows[row.ID] = row
+				}
+				for _, row := range over {
+					roster.rows[row.ID] = row
+					roster.finals[row.ID] = true
+				}
+			})
+		}) {
+			roster.loading = false
+		}
+	}
+}
+
+// stopRemoteAgent stops a backend child's run alone: its parent reads that
+// it was stopped, and goes on.
+func (r *managedREPL) stopRemoteAgent(target viewTarget) bool {
+	root := r.rootTab(r.visibleTab())
+	if root == nil || root.state == nil || root.state.remote == nil || root.remoteAgents == nil {
+		return false
+	}
+	id := target.session.ID
+	if _, ok := root.remoteAgents.rows[id]; !ok || id == "" {
+		return false
+	}
+	backend, model := root.state.remote.backend, r.model
+	r.background(func() {
+		c, err := backend.storeClient(r.work.ctx)
+		if err == nil {
+			_, err = c.Stop(r.work.ctx, control.StopReq{Agent: id})
+		}
+		if err != nil {
+			model.mu.Lock()
+			model.appendNoticeLine("stop agent: " + err.Error())
+			model.mu.Unlock()
+		}
+	})
+	return true
+}
+
+func (t *gotuiTurnUI) remoteAgentActivity(callID, session, live string) {
+	t.model.mu.Lock()
+	defer t.model.mu.Unlock()
+	if !t.activeLocked() {
+		return
+	}
+	m := t.model
+	record, row := m.toolDisclosureRowForCall(callID)
+	if row == nil || row.agent == nil {
+		return
+	}
+	if session != "" {
+		row.agent.session = session
+	}
+	row.agent.live = live
+	m.refreshAgentRecord(record)
+}

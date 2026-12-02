@@ -133,8 +133,20 @@ func (r *managedREPL) editTitle() {
 		}
 		tab.model.mu.Lock()
 		defer tab.model.mu.Unlock()
-		r.runCommandOn(tab, "/title "+answer.Text)
+		r.runOrQueueCommandOn(tab, "/title "+answer.Text)
 	})
+}
+
+// runOrQueueCommandOn runs line against tab when idle, or queues it behind an
+// active turn so non-busySafe commands never mutate state.settings mid-turn.
+// Caller holds tab.model.mu.
+func (r *managedREPL) runOrQueueCommandOn(tab *replTab, line string) {
+	if tab.model.busy {
+		tab.model.queue = append(tab.model.queue, queuedREPLInput{text: line})
+		tab.model.appendQueuedInput(&tab.model.queue[len(tab.model.queue)-1])
+		return
+	}
+	r.runCommandOn(tab, line)
 }
 
 // pickModelInHost is /model: the models the session's provider offers, for
@@ -182,7 +194,7 @@ func (r *managedREPL) pickModelInHost() bool {
 				case answer.Given && slices.Contains(r.tabs, tab):
 					tab.model.mu.Lock()
 					defer tab.model.mu.Unlock()
-					r.runCommandOn(tab, "/set model "+answer.ID)
+					r.runOrQueueCommandOn(tab, "/set model "+answer.ID)
 				}
 			})
 			r.model.mu.Unlock()

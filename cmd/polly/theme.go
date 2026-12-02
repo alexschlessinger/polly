@@ -200,20 +200,69 @@ func materializeShippedThemes() {
 		return
 	}
 	entries, _ := fs.ReadDir(shippedThemeFS, "themes")
+	dirReady := false
 	for _, entry := range entries {
-		target := filepath.Join(dir, entry.Name())
-		if _, err := os.Lstat(target); err == nil {
-			continue
-		}
 		data, err := shippedThemeFS.ReadFile("themes/" + entry.Name())
 		if err != nil {
 			continue
 		}
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			return
+		if !dirReady {
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				return
+			}
+			dirReady = true
 		}
-		_ = os.WriteFile(target, data, 0o644)
+		target := filepath.Join(dir, entry.Name())
+		f, err := os.OpenFile(target, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+		if err != nil {
+			continue
+		}
+		_, _ = f.Write(data)
+		_ = f.Close()
 	}
+}
+
+// themeFollowFlag is the name the watcher starts with: the --theme value, or
+// the selection's own file when a REPL was handed one without a name.
+func themeFollowFlag(config *Config) string {
+	if config == nil {
+		return themeNameDefault
+	}
+	if config.Theme != "" {
+		return config.Theme
+	}
+	if config.activeTheme.path != "" {
+		return config.activeTheme.path
+	}
+	return themeNameDefault
+}
+
+// userThemeNames lists the theme files under ~/.pollytool/themes by base name,
+// sorted. A missing directory is empty rather than an error (nothing creates it
+// but a persist), and the reserved default name is skipped because
+// resolveThemeSelection ignores a user file of that name.
+func userThemeNames() []string {
+	dir, err := themeDir()
+	if err != nil {
+		return nil
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil
+	}
+	var names []string
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), themeFileNameSuffix) {
+			continue
+		}
+		name := strings.TrimSuffix(entry.Name(), themeFileNameSuffix)
+		if name == "" || name == themeNameDefault {
+			continue
+		}
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
 }
 
 // builtinThemes are the compiled-in presets. default is polly's historical

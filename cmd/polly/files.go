@@ -11,7 +11,9 @@ import (
 	"time"
 
 	"github.com/alexschlessinger/pollytool/images"
+	"github.com/alexschlessinger/pollytool/llm"
 	"github.com/alexschlessinger/pollytool/messages"
+	"github.com/alexschlessinger/pollytool/schema"
 )
 
 // readFile reads a file and returns its content as base64 if it's an image
@@ -209,4 +211,20 @@ func buildMessageWithFiles(prompt string, files []string, attached ...messages.C
 	}
 
 	return msg, nil
+}
+
+// loadSchemaFile loads and checks a JSON response schema from a file.
+func loadSchemaFile(path string) (*llm.Schema, error) {
+	if path == "" {
+		return nil, nil
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read schema file %s: %w", path, err)
+	}
+	s, err := schema.SchemaFromBytes(data)
+	if err != nil {
+		return nil, fmt.Errorf("schema file %s: %w", path, err)
+	}
+	return s, nil
 }

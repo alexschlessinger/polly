@@ -453,29 +453,6 @@ func (m *replModel) busyLabel() string {
 	return turnBusyLabel(m.state, m.toolName, m.canceling)
 }
 
-// turnBusyLabel names what a live turn is doing, shared by the TUI's window
-// title and scrolled-away ticker and by the one-shot status line.
-func turnBusyLabel(state turnState, toolName string, canceling bool) string {
-	if canceling {
-		return "canceling"
-	}
-	switch state {
-	case turnStateThinking:
-		return "thinking"
-	case turnStateStreaming:
-		return "streaming"
-	case turnStateWriting:
-		return "writing"
-	case turnStateTool:
-		if toolName != "" {
-			return "running " + toolName
-		}
-		return "running tool"
-	default:
-		return "waiting"
-	}
-}
-
 // maxPersistedHistory bounds how many input lines are kept across runs. On
 // startup the history file is rewritten to its trailing maxPersistedHistory
 // lines, so it never grows without limit.

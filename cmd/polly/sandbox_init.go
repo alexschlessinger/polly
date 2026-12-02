@@ -319,7 +319,7 @@ func (t *sandboxTry) suggested(text, reason string) (*sandboxProposal, error) {
 		}
 		p.path = filepath.Clean(path)
 	case sandboxprofile.KindEnv, sandboxprofile.KindPassEnv:
-		item, err := parseSandboxProfileItem(t.profile.WS, fields)
+		item, err := sandboxprofile.ParseItem(t.profile.WS, fields)
 		if err != nil {
 			return nil, err
 		}

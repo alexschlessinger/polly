@@ -2,9 +2,12 @@ package main
 
 import (
 	"context"
+	"fmt"
+	"slices"
 	"time"
 
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/style"
+	"github.com/alexschlessinger/pollytool/llm"
 	"github.com/alexschlessinger/pollytool/messages"
 )
 
@@ -385,4 +388,197 @@ func (t *gotuiTurnUI) CompleteTurn(completion turnCompletion) {
 		t.model.completion = &completion
 	}
 	t.model.mu.Unlock()
+}
+
+// All queue transitions run under model.mu. Only the owner of a pending
+// request may reply to it; cancellation and an answer can therefore race
+// without closing a channel twice or approving a different member's call.
+func replyApproval(a *approvalState, results []bool) {
+	if a.ctx != nil && a.ctx.Err() != nil {
+		results = denyToolCalls(a.calls)
+	}
+	if a.reply != nil {
+		select {
+		case a.reply <- results:
+		default:
+		}
+		close(a.reply)
+	}
+}
+
+func (m *replModel) advanceApprovalLocked() {
+	for m.approval == nil && len(m.approvalQueue) > 0 {
+		a := m.approvalQueue[0]
+		m.approvalQueue = m.approvalQueue[1:]
+		if a.ctx != nil && a.ctx.Err() != nil {
+			replyApproval(a, denyToolCalls(a.calls))
+			continue
+		}
+		m.approval, a.waiting = a, time.Now()
+		label := toolLabel(a.calls[0])
+		if len(a.calls) > 1 {
+			label += fmt.Sprintf(" +%d more", len(a.calls)-1)
+		}
+		if a.requester != "" {
+			label = "agent " + a.requester + ": " + label
+		}
+		label = style.Truncate(label, 80)
+		m.pushNotice("approval needed: " + label)
+		m.signalHiddenLocked(signalApprovalNeeded, label)
+	}
+}
+
+func (m *replModel) resolveApprovalLocked(a *approvalState, results []bool) {
+	if m.approval == a {
+		m.approval = nil
+	} else {
+		index := slices.Index(m.approvalQueue, a)
+		if index == -1 {
+			return // An answer, cancellation, or shutdown already resolved it.
+		}
+		m.approvalQueue = slices.Delete(m.approvalQueue, index, index+1)
+	}
+	replyApproval(a, results)
+	m.advanceApprovalLocked()
+}
+
+func (m *replModel) denyApprovalLocked() {
+	if m.approval != nil {
+		replyApproval(m.approval, denyToolCalls(m.approval.calls))
+		m.approval = nil
+	}
+	for _, a := range m.approvalQueue {
+		replyApproval(a, denyToolCalls(a.calls))
+	}
+	m.approvalQueue = nil
+}
+
+func (m *replModel) hasApprovalRequest(a *approvalState) bool {
+	return a != nil && (m.approval == a || slices.Contains(m.approvalQueue, a))
+}
+
+func (m *replModel) memberApproval(id string) *approvalState {
+	if m.approval != nil && m.approval.requester == id {
+		return m.approval
+	}
+	for _, a := range m.approvalQueue {
+		if a.requester == id {
+			return a
+		}
+	}
+	return nil
+}
+
+// Reasoning can coalesce across successful tool rounds. Snapshot that accepted
+// prefix rather than labeling the entire shared disclosure as discarded.
+type tuiModelAttempt struct {
+	output bool
+	prior  *reasoningRecord
+	shared reasoningRecord
+	owned  []int64
+}
+
+func (*gotuiTurnUI) SupportsAttemptRecovery() bool { return true }
+
+func (t *gotuiTurnUI) ModelAttemptStarted(_, _ int) {
+	t.model.mu.Lock()
+	defer t.model.mu.Unlock()
+	if !t.acceptingLocked() {
+		return
+	}
+	m := t.model
+	// A request ends the answer before it. A coordinator answers, waits for
+	// its agents and answers again, with only hidden messages between: what
+	// the model says next is another message, a block of its own as it is
+	// when the session is opened again.
+	m.finishAssistantBlock("")
+	m.pauseThinkingSegment()
+	m.beginTurnStep()
+	t.attempt = tuiModelAttempt{}
+	if record := m.currentReasoningRecord(); record != nil {
+		copy := *record
+		copy.tail = slices.Clone(record.tail)
+		copy.segments = slices.Clone(record.segments)
+		t.attempt.prior = &copy
+	}
+	m.retry = modelRetryStatus{}
+}
+
+func (t *gotuiTurnUI) appendAttemptThinking(chunk string) {
+	m := t.model
+	segmentBreak := m.thinkingSegmentBreak
+	m.appendThinking(chunk)
+	if chunk == "" {
+		return
+	}
+	t.attempt.output = true
+	record := m.currentReasoningRecord()
+	if record == nil {
+		return
+	}
+	if prior := t.attempt.prior; prior != nil && prior.id == record.id {
+		appendReasoningTail(&t.attempt.shared, chunk, segmentBreak)
+	} else if !slices.Contains(t.attempt.owned, record.id) {
+		t.attempt.owned = append(t.attempt.owned, record.id)
+	}
+}
+
+func (t *gotuiTurnUI) ModelAttemptAborted(_, attempt int, _ error) {
+	t.model.mu.Lock()
+	defer t.model.mu.Unlock()
+	if !t.activeLocked() {
+		return
+	}
+	m := t.model
+	m.finishAssistantBlock("") // attempt labels must not set outcomeLabeled
+	m.finishThinkingSegment()
+	for _, id := range t.attempt.owned {
+		if record := m.reasoningRecords.get(id); record != nil {
+			record.unsaved, record.complete, record.active = true, true, false
+			m.markReasoningDirty(record)
+		}
+	}
+	if prior := t.attempt.prior; prior != nil {
+		if record := m.reasoningRecords.get(prior.id); record != nil {
+			t.attempt.shared.elapsed = max(0, record.elapsed-prior.elapsed)
+			// Preserve its current position: peer notices or display operations
+			// may have moved entries while the provider was streaming.
+			anchor := record.transcriptAnchor
+			*record = *prior
+			record.transcriptAnchor = anchor
+			record.complete, record.active = true, false
+			m.markReasoningDirty(record)
+		}
+		if len(t.attempt.shared.tail) > 0 {
+			record := m.newReasoningRecord(true)
+			m.turnReasoningIDs = append(m.turnReasoningIDs, record.id)
+			m.appendReasoningTail(record, string(t.attempt.shared.tail), false)
+			record.tailPrefix = t.attempt.shared.tailPrefix
+			record.addThinkingTime(t.attempt.shared.elapsed)
+			record.tailCut = record.tailCut || t.attempt.shared.tailCut
+			record.unsaved = true
+			m.markReasoningDirty(record)
+		}
+	}
+	if t.attempt.output {
+		// Append a boundary; never truncate a suffix containing peer notices,
+		// completed tools, or image receipts from accepted earlier rounds.
+		m.appendLine("  " + style.Styled(discardedAttemptLabel(attempt), "muted", ""))
+		m.turnHasOutput = true
+	}
+	t.attempt = tuiModelAttempt{}
+	m.state, m.toolName = turnStateWaiting, ""
+}
+
+func (t *gotuiTurnUI) ModelRetry(event llm.RetryEvent) {
+	t.model.mu.Lock()
+	defer t.model.mu.Unlock()
+	if !t.activeLocked() {
+		return
+	}
+	t.model.retry.update(event)
+	if event.Waiting {
+		t.model.pauseThinkingSegment()
+		t.model.state, t.model.toolName = turnStateWaiting, ""
+	}
 }

@@ -479,53 +479,16 @@ func (ui *lineTurnUI) activityToolsLocked(scope string, calls []messages.ChatMes
 func (ui *lineTurnUI) activityToolEndLocked(scope, prefix string, call messages.ChatMessageToolCall, result string, duration time.Duration, err error) {
 	pres := newToolPresentation(toolPresentationInput{call: call, result: liveToolResult(call, result, err), err: err, duration: duration, complete: true})
 	if a := ui.activity; a != nil {
+		denied := toolWasDenied(result)
 		for i, item := range a.active {
-			if item.scope == scope && item.id == call.ID {
-				if item.launch != nil {
-					if err == nil && !toolWasDenied(result) {
-						if memberID := spawnedMemberID(result); memberID != "" {
-							// Async spawn_agent returns once the worker is
-							// launched. Bind its memberID and keep it running
-							// until finishMember settles it (or merge if
-							// memberActivity already created the live entry).
-							merged := false
-							for _, existing := range a.launches {
-								if existing != item.launch && existing.memberID == memberID {
-									if existing.callID == "" {
-										existing.callID = item.launch.callID
-									}
-									merged = true
-									break
-								}
-							}
-							if merged {
-								for j, candidate := range a.launches {
-									if candidate == item.launch {
-										a.launches = append(a.launches[:j], a.launches[j+1:]...)
-										break
-									}
-								}
-							} else if item.launch.memberID != memberID || item.launch.active {
-								item.launch.memberID = memberID
-								item.launch.active = true
-								item.launch.status = "running"
-							}
-							// Otherwise the member was bound to this launch and
-							// finishMember has settled it already: a worker that
-							// ends before its spawn reports back stays ended.
-							a.active = append(a.active[:i], a.active[i+1:]...)
-							break
-						}
-					}
-					item.launch.active = false
-					item.launch.liveDetail = ""
-					if item.launch.status == "starting" || err != nil || toolWasDenied(result) {
-						item.launch.status = toolActivityOutcome(toolWasDenied(result), err)
-					}
-				}
-				a.active = append(a.active[:i], a.active[i+1:]...)
-				break
+			if item.scope != scope || item.id != call.ID {
+				continue
 			}
+			if item.launch != nil {
+				a.settleActiveLaunch(item.launch, result, denied, err)
+			}
+			a.active = append(a.active[:i], a.active[i+1:]...)
+			break
 		}
 		// Like the TUI, the turn returns to waiting only once the whole batch
 		// has finished, so parallel tools keep the running name.
@@ -556,6 +519,44 @@ func (ui *lineTurnUI) activityToolEndLocked(scope, prefix string, call messages.
 	// surface in the agent summary.
 	if pres.outcome != toolOutcomeOK && (ui.interactive || scope == "") {
 		ui.activityLineLocked("  ✗ " + prefix + toolDisplayName(call.Name) + " · " + pres.meta())
+	}
+}
+
+func (a *lineActivity) settleActiveLaunch(launch *lineAgentProgress, result string, denied bool, err error) {
+	if err == nil && !denied {
+		if memberID := spawnedMemberID(result); memberID != "" {
+			// Async spawn_agent returns once the worker is launched. Bind its
+			// memberID and keep it running until finishMember settles it (or
+			// merge if memberActivity already created the live entry).
+			for _, existing := range a.launches {
+				if existing != launch && existing.memberID == memberID {
+					if existing.callID == "" {
+						existing.callID = launch.callID
+					}
+					for j, candidate := range a.launches {
+						if candidate == launch {
+							a.launches = append(a.launches[:j], a.launches[j+1:]...)
+							break
+						}
+					}
+					return
+				}
+			}
+			if launch.memberID != memberID || launch.active {
+				launch.memberID = memberID
+				launch.active = true
+				launch.status = "running"
+			}
+			// Otherwise the member was bound to this launch and finishMember has
+			// settled it already: a worker that ends before its spawn reports
+			// back stays ended.
+			return
+		}
+	}
+	launch.active = false
+	launch.liveDetail = ""
+	if launch.status == "starting" || err != nil || denied {
+		launch.status = toolActivityOutcome(denied, err)
 	}
 }
 

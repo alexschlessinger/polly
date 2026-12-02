@@ -2,8 +2,6 @@ package main
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"image"
 	"slices"
 	"strings"
@@ -258,9 +256,8 @@ func (r *managedREPL) openOwnSessionsSidebar(m *replModal) bool {
 	if width < splitThreshold || height < 2*ownWindowMinRows {
 		return false
 	}
-	var token [16]byte
-	_, _ = rand.Read(token[:])
-	p := newSatellitePane(hex.EncodeToString(token[:]))
+	token, _ := newPaneToken()
+	p := newSatellitePane(token)
 	p.panel = &floatPanel{kind: floatSessions, modal: m, owner: r.model, page: newModalParagraph(), dialog: true}
 	p.want = sessionsDockWant
 	p.own, p.docked = true, true

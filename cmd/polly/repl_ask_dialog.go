@@ -531,15 +531,5 @@ func (t *gotuiTurnUI) withdrawAsk(d *askDialog) {
 // on screen, behind another tab, or parked under another dialog. Caller holds
 // m.mu.
 func (r *managedREPL) removeAskLocked(m *replModel, d *askDialog) {
-	switch {
-	case m.pendingModal == d.modal:
-		m.pendingModal = nil
-	case m.modal != d.modal:
-		return
-	case m == r.model:
-		r.closeModal()
-	default:
-		d.modal.wipe()
-		m.modal, m.pendingModal = m.pendingModal, nil
-	}
+	r.removeModalLocked(m, d.modal, false)
 }

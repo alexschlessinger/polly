@@ -395,6 +395,8 @@ func (m *replModel) clearDisplay() {
 	m.unshownCallIDs = nil
 	m.agentLinkPlacements = nil
 	m.toolOutputLinks = nil
+	m.referenceFilePlacements = nil
+	m.imagePlacements = nil
 	m.settledAgentsShown = nil
 	clear(m.disclosurePlacements[:]) // stale header hits must not address a newly hydrated registry
 	for i := range m.queue {
@@ -440,7 +442,7 @@ func (c *transcriptVisualCache) invalidate() { c.valid = false; c.revision++ }
 // the row rebuild below reuses every block whose key, text, cells, and images
 // are unchanged, so a cache that is merely marked invalid would put the
 // previous theme's colors back on screen. See applyStyleEpoch in
-// repl_theme_epoch.go.
+// repl_theme.go.
 func (c *transcriptVisualCache) fits(width int, nativeImages bool, cellWidth, cellHeight int) bool {
 	return c.epoch == style.Epoch() && c.width == width && c.nativeImages == nativeImages &&
 		c.cellWidth == cellWidth && c.cellHeight == cellHeight
@@ -449,18 +451,20 @@ func (c *transcriptVisualCache) fits(width int, nativeImages bool, cellWidth, ce
 // renderMarkdownAtWidth materializes retained sources only when the pane
 // geometry changes. The normal paint path handles new source and settlement.
 func (m *replModel) renderMarkdownAtWidth(width int) {
-	m.markdownWidth = width
-	for i := range m.transcript {
-		entry := &m.transcript[i]
-		if entry.markdownSource == "" || entry.markdownWidth == width {
-			continue
+	if width != m.markdownWidth {
+		m.markdownWidth = width
+		for i := range m.transcript {
+			entry := &m.transcript[i]
+			if entry.markdownSource == "" || entry.markdownWidth == width {
+				continue
+			}
+			if entry.codeCache == nil {
+				entry.codeCache = &markdown.CodeCache{}
+			}
+			rendered, images, _, _ := markdown.RenderWithWidth(entry.markdownSource, m.imageBaseDir, false, entry.codeCache, width)
+			entry.markdownWidth = width
+			m.setTranscriptEntry(i, rendered, images)
 		}
-		if entry.codeCache == nil {
-			entry.codeCache = &markdown.CodeCache{}
-		}
-		rendered, images, _, _ := markdown.RenderWithWidth(entry.markdownSource, m.imageBaseDir, false, entry.codeCache, width)
-		entry.markdownWidth = width
-		m.setTranscriptEntry(i, rendered, images)
 	}
 	if m.currentAssistant >= 0 && m.currentAssistant < len(m.transcript) && m.transcript[m.currentAssistant].markdownWidth != width {
 		m.renderAssistantStream(time.Now())
@@ -539,6 +543,14 @@ func (m *replModel) transcriptRowsAt(width int, now time.Time) [][]ui.Cell {
 		if canPatch && changed {
 			copy(c.rows[offset:offset+len(rows)], rows)
 		}
+		imagesCopy := old.images
+		reasoningCopy := old.reasoningIDs
+		toolsCopy := old.toolDisclosureIDs
+		if changed {
+			imagesCopy = append([]style.Image(nil), source.images...)
+			reasoningCopy = append([]int64(nil), source.reasoningIDs...)
+			toolsCopy = append([]int64(nil), source.toolDisclosureIDs...)
+		}
 		c.blocks[i] = transcriptVisualBlock{
 			key:               source.key,
 			text:              source.text,
@@ -546,10 +558,10 @@ func (m *replModel) transcriptRowsAt(width int, now time.Time) [][]ui.Cell {
 			followed:          followed,
 			rows:              rows,
 			lineStarts:        lineStarts,
-			images:            append([]style.Image(nil), source.images...),
+			images:            imagesCopy,
 			imageSpans:        imageSpans,
-			reasoningIDs:      append([]int64(nil), source.reasoningIDs...),
-			toolDisclosureIDs: append([]int64(nil), source.toolDisclosureIDs...),
+			reasoningIDs:      reasoningCopy,
+			toolDisclosureIDs: toolsCopy,
 			turnTrailerID:     source.turnTrailerID,
 			chunks:            chunkMarks(source.chunks),
 			currentActivity:   source.currentActivity,
@@ -584,24 +596,25 @@ func (m *replModel) transcriptRowsAt(width int, now time.Time) [][]ui.Cell {
 // entryBlockKey names entry i's visual block: by its host message identity or
 // position, or by the activity record or turn trailer it carries.
 func (m *replModel) entryBlockKey(i int) string {
-	key := fmt.Sprintf("transcript:%d", i)
-	if id := m.transcript[i].displayID; id != "" {
-		key = "message:" + id
-	}
 	if turnTrailerID := m.turnTrailers.idAt(i); turnTrailerID != 0 {
-		key = fmt.Sprintf("turn-trailer:%d", turnTrailerID)
-	} else if reasoningID := m.reasoningRecords.idAt(i); reasoningID != 0 {
-		key = fmt.Sprintf("reasoning:%d", reasoningID)
-		if section := m.reasoningRecords.get(reasoningID).sectionKey; section != "" {
-			key = "section:" + section
-		}
-	} else if toolDisclosureID := m.toolDisclosures.idAt(i); toolDisclosureID != 0 {
-		key = fmt.Sprintf("tools:%d", toolDisclosureID)
-		if section := toolSectionKey(m.toolDisclosures.get(toolDisclosureID)); section != "" {
-			key = "section:" + section
-		}
+		return fmt.Sprintf("turn-trailer:%d", turnTrailerID)
 	}
-	return key
+	if reasoningID := m.reasoningRecords.idAt(i); reasoningID != 0 {
+		if section := m.reasoningRecords.get(reasoningID).sectionKey; section != "" {
+			return "section:" + section
+		}
+		return fmt.Sprintf("reasoning:%d", reasoningID)
+	}
+	if toolDisclosureID := m.toolDisclosures.idAt(i); toolDisclosureID != 0 {
+		if section := toolSectionKey(m.toolDisclosures.get(toolDisclosureID)); section != "" {
+			return "section:" + section
+		}
+		return fmt.Sprintf("tools:%d", toolDisclosureID)
+	}
+	if id := m.transcript[i].displayID; id != "" {
+		return "message:" + id
+	}
+	return fmt.Sprintf("transcript:%d", i)
 }
 
 func (m *replModel) transcriptDisplayEntries(width int) []transcriptDisplayBlock {

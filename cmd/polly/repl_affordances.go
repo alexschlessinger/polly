@@ -187,7 +187,15 @@ type affordanceLayer struct {
 func (a *affordanceLayer) Draw(buf *ui.Buffer) {
 	a.Drawable.Draw(buf)
 	a.cells = a.cells[:0]
-	a.painted = make(map[image.Point]ui.Cell)
+	if len(a.spans) == 0 {
+		clear(a.painted)
+		return
+	}
+	if a.painted == nil {
+		a.painted = make(map[image.Point]ui.Cell)
+	} else {
+		clear(a.painted)
+	}
 	originals := make(map[image.Point]ui.Cell)
 	for _, span := range a.spans {
 		for x := span.x; x < span.x+span.cols; x++ {
