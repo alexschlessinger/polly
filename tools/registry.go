@@ -124,6 +124,16 @@ type ToolRegistry struct {
 	parent         *ToolRegistry
 	viewAllowed    func(name string) bool
 	denyParentOnly bool
+	// inheritedBash caches the per-registry BashTool adapter for an inherited
+	// parent bash tool, keyed by the parent's *BashTool pointer so repeated
+	// lookups return a stable handle while parent replacements still
+	// invalidate checkHandle.
+	inheritedBash atomic.Pointer[adaptedBash]
+}
+
+type adaptedBash struct {
+	source  *BashTool
+	adapted *BashTool
 }
 
 type registryOptions struct {
@@ -716,6 +726,7 @@ func (r *ToolRegistry) Close() error {
 	r.parent = nil
 	r.viewAllowed = nil
 	r.denyParentOnly = false
+	r.inheritedBash.Store(nil)
 	delete(owner.sandboxDependents, r)
 	r.sandboxCacheMu.Lock()
 	r.readPolicyCache.Store(nil)

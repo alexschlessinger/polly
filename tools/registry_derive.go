@@ -254,10 +254,23 @@ func (r *ToolRegistry) Get(name string) (Tool, bool) {
 }
 
 func (r *ToolRegistry) adaptInheritedTool(tool Tool) Tool {
-	if bt, ok := tool.(*BashTool); ok && bt.siblingLoaded != nil {
-		return bt.withSiblingLoaded(r.hasVisibleTool)
+	bt, ok := tool.(*BashTool)
+	if !ok || bt.siblingLoaded == nil {
+		return tool
 	}
-	return tool
+	if cached := r.inheritedBash.Load(); cached != nil && cached.source == bt {
+		return cached.adapted
+	}
+	adapted := bt.withSiblingLoaded(r.hasVisibleTool)
+	for {
+		cached := r.inheritedBash.Load()
+		if cached != nil && cached.source == bt {
+			return cached.adapted
+		}
+		if r.inheritedBash.CompareAndSwap(cached, &adaptedBash{source: bt, adapted: adapted}) {
+			return adapted
+		}
+	}
 }
 
 // GetIfAllowed retrieves a tool by name, returning existence and allowance
