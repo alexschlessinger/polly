@@ -81,6 +81,9 @@ func runRemoteTurn(ctx context.Context, config *Config, state *conversationState
 
 	session := r.session
 	id := session.ID()
+	// A turn asked of the session while it was new may have failed here after
+	// the backend made it: it is not asked for as a new one again.
+	r.learnMade(ctx, client)
 	name, _ := session.GetName(ctx)
 	promptReq := control.Prompt{
 		Cwd:           worker.boot.Start.Setup.Dir,
@@ -144,6 +147,7 @@ func runRemoteTurn(ctx context.Context, config *Config, state *conversationState
 	}
 
 	replies := make(chan promptAnswer, 1)
+	r.asked = r.asked || session.Pending()
 	go func() {
 		// The prompt is the backend's once asked: a cancel here stops the
 		// turn by `stop`, and the answer is still waited for.
@@ -156,6 +160,10 @@ func runRemoteTurn(ctx context.Context, config *Config, state *conversationState
 		if control.IsRefusal(err, control.RefusedBusy) {
 			err = fmt.Errorf("session %s has a turn running elsewhere: follow it with --attach %s", name, name)
 		}
+		// No answer says whether the backend made a session that was new.
+		madeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+		r.learnMade(madeCtx, follow.currentClient())
+		cancel()
 		return 1, err
 	}
 	if session.Pending() || reply.Name != "" {
@@ -165,6 +173,22 @@ func runRemoteTurn(ctx context.Context, config *Config, state *conversationState
 		turnUI.AppendWarning("the session could not be kept: " + reply.Unkept)
 	}
 	return view.finish(ctx, config, schema, reply, complete, settings.Model, started)
+}
+
+// learnMade asks the store, on c, whether the backend made a session that is
+// still new here though a turn was asked of it. The backend makes a session
+// on the first prompt it takes of it, and the prompt's answer says so; a turn
+// that failed here had no answer to say it, and the session may be there all
+// the same, for the next turn to ask for by its id. A connection that has
+// ended, or a store that does not have the session, leaves it new here: the
+// next turn asks again.
+func (r *remoteSession) learnMade(ctx context.Context, c *control.Client) {
+	if !r.asked || !r.session.Pending() || c == nil || c.Err() != nil {
+		return
+	}
+	if info, err := c.Info(ctx, control.InfoReq{ID: r.session.ID()}); err == nil {
+		r.session.Made(info.Metadata.Name)
+	}
 }
 
 func compactJSON(raw []byte) []byte {
@@ -228,14 +252,21 @@ type remoteFollow struct {
 	// not say. Its first stop names no turn, since the turn may not have
 	// begun; one asked again on a connection reached again names it by this.
 	began *uint64
+	// found is where the lines of the turn an attach follows begin, as its
+	// first watch found that turn running, or nil where the turn had not said.
+	// An attach lets go of its turn and stops none, so this names no stop.
+	found *uint64
 }
 
 // turnFrom is where the lines of the turn followed here begin: stopFrom of
-// one followed from elsewhere, began of one asked here, and nil where
-// neither is known.
+// one a tab follows from elsewhere, found of one an attach follows, began of
+// one asked here, and nil where none is known.
 func (f *remoteFollow) turnFrom() *uint64 {
-	if f.stopFrom != nil {
+	switch {
+	case f.stopFrom != nil:
 		return f.stopFrom
+	case f.found != nil:
+		return f.found
 	}
 	return f.began
 }
@@ -452,13 +483,22 @@ func (f *remoteFollow) run(ctx context.Context, replies <-chan promptAnswer) (co
 			}
 		case <-client.Done():
 			f.drain()
+			if replies != nil {
+				// The prompt was asked on this connection, so the connection's
+				// end answers it. An answer that came before the end is the
+				// turn's, though the end was heard of first here; a failure is
+				// that end itself.
+				if a := <-replies; a.err == nil {
+					return a.reply, nil
+				}
+				replies = nil
+			}
 			if err := f.rejoin(ctx); err != nil {
 				return control.Reply{}, err
 			}
-			// The old connection's answer is gone with it: what ends the turn
-			// now is its end event, or the watch that reached the backend
-			// again, where the root no longer runs the turn.
-			replies = nil
+			// The old connection gave no answer: what ends the turn now is its
+			// end event, or the watch that reached the backend again, where
+			// the root no longer runs the turn.
 			if f.view.ended {
 				return f.view.endAnswer()
 			}

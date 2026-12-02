@@ -33,9 +33,11 @@ type remoteBackend struct {
 	store  *control.RPCStore
 	closed bool
 
-	// Dial hooks default to control.Reach / control.Rejoin; swappable in tests.
-	reachFn  func(context.Context, control.Bootstrap) (*control.Reached, error)
-	rejoinFn func(context.Context, control.Bootstrap) (*control.Client, error)
+	// Dial hooks default to control.Reach / control.Rejoin /
+	// control.JoinSession; swappable in tests.
+	reachFn       func(context.Context, control.Bootstrap) (*control.Reached, error)
+	rejoinFn      func(context.Context, control.Bootstrap) (*control.Client, error)
+	joinSessionFn func(context.Context, control.Bootstrap, control.ID) (*control.Client, error)
 }
 
 // remoteWorker is the connection to one setup's worker, reached on first use
@@ -250,6 +252,10 @@ type remoteSession struct {
 	// attach is a turn that ran elsewhere as the session was opened, which
 	// the tab follows as its first turn (backend_attach.go).
 	attach *remoteAttach
+	// asked is set once a turn was asked of the session while it was new: the
+	// backend may have made it then, whatever came of the turn here
+	// (learnMade). Only the turn that runs reads or writes it.
+	asked bool
 }
 
 // closeAttach releases an unclaimed attach client if the session closes before
