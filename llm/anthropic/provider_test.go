@@ -1007,6 +1007,73 @@ func TestThinkingBlockBindingFallbacks(t *testing.T) {
 			assertStrippedHistory(t, seen[2].req.Messages)
 		})
 
+		t.Run(mode+"/refused_block_binding_is_remembered_per_model", func(t *testing.T) {
+			var seen []seenReq
+			bound := func(r seenReq) bool { return r.req.Thinking != nil && r.req.Thinking.BlockBinding != nil }
+			// This endpoint refuses every request that carries the binding.
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				raw, _ := io.ReadAll(r.Body)
+				var req MessageRequest
+				_ = json.Unmarshal(raw, &req)
+				seen = append(seen, seenReq{beta: r.Header.Get("anthropic-beta"), req: req})
+				if bound(seen[len(seen)-1]) {
+					w.WriteHeader(http.StatusBadRequest)
+					w.Write([]byte(unsupportedBindingErr))
+					return
+				}
+				writeOK(w, stream)
+			}))
+			defer srv.Close()
+
+			ask := func(p *Provider, model string) {
+				t.Helper()
+				got, err := complete(p, &contract.CompletionRequest{
+					Model:          model,
+					MaxTokens:      4096,
+					ThinkingEffort: contract.EffortLevel(contract.LevelMedium),
+					Messages:       history,
+					StreamMode:     streamMode,
+				})
+				if err != nil || got != "recovered" {
+					t.Fatalf("%s: got=%q err=%v", model, got, err)
+				}
+			}
+			// wantAttempts checks the requests the last ask added: whether each
+			// carried the binding, in order.
+			checked := 0
+			wantAttempts := func(what string, want ...bool) {
+				t.Helper()
+				added := seen[checked:]
+				checked = len(seen)
+				if len(added) != len(want) {
+					t.Fatalf("%s: %d attempts, want %d", what, len(added), len(want))
+				}
+				for i, r := range added {
+					if bound(r) != want[i] || (r.beta == thinkingBindingBetaVersion) != want[i] {
+						t.Fatalf("%s: attempt %d carried the binding = %v (anthropic-beta %q), want %v", what, i+1, bound(r), r.beta, want[i])
+					}
+					if r.req.Thinking == nil || !hasReplayedThinkingBlocks(r.req.Messages) {
+						t.Fatalf("%s: attempt %d lost its thinking: %+v", what, i+1, r.req.Thinking)
+					}
+				}
+			}
+
+			p := NewProvider("test-key", srv.URL)
+			ask(p, "claude-sonnet-4-6")
+			wantAttempts("the first request to a model", true, false)
+			ask(p, "claude-sonnet-4-6")
+			wantAttempts("the next request to the refused model", false)
+			ask(p, "claude-fable-5-2")
+			wantAttempts("the first request to another model", true, false)
+			ask(p, "claude-fable-5-2")
+			wantAttempts("the next request to the other model", false)
+			ask(p, "claude-sonnet-4-6")
+			wantAttempts("a later request to the first model", false)
+			// The memory is the provider's: another one asks its endpoint afresh.
+			ask(NewProvider("test-key", srv.URL), "claude-sonnet-4-6")
+			wantAttempts("the first request from another provider", true, false)
+		})
+
 		t.Run(mode+"/unrelated_400_is_not_retried", func(t *testing.T) {
 			var calls int
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
