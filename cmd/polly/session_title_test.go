@@ -140,14 +140,14 @@ func TestSessionTitleUIReconcilesDelayedEvents(t *testing.T) {
 	r.inspect(tabViewTarget(tab))
 	waitInspector(t, r, 80)
 	r.openSessionsPicker()
-	r.model.modal.input.setText("first-handle")
+	r.model.modal.input.SetText("first-handle")
 	r.model.modal.selected = 0
 	tui.SessionTitleChanged(tab.state.session)
 	// The manual edit commits before the queued agent notification arrives.
 	if _, err := setter.SetTitle(ctx, "Manual title", sessions.TitleSourceUser); err != nil {
 		t.Fatal(err)
 	}
-	tab.model.ed.setText("unfinished draft")
+	tab.model.ed.SetText("unfinished draft")
 	visible := r.model
 	select {
 	case fn := <-r.uiTasks:
@@ -155,7 +155,7 @@ func TestSessionTitleUIReconcilesDelayedEvents(t *testing.T) {
 	default:
 		t.Fatal("missing title event")
 	}
-	if tab.model.status.displayLabel() != "Manual title" || tab.name != "first-handle" || tab.model.ed.text() != "unfinished draft" || r.model != visible {
+	if tab.model.status.displayLabel() != "Manual title" || tab.name != "first-handle" || tab.model.ed.Text() != "unfinished draft" || r.model != visible {
 		t.Fatal("title event changed identity/focus/draft or painted stale text")
 	}
 	if !strings.Contains(tab.model.frameTitle(), "Manual title") {
@@ -164,7 +164,7 @@ func TestSessionTitleUIReconcilesDelayedEvents(t *testing.T) {
 	if r.model.status.displayLabel() != "second-handle" {
 		t.Fatal("hidden title update reached visible session")
 	}
-	if r.model.modal.input.text() != "first-handle" || len(r.model.modal.filteredItems()) != 1 || !strings.Contains(r.model.modal.filteredItems()[0].label, "Manual title") {
+	if r.model.modal.input.Text() != "first-handle" || len(r.model.modal.filteredItems()) != 1 || !strings.Contains(r.model.modal.filteredItems()[0].label, "Manual title") {
 		t.Fatal("open picker lost its filter/selection or title stayed stale")
 	}
 	r.refreshInspector(80)
@@ -222,19 +222,19 @@ func TestSessionTitlePickerSearchAndManualClaim(t *testing.T) {
 		}
 	}
 	r.openSessionsPicker()
-	r.model.modal.input.setText("search-tail")
+	r.model.modal.input.SetText("search-tail")
 	items := r.model.modal.filteredItems()
 	if len(items) != 2 || items[0].value == items[1].value {
 		t.Fatalf("duplicate title results: %+v", items)
 	}
-	r.model.modal.input.setText("first-handle")
+	r.model.modal.input.SetText("first-handle")
 	if len(r.model.modal.filteredItems()) != 1 {
 		t.Fatal("handle did not match")
 	}
 	r.model.modal.selected = 0
 	r.handleModalEvent(ui.Event{Type: ui.KeyboardEvent, ID: "<F2>"})
-	if r.model.modal.input.text() != longTitle {
-		t.Fatalf("prefill: %q", r.model.modal.input.text())
+	if r.model.modal.input.Text() != longTitle {
+		t.Fatalf("prefill: %q", r.model.modal.input.Text())
 	}
 	r.handleModalEvent(ui.Event{Type: ui.KeyboardEvent, ID: "<Enter>"})
 	md, _ := r.tabs[0].state.session.GetMetadata(ctx)
@@ -404,7 +404,7 @@ func TestSessionTitleMemberRenameAndManualContinuation(t *testing.T) {
 
 func TestF2TitleEditorSupportsRoutineEditingKeys(t *testing.T) {
 	r := newTabTestREPL(t, testOpenMemoryStore(t, nil), "root")
-	r.model.ed.setText("keep composer draft")
+	r.model.ed.SetText("keep composer draft")
 	_, err := r.state.session.(sessions.TitleSession).SetTitle(context.Background(), "Old title", sessions.TitleSourceAgent)
 	if err != nil {
 		t.Fatal(err)
@@ -413,7 +413,7 @@ func TestF2TitleEditorSupportsRoutineEditingKeys(t *testing.T) {
 	key := func(id string) { r.handleModalEvent(ui.Event{Type: ui.KeyboardEvent, ID: id}) }
 	key("<F2>")
 	m := r.model.modal
-	if m == nil || m.title != "Edit title" || m.input.text() != "Old title" {
+	if m == nil || m.title != "Edit title" || m.input.Text() != "Old title" {
 		t.Fatal("missing prefilled title editor")
 	}
 	for _, step := range []struct {
@@ -421,12 +421,12 @@ func TestF2TitleEditorSupportsRoutineEditingKeys(t *testing.T) {
 		cursor int
 	}{{"<Home>", 0}, {"<Right>", 1}, {"<Left>", 0}, {"<End>", 9}, {"<C-a>", 0}, {"<C-e>", 9}} {
 		key(step.key)
-		if m.input.cursor != step.cursor {
-			t.Fatalf("%s cursor = %d, want %d", step.key, m.input.cursor, step.cursor)
+		if m.input.Cursor() != step.cursor {
+			t.Fatalf("%s cursor = %d, want %d", step.key, m.input.Cursor(), step.cursor)
 		}
 	}
 	key("<C-u>")
-	if !m.input.empty() {
+	if !m.input.Empty() {
 		t.Fatal("Ctrl-U retained the prefilled title")
 	}
 	for _, ch := range "New title!" {
@@ -434,15 +434,15 @@ func TestF2TitleEditorSupportsRoutineEditingKeys(t *testing.T) {
 	}
 	key("<Left>")
 	key("<Delete>")
-	if m.input.text() != "New title" {
-		t.Fatalf("title correction: %q", m.input.text())
+	if m.input.Text() != "New title" {
+		t.Fatalf("title correction: %q", m.input.Text())
 	}
 	key("<Enter>")
 	md, err := r.state.session.GetMetadata(context.Background())
 	if err != nil || md.Title != "New title" || md.TitleSource != sessions.TitleSourceUser || md.Name != "root" {
 		t.Fatalf("edited title: %+v %v", md, err)
 	}
-	if r.model.ed.text() != "keep composer draft" {
+	if r.model.ed.Text() != "keep composer draft" {
 		t.Fatal("modal changed the composer")
 	}
 }

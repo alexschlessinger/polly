@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnfmt"
 	"github.com/alexschlessinger/pollytool/llm"
 	"github.com/alexschlessinger/pollytool/messages"
 	"github.com/alexschlessinger/pollytool/sessions"
@@ -160,23 +161,23 @@ func TestSwarmRowsRejectAmbiguousCallIdentity(t *testing.T) {
 }
 
 func TestPausedAgentsAreNotCountedAsCompletedOrFailed(t *testing.T) {
-	var counts activityAgentCounts
-	counts.add(swarm.AgentPresentation{Lifecycle: swarm.LifecyclePaused, Outcome: "paused", StopReason: string(messages.StopReasonMaxIterations)})
-	counts.add(swarm.AgentPresentation{Lifecycle: swarm.LifecycleActive, Busy: true})
-	label := turnAgentSummaryLabel(counts.Total, counts.Running, counts.Failed, counts.Canceled, counts.Paused)
+	var counts turnfmt.AgentCounts
+	counts.Add(swarm.AgentPresentation{Lifecycle: swarm.LifecyclePaused, Outcome: "paused", StopReason: string(messages.StopReasonMaxIterations)})
+	counts.Add(swarm.AgentPresentation{Lifecycle: swarm.LifecycleActive, Busy: true})
+	label := turnfmt.AgentSummaryLabel(counts.Total, counts.Running, counts.Failed, counts.Canceled, counts.Paused)
 	if label != "1 agent running, 1 paused" {
 		t.Fatalf("misleading aggregate: %q", label)
 	}
 	// Launch calls keep their own words; only they can be canceled.
-	var local activityAgentCounts
+	var local turnfmt.AgentCounts
 	for _, word := range []string{"paused · iteration limit", "canceled", "denied", "done"} {
-		local.addOutcome(word, false)
+		local.AddOutcome(word, false)
 	}
 	if local.Total != 4 || local.Paused != 1 || local.Canceled != 1 || local.Failed != 1 || local.Running != 0 {
 		t.Fatalf("launch outcome buckets: %+v", local)
 	}
 	err := tools.NewToolError("agent paused", "ITERATION_LIMIT")
-	if status := toolActivityOutcome(false, err); status != "paused · iteration limit" {
+	if status := turnfmt.ToolActivityOutcome(false, err); status != "paused · iteration limit" {
 		t.Fatalf("live tool pause: %q", status)
 	}
 }

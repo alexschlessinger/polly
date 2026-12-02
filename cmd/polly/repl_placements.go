@@ -4,6 +4,8 @@ import (
 	"image"
 	"slices"
 	"strings"
+
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnfmt"
 )
 
 // Placements: mapping visible fold rows to screen cells and toggling them.
@@ -39,7 +41,7 @@ func (depth disclosureDepth) other() disclosureDepth {
 }
 
 // Chunk headers share one placement list in reading order.
-var disclosureKinds = [...]activityKind{activityAll}
+var disclosureKinds = [...]turnfmt.ActivityKind{turnfmt.ActivityAll}
 
 // chunkOpen reports whether the chunk named key shows its rows: as chosen by
 // hand since the last Ctrl-O, else as the view's bulk state has it. A chunk
@@ -108,7 +110,7 @@ func (m *replModel) placeDisclosures(v transcriptViewport) {
 
 // visibleDisclosurePlacements projects the chunk headers on screen into
 // absolute screen cells for mouse hit-testing.
-func (m *replModel) visibleDisclosurePlacements(v transcriptViewport, kind activityKind) []disclosurePlacement {
+func (m *replModel) visibleDisclosurePlacements(v transcriptViewport, kind turnfmt.ActivityKind) []disclosurePlacement {
 	// Only a header is a fold target. Truncation may leave none fully
 	// visible; a call row never stands in for one.
 	var placements []disclosurePlacement
@@ -120,11 +122,11 @@ func (m *replModel) visibleDisclosurePlacements(v transcriptViewport, kind activ
 			continue
 		}
 		for _, field := range block.activityFields {
-			if kind != activityAll || field.chunk < 1 || field.chunk > len(block.chunks) || field.X >= v.width || !v.contains(row+field.Y) {
+			if kind != turnfmt.ActivityAll || field.Chunk < 1 || field.Chunk > len(block.chunks) || field.X >= v.width || !v.contains(row+field.Y) {
 				continue
 			}
 			placements = append(placements, disclosurePlacement{
-				key:        block.chunks[field.chunk-1].key,
+				key:        block.chunks[field.Chunk-1].key,
 				recordIDs:  block.toolDisclosureIDs,
 				thoughtIDs: block.reasoningIDs,
 				X:          field.X,
@@ -243,7 +245,7 @@ func (m *replModel) toggleAllDisclosures(width int) bool {
 		return false
 	}
 	next := m.depth.other()
-	if visible := m.disclosurePlacements[activityAll]; len(visible) > 0 {
+	if visible := m.disclosurePlacements[turnfmt.ActivityAll]; len(visible) > 0 {
 		moves := false
 		for _, p := range visible {
 			moves = moves || m.chunkOpen(p.key) != (next == depthExpanded)

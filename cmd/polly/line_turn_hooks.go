@@ -6,6 +6,7 @@ import (
 	"io"
 	"time"
 
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnfmt"
 	"github.com/alexschlessinger/pollytool/llm"
 	"github.com/alexschlessinger/pollytool/sessions"
 )
@@ -104,7 +105,7 @@ func lineTodoStatus(plan *sessions.Plan, todos []sessions.PlanTodo) string {
 		return "No todos yet."
 	}
 	p := projectChecklist(plan, todos)
-	return "TODO " + p.count + " · " + cleanActivityText(p.current)
+	return "TODO " + p.count + " · " + turnfmt.CleanActivityText(p.current)
 }
 
 // Keep progress off stdout and out of interactive approval prompts.
@@ -135,7 +136,7 @@ func (ui *lineTurnUI) ModelAttemptStarted(_, _ int) {
 	}
 	ui.attemptOutput = false
 	if a := ui.activity; a != nil {
-		a.retry = modelRetryStatus{}
+		a.retry = turnfmt.RetryStatus{}
 	}
 }
 
@@ -154,13 +155,13 @@ func (ui *lineTurnUI) ModelAttemptAborted(_, attempt int, _ error) {
 			fmt.Fprintln(ui.writer)
 			ui.endsWithNewline = true
 		}
-		ui.statusLineLocked(discardedAttemptLabel(attempt))
+		ui.statusLineLocked(turnfmt.DiscardedAttemptLabel(attempt))
 		ui.needsSeparator = true
 	}
 	ui.answerOpen = false
 	if a := ui.activity; a != nil {
 		a.bankThinking()
-		a.state, a.toolName = turnStateWaiting, ""
+		a.state, a.toolName = turnfmt.StateWaiting, ""
 		a.heldLabel, a.heldUntil = "", time.Time{}
 	}
 	ui.attemptOutput = false
@@ -173,10 +174,10 @@ func (ui *lineTurnUI) ModelRetry(event llm.RetryEvent) {
 	if ui.completed || ui.activity == nil {
 		return
 	}
-	ui.activity.retry.update(event)
+	ui.activity.retry.Update(event)
 	if event.Waiting {
 		ui.activity.bankThinking()
-		ui.activity.state, ui.activity.toolName = turnStateWaiting, ""
+		ui.activity.state, ui.activity.toolName = turnfmt.StateWaiting, ""
 		ui.activity.heldLabel, ui.activity.heldUntil = "", time.Time{}
 	}
 	ui.renderActivityLocked()

@@ -11,6 +11,7 @@ import (
 
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/headlessscreen"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/style"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnfmt"
 	"github.com/alexschlessinger/pollytool/messages"
 	"github.com/alexschlessinger/pollytool/swarm"
 	ui "github.com/metaspartan/gotui/v5"
@@ -40,13 +41,13 @@ func TestAffordancePaintPreservesTranscriptAndClickGeometry(t *testing.T) {
 	tui.AppendToolEnd(call, "done", time.Second, nil)
 	tui.AppendAssistantText("Found the relevant code.")
 	r.endTurn(nil)
-	m.ed.setText("draft") // Keep the normal editor cursor throughout this check.
+	m.ed.SetText("draft") // Keep the normal editor cursor throughout this check.
 	r.render()
 	// The header's triangle and label are one target for the whole chunk.
-	if hits := m.disclosurePlacements[activityAll]; len(hits) != 1 || hits[0].Cols != 13 {
+	if hits := m.disclosurePlacements[turnfmt.ActivityAll]; len(hits) != 1 || hits[0].Cols != 13 {
 		t.Fatalf("chunk hitboxes = %#v, want one header target over \"▸ Read a file\"", hits)
 	}
-	target := m.disclosurePlacements[activityAll][0]
+	target := m.disclosurePlacements[turnfmt.ActivityAll][0]
 	_, idle, _ := screenSnapshot(t, screen).Get(target.X, target.Y)
 	at := time.Now()
 	r.handleEvent(ui.Event{Type: ui.MouseEvent, ID: "<MouseLeft>", Payload: ui.Mouse{X: target.X, Y: target.Y}})
@@ -54,7 +55,7 @@ func TestAffordancePaintPreservesTranscriptAndClickGeometry(t *testing.T) {
 	if !m.lineOpenOf(m.currentToolDisclosure()) {
 		t.Fatal("click did not expand the disclosure")
 	}
-	for _, p := range m.disclosurePlacements[activityAll] {
+	for _, p := range m.disclosurePlacements[turnfmt.ActivityAll] {
 		if p.key == target.key {
 			target = p
 		}
@@ -64,7 +65,7 @@ func TestAffordancePaintPreservesTranscriptAndClickGeometry(t *testing.T) {
 	for i := range rows {
 		rows[i] = slices.Clone(m.visual.rows[i])
 	}
-	placements := append([]disclosurePlacement(nil), m.disclosurePlacements[activityAll]...)
+	placements := append([]disclosurePlacement(nil), m.disclosurePlacements[turnfmt.ActivityAll]...)
 	// The control flips its glyph and nothing else: a click is not an event
 	// worth lighting, so the row keeps its resting style through every tick.
 	glyph, opened, _ := screenSnapshot(t, screen).Get(target.X, target.Y)
@@ -77,7 +78,7 @@ func TestAffordancePaintPreservesTranscriptAndClickGeometry(t *testing.T) {
 			t.Fatalf("tick at %v lit the clicked control: glyph=%q idle=%v got=%v", delay, glyph, idle, got)
 		}
 	}
-	if !reflect.DeepEqual(rows, m.visual.rows) || !reflect.DeepEqual(placements, m.disclosurePlacements[activityAll]) || canonical != strings.Join(transcriptTexts(m), "\n") {
+	if !reflect.DeepEqual(rows, m.visual.rows) || !reflect.DeepEqual(placements, m.disclosurePlacements[turnfmt.ActivityAll]) || canonical != strings.Join(transcriptTexts(m), "\n") {
 		t.Fatal("style-only tick changed transcript/cache/click geometry")
 	}
 }
@@ -167,9 +168,9 @@ func TestAgentCueSelectsCompletedCountNotFailureCount(t *testing.T) {
 		{"3 agents, 1 canceled", "3", false},
 	} {
 		row := style.ParseCells(activityRowHeader("▾", tc.label), ui.NewStyle(ui.ColorClear))
-		placement := turnDockPlacement{X: 2, Cols: len([]rune(tc.label))}
+		placement := turnfmt.DockPlacement{X: 2, Cols: len([]rune(tc.label))}
 		if tc.first {
-			placement = turnDockPlacement{X: 0, Cols: len([]rune(tc.label)) + 2}
+			placement = turnfmt.DockPlacement{X: 0, Cols: len([]rune(tc.label)) + 2}
 		}
 		x, cols := agentCountCells(row, placement)
 		var got strings.Builder

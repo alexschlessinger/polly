@@ -16,7 +16,7 @@ func TestTurnRetryResetsNewlineAndUsageState(t *testing.T) {
 	var out, status bytes.Buffer
 	ui := &lineTurnUI{config: &Config{}, interactive: true, stdoutTTY: true, writer: &out, errWriter: &status}
 	execution := &turnExecution{turnUI: ui, config: ui.config, state: &conversationState{}}
-	execution.usage.project(llm.ProjectionStats{CountedTokens: 100})
+	execution.usage.Project(llm.ProjectionStats{CountedTokens: 100})
 	cb := execution.callbacks()
 	cb.OnModelRequest(0, 0)
 	cb.OnReasoning("failed reasoning")
@@ -28,7 +28,7 @@ func TestTurnRetryResetsNewlineAndUsageState(t *testing.T) {
 		t.Fatalf("retry retained reasoning newline trim: %q", out.String())
 	}
 	u := execution.usage
-	if u.liveIn != 100 || u.liveInReported || u.liveOutReported != 0 || u.liveCacheRead != 0 || u.totalIn != 90 || u.totalOut != 7 {
+	if u.LiveIn != 100 || u.LiveInReported || u.LiveOutReported != 0 || u.LiveCacheRead != 0 || u.TotalIn != 90 || u.TotalOut != 7 {
 		t.Fatalf("retry mixed failed and live usage: %+v", u)
 	}
 }
@@ -186,7 +186,7 @@ func TestRetryWaitStatusIsConcurrentAndClearsWithoutTranscript(t *testing.T) {
 	now := time.Now()
 	event := llm.RetryEvent{Err: errors.New("rate\nlimited\x1b[31m"), RetryCount: 2, Delay: time.Second, NextRetryAt: now.Add(time.Second), Waiting: true}
 	ui.ModelRetry(event)
-	label := m.retry.label(now)
+	label := m.retry.Label(now)
 	if !strings.Contains(label, "retry 2 in 1s") || !strings.Contains(label, "rate limited") || strings.ContainsAny(label, "\n\x1b") {
 		t.Fatalf("unsafe or incomplete retry status: %q", label)
 	}
@@ -207,7 +207,7 @@ func TestRetryWaitStatusIsConcurrentAndClearsWithoutTranscript(t *testing.T) {
 	wg.Wait()
 	event.Waiting = false
 	ui.ModelRetry(event)
-	if m.retry.waiting || m.retry.count != 0 || !m.retry.next.IsZero() || len(m.transcript) != 0 {
+	if m.retry.Waiting || m.retry.Count != 0 || !m.retry.Next.IsZero() || len(m.transcript) != 0 {
 		t.Fatalf("retry status leaked after wait: %+v, transcript=%+v", m.retry, m.transcript)
 	}
 }

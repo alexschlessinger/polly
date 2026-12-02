@@ -11,6 +11,7 @@ import (
 	"unicode"
 
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/style"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnfmt"
 	"github.com/alexschlessinger/pollytool/llm"
 	"github.com/alexschlessinger/pollytool/messages"
 	ui "github.com/metaspartan/gotui/v5"
@@ -60,22 +61,22 @@ type lineAgentProgress struct {
 // All state and writes are protected by lineTurnUI.toolMu, including the timer.
 // Cursor ownership lives in lineTerminalFrame, separately from these metrics.
 type lineActivity struct {
-	cache   turnCacheUsage
+	cache   turnfmt.CacheUsage
 	caps    lineStatusCapabilities
 	started time.Time
 	// state and toolName mirror the TUI's live turn state; loggedLabel is the
 	// last state line written when the status is not live.
-	state         turnState
-	retry         modelRetryStatus
+	state         turnfmt.State
+	retry         turnfmt.RetryStatus
 	toolName      string
 	waitingHold   time.Duration
 	heldLabel     string
 	heldUntil     time.Time
-	lastTP        turnThroughput
+	lastTP        turnfmt.Throughput
 	lastTPUpdated time.Time
 	loggedLabel   string
 	notice        string
-	outcome       turnOutcome
+	outcome       turnfmt.Outcome
 	lastText      string
 	imageCaps     outputCapabilities
 	active        []lineActivityItem
@@ -90,21 +91,12 @@ type lineActivity struct {
 	thinkingSince            time.Time
 	reasoned                 bool
 	model, modelSpeed        string
-	agg                      *turnAggregate
+	agg                      *turnfmt.Aggregate
 	in, out                  int
 	estimated                bool
-	cost                     turnCost
+	cost                     turnfmt.Cost
 	visible, paused, stopped bool
 	nextScope                int
-}
-
-func cleanActivityText(s string) string {
-	return strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) {
-			return ' '
-		}
-		return r
-	}, style.StripImageMarkers(s))
 }
 
 func (ui *lineTurnUI) activityEnabled() bool { return !ui.config.Quiet }
@@ -125,7 +117,7 @@ func (ui *lineTurnUI) startActivityLocked() {
 	ui.activity = &lineActivity{
 		caps:        caps,
 		started:     time.Now(),
-		state:       turnStateWaiting,
+		state:       turnfmt.StateWaiting,
 		waitingHold: waitingHold,
 		model:       ui.model,
 		modelSpeed:  ui.modelSpeed,
@@ -191,7 +183,7 @@ func liveElapsed(d time.Duration) string {
 	if d < time.Minute {
 		return fmt.Sprintf("%ds", int(d/time.Second))
 	}
-	return formatElapsed(d)
+	return turnfmt.FormatElapsed(d)
 }
 
 func (a *lineActivity) busyLabel() string {
@@ -199,13 +191,13 @@ func (a *lineActivity) busyLabel() string {
 }
 
 func (a *lineActivity) busyLabelAt(now time.Time) string {
-	if a.retry.waiting {
-		return a.retry.label(now)
+	if a.retry.Waiting {
+		return a.retry.Label(now)
 	}
-	if a.state != turnStateThinking && a.state != turnStateStreaming && a.state != turnStateWriting {
+	if a.state != turnfmt.StateThinking && a.state != turnfmt.StateStreaming && a.state != turnfmt.StateWriting {
 		for _, item := range a.active {
 			if item.scope == "" && !item.agent {
-				return turnBusyLabel(turnStateTool, item.name, false)
+				return turnfmt.BusyLabel(turnfmt.StateTool, item.name, false)
 			}
 		}
 		for _, launch := range a.launches {
@@ -214,21 +206,21 @@ func (a *lineActivity) busyLabelAt(now time.Time) string {
 			}
 		}
 	}
-	if a.state == turnStateWaiting && a.heldLabel != "" && now.Before(a.heldUntil) {
+	if a.state == turnfmt.StateWaiting && a.heldLabel != "" && now.Before(a.heldUntil) {
 		return a.heldLabel
 	}
-	return turnBusyLabel(a.state, a.toolName, false)
+	return turnfmt.BusyLabel(a.state, a.toolName, false)
 }
 
 // liveThroughput quantizes live tok/s updates to a 1s cadence (matching
 // liveElapsed) after the metric first becomes known, so 200ms ticks don't make
 // the number flutter.
-func (a *lineActivity) liveThroughput(now time.Time) turnThroughput {
+func (a *lineActivity) liveThroughput(now time.Time) turnfmt.Throughput {
 	_, _, _, _, tp := a.effectiveUsage()
-	if !tp.known {
-		return turnThroughput{}
+	if !tp.Known {
+		return turnfmt.Throughput{}
 	}
-	if !a.lastTP.known || now.Sub(a.lastTPUpdated) >= time.Second {
+	if !a.lastTP.Known || now.Sub(a.lastTPUpdated) >= time.Second {
 		a.lastTP = tp
 		a.lastTPUpdated = now
 	}
@@ -243,19 +235,19 @@ func (a *lineActivity) thoughtDuration() time.Duration {
 	return elapsed
 }
 
-func (a *lineActivity) effectiveUsage() (in, out int, estimated bool, cost turnCost, throughput turnThroughput) {
+func (a *lineActivity) effectiveUsage() (in, out int, estimated bool, cost turnfmt.Cost, throughput turnfmt.Throughput) {
 	if a.agg != nil {
-		snap := a.agg.snapshot()
-		if snap.in > 0 || snap.out > 0 || snap.cost.known || snap.throughput.known {
-			return snap.in, snap.out, snap.estimated, snap.cost, snap.throughput
+		snap := a.agg.Snapshot()
+		if snap.In > 0 || snap.Out > 0 || snap.Cost.Known || snap.Throughput.Known {
+			return snap.In, snap.Out, snap.Estimated, snap.Cost, snap.Throughput
 		}
 	}
-	return a.in, a.out, a.estimated, a.cost, turnThroughput{}
+	return a.in, a.out, a.estimated, a.cost, turnfmt.Throughput{}
 }
 
-func (a *lineActivity) summary() turnActivitySummary {
+func (a *lineActivity) summary() turnfmt.ActivitySummary {
 	in, out, _, cost, tp := a.effectiveUsage()
-	s := turnActivitySummary{
+	s := turnfmt.ActivitySummary{
 		Reasoned:   a.reasoned,
 		Thought:    a.thoughtDuration(),
 		Tools:      a.tools,
@@ -268,33 +260,33 @@ func (a *lineActivity) summary() turnActivitySummary {
 		Throughput: tp,
 	}
 	for _, launch := range a.launches {
-		s.Agents.addOutcome(launch.status, launch.active)
+		s.Agents.AddOutcome(launch.status, launch.active)
 	}
 	return s
 }
 
 // countFields shares parent tallies between the live and settled rows.
-func (a *lineActivity) countFields() []turnDockField {
-	var fields []turnDockField
+func (a *lineActivity) countFields() []turnfmt.DockField {
+	var fields []turnfmt.DockField
 	s := a.summary()
 	if s.Tools > 0 {
-		fields = append(fields, accentField(turnToolLabel(s.Tools)))
+		fields = append(fields, accentField(turnfmt.ToolLabel(s.Tools)))
 	}
 	if c := s.Agents; c.Total > 0 {
-		fields = append(fields, accentField(turnAgentSummaryLabel(c.Total, c.Running, c.Failed, c.Canceled, c.Paused, c.Deferred)))
+		fields = append(fields, accentField(turnfmt.AgentSummaryLabel(c.Total, c.Running, c.Failed, c.Canceled, c.Paused, c.Deferred)))
 	}
 	if s.Images > 0 {
-		fields = append(fields, accentField(turnImageLabel(s.Images)))
+		fields = append(fields, accentField(turnfmt.ImageLabel(s.Images)))
 	}
 	return fields
 }
 
-func accentField(label string) turnDockField {
-	return turnDockField{raw: label, rendered: style.Styled(label, "accent", "")}
+func accentField(label string) turnfmt.DockField {
+	return turnfmt.DockField{Raw: label, Rendered: style.Styled(label, "accent", "")}
 }
 
-func mutedField(label string, optional bool) turnDockField {
-	return turnDockField{raw: label, rendered: style.Styled(label, "muted", ""), optional: optional}
+func mutedField(label string, optional bool) turnfmt.DockField {
+	return turnfmt.DockField{Raw: label, Rendered: style.Styled(label, "muted", ""), Optional: optional}
 }
 
 // statusTextLocked finishes one plain status line for stderr: the only color
@@ -362,12 +354,12 @@ func (ui *lineTurnUI) pauseActivity() {
 func (ui *lineTurnUI) activityLineLocked(text string) {
 	if !ui.interactive {
 		if a := ui.activity; a != nil && !a.stopped {
-			a.notice = cleanActivityText(text)
+			a.notice = turnfmt.CleanActivityText(text)
 			ui.renderActivityLocked()
 		}
 		return
 	}
-	ui.statusLineLocked(ui.statusTextLocked(cleanActivityText(text)))
+	ui.statusLineLocked(ui.statusTextLocked(turnfmt.CleanActivityText(text)))
 }
 
 // statusLineLocked prints one settled, already rendered line to stderr.
@@ -394,26 +386,26 @@ func (ui *lineTurnUI) statusWriterLocked() io.Writer {
 }
 
 // activityStateLocked moves the turn to its next TUI busy state.
-func (ui *lineTurnUI) activityStateLocked(state turnState, toolName string) {
+func (ui *lineTurnUI) activityStateLocked(state turnfmt.State, toolName string) {
 	a := ui.activity
 	if a == nil || a.stopped || (a.state == state && a.toolName == toolName) {
 		return
 	}
 	prevLabel := ""
-	if state == turnStateWaiting && a.state != turnStateWaiting && a.state != turnStateIdle {
-		prevLabel = turnBusyLabel(a.state, a.toolName, false)
+	if state == turnfmt.StateWaiting && a.state != turnfmt.StateWaiting && a.state != turnfmt.StateIdle {
+		prevLabel = turnfmt.BusyLabel(a.state, a.toolName, false)
 	}
 	a.bankThinking()
 	a.state, a.toolName = state, toolName
 	a.notice = ""
-	if state == turnStateWaiting && prevLabel != "" && a.waitingHold > 0 {
+	if state == turnfmt.StateWaiting && prevLabel != "" && a.waitingHold > 0 {
 		a.heldLabel = prevLabel
 		a.heldUntil = time.Now().Add(a.waitingHold)
-	} else if state != turnStateWaiting {
+	} else if state != turnfmt.StateWaiting {
 		a.heldLabel = ""
 		a.heldUntil = time.Time{}
 	}
-	if state == turnStateThinking {
+	if state == turnfmt.StateThinking {
 		a.reasoned = true
 		a.thinkingSince = time.Now()
 	}
@@ -430,8 +422,8 @@ func (ui *lineTurnUI) logStateLocked() {
 		return
 	}
 	a := ui.activity
-	label := turnBusyLabel(a.state, "", false)
-	if label == a.loggedLabel || (a.state == turnStateWaiting && a.loggedLabel != "") {
+	label := turnfmt.BusyLabel(a.state, "", false)
+	if label == a.loggedLabel || (a.state == turnfmt.StateWaiting && a.loggedLabel != "") {
 		return
 	}
 	a.loggedLabel = label
@@ -494,7 +486,7 @@ func (ui *lineTurnUI) activityToolEndLocked(scope, prefix string, call messages.
 		// has finished, so parallel tools keep the running name.
 		if scope == "" {
 			if a.runningIn(scope) == 0 {
-				ui.activityStateLocked(turnStateWaiting, "")
+				ui.activityStateLocked(turnfmt.StateWaiting, "")
 			} else {
 				for _, item := range a.active {
 					if item.scope == scope {
@@ -556,7 +548,7 @@ func (a *lineActivity) settleActiveLaunch(launch *lineAgentProgress, result stri
 	launch.active = false
 	launch.liveDetail = ""
 	if launch.status == "starting" || err != nil || denied {
-		launch.status = toolActivityOutcome(denied, err)
+		launch.status = turnfmt.ToolActivityOutcome(denied, err)
 	}
 }
 
@@ -577,16 +569,16 @@ func lineAgentName(call messages.ChatMessageToolCall, fallback string) string {
 	}
 	if json.Unmarshal([]byte(call.Arguments), &args) == nil {
 		if label := strings.TrimSpace(args.Label); label != "" {
-			return style.Truncate(cleanActivityText(label), 40)
+			return style.Truncate(turnfmt.CleanActivityText(label), 40)
 		}
 		if taskName := strings.TrimSpace(args.TaskName); taskName != "" {
-			return style.Truncate(cleanActivityText(strings.ReplaceAll(taskName, "_", " ")), 40)
+			return style.Truncate(turnfmt.CleanActivityText(strings.ReplaceAll(taskName, "_", " ")), 40)
 		}
 	}
 	return fallback
 }
 
-func (ui *lineTurnUI) CompleteTurn(completion turnCompletion) {
+func (ui *lineTurnUI) CompleteTurn(completion turnfmt.Completion) {
 	ui.toolMu.Lock()
 	defer ui.toolMu.Unlock()
 	if ui.completed {
@@ -607,7 +599,7 @@ func (ui *lineTurnUI) CompleteTurn(completion turnCompletion) {
 		if ui.config.SchemaPath == "" {
 			ui.flushBufferedMarkdown()
 		}
-		a.outcome, a.elapsed = completion.outcome(), completion.Elapsed
+		a.outcome, a.elapsed = completion.Outcome(), completion.Elapsed
 		a.cache = completion.Cache
 		if a.elapsed == 0 {
 			a.elapsed = time.Since(a.started)
@@ -622,7 +614,7 @@ type lineChildActivity struct {
 	ui                   *lineTurnUI
 	scope, prefix, label string
 	launch               *lineAgentProgress
-	state                turnState
+	state                turnfmt.State
 	toolName             string
 	thinkingSince        time.Time
 	in, out              int
@@ -675,7 +667,7 @@ func (ui *lineTurnUI) memberActivity(call messages.ChatMessageToolCall, memberID
 			}
 		}
 	}
-	cleanLabel := style.Truncate(cleanActivityText(strings.TrimSpace(label)), 40)
+	cleanLabel := style.Truncate(turnfmt.CleanActivityText(strings.TrimSpace(label)), 40)
 	if launch == nil {
 		if cleanLabel == "" {
 			cleanLabel = fmt.Sprintf("agent %d", len(a.launches)+1)
@@ -706,7 +698,7 @@ func (ui *lineTurnUI) memberActivity(call messages.ChatMessageToolCall, memberID
 		prefix: launch.label + ": ",
 		label:  launch.label,
 		launch: launch,
-		state:  turnStateWaiting,
+		state:  turnfmt.StateWaiting,
 		direct: true,
 	}
 	if a.scopes == nil {
@@ -743,7 +735,7 @@ func (ui *lineTurnUI) finishMember(memberID, status string) {
 	}
 	for scope, child := range a.scopes {
 		if child.launch == launch {
-			child.stateLocked(turnStateIdle, "")
+			child.stateLocked(turnfmt.StateIdle, "")
 			child.completed = true
 			delete(a.scopes, scope)
 		}
@@ -766,7 +758,7 @@ func (ui *lineTurnUI) remoteAgentActivity(callID, session, live string) {
 				launch.memberID = session
 			}
 			if live != "" {
-				launch.liveDetail = cleanActivityText(live)
+				launch.liveDetail = turnfmt.CleanActivityText(live)
 			}
 			ui.renderActivityLocked()
 			return
@@ -803,7 +795,7 @@ func (ui *lineTurnUI) newChildActivity(parentScope string, call messages.ChatMes
 	if parentScope != "" {
 		label = prefix + lineAgentName(call, fmt.Sprintf("agent %d", ui.activity.nextScope))
 	}
-	c := &lineChildActivity{ui: ui, scope: fmt.Sprint(ui.activity.nextScope), prefix: label + ": ", label: label, launch: launch, state: turnStateWaiting, direct: parentScope == ""}
+	c := &lineChildActivity{ui: ui, scope: fmt.Sprint(ui.activity.nextScope), prefix: label + ": ", label: label, launch: launch, state: turnfmt.StateWaiting, direct: parentScope == ""}
 	if ui.activity.scopes == nil {
 		ui.activity.scopes = make(map[string]*lineChildActivity)
 	}
@@ -811,33 +803,33 @@ func (ui *lineTurnUI) newChildActivity(parentScope string, call messages.ChatMes
 	return c
 }
 
-func (c *lineChildActivity) stateLocked(state turnState, name string) {
+func (c *lineChildActivity) stateLocked(state turnfmt.State, name string) {
 	if c.completed {
 		return
 	}
-	if !c.thinkingSince.IsZero() && state != turnStateThinking {
+	if !c.thinkingSince.IsZero() && state != turnfmt.StateThinking {
 		c.launch.thought += time.Since(c.thinkingSince)
 		c.thinkingSince = time.Time{}
 	}
-	if state == turnStateThinking && c.thinkingSince.IsZero() {
+	if state == turnfmt.StateThinking && c.thinkingSince.IsZero() {
 		c.thinkingSince = time.Now()
 	}
 	c.state, c.toolName = state, name
 	switch state {
-	case turnStateThinking:
+	case turnfmt.StateThinking:
 		c.launch.liveDetail = "thinking"
-	case turnStateStreaming, turnStateWriting:
+	case turnfmt.StateStreaming, turnfmt.StateWriting:
 		c.launch.liveDetail = "writing"
-	case turnStateWaiting:
+	case turnfmt.StateWaiting:
 		if c.ui.activity.runningIn(c.scope) == 0 {
 			c.launch.liveDetail = ""
 		}
-	case turnStateIdle:
+	case turnfmt.StateIdle:
 		c.launch.liveDetail = ""
 	}
 }
 
-func (c *lineChildActivity) phase(state turnState) {
+func (c *lineChildActivity) phase(state turnfmt.State) {
 	c.ui.toolMu.Lock()
 	defer c.ui.toolMu.Unlock()
 	if c.ui.activity.stopped {
@@ -854,7 +846,7 @@ func (c *lineChildActivity) retry(event llm.RetryEvent) {
 		return
 	}
 	if event.Waiting {
-		c.stateLocked(turnStateWaiting, "")
+		c.stateLocked(turnfmt.StateWaiting, "")
 		c.launch.liveDetail = "retrying"
 	} else {
 		c.launch.liveDetail = ""
@@ -885,19 +877,19 @@ func (c *lineChildActivity) usage(in, out int) {
 	c.in, c.out = in, out
 }
 
-func (c *lineChildActivity) complete(completion turnCompletion) {
+func (c *lineChildActivity) complete(completion turnfmt.Completion) {
 	c.ui.toolMu.Lock()
 	defer c.ui.toolMu.Unlock()
 	if c.ui.activity.stopped || c.completed {
 		return
 	}
-	c.stateLocked(turnStateIdle, "")
+	c.stateLocked(turnfmt.StateIdle, "")
 	c.completed = true
 	delete(c.ui.activity.scopes, c.scope)
 	// A nested run updates attributed work, never its direct ancestor's
 	// lifecycle. Only the direct launch call can settle that agent.
 	if c.direct {
-		c.launch.status = toolActivityOutcome(false, completion.Err)
+		c.launch.status = turnfmt.ToolActivityOutcome(false, completion.Err)
 		c.launch.active = false
 	}
 	c.ui.renderActivityLocked()
@@ -921,7 +913,7 @@ func (c *lineChildActivity) tools(calls []messages.ChatMessageToolCall) {
 		return
 	}
 	if len(calls) > 0 {
-		c.stateLocked(turnStateTool, calls[0].Name)
+		c.stateLocked(turnfmt.StateTool, calls[0].Name)
 	}
 	c.ui.activityToolsLocked(c.scope, calls)
 	c.ui.renderActivityLocked()
@@ -935,7 +927,7 @@ func (c *lineChildActivity) toolEnd(call messages.ChatMessageToolCall, result st
 	}
 	c.ui.activityToolEndLocked(c.scope, c.prefix, call, result, duration, err)
 	if c.ui.activity.runningIn(c.scope) == 0 {
-		c.stateLocked(turnStateWaiting, "")
+		c.stateLocked(turnfmt.StateWaiting, "")
 	}
 	c.ui.renderActivityLocked()
 }
@@ -987,10 +979,10 @@ func (ui *lineTurnUI) finishActivityLocked() {
 		}
 		ui.activityLineLocked("  ✗ " + prefix + toolDisplayName(item.name) + " · unfinished")
 	}
-	if a.outcome == turnOutcomeNone {
-		a.outcome = turnOutcomeFailed
+	if a.outcome == turnfmt.OutcomeNone {
+		a.outcome = turnfmt.OutcomeFailed
 		if ui.finished {
-			a.outcome = turnOutcomeDone
+			a.outcome = turnfmt.OutcomeDone
 		}
 	}
 	if !ui.interactive && (!a.caps.live || ui.config.Metadata) {

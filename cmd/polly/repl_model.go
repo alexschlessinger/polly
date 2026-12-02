@@ -9,9 +9,12 @@ import (
 	"time"
 
 	"github.com/alexschlessinger/pollytool/artifacts"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/editor"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/markdown"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/style"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/termimg"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnfmt"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/typewriter"
 	"github.com/alexschlessinger/pollytool/messages"
 	"github.com/alexschlessinger/pollytool/swarm"
 	ui "github.com/metaspartan/gotui/v5"
@@ -151,7 +154,7 @@ type replStreamState struct {
 	// screen already styled instead of visibly transforming.
 	streamRaw        strings.Builder
 	streamShown      int
-	streamTypewriter assistantTypewriter
+	streamTypewriter typewriter.Assistant
 	streamCodeCache  *markdown.CodeCache
 	markdownPending  bool
 	markdownWidth    int
@@ -170,8 +173,8 @@ type replTurnState struct {
 	canceling bool
 	turnID    int64
 
-	state       turnState
-	retry       modelRetryStatus
+	state       turnfmt.State
+	retry       turnfmt.RetryStatus
 	toolName    string
 	turnStarted time.Time
 	// turnStep numbers the model response in progress within the turn, from
@@ -188,12 +191,12 @@ type replTurnState struct {
 	// lastEstimated marks token counts that include an estimate for a
 	// response still streaming; lastCost is the turn's cost when known.
 	lastEstimated  bool
-	lastCost       turnCost
-	lastThroughput turnThroughput
+	lastCost       turnfmt.Cost
+	lastThroughput turnfmt.Throughput
 	lastElapsed    time.Duration
-	lastOutcome    turnOutcome
-	completion     *turnCompletion
-	turnAgg        *turnAggregate
+	lastOutcome    turnfmt.Outcome
+	completion     *turnfmt.Completion
+	turnAgg        *turnfmt.Aggregate
 
 	turnDock     turnDockState
 	turnTrailers transcriptRegistry[*turnTrailerRecord]
@@ -232,7 +235,7 @@ type replTurnState struct {
 	signals []tabSignal
 	// unseenOutcome is how the turn that settled while the tab was hidden
 	// ended, kept for the status-row badge until the tab is shown.
-	unseenOutcome turnOutcome
+	unseenOutcome turnfmt.Outcome
 }
 
 // replActivityState holds live tool calls, tool/reasoning disclosures, fold
@@ -304,8 +307,8 @@ type replApprovalState struct {
 // Mutated on the TUI event loop (accesses coordinate with replModel.mu where
 // tab handoff or draft restoration reads composer state).
 type replComposerState struct {
-	ed        lineEditor
-	hist      promptHistory
+	ed        editor.Line
+	hist      editor.History
 	cancelKey string // pending keyboard cancellation confirmation, never persisted
 	pasting   bool   // inside a bracketed paste; runes go in verbatim
 	// pasteBuf accumulates one bracketed paste so its complete text can be
@@ -349,7 +352,7 @@ type replViewState struct {
 	referenceFilePlacements []referenceFilePlacement
 	// disclosurePlacements is the last rendered frame's chunk headers, in
 	// absolute screen cells, for mouse hit-testing.
-	disclosurePlacements [activityKindCount][]disclosurePlacement
+	disclosurePlacements [turnfmt.ActivityKindCount][]disclosurePlacement
 	toolOutputLinks      []toolOutputLink
 	inlineKeyboardAction string
 	agentLinkPlacements  []agentLink
@@ -388,8 +391,8 @@ type transcriptVisualBlock struct {
 	turnTrailerID     int64
 	chunks            []chunkMark
 	currentActivity   bool
-	activityFields    []turnDockPlacement // chunk headers, in display rows
-	activityLabels    []turnDockPlacement // label paint bounds, independent of hitboxes
+	activityFields    []turnfmt.DockPlacement // chunk headers, in display rows
+	activityLabels    []turnfmt.DockPlacement // label paint bounds, independent of hitboxes
 
 	agentLinks      []agentLink
 	toolOutputLinks []toolOutputLink
@@ -485,7 +488,7 @@ type toolDisclosureRow struct {
 	label            string
 	line             string
 	inline           *inlineToolLine
-	bash             *bashSummary
+	bash             *turnfmt.BashSummary
 	batchStart       bool   // first call of one explicit live tool request batch
 	runtimeOnly      bool   // inspector fallback without a transcript proposal
 	testCommand      bool   // conservative classification of the original, unfitted command
@@ -542,16 +545,12 @@ func newReplModel() *replModel {
 			currentAssistant: -1,
 		},
 		replTurnState: replTurnState{
-			state: turnStateIdle,
+			state: turnfmt.StateIdle,
 		},
 		replActivityState: replActivityState{
 			reasoningWidth:   80,
 			activeToolsPhase: -1,
 		},
-		replComposerState: replComposerState{
-			hist: promptHistory{idx: -1, match: -1},
-		},
 	}
-	m.ed.goalCol = -1
 	return m
 }

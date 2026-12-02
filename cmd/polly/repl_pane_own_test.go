@@ -57,7 +57,7 @@ func TestPanelsStandBesideTheConversationOnPollysOwnScreen(t *testing.T) {
 	r.state = &conversationState{session: testAcquireSession(t, store, "ctx"), settings: Settings{MaxHistoryTokens: 256_000}}
 	plan := progressFixture()
 	r.model.setPlanProgress(plan, plan.Todos)
-	r.model.ed.setText("half a thought")
+	r.model.ed.SetText("half a thought")
 
 	// Both are up at once, each in a window of its own, and neither covers
 	// the other or the composer.
@@ -87,8 +87,8 @@ func TestPanelsStandBesideTheConversationOnPollysOwnScreen(t *testing.T) {
 		t.Fatal("the window opened last did not take the keys")
 	}
 	ownKey(r, "!")
-	if r.focusedOwnWindow() != nil || r.model.ed.text() != "half a thought!" || len(r.panes.floats) != 2 {
-		t.Fatalf("typing beside the windows left the draft at %q with %d windows", r.model.ed.text(), len(r.panes.floats))
+	if r.focusedOwnWindow() != nil || r.model.ed.Text() != "half a thought!" || len(r.panes.floats) != 2 {
+		t.Fatalf("typing beside the windows left the draft at %q with %d windows", r.model.ed.Text(), len(r.panes.floats))
 	}
 	r.handleEvent(mouseEvent("<MouseLeft>", todo.rect.Min.Add(image.Pt(2, 1))))
 	if r.focusedOwnWindow() != todo {
@@ -107,8 +107,8 @@ func TestPanelsStandBesideTheConversationOnPollysOwnScreen(t *testing.T) {
 	if len(r.panes.floats) != 0 || r.focusedOwnWindow() != nil || reading.Err() == nil {
 		t.Fatal("the mark on the window's border did not close it")
 	}
-	if r.model.ed.text() != "half a thought!" {
-		t.Fatalf("the windows changed the draft to %q", r.model.ed.text())
+	if r.model.ed.Text() != "half a thought!" {
+		t.Fatalf("the windows changed the draft to %q", r.model.ed.Text())
 	}
 }
 
@@ -179,7 +179,7 @@ func TestTheViewFloatsOnPollysOwnScreenUntilDocked(t *testing.T) {
 
 func TestQuestionsAreAskedOnPollysOwnScreen(t *testing.T) {
 	r := newManagedREPL(&Config{}, "ctx", 0, 0)
-	r.model.ed.setText("")
+	r.model.ed.SetText("")
 
 	// /help lists the commands, typing filters them, and the one chosen is
 	// typed for the user: this one waits for its argument.
@@ -195,15 +195,15 @@ func TestQuestionsAreAskedOnPollysOwnScreen(t *testing.T) {
 		t.Fatalf("typing did not filter the list down to /rename: %v", rows)
 	}
 	ownKey(r, "<Enter>")
-	if r.model.modal != nil || r.model.ed.text() != "/rename " {
-		t.Fatalf("choosing /rename left the composer at %q", r.model.ed.text())
+	if r.model.modal != nil || r.model.ed.Text() != "/rename " {
+		t.Fatalf("choosing /rename left the composer at %q", r.model.ed.Text())
 	}
 
 	// Escape declines, and nothing is typed.
-	r.model.ed.setText("")
+	r.model.ed.SetText("")
 	r.runCommand("/help")
 	ownKey(r, "<Escape>")
-	if r.model.modal != nil || r.model.ed.text() != "" {
+	if r.model.modal != nil || r.model.ed.Text() != "" {
 		t.Fatal("Escape did not decline the list")
 	}
 
@@ -211,7 +211,7 @@ func TestQuestionsAreAskedOnPollysOwnScreen(t *testing.T) {
 	r.model.status.title = "Before"
 	r.runCommand("/title")
 	field := r.model.modal
-	if field == nil || !field.inputMode || field.title != "Session title" || field.input.text() != "Before" {
+	if field == nil || !field.inputMode || field.title != "Session title" || field.input.Text() != "Before" {
 		t.Fatalf("/title did not ask for the title: %v", field)
 	}
 	ownKey(r, "<Escape>")
@@ -314,7 +314,7 @@ func ownPanels(t *testing.T, width, height int) (r *managedREPL, screen *headles
 	r.state = &conversationState{session: testAcquireSession(t, store, "ctx"), settings: Settings{MaxHistoryTokens: 256_000}}
 	plan := progressFixture()
 	r.model.setPlanProgress(plan, plan.Todos)
-	r.model.ed.setText("half a thought")
+	r.model.ed.SetText("half a thought")
 	r.inspect(tabViewTarget(r.visibleTab()))
 	waitInspector(t, r, width)
 	r.model.mu.Lock()
@@ -365,8 +365,8 @@ func TestTabGoesRoundTheWindowsOfPollysOwnScreen(t *testing.T) {
 	if todo.panel.modal.selectedValue() != planViewAction {
 		t.Fatal("Tab passed the checklist by without choosing its action")
 	}
-	if r.model.ed.text() != "half a thought" || len(r.panes.floats) != 2 || !r.workspace().inspector.open {
-		t.Fatalf("going round changed the draft to %q, or closed a window", r.model.ed.text())
+	if r.model.ed.Text() != "half a thought" || len(r.panes.floats) != 2 || !r.workspace().inspector.open {
+		t.Fatalf("going round changed the draft to %q, or closed a window", r.model.ed.Text())
 	}
 
 	// A window alone keeps Tab for its own action, as it always has.
@@ -385,15 +385,15 @@ func TestTabGoesRoundTheWindowsOfPollysOwnScreen(t *testing.T) {
 	// A command being typed keeps Tab to complete it; any other draft lets
 	// Tab go to the window.
 	ownKey(r, "!")
-	r.model.ed.setText("/mod")
+	r.model.ed.SetText("/mod")
 	ownKey(r, "<Tab>")
-	if keysAt(r) != "composer" || !strings.HasPrefix(r.model.ed.text(), "/mod") {
-		t.Fatalf("Tab on a command left %q with the keys at the %s", r.model.ed.text(), keysAt(r))
+	if keysAt(r) != "composer" || !strings.HasPrefix(r.model.ed.Text(), "/mod") {
+		t.Fatalf("Tab on a command left %q with the keys at the %s", r.model.ed.Text(), keysAt(r))
 	}
-	r.model.ed.setText("a thought")
+	r.model.ed.SetText("a thought")
 	ownKey(r, "<Tab>")
-	if keysAt(r) != "context" || r.model.ed.text() != "a thought" {
-		t.Fatalf("Tab beside a window left %q with the keys at the %s", r.model.ed.text(), keysAt(r))
+	if keysAt(r) != "context" || r.model.ed.Text() != "a thought" {
+		t.Fatalf("Tab beside a window left %q with the keys at the %s", r.model.ed.Text(), keysAt(r))
 	}
 }
 

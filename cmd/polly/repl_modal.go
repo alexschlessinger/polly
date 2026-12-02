@@ -6,7 +6,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/editor"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/style"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnfmt"
 	rw "github.com/mattn/go-runewidth"
 	ui "github.com/metaspartan/gotui/v5"
 	"github.com/metaspartan/gotui/v5/widgets"
@@ -49,7 +51,7 @@ type replModal struct {
 	maxRows         int
 	showCount       bool
 	hideHelp        bool
-	input           lineEditor
+	input           editor.Line
 	inputMode       bool
 	masked          bool
 	helper          string
@@ -112,10 +114,7 @@ func (m *replModal) wipe() {
 	if m.login != nil {
 		m.login.stop()
 	}
-	for i := range m.input.buf {
-		m.input.buf[i] = 0
-	}
-	m.input.clear()
+	m.input.Zero()
 }
 
 func (m *replModal) filteredItems() []replModalItem {
@@ -125,7 +124,7 @@ func (m *replModal) filteredItems() []replModalItem {
 	if m.helpLines != nil {
 		return m.items
 	}
-	needle := strings.ToLower(strings.TrimSpace(m.input.text()))
+	needle := strings.ToLower(strings.TrimSpace(m.input.Text()))
 	if needle == "" {
 		if !m.nested() {
 			return m.items
@@ -283,7 +282,7 @@ func (m *replModal) text(maxRows, modalWidth int) string {
 		}
 	}
 	if m.inputMode {
-		value := m.input.text()
+		value := m.input.Text()
 		if m.masked {
 			value = strings.Repeat("•", len([]rune(value)))
 		}
@@ -351,7 +350,7 @@ func (m *replModal) text(maxRows, modalWidth int) string {
 	if m.details != nil {
 		return strings.Join(lines, "\n")
 	}
-	filter := m.input.text()
+	filter := m.input.Text()
 	footer := ""
 	if m.showCount {
 		count := ""
@@ -387,14 +386,14 @@ func (m *replModal) text(maxRows, modalWidth int) string {
 
 	if m.helpLines != nil {
 		footer = "type to filter · ↑↓ / PgUp/PgDn scroll · Esc close"
-		if query := m.input.text(); query != "" {
+		if query := m.input.Text(); query != "" {
 			footer = "/" + query + " · ↑↓ scroll · Esc close"
 		}
 	}
 	if !m.hideHelp {
 		lines = append(lines, "", centeredModalHelper(footer, modalWidth))
-	} else if m.input.text() != "" {
-		lines = append(lines, style.Styled(style.Escape("/"+m.input.text()), "muted", ""))
+	} else if m.input.Text() != "" {
+		lines = append(lines, style.Styled(style.Escape("/"+m.input.Text()), "muted", ""))
 	}
 	m.bodyRows = 0
 	if len(m.body) > 0 {
@@ -561,7 +560,7 @@ func formatSessionMessageCount(count int) string {
 	if count == 1 {
 		unit = "msg"
 	}
-	return humanizeTokens(count) + " " + unit
+	return turnfmt.HumanizeTokens(count) + " " + unit
 }
 
 func formatCompactDuration(d time.Duration) string {
@@ -649,7 +648,7 @@ func (r *managedREPL) dismissDialog(m *replModal, returnFocus bool) {
 	}
 	cancel := m.onCancel
 	if m.onDraft != nil {
-		m.onDraft(m.input.text())
+		m.onDraft(m.input.Text())
 	}
 	if m.keepHostOnClose {
 		if p := r.hostedDialogPane(m); p != nil {
@@ -809,8 +808,8 @@ func (r *managedREPL) handleModalKeyFor(m *replModal, e ui.Event, hosted bool) b
 			m.selected = max(0, min(m.selected, len(m.filteredItems())-1))
 		}
 	case "<Escape>":
-		if p := r.hostedDialogPane(m); p != nil && p.docked && m.sessions != nil && m.input.text() != "" {
-			m.input.clear()
+		if p := r.hostedDialogPane(m); p != nil && p.docked && m.sessions != nil && m.input.Text() != "" {
+			m.input.Clear()
 			m.selected = 0
 			return true
 		}
@@ -824,7 +823,7 @@ func (r *managedREPL) handleModalKeyFor(m *replModal, e ui.Event, hosted bool) b
 			m.selected = max(0, min(len(m.filteredItems())-1, m.selected+1))
 		}
 	case "<Enter>":
-		value := m.input.text()
+		value := m.input.Text()
 		if !m.inputMode {
 			items := m.filteredItems()
 			if len(items) == 0 {
@@ -844,7 +843,7 @@ func (r *managedREPL) handleModalKeyFor(m *replModal, e ui.Event, hosted bool) b
 		p := r.hostedDialogPane(m)
 		if p != nil && p.docked && m.sessions != nil {
 			// A docked Sessions sidebar stays open when switching sessions.
-			m.input.clear()
+			m.input.Clear()
 			if submit != nil {
 				submit(value)
 			}
@@ -888,48 +887,48 @@ func (r *managedREPL) handleModalKeyFor(m *replModal, e ui.Event, hosted bool) b
 		editTitle(value)
 	case "<C-j>":
 		if m.inputMode && m.onDraft != nil {
-			m.input.insert('\n')
+			m.input.Insert('\n')
 		}
 	case "<Backspace>", "<C-h>":
-		m.input.backspace()
+		m.input.Backspace()
 		m.selected = 0
 	default:
 		if ch, ok := printableRune(e); ok {
-			m.input.insert(ch)
+			m.input.Insert(ch)
 			m.selected = 0
 		}
 	}
 	return true
 }
 
-func handleModalInputKey(input *lineEditor, key string) bool {
+func handleModalInputKey(input *editor.Line, key string) bool {
 	switch key {
 	case "<Left>":
-		input.left()
+		input.Left()
 	case "<Right>":
-		input.right()
+		input.Right()
 	case "<Home>", "<C-a>":
-		input.home()
+		input.Home()
 	case "<End>", "<C-e>":
-		input.end()
+		input.End()
 	case "<Up>":
-		input.up()
+		input.Up()
 	case "<Down>":
-		input.down()
+		input.Down()
 	case "<C-u>":
-		input.killToStart()
+		input.KillToStart()
 	case "<C-k>":
-		input.killToEnd()
+		input.KillToEnd()
 	case "<C-w>":
-		input.deleteWordBackward()
+		input.DeleteWordBackward()
 	case "<M-d>":
-		input.deleteWordForward()
+		input.DeleteWordForward()
 	case "<M-b>":
-		input.wordLeft()
+		input.WordLeft()
 	case "<M-f>":
-		input.wordRight()
+		input.WordRight()
 	case "<Delete>":
-		input.deleteForward()
+		input.DeleteForward()
 	default:
 		return false
 	}

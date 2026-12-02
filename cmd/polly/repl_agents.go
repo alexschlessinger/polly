@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/style"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnfmt"
 	"github.com/alexschlessinger/pollytool/control"
 	"github.com/alexschlessinger/pollytool/messages"
 	"github.com/alexschlessinger/pollytool/sessions"
@@ -71,7 +72,7 @@ func (row *toolDisclosureRow) setCall(call messages.ChatMessageToolCall) {
 	}
 	row.toolName = call.Name
 	if command, ok := bashCommandOf(call); ok {
-		row.bash = newBashSummary(command)
+		row.bash = turnfmt.NewBashSummary(command)
 		row.testCommand = isTestCommand(command)
 	}
 	if call.Name == "view_image" && call.Arguments != "" {
@@ -168,7 +169,7 @@ func (row *toolDisclosureRow) finishAgentCall(_ messages.ChatMessageToolCall, de
 	if a == nil || a.attached {
 		return
 	}
-	word := toolActivityOutcome(denied, err)
+	word := turnfmt.ToolActivityOutcome(denied, err)
 	if a.background && word == "done" {
 		word = "unknown"
 	}
@@ -196,8 +197,8 @@ func (row *toolDisclosureRow) hydrateAgentResult(msg messages.ChatMessage) {
 // agentCounts tallies the agent rows behind a set of tool disclosures; the
 // launch row's Agents disclosure reports them, running ones first, for as
 // long as any child runs.
-func (m *replModel) agentCounts(ids []int64) activityAgentCounts {
-	var counts activityAgentCounts
+func (m *replModel) agentCounts(ids []int64) turnfmt.AgentCounts {
+	var counts turnfmt.AgentCounts
 	for _, id := range ids {
 		record := m.toolDisclosures.get(id)
 		if record == nil {
@@ -208,14 +209,14 @@ func (m *replModel) agentCounts(ids []int64) activityAgentCounts {
 				continue
 			}
 			if row.agent == nil {
-				counts.addOutcome("unknown", false)
+				counts.AddOutcome("unknown", false)
 				continue
 			}
 			if row.agent.local != "" {
-				counts.addOutcome(row.agent.local, row.agent.busy())
+				counts.AddOutcome(row.agent.local, row.agent.busy())
 				continue
 			}
-			counts.add(row.agent.state)
+			counts.Add(row.agent.state)
 		}
 	}
 	return counts
@@ -248,7 +249,7 @@ func agentActivityLine(a *agentActivity, labelWidth int) string {
 	line := style.Styled(glyph, color, "") + " " + label + rowStatusMarkup(status, "muted", a.liveWarn && !a.approval)
 	// Counts join once the agent settles, so nothing trails a ticking clock.
 	if !a.busy() && (a.inputTokens > 0 || a.outputTokens > 0) {
-		line += style.Styled(fmt.Sprintf(" · %s in / %s out", humanizeTokens(a.inputTokens), humanizeTokens(a.outputTokens)), "muted", "")
+		line += style.Styled(fmt.Sprintf(" · %s in / %s out", turnfmt.HumanizeTokens(a.inputTokens), turnfmt.HumanizeTokens(a.outputTokens)), "muted", "")
 	}
 	return line
 }

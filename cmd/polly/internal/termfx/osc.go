@@ -1,4 +1,4 @@
-package main
+package termfx
 
 import (
 	"encoding/base64"
@@ -8,32 +8,32 @@ import (
 	"unicode/utf8"
 )
 
-// supportsProgressOSC reports whether the terminal understands the ConEmu
+// SupportsProgressOSC reports whether the terminal understands the ConEmu
 // OSC 9;4 progress sequence. Gated by terminal identity rather than emitted
 // blind: iTerm2 parses any OSC 9 as a desktop notification, so a progress
 // write there would surface as notification spam.
-func supportsProgressOSC(env func(string) string) bool {
+func SupportsProgressOSC(env func(string) string) bool {
 	if strings.EqualFold(env("TERM_PROGRAM"), "ghostty") {
 		return true
 	}
 	return env("WT_SESSION") != ""
 }
 
-// supportsProgramStatusOSC reports whether the terminal understands the
+// SupportsProgramStatusOSC reports whether the terminal understands the
 // Program Status Protocol (OSC 7501), such as Rex.
-func supportsProgramStatusOSC(env func(string) string) bool {
+func SupportsProgramStatusOSC(env func(string) string) bool {
 	return env("REX_SESSION") != "" || env("REX_BLOCK") != ""
 }
 
 // Desired taskbar progress, expressed as the OSC 9;4 payload.
 const (
-	progressNone = "0"     // remove indicator
-	progressBusy = "3;0"   // indeterminate: a turn is running
-	progressFail = "2;100" // error badge; holds until the next turn starts
+	ProgressNone = "0"     // remove indicator
+	ProgressBusy = "3;0"   // indeterminate: a turn is running
+	ProgressFail = "2;100" // error badge; holds until the next turn starts
 )
 
-// programStatusRecord describes one OSC 7501 status report.
-type programStatusRecord struct {
+// ProgramStatusRecord describes one OSC 7501 status report.
+type ProgramStatusRecord struct {
 	ID    string // Empty for the root record; "worker/<id>" for child workers.
 	State string // idle, working, done, blocked, error, clear
 	Kind  string // permission, question, auth (only with blocked)
@@ -42,22 +42,26 @@ type programStatusRecord struct {
 	Msg   string // Single-line human-readable status message (encoded as base64)
 }
 
-// programStatusSnapshot is the complete desired OSC 7501 state for one frame.
-type programStatusSnapshot struct {
-	Root     programStatusRecord
-	Children []programStatusRecord
+// ProgramStatusSnapshot is the complete desired OSC 7501 state for one frame.
+type ProgramStatusSnapshot struct {
+	Root     ProgramStatusRecord
+	Children []ProgramStatusRecord
 }
 
-// oscFXState tracks previously emitted OSC 9;4 progress and OSC 7501 program
+// OSCState tracks previously emitted OSC 9;4 progress and OSC 7501 program
 // status records so both the TUI and one-shot line frontends emit only diffs
 // and clear vanished child records identically.
-type oscFXState struct {
+type OSCState struct {
 	lastProgress    string
 	lastRootStatus  string
 	lastChildStatus map[string]string
 }
 
-func (s *oscFXState) writeProgress(enabled bool, state string, emit func(string)) {
+func (s *OSCState) LastProgress() string {
+	return s.lastProgress
+}
+
+func (s *OSCState) WriteProgress(enabled bool, state string, emit func(string)) {
 	if !enabled || state == s.lastProgress {
 		return
 	}
@@ -65,11 +69,11 @@ func (s *oscFXState) writeProgress(enabled bool, state string, emit func(string)
 	emit("\x1b]9;4;" + state + "\x1b\\")
 }
 
-func (s *oscFXState) writeProgramStatus(enabled bool, snap programStatusSnapshot, emit func(string)) {
+func (s *OSCState) WriteProgramStatus(enabled bool, snap ProgramStatusSnapshot, emit func(string)) {
 	if !enabled {
 		return
 	}
-	if rootSeq := formatProgramStatusOSC(snap.Root); rootSeq != "" && rootSeq != s.lastRootStatus {
+	if rootSeq := FormatProgramStatusOSC(snap.Root); rootSeq != "" && rootSeq != s.lastRootStatus {
 		s.lastRootStatus = rootSeq
 		emit(rootSeq)
 	}
@@ -79,7 +83,7 @@ func (s *oscFXState) writeProgramStatus(enabled bool, snap programStatusSnapshot
 		if child.ID == "" {
 			continue
 		}
-		seq := formatProgramStatusOSC(child)
+		seq := FormatProgramStatusOSC(child)
 		if seq == "" {
 			continue
 		}
@@ -99,7 +103,7 @@ func (s *oscFXState) writeProgramStatus(enabled bool, snap programStatusSnapshot
 		}
 		slices.Sort(stale)
 		for _, id := range stale {
-			if clearSeq := formatProgramStatusOSC(programStatusRecord{ID: id, State: "clear"}); clearSeq != "" {
+			if clearSeq := FormatProgramStatusOSC(ProgramStatusRecord{ID: id, State: "clear"}); clearSeq != "" {
 				emit(clearSeq)
 			}
 		}
@@ -111,7 +115,7 @@ func (s *oscFXState) writeProgramStatus(enabled bool, snap programStatusSnapshot
 	}
 }
 
-func (s *oscFXState) clearProgramStatus(enabled bool, emit func(string)) {
+func (s *OSCState) ClearProgramStatus(enabled bool, emit func(string)) {
 	if !enabled || (s.lastRootStatus == "" && len(s.lastChildStatus) == 0) {
 		return
 	}
@@ -120,15 +124,15 @@ func (s *oscFXState) clearProgramStatus(enabled bool, emit func(string)) {
 	s.lastChildStatus = nil
 }
 
-// formatProgramStatusOSC encodes one OSC 7501 escape sequence according to the
+// FormatProgramStatusOSC encodes one OSC 7501 escape sequence according to the
 // Program Status Protocol specification. Returns "" when rec.State is empty.
-func formatProgramStatusOSC(rec programStatusRecord) string {
+func FormatProgramStatusOSC(rec ProgramStatusRecord) string {
 	if rec.State == "" {
 		return ""
 	}
 	var pairs []string
 	pairs = append(pairs, "state="+rec.State)
-	if id := sanitizeProgramStatusID(rec.ID); id != "" {
+	if id := SanitizeProgramStatusID(rec.ID); id != "" {
 		pairs = append(pairs, "id="+id)
 	} else if rec.ID != "" {
 		// Malformed non-empty ID must not fall back to the root record.
@@ -177,9 +181,9 @@ func truncateUTF8Bytes(s string, limit int) string {
 	return s[:i]
 }
 
-// sanitizeProgramStatusID normalizes a slash-delimited OSC 7501 record id so
+// SanitizeProgramStatusID normalizes a slash-delimited OSC 7501 record id so
 // every segment matches [A-Za-z0-9_.+-]{1,32}.
-func sanitizeProgramStatusID(id string) string {
+func SanitizeProgramStatusID(id string) string {
 	if id == "" {
 		return ""
 	}
@@ -210,9 +214,9 @@ func sanitizeProgramStatusID(id string) string {
 	return strings.Join(parts, "/")
 }
 
-// sanitizeNotice strips control runes so notification text can't terminate or
+// SanitizeNotice strips control runes so notification text can't terminate or
 // corrupt the OSC sequence carrying it.
-func sanitizeNotice(s string) string {
+func SanitizeNotice(s string) string {
 	return strings.Map(func(r rune) rune {
 		if r < 0x20 || r == 0x7f {
 			return ' '

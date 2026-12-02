@@ -21,7 +21,7 @@ func TestContextCommandOpensPopupWithoutTranscriptOutput(t *testing.T) {
 			m.busy = busy
 			m.appendLine("existing transcript")
 			before := m.fullTranscript()
-			m.ed.setText("/context")
+			m.ed.SetText("/context")
 			m.mu.Lock()
 			quit := r.submitComposerLocked()
 			m.mu.Unlock()
@@ -33,7 +33,7 @@ func TestContextCommandOpensPopupWithoutTranscriptOutput(t *testing.T) {
 			if m.fullTranscript() != before || len(testSessionHistory(t, session)) != 1 {
 				t.Fatal("opening Context added output or changed durable history")
 			}
-			if m.ed.text() != "" || m.busy != busy || len(m.queue) != 0 {
+			if m.ed.Text() != "" || m.busy != busy || len(m.queue) != 0 {
 				t.Fatal("Context did not run immediately without affecting the active turn")
 			}
 		})

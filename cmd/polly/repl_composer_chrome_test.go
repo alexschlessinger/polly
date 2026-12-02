@@ -58,13 +58,13 @@ func TestComposerBoundaryDoesNotAcknowledgeSubmission(t *testing.T) {
 			}
 			l := r.frameLayoutFor(80, 24)
 			before := m.dividerRow(l)
-			m.ed.setText(prompt)
+			m.ed.SetText(prompt)
 			r.handleEvent(ui.Event{Type: ui.KeyboardEvent, ID: "<Enter>"})
 			if got := m.dividerRow(l); got != before {
 				t.Fatal("submission or preparation changed the composer boundary")
 			}
 			awaitReferencePreparation(t, r)
-			if m.ed.text() != "" || len(m.hist.entries) != 1 || busy && len(m.queue) != 1 {
+			if m.ed.Text() != "" || len(m.hist.Entries()) != 1 || busy && len(m.queue) != 1 {
 				t.Fatalf("input was not accepted: queued=%v attachment=%v", busy, attachment)
 			}
 			if got := m.dividerRow(l); got != before {
@@ -167,7 +167,7 @@ func TestComposerBoundaryKeepsCueWithJoinedInspector(t *testing.T) {
 func TestComposerBoundaryAcceptanceDoesNotScheduleRepaint(t *testing.T) {
 	r, _ := affordanceTestREPL(t)
 	m := r.model
-	m.ed.setText("draft") // Exclude the independent idle-cursor animation.
+	m.ed.SetText("draft") // Exclude the independent idle-cursor animation.
 	r.recordAcceptedInput("accepted")
 	r.render()
 	before := r.painter.buffer

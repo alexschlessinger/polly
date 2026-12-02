@@ -24,7 +24,7 @@ func TestPlanProgressLiveDividerAndPanel(t *testing.T) {
 	r, screen := affordanceTestREPL(t)
 	m := r.model
 	m.busy, m.turnID = true, 3
-	m.ed.setText("unfinished draft")
+	m.ed.SetText("unfinished draft")
 	before := m.fullTranscript()
 	w, h := ui.TerminalDimensions()
 	beforeLayout := r.frameLayoutFor(w, h)
@@ -97,7 +97,7 @@ func TestPlanProgressLiveDividerAndPanel(t *testing.T) {
 		t.Fatal("clicking the status marks did not open the checklist")
 	}
 	r.handleEvent(click) // The marks sit outside the panel.
-	if r.focusedPanelModal() != nil || r.panes.floatOf(floatChecklist) != nil || m.fullTranscript() != before || m.ed.text() != "unfinished draft" || !m.busy {
+	if r.focusedPanelModal() != nil || r.panes.floatOf(floatChecklist) != nil || m.fullTranscript() != before || m.ed.Text() != "unfinished draft" || !m.busy {
 		t.Fatal("inspection changed the composer, transcript or turn")
 	}
 }
@@ -233,7 +233,7 @@ func TestTodoDividerSharedWithInspector(t *testing.T) {
 	for _, width := range []int{140, 80} {
 		screen.SetSize(width, 40)
 		waitInspector(t, r, width)
-		m.ed.setText("first line\nsecond line")
+		m.ed.SetText("first line\nsecond line")
 		r.workspace().inspector.focused = true
 		r.render()
 		link := m.todoLink
@@ -352,8 +352,8 @@ func TestTodoPanelOpensPlanWithKeyboardAndMouse(t *testing.T) {
 	// The checklist stands beside the composer, where a letter is typed.
 	r.handleEvent(mouseEvent("<MouseLeft>", image.Pt(m.listBounds.Min.X, m.listBounds.Min.Y)))
 	key("v")
-	if r.focusedPanelModal() != nil || r.panes.floatOf(floatChecklist) == nil || r.model.ed.text() != "v" || strings.Count(r.model.fullTranscript(), "Accepted plan (read-only) · "+rev) != 1 {
-		t.Fatalf("a letter typed beside the checklist did not reach the composer: %q", r.model.ed.text())
+	if r.focusedPanelModal() != nil || r.panes.floatOf(floatChecklist) == nil || r.model.ed.Text() != "v" || strings.Count(r.model.fullTranscript(), "Accepted plan (read-only) · "+rev) != 1 {
+		t.Fatalf("a letter typed beside the checklist did not reach the composer: %q", r.model.ed.Text())
 	}
 	if rows, err := r.state.session.(sessions.TodoSession).GetTodos(ctx); err != nil || len(rows) != 0 || r.model.busy {
 		t.Fatalf("inspection started work or initialized todos: %+v, %v", rows, err)

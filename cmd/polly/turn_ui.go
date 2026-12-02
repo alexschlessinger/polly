@@ -12,8 +12,22 @@ import (
 	"time"
 
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/style"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnfmt"
+	"github.com/alexschlessinger/pollytool/llm"
 	"github.com/alexschlessinger/pollytool/messages"
 )
+
+// attemptTurnUI is deliberately optional, not a no-op on turnUIBase. A
+// non-nil abort callback opts the caller into replay after displayed output.
+type attemptTurnUI interface {
+	SupportsAttemptRecovery() bool
+	ModelAttemptStarted(iteration, attempt int)
+	ModelAttemptAborted(iteration, attempt int, err error)
+}
+
+type retryStatusUI interface {
+	ModelRetry(llm.RetryEvent)
+}
 
 // TurnUI is the semantic output surface for a single assistant turn.
 // Implementations are free to render these events however they want.
@@ -54,9 +68,9 @@ type TurnUI interface {
 	RecordTurnCost(usd float64, estimated bool)
 	// RecordContextUsage reports the size of the turn's latest request, in
 	// the provider's count unless estimated, and how the agent sized it.
-	RecordContextUsage(used int, estimated bool, budget contextBudgetDetails)
+	RecordContextUsage(used int, estimated bool, budget turnfmt.BudgetDetails)
 	FinishTextTurn()
-	CompleteTurn(turnCompletion)
+	CompleteTurn(turnfmt.Completion)
 	// UserMessagePersistenceStarted and UserMessagePersistenceFinished bracket
 	// the durable write of the user message, so a UI that projects history
 	// concurrently can serialize against it.
@@ -98,7 +112,7 @@ func (turnUIBase) Stop()                                                        
 func (turnUIBase) ThinkingEnded()                                                      {}
 func (turnUIBase) AppendToolResult(messages.ChatMessageToolCall, messages.ChatMessage) {}
 func (turnUIBase) AppendNotice(string)                                                 {}
-func (turnUIBase) RecordContextUsage(int, bool, contextBudgetDetails)                  {}
+func (turnUIBase) RecordContextUsage(int, bool, turnfmt.BudgetDetails)                 {}
 func (turnUIBase) RecordTurnCost(float64, bool)                                        {}
 func (turnUIBase) FinishTextTurn()                                                     {}
 func (turnUIBase) UserMessagePersistenceStarted()                                      {}
@@ -106,7 +120,7 @@ func (turnUIBase) UserMessagePersistenceFinished(bool)                          
 func (turnUIBase) TurnPersistenceAllowed() bool                                        { return true }
 
 type aggregateTurnUI interface {
-	SetTurnAggregate(*turnAggregate)
+	SetTurnAggregate(*turnfmt.Aggregate)
 }
 
 type modelLabelTurnUI interface {
@@ -117,7 +131,7 @@ type writingTurnUI interface {
 	ShowWriting()
 }
 
-func setTurnAggregate(ui TurnUI, agg *turnAggregate) {
+func setTurnAggregate(ui TurnUI, agg *turnfmt.Aggregate) {
 	if target, ok := ui.(aggregateTurnUI); ok {
 		target.SetTurnAggregate(agg)
 	}
@@ -181,7 +195,7 @@ type lineTurnUI struct {
 	size                     func(stdout bool) (columns, rows int)
 	model                    string
 	modelSpeed               string
-	agg                      *turnAggregate
+	agg                      *turnfmt.Aggregate
 	fx                       *lineTerminalFX
 	// promptMu serializes approval prompts on the shared stdin reader; it is
 	// always taken before toolMu, never while holding it. prompting and
@@ -227,7 +241,7 @@ func (ui *lineTurnUI) SetTurnModel(model, speed string) {
 	}
 }
 
-func (ui *lineTurnUI) SetTurnAggregate(agg *turnAggregate) {
+func (ui *lineTurnUI) SetTurnAggregate(agg *turnfmt.Aggregate) {
 	ui.toolMu.Lock()
 	defer ui.toolMu.Unlock()
 	ui.agg = agg
@@ -287,7 +301,7 @@ func (ui *lineTurnUI) ShowThinking(chunk string) {
 	}
 	if chunk != "" {
 		ui.attemptOutput = true
-		ui.activityStateLocked(turnStateThinking, "")
+		ui.activityStateLocked(turnfmt.StateThinking, "")
 	}
 	ui.renderActivityLocked()
 }
@@ -298,8 +312,8 @@ func (ui *lineTurnUI) ThinkingEnded() {
 	if ui.completed {
 		return
 	}
-	if a := ui.activity; a != nil && a.state == turnStateThinking {
-		ui.activityStateLocked(turnStateWaiting, "")
+	if a := ui.activity; a != nil && a.state == turnfmt.StateThinking {
+		ui.activityStateLocked(turnfmt.StateWaiting, "")
 		ui.renderActivityLocked()
 	}
 }
@@ -311,7 +325,7 @@ func (ui *lineTurnUI) ShowWriting() {
 		return
 	}
 	ui.attemptOutput = true
-	ui.activityStateLocked(turnStateWriting, "")
+	ui.activityStateLocked(turnfmt.StateWriting, "")
 	ui.renderActivityLocked()
 }
 
@@ -327,7 +341,7 @@ func (ui *lineTurnUI) AppendAssistantText(content string) {
 	defer ui.renderActivityLocked()
 	if content != "" && !ui.settledOutput {
 		ui.attemptOutput = true
-		ui.activityStateLocked(turnStateStreaming, "")
+		ui.activityStateLocked(turnfmt.StateStreaming, "")
 	}
 	if ui.config.SchemaPath != "" {
 		return
@@ -418,7 +432,7 @@ func (ui *lineTurnUI) AppendToolStart(calls []messages.ChatMessageToolCall) {
 		ui.contentPrinted = false
 	}
 	if len(calls) > 0 {
-		ui.activityStateLocked(turnStateTool, calls[0].Name)
+		ui.activityStateLocked(turnfmt.StateTool, calls[0].Name)
 	}
 	ui.activityToolsLocked("", calls)
 }
@@ -579,7 +593,7 @@ func (ui *lineTurnUI) RecordTurnCost(usd float64, estimated bool) {
 		return
 	}
 	if ui.activity != nil {
-		ui.activity.cost = turnCost{usd: usd, known: true, estimated: estimated}
+		ui.activity.cost = turnfmt.Cost{USD: usd, Known: true, Estimated: estimated}
 	}
 }
 

@@ -44,7 +44,7 @@ func agentsInspectorFixture(t *testing.T) (*managedREPL, []string) {
 
 func TestAgentsInspectorListNavigationAndRefresh(t *testing.T) {
 	r, ids := agentsInspectorFixture(t)
-	r.model.ed.setText("preserve draft")
+	r.model.ed.SetText("preserve draft")
 	r.openAttention()
 	if r.model.modal != nil || r.workspace().inspector.target.kind != agentsViewKind {
 		t.Fatal("badge did not open Agents inspector")
@@ -82,7 +82,7 @@ func TestAgentsInspectorListNavigationAndRefresh(t *testing.T) {
 	state.top = 1
 	r.inspectorAction("agents-open:" + ids[0])
 	child := waitInspector(t, r, 160)
-	if child.info.ID != ids[0] || len(r.tabs) != 1 || r.model.ed.text() != "preserve draft" {
+	if child.info.ID != ids[0] || len(r.tabs) != 1 || r.model.ed.Text() != "preserve draft" {
 		t.Fatal("agent inspection changed workspace or identity")
 	}
 	r.inspectorAction("parent")

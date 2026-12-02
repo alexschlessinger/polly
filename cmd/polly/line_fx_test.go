@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnfmt"
 	"github.com/alexschlessinger/pollytool/llm"
 	"github.com/alexschlessinger/pollytool/messages"
 )
@@ -20,7 +21,7 @@ func TestLineTerminalFXEmitsAndClearsTitleProgressAndRexStatus(t *testing.T) {
 	fx := newLineTerminalFX(&buf, env)
 	a := &lineActivity{
 		started: time.Now().Add(-3 * time.Second),
-		state:   turnStateThinking,
+		state:   turnfmt.StateThinking,
 		model:   "openai/gpt-5.4",
 		launches: []*lineAgentProgress{
 			{memberID: "audit-1", label: "audit", active: true, liveDetail: "running read_file"},
@@ -80,7 +81,7 @@ func TestLineTerminalFXEmitsAndClearsTitleProgressAndRexStatus(t *testing.T) {
 func TestLineTerminalFXRespectsTerminalGatingAndQuiet(t *testing.T) {
 	var buf bytes.Buffer
 	fx := newLineTerminalFX(&buf, mapGetenv(map[string]string{"TERM_PROGRAM": "iTerm.app"}))
-	a := &lineActivity{started: time.Now(), state: turnStateWaiting}
+	a := &lineActivity{started: time.Now(), state: turnfmt.StateWaiting}
 	fx.sync(a, false, "")
 	fx.shutdown()
 	got := buf.String()
@@ -109,72 +110,72 @@ func TestLineTerminalFXRespectsTerminalGatingAndQuiet(t *testing.T) {
 
 func TestTurnAggregateThroughputExcludesToolsAndSumsParallelAgents(t *testing.T) {
 	now := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
-	agg := &turnAggregate{now: func() time.Time { return now }}
+	agg := &turnfmt.Aggregate{Now: func() time.Time { return now }}
 
 	// Parent streams 200 output tokens over 2s -> 100 tok/s.
-	agg.parentGeneratingStart()
+	agg.ParentGeneratingStart()
 	now = now.Add(2 * time.Second)
-	agg.setParent(1000, 200, 200, false, false, turnCost{usd: 0.02, known: true})
-	agg.parentGeneratingPause()
+	agg.SetParent(1000, 200, 200, false, false, turnfmt.Cost{USD: 0.02, Known: true})
+	agg.ParentGeneratingPause()
 
-	snap := agg.snapshot()
-	if !snap.throughput.known || snap.throughput.tokensPerSec < 99 || snap.throughput.tokensPerSec > 101 {
-		t.Fatalf("parent throughput = %+v, want ~100 tok/s", snap.throughput)
+	snap := agg.Snapshot()
+	if !snap.Throughput.Known || snap.Throughput.TokensPerSec < 99 || snap.Throughput.TokensPerSec > 101 {
+		t.Fatalf("parent throughput = %+v, want ~100 tok/s", snap.Throughput)
 	}
 
 	// 20s spent running tools must NOT depress active generation tok/s.
 	now = now.Add(20 * time.Second)
-	snap = agg.snapshot()
-	if snap.throughput.tokensPerSec < 99 || snap.throughput.tokensPerSec > 101 {
-		t.Fatalf("tool wait depressed tok/s: %+v", snap.throughput)
+	snap = agg.Snapshot()
+	if snap.Throughput.TokensPerSec < 99 || snap.Throughput.TokensPerSec > 101 {
+		t.Fatalf("tool wait depressed tok/s: %+v", snap.Throughput)
 	}
 
 	// Two parallel workers stream 300 tokens each over the same 2s window ->
 	// total output = 800 over 4s active wall-clock = 200 tok/s.
-	agg.memberBeginAttempt("w1")
-	agg.memberBeginAttempt("w2")
-	agg.memberStreamed("w1", strings.Repeat("a", 40))
-	agg.memberStreamed("w2", strings.Repeat("b", 40))
+	agg.MemberBeginAttempt("w1")
+	agg.MemberBeginAttempt("w2")
+	agg.MemberStreamed("w1", strings.Repeat("a", 40))
+	agg.MemberStreamed("w2", strings.Repeat("b", 40))
 	now = now.Add(2 * time.Second)
-	agg.memberIteration("w1", 500, 300, turnCost{usd: 0.03, known: true})
-	agg.memberIteration("w2", 600, 300, turnCost{usd: 0.04, known: true})
+	agg.MemberIteration("w1", 500, 300, turnfmt.Cost{USD: 0.03, Known: true})
+	agg.MemberIteration("w2", 600, 300, turnfmt.Cost{USD: 0.04, Known: true})
 
 	// Compaction adds tokens and cost without skewing generation tok/s.
-	agg.memberCompaction("w1", 400, 100, turnCost{usd: 0.01, known: true})
-	agg.finish()
+	agg.MemberCompaction("w1", 400, 100, turnfmt.Cost{USD: 0.01, Known: true})
+	agg.Finish()
 
-	snap = agg.snapshot()
-	if snap.in != 2500 || snap.out != 900 {
-		t.Fatalf("total tokens = %d in / %d out, want 2500 / 900", snap.in, snap.out)
+	snap = agg.Snapshot()
+	if snap.In != 2500 || snap.Out != 900 {
+		t.Fatalf("total tokens = %d in / %d out, want 2500 / 900", snap.In, snap.Out)
 	}
-	if !snap.cost.known || snap.cost.usd < 0.099 || snap.cost.usd > 0.101 {
-		t.Fatalf("total cost = %+v, want $0.10", snap.cost)
+	if !snap.Cost.Known || snap.Cost.USD < 0.099 || snap.Cost.USD > 0.101 {
+		t.Fatalf("total cost = %+v, want $0.10", snap.Cost)
 	}
-	if !snap.throughput.known || snap.throughput.tokensPerSec < 199 || snap.throughput.tokensPerSec > 201 {
-		t.Fatalf("aggregate throughput = %+v, want ~200 tok/s", snap.throughput)
+	if !snap.Throughput.Known || snap.Throughput.TokensPerSec < 199 || snap.Throughput.TokensPerSec > 201 {
+		t.Fatalf("aggregate throughput = %+v, want ~200 tok/s", snap.Throughput)
 	}
 }
 
 func TestTurnAggregateLiveMemberStreamingAndRetryPause(t *testing.T) {
 	now := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
-	agg := &turnAggregate{now: func() time.Time { return now }}
-	agg.memberBeginAttempt("w1")
-	agg.memberStreamed("w1", strings.Repeat("hello ", 40))
-	agg.memberProgress("w1", llm.UsageUpdate{InputTokens: 800, OutputTokens: 60}, turnCost{usd: 0.01, known: true, estimated: true})
+	agg := &turnfmt.Aggregate{Now: func() time.Time { return now }}
+	agg.MemberBeginAttempt("w1")
+	agg.MemberStreamed("w1", strings.Repeat("hello ", 40))
+	agg.MemberProgress("w1", llm.UsageUpdate{InputTokens: 800, OutputTokens: 60}, turnfmt.Cost{USD: 0.01, Known: true, Estimated: true})
 	now = now.Add(time.Second)
 
-	snap := agg.snapshot()
-	if snap.in != 800 || snap.out < 60 || !snap.cost.known || !snap.throughput.known {
+	snap := agg.Snapshot()
+	if snap.In != 800 || snap.Out < 60 || !snap.Cost.Known || !snap.Throughput.Known {
 		t.Fatalf("live member snapshot = %+v", snap)
 	}
-	agg.memberPauseGen("w1")
-	before := snap.throughput.tokensPerSec
+	agg.MemberPauseGen("w1")
+	before := snap.Throughput.TokensPerSec
 	now = now.Add(10 * time.Second)
-	after := agg.snapshot().throughput.tokensPerSec
+	after := agg.Snapshot().Throughput.TokensPerSec
 	if after != before {
 		t.Fatalf("retry pause changed tok/s: %v -> %v", before, after)
 	}
-	if in, out := agg.memberTokens("w1"); in != 800 || out < 60 {
+	if in, out := agg.MemberTokens("w1"); in != 800 || out < 60 {
 		t.Fatalf("memberTokens = %d/%d", in, out)
 	}
 }
@@ -192,11 +193,11 @@ func TestLineOneShotSplitCalmLineAndSettledTrailer(t *testing.T) {
 		ui.SetTurnModel("openai/gpt-5.4", "Fast")
 
 		now := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
-		agg := &turnAggregate{now: func() time.Time { return now }}
-		agg.parentGeneratingStart()
+		agg := &turnfmt.Aggregate{Now: func() time.Time { return now }}
+		agg.ParentGeneratingStart()
 		now = now.Add(time.Second)
-		agg.setParent(4000, 100, 100, false, false, turnCost{usd: 0.02, known: true})
-		agg.parentGeneratingPause()
+		agg.SetParent(4000, 100, 100, false, false, turnfmt.Cost{USD: 0.02, Known: true})
+		agg.ParentGeneratingPause()
 		ui.SetTurnAggregate(agg)
 		ui.Start()
 		t.Cleanup(ui.Stop)
@@ -243,7 +244,7 @@ func TestLineOneShotSplitCalmLineAndSettledTrailer(t *testing.T) {
 
 		ui.AppendAssistantText("done")
 		ui.FinishTextTurn()
-		ui.CompleteTurn(turnCompletion{Reason: messages.StopReasonEndTurn, Elapsed: 2 * time.Second})
+		ui.CompleteTurn(turnfmt.Completion{Reason: messages.StopReasonEndTurn, Elapsed: 2 * time.Second})
 		ui.Stop()
 		settled := settledActivityLines(status.String())
 		for _, want := range []string{"gpt-5.4 [Fast]", "thought", "1 tool", "1 agent", "2.0s", "4.0k in / 100 out", "100 tok/s", "$0.02"} {
@@ -254,11 +255,11 @@ func TestLineOneShotSplitCalmLineAndSettledTrailer(t *testing.T) {
 	})
 
 	t.Run("fixed slots keep right columns stationary across state and metric changes", func(t *testing.T) {
-		render := func(state string, tools int, elapsed time.Duration, tp turnThroughput, cost turnCost, width int) string {
+		render := func(state string, tools int, elapsed time.Duration, tp turnfmt.Throughput, cost turnfmt.Cost, width int) string {
 			left := []liveStatusField{{text: "⠋ " + state, drop: 0}}
 			var right []liveStatusField
 			if tools > 0 {
-				right = append(right, liveStatusField{text: turnToolLabel(tools), drop: 1})
+				right = append(right, liveStatusField{text: turnfmt.ToolLabel(tools), drop: 1})
 			}
 			right = append(right,
 				liveStatusField{text: "gpt-5.4", drop: 2},
@@ -269,11 +270,11 @@ func TestLineOneShotSplitCalmLineAndSettledTrailer(t *testing.T) {
 			return formatLiveStatusRow(left, right, width, false)
 		}
 		frames := []string{
-			render("waiting", 0, 0, turnThroughput{}, turnCost{usd: 0, known: true, estimated: true}, 90),
-			render("thinking", 0, time.Second, turnThroughput{tokensPerSec: 84, known: true, estimated: true}, turnCost{usd: 0.004, known: true, estimated: true}, 90),
-			render("running read_file", 1, 2*time.Second, turnThroughput{tokensPerSec: 102, known: true, estimated: false}, turnCost{usd: 0.01, known: true, estimated: false}, 90),
-			render("running bash", 2, 10*time.Second, turnThroughput{tokensPerSec: 98, known: true, estimated: false}, turnCost{usd: 0.04, known: true, estimated: false}, 90),
-			render("writing", 2, 65*time.Second, turnThroughput{tokensPerSec: 96, known: true, estimated: true}, turnCost{usd: 0.04, known: true, estimated: true}, 90),
+			render("waiting", 0, 0, turnfmt.Throughput{}, turnfmt.Cost{USD: 0, Known: true, Estimated: true}, 90),
+			render("thinking", 0, time.Second, turnfmt.Throughput{TokensPerSec: 84, Known: true, Estimated: true}, turnfmt.Cost{USD: 0.004, Known: true, Estimated: true}, 90),
+			render("running read_file", 1, 2*time.Second, turnfmt.Throughput{TokensPerSec: 102, Known: true, Estimated: false}, turnfmt.Cost{USD: 0.01, Known: true, Estimated: false}, 90),
+			render("running bash", 2, 10*time.Second, turnfmt.Throughput{TokensPerSec: 98, Known: true, Estimated: false}, turnfmt.Cost{USD: 0.04, Known: true, Estimated: false}, 90),
+			render("writing", 2, 65*time.Second, turnfmt.Throughput{TokensPerSec: 96, Known: true, Estimated: true}, turnfmt.Cost{USD: 0.04, Known: true, Estimated: true}, 90),
 		}
 		displayCol := func(line, sub string) int {
 			i := strings.Index(line, sub)
@@ -298,8 +299,8 @@ func TestLineOneShotSplitCalmLineAndSettledTrailer(t *testing.T) {
 
 		// Even on a tighter pane where left changes from 9 to 19 cols, right-side
 		// field dropping depends on reserved left width so columns never jump.
-		tightA := render("waiting", 0, time.Second, turnThroughput{tokensPerSec: 84, known: true}, turnCost{usd: 0.01, known: true}, 60)
-		tightB := render("running read_file", 0, time.Second, turnThroughput{tokensPerSec: 84, known: true}, turnCost{usd: 0.01, known: true}, 60)
+		tightA := render("waiting", 0, time.Second, turnfmt.Throughput{TokensPerSec: 84, Known: true}, turnfmt.Cost{USD: 0.01, Known: true}, 60)
+		tightB := render("running read_file", 0, time.Second, turnfmt.Throughput{TokensPerSec: 84, Known: true}, turnfmt.Cost{USD: 0.01, Known: true}, 60)
 		if displayCol(tightA, "gpt-5.4") != displayCol(tightB, "gpt-5.4") {
 			t.Fatalf("first field length shifted right side on tight width:\n%q\n%q", tightA, tightB)
 		}
@@ -307,32 +308,32 @@ func TestLineOneShotSplitCalmLineAndSettledTrailer(t *testing.T) {
 
 	t.Run("waiting hold suppresses transient flashes and tok/s updates on 1s cadence", func(t *testing.T) {
 		now := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
-		agg := &turnAggregate{now: func() time.Time { return now }}
-		agg.parentGeneratingStart()
+		agg := &turnfmt.Aggregate{Now: func() time.Time { return now }}
+		agg.ParentGeneratingStart()
 		now = now.Add(time.Second)
-		agg.setParent(500, 100, 100, false, false, turnCost{usd: 0.004, known: true})
+		agg.SetParent(500, 100, 100, false, false, turnfmt.Cost{USD: 0.004, Known: true})
 
 		a := &lineActivity{
 			started:     now,
-			state:       turnStateTool,
+			state:       turnfmt.StateTool,
 			toolName:    "read_file",
 			waitingHold: 300 * time.Millisecond,
 			agg:         agg,
 		}
 		// Initial tok/s appears immediately, then holds for 1s even if rate changes.
-		if got := formatTokPerSec(a.liveThroughput(now)); got != "100 tok/s" {
+		if got := turnfmt.FormatTokPerSec(a.liveThroughput(now)); got != "100 tok/s" {
 			t.Fatalf("first tok/s = %q", got)
 		}
-		agg.setParent(500, 200, 200, false, false, turnCost{usd: 0.004, known: true})
-		if got := formatTokPerSec(a.liveThroughput(now.Add(400 * time.Millisecond))); got != "100 tok/s" {
+		agg.SetParent(500, 200, 200, false, false, turnfmt.Cost{USD: 0.004, Known: true})
+		if got := turnfmt.FormatTokPerSec(a.liveThroughput(now.Add(400 * time.Millisecond))); got != "100 tok/s" {
 			t.Fatalf("tok/s changed within 1s window: %q", got)
 		}
-		if got := formatTokPerSec(a.liveThroughput(now.Add(time.Second))); got != "200 tok/s" {
+		if got := turnfmt.FormatTokPerSec(a.liveThroughput(now.Add(time.Second))); got != "200 tok/s" {
 			t.Fatalf("tok/s did not update after 1s: %q", got)
 		}
 
 		// Transitioning to waiting holds the prior label until waitingHold elapses.
-		a.state = turnStateWaiting
+		a.state = turnfmt.StateWaiting
 		a.toolName = ""
 		a.heldLabel = "running read_file"
 		a.heldUntil = now.Add(300 * time.Millisecond)
@@ -349,11 +350,11 @@ func TestLineLiveRowDropsFieldsByPriority(t *testing.T) {
 	t.Setenv("TERM", "xterm-256color")
 	t.Setenv("NO_COLOR", "1")
 	now := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
-	agg := &turnAggregate{now: func() time.Time { return now }}
-	agg.parentGeneratingStart()
+	agg := &turnfmt.Aggregate{Now: func() time.Time { return now }}
+	agg.ParentGeneratingStart()
 	now = now.Add(2 * time.Second)
-	agg.setParent(20000, 400, 400, false, false, turnCost{usd: 0.12, known: true})
-	agg.parentGeneratingPause()
+	agg.SetParent(20000, 400, 400, false, false, turnfmt.Cost{USD: 0.12, Known: true})
+	agg.ParentGeneratingPause()
 
 	ui := newLineTurnUIWithCapabilities(&Config{}, nil, outputCapabilities{columns: 120})
 	ui.writer, ui.errWriter = &bytes.Buffer{}, &bytes.Buffer{}
@@ -462,7 +463,7 @@ func TestOneShotAsyncSpawnAgentDedupAndCleanSettlement(t *testing.T) {
 			ui.finishMember("m-1", "done")
 			ui.AppendAssistantText("all good")
 			ui.FinishTextTurn()
-			ui.CompleteTurn(turnCompletion{Reason: messages.StopReasonEndTurn, Elapsed: time.Second})
+			ui.CompleteTurn(turnfmt.Completion{Reason: messages.StopReasonEndTurn, Elapsed: time.Second})
 			ui.Stop()
 
 			settled := settledActivityLines(status.String())
@@ -480,7 +481,7 @@ func TestOneShotAsyncSpawnAgentDedupAndCleanSettlement(t *testing.T) {
 func TestLineTerminalFXLeavesTheTitleAloneUnderScreen(t *testing.T) {
 	var buf bytes.Buffer
 	fx := newLineTerminalFX(&buf, mapGetenv(map[string]string{"STY": "4242.pts-0.host", "REX_SESSION": "sess-1"}))
-	a := &lineActivity{started: time.Now(), state: turnStateWaiting}
+	a := &lineActivity{started: time.Now(), state: turnfmt.StateWaiting}
 	fx.sync(a, false, "")
 	fx.shutdown()
 	got := buf.String()

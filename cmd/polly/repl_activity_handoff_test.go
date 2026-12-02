@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnfmt"
 	"github.com/alexschlessinger/pollytool/messages"
 	ui "github.com/metaspartan/gotui/v5"
 )
@@ -117,7 +118,7 @@ func TestCollapsedActivityHoldsLabelAndCatchesUp(t *testing.T) {
 	check(next, "▸ Reading third.go")
 	tui.AppendToolEnd(third, "ok", time.Millisecond, nil)
 	check(next.Add(time.Millisecond), "▸ Reading third.go")
-	tui.CompleteTurn(turnCompletion{Elapsed: time.Second, ProgressSaved: true})
+	tui.CompleteTurn(turnfmt.Completion{Elapsed: time.Second, ProgressSaved: true})
 	r.endTurn(nil)
 	check(next.Add(2*time.Millisecond), "▸ Read 3 files")
 }
@@ -192,7 +193,7 @@ func TestCollapsedActivityKeepsFailureAfterAdvancing(t *testing.T) {
 	check("▸ Reading next.go", "1 failed")
 	tui.AppendToolEnd(good, "ok", time.Millisecond, nil)
 	tui.AppendAssistantText("Done.")
-	tui.CompleteTurn(turnCompletion{Elapsed: 34 * time.Second, ProgressSaved: true})
+	tui.CompleteTurn(turnfmt.Completion{Elapsed: 34 * time.Second, ProgressSaved: true})
 	r.endTurn(nil)
 	check("▸ Read next.go and ran a command", "1 failed")
 	rows := m.transcriptRows(width)

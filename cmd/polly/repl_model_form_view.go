@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/style"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnfmt"
 	"github.com/alexschlessinger/pollytool/llm"
 	rw "github.com/mattn/go-runewidth"
 )
@@ -317,13 +318,13 @@ func (f *modelForm) field(n, width int) (string, []formSpan, []formSpan) {
 		switch {
 		case focused:
 			value = []formSpan{{formEditorText(&f.model, false, width), "", ""}}
-			if f.model.cursor == len(f.model.buf) {
+			if f.model.Cursor() == len(f.model.Runes()) {
 				value = append(value, formSpan{f.completionShadow(), "muted", "dim"})
 			}
-		case strings.TrimSpace(f.model.text()) == "":
+		case strings.TrimSpace(f.model.Text()) == "":
 			value = []formSpan{{"not set", "muted", ""}}
 		default:
-			value = []formSpan{{f.model.text(), "", ""}}
+			value = []formSpan{{f.model.Text(), "", ""}}
 		}
 		return "Model", value, mutedNote(cmp.Or(f.modelPricing(), f.status))
 	case formFieldKey:
@@ -332,10 +333,10 @@ func (f *modelForm) field(n, width int) (string, []formSpan, []formSpan) {
 		value, note := f.contextField(focused, width)
 		return "Context", value, note
 	case formFieldEndpoint:
-		value := []formSpan{{f.endpoint.text(), "", ""}}
+		value := []formSpan{{f.endpoint.Text(), "", ""}}
 		if focused {
 			value = []formSpan{{formEditorText(&f.endpoint, false, width), "", ""}}
-		} else if strings.TrimSpace(f.endpoint.text()) == "" {
+		} else if strings.TrimSpace(f.endpoint.Text()) == "" {
 			value = []formSpan{{"provider default", "muted", ""}}
 		}
 		return "Endpoint", value, nil
@@ -377,8 +378,8 @@ func (f *modelForm) keyField(focused bool, width int) (string, []formSpan, []for
 	var value []formSpan
 	note := "this process only"
 	switch {
-	case f.keyChanged && len(f.key.buf) > 0:
-		value = []formSpan{{strings.Repeat("*", len(f.key.buf)), "", ""}}
+	case f.keyChanged && len(f.key.Runes()) > 0:
+		value = []formSpan{{strings.Repeat("*", len(f.key.Runes())), "", ""}}
 	case f.keyChanged:
 		value = []formSpan{{"cleared", "muted", ""}}
 	case f.keyOrigin == "environment":
@@ -403,17 +404,17 @@ func (f *modelForm) keyField(focused bool, width int) (string, []formSpan, []for
 // contextField is the Context row: the limit in tokens, digits while it is
 // edited, and the model's window when the catalog gives one.
 func (f *modelForm) contextField(focused bool, width int) ([]formSpan, []formSpan) {
-	text := strings.TrimSpace(f.contextLimit.text())
+	text := strings.TrimSpace(f.contextLimit.Text())
 	value := []formSpan{{text, "", ""}}
 	if focused {
 		value = []formSpan{{formEditorText(&f.contextLimit, false, width), "", ""}}
 	} else if n, err := strconv.Atoi(text); err == nil && n > 0 {
-		value = []formSpan{{humanizeTokens(n), "", ""}}
+		value = []formSpan{{turnfmt.HumanizeTokens(n), "", ""}}
 	}
 	// The window is worth a note while the limit is edited or falls short.
 	var note []formSpan
 	if window := f.modelContextWindow(); window > 0 && (focused || text != strconv.Itoa(window)) {
-		note = mutedNote("of " + humanizeTokens(window))
+		note = mutedNote("of " + turnfmt.HumanizeTokens(window))
 	}
 	return value, note
 }
@@ -473,7 +474,7 @@ func (f *modelForm) modelPricing() string {
 	if !exact {
 		return ""
 	}
-	in, out, cached := routeRates(info, host)
+	in, out, cached := turnfmt.RouteRates(info, host)
 	var parts []string
 	for _, rate := range [][2]string{{in, "in"}, {out, "out"}, {cached, "cached"}} {
 		if rate[0] != "" {

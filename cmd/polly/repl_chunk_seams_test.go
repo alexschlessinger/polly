@@ -3,6 +3,8 @@ package main
 import (
 	"strings"
 	"testing"
+
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnfmt"
 )
 
 // Test seams for activity folds. A line is one activity block: the chunks of
@@ -12,12 +14,12 @@ import (
 // chunkHit returns the on-screen chunk header match accepts.
 func chunkHit(t *testing.T, m *replModel, match func(disclosurePlacement) bool) disclosurePlacement {
 	t.Helper()
-	for _, p := range m.disclosurePlacements[activityAll] {
+	for _, p := range m.disclosurePlacements[turnfmt.ActivityAll] {
 		if match(p) {
 			return p
 		}
 	}
-	t.Fatalf("no matching chunk header in %+v", m.disclosurePlacements[activityAll])
+	t.Fatalf("no matching chunk header in %+v", m.disclosurePlacements[turnfmt.ActivityAll])
 	return disclosurePlacement{}
 }
 
@@ -107,10 +109,10 @@ func (m *replModel) toggleReasoning(recordID int64, width int) bool {
 
 // toggleDisclosureGroup toggles the line that the first record in ids of the
 // given kind belongs to.
-func (m *replModel) toggleDisclosureGroup(kind activityKind, ids []int64, width int) bool {
+func (m *replModel) toggleDisclosureGroup(kind turnfmt.ActivityKind, ids []int64, width int) bool {
 	for _, id := range ids {
 		index := -1
-		if kind == activityThought {
+		if kind == turnfmt.ActivityThought {
 			if record := m.reasoningRecords.get(id); record != nil {
 				index = record.transcriptIndex
 			}

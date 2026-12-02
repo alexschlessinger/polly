@@ -9,6 +9,7 @@ import (
 
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/style"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/termimg"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnfmt"
 	"github.com/alexschlessinger/pollytool/messages"
 	tcell "github.com/gdamore/tcell/v3"
 	rw "github.com/mattn/go-runewidth"
@@ -30,7 +31,7 @@ func contextDashboardREPL(t *testing.T, native bool) *managedREPL {
 	})
 	r.state = &conversationState{session: session, settings: Settings{SystemPrompt: "test persona"}}
 	r.model.status.recordContextUsage(24_000, 100_000)
-	r.model.status.contextBudget = &contextBudgetDetails{window: 110_000, input: 100_000, response: 10_000}
+	r.model.status.contextBudget = &turnfmt.BudgetDetails{Window: 110_000, Input: 100_000, Response: 10_000}
 	if native {
 		r.images = termimg.NewRenderManager(screen, 100, 40, 8, 16)
 		t.Cleanup(r.images.Shutdown)
@@ -269,7 +270,7 @@ func TestContextDashboardCompactFooter(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			d := &contextPopover{
-				budget: &contextBudgetDetails{window: 110_000, input: 100_000, response: 10_000},
+				budget: &turnfmt.BudgetDetails{Window: 110_000, Input: 100_000, Response: 10_000},
 				snapshot: contextSnapshot{cacheKnown: tc.known, cacheFraction: tc.fraction,
 					storedMessages: 1, storedTokens: 2_000},
 			}
@@ -294,7 +295,7 @@ func TestContextDashboardCompactFooter(t *testing.T) {
 
 func TestContextDashboardNondefaultDetails(t *testing.T) {
 	d := &contextPopover{
-		budget: &contextBudgetDetails{input: 100_000, learned: true}, compactModel: "openai/summarizer",
+		budget: &turnfmt.BudgetDetails{Input: 100_000, Learned: true}, compactModel: "openai/summarizer",
 		snapshot: contextSnapshot{summaries: 2, clears: 1},
 	}
 	var lines []string
@@ -354,11 +355,11 @@ func TestContextSparklineSingleRequest(t *testing.T) {
 func TestContextDashboardUnknownAndUnlimitedBudgets(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
-		budget *contextBudgetDetails
+		budget *turnfmt.BudgetDetails
 		want   string
 	}{
 		{name: "unknown", want: "unknown budget"},
-		{name: "unlimited", budget: &contextBudgetDetails{}, want: "unlimited input"},
+		{name: "unlimited", budget: &turnfmt.BudgetDetails{}, want: "unlimited input"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			d := &contextPopover{budget: tc.budget, snapshot: contextSnapshot{cache: "unknown"}}
@@ -375,7 +376,7 @@ func TestContextDashboardUnknownAndUnlimitedBudgets(t *testing.T) {
 }
 
 func TestContextDashboardCountCaptions(t *testing.T) {
-	for _, budget := range []*contextBudgetDetails{nil, {}, {input: 100_000}} {
+	for _, budget := range []*turnfmt.BudgetDetails{nil, {}, {Input: 100_000}} {
 		for _, tc := range []struct {
 			used      int
 			estimated bool

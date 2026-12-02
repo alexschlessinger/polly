@@ -7,6 +7,8 @@ import (
 	"sort"
 	"time"
 
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/sessiontree"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnfmt"
 	"github.com/alexschlessinger/pollytool/sessions"
 	"github.com/alexschlessinger/pollytool/swarm"
 )
@@ -74,7 +76,7 @@ type replTab struct {
 type openResult struct {
 	display        *replModel
 	notices        []string
-	workspaceEntry *workspaceEntry
+	workspaceEntry *sessiontree.WorkspaceEntry
 	store          sessions.SessionStore
 	name           string
 	state          *conversationState
@@ -202,7 +204,7 @@ func (r *managedREPL) showTab(i int) {
 		nativeImages := old.nativeImages
 		cellWidth, cellHeight := old.imageCellWidth, old.imageCellHeight
 		focusKnown, focused := old.focusKnown, old.focused
-		hist := old.hist.entries
+		hist := old.hist.Entries()
 		old.mu.Unlock()
 
 		next := tab.model
@@ -213,7 +215,7 @@ func (r *managedREPL) showTab(i int) {
 		next.nativeImages = nativeImages
 		next.imageCellWidth, next.imageCellHeight = cellWidth, cellHeight
 		next.focusKnown, next.focused = focusKnown, focused
-		next.hist.entries = hist
+		next.hist.SetEntries(hist)
 		next.hidden = false
 		next.cancelKey = ""
 		next.affordances.enabled = affordancesEnabled
@@ -222,7 +224,7 @@ func (r *managedREPL) showTab(i int) {
 		next.notificationMu.Lock()
 		next.signals = nil
 		next.notificationMu.Unlock()
-		next.unseenOutcome = turnOutcomeNone
+		next.unseenOutcome = turnfmt.OutcomeNone
 		next.mu.Unlock()
 	}
 	r.model = tab.model
@@ -391,7 +393,7 @@ func (r *managedREPL) closeWorkspace(root *replTab) string {
 	}
 	notice := "Closed " + root.name
 	if n := len(descendants); n > 0 {
-		notice += " and " + turnAgentLabel(n)
+		notice += " and " + turnfmt.AgentLabel(n)
 	}
 	return notice
 }
@@ -713,20 +715,20 @@ func modelTabActivity(m *replModel) string {
 		return "approval needed"
 	case !m.busy:
 		switch m.unseenOutcome {
-		case turnOutcomeDone:
+		case turnfmt.OutcomeDone:
 			return "done"
-		case turnOutcomeFailed:
+		case turnfmt.OutcomeFailed:
 			return "failed"
-		case turnOutcomePaused:
+		case turnfmt.OutcomePaused:
 			return "paused"
-		case turnOutcomeIncomplete:
+		case turnfmt.OutcomeIncomplete:
 			return "incomplete"
 		}
 		return ""
 	case m.turnStarted.IsZero():
 		return m.busyLabel()
 	}
-	return m.busyLabel() + " · " + coarseElapsed(time.Since(m.turnStarted))
+	return m.busyLabel() + " · " + turnfmt.CoarseElapsed(time.Since(m.turnStarted))
 }
 
 // followRemoteTurnOn starts following the turn that ran elsewhere as tab's

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/alexschlessinger/pollytool/artifacts"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnfmt"
 	"github.com/alexschlessinger/pollytool/control"
 	"github.com/alexschlessinger/pollytool/llm"
 	"github.com/alexschlessinger/pollytool/messages"
@@ -174,8 +175,8 @@ func newRemoteTurnCompleter(turnUI TurnUI, view *remoteTurnView, started time.Ti
 	complete = func(reason messages.StopReason, err error) {
 		if !completed {
 			completed = true
-			view.agg.finish()
-			turnUI.CompleteTurn(turnCompletion{Reason: reason, Err: err, Elapsed: time.Since(started), ProgressSaved: true})
+			view.agg.Finish()
+			turnUI.CompleteTurn(turnfmt.Completion{Reason: reason, Err: err, Elapsed: time.Since(started), ProgressSaved: true})
 		}
 	}
 	finishOnError = func(err error) {

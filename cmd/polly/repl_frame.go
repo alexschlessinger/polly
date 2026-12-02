@@ -608,11 +608,11 @@ func (r *managedREPL) render() {
 	// Window-level effects go out after the frame, on this same goroutine, so
 	// their escapes serialize with tcell's own writes.
 	if r.fx != nil {
-		r.fx.setTitle(title)
-		r.fx.setProgress(progress)
-		r.fx.setProgramStatus(programStatus)
+		r.fx.SetTitle(title)
+		r.fx.SetProgress(progress)
+		r.fx.SetProgramStatus(programStatus)
 		for _, body := range notices {
-			r.fx.notify("polly", body)
+			r.fx.Notify("polly", body)
 		}
 	}
 	r.titlePane(tabLabel, tabName)

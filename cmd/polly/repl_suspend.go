@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/termfx"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/termimg"
 	"github.com/gdamore/tcell/v3"
 )
@@ -41,12 +42,12 @@ func (r *managedREPL) suspendUI(screen tcell.Screen) error {
 		r.images = nil
 	}
 	if r.fx != nil {
-		r.fx.shutdown()
+		r.fx.Shutdown()
 	}
 
 	err := suspendTerminal(screen, r.suspendProcess)
 
-	r.fx = newTerminalFX(screen)
+	r.fx = termfx.NewScreenFX(screen)
 	r.images = termimg.NewManager(screen)
 	r.model.mu.Lock()
 	r.model.nativeImages = r.images != nil

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/style"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnfmt"
 )
 
 // Chunks: a line's activity as the runs a reader folds.
@@ -190,7 +191,7 @@ type activityChunk struct {
 	// label, a count or a screen row.
 	key   string
 	group chunkGroup
-	kind  activityKind
+	kind  turnfmt.ActivityKind
 	parts []chunkPart
 	calls int
 	// latest is the first call of the newest batch: the identity a live
@@ -201,7 +202,7 @@ type activityChunk struct {
 	// fits it to the row so a long command keeps the file it acts on.
 	label   string
 	verb    string
-	command *bashSummary
+	command *turnfmt.BashSummary
 	// lead is said before the label and is never lit with it: how many
 	// earlier runs a summary stands for.
 	lead string
@@ -408,7 +409,7 @@ func (m *replModel) activityChunks(reasoningIDs, toolIDs []int64) []activityChun
 			if streaming && age >= thinkingLabelDelay {
 				last.label, _ = m.thoughtLabel(newest, true)
 				last.verb, last.command = "", nil
-				last.kind, last.live = activityTools, true
+				last.kind, last.live = turnfmt.ActivityTools, true
 				last.latest = m.thoughtPartKey(newest.thought, newest.segment)
 				// A label such as "tests failed" was its own cue; this one is not.
 				last.mark = last.cue
@@ -456,17 +457,17 @@ func (m *replModel) thoughtLabel(p chunkPart, alone bool) (label string, live bo
 	case live:
 		label = "thinking…"
 		if d >= time.Second {
-			label += " " + activityElapsed(d)
+			label += " " + turnfmt.ActivityElapsed(d)
 		}
 	case alone:
 		label = "thought"
 		if d >= time.Second {
-			label += " for " + activityElapsed(d)
+			label += " for " + turnfmt.ActivityElapsed(d)
 		}
 	default:
 		label = "thought"
 		if d >= time.Second {
-			label += " · " + activityElapsed(d)
+			label += " · " + turnfmt.ActivityElapsed(d)
 		}
 	}
 	if p.thought.unsaved {
@@ -503,11 +504,11 @@ const thinkingLabelDelay = collapsedActivityMinimum
 func (m *replModel) describeChunk(c *activityChunk) {
 	c.key = m.chunkKey(c)
 	if c.group == chunkThought {
-		c.kind = activityThought
+		c.kind = turnfmt.ActivityThought
 		c.label, c.live = m.thoughtLabel(c.parts[0], true)
 		return
 	}
-	c.kind = activityTools
+	c.kind = turnfmt.ActivityTools
 	byAction := map[callAction][]*toolDisclosureRow{}
 	var running []*toolDisclosureRow
 	// all counts every call that did not succeed; asked leaves out the agent
@@ -546,21 +547,21 @@ func (m *replModel) describeChunk(c *activityChunk) {
 	// While a call asked with a launch runs, the header is that call, as in
 	// any run; the agents have the row once it has settled.
 	if c.group == chunkAgent && len(running) == 0 {
-		var counts activityAgentCounts
+		var counts turnfmt.AgentCounts
 		for _, r := range byAction[actionAgent] {
 			switch {
 			case r.agent == nil:
-				counts.addOutcome("unknown", false)
+				counts.AddOutcome("unknown", false)
 			case r.agent.local != "":
-				counts.addOutcome(r.agent.local, r.agent.busy())
+				counts.AddOutcome(r.agent.local, r.agent.busy())
 			default:
-				counts.add(r.agent.state)
+				counts.Add(r.agent.state)
 			}
 		}
 		// The summary counts its own failures and cancellations; the cue is
 		// for the calls asked with the launch, which are counted after it.
-		c.kind, c.mark = activityAgents, asked.mark(false)
-		labels := []string{turnAgentSummaryLabel(counts.Total, counts.Running, counts.Failed, counts.Canceled, counts.Paused, counts.Deferred)}
+		c.kind, c.mark = turnfmt.ActivityAgents, asked.mark(false)
+		labels := []string{turnfmt.AgentSummaryLabel(counts.Total, counts.Running, counts.Failed, counts.Canceled, counts.Paused, counts.Deferred)}
 		for _, a := range c.actionOrder() {
 			if rows := byAction[a]; len(rows) > 0 {
 				labels = append(labels, actionLabel(a, rows, tenseDone))
@@ -738,7 +739,7 @@ func (c *activityChunk) setActionLabel(a callAction, rows []*toolDisclosureRow, 
 		case actionShell:
 			if r.bash != nil {
 				c.verb, c.command = tense.pick("ran ", "running ", "run "), r.bash
-				c.label = c.verb + c.command.fit(chunkLabelCols)
+				c.label = c.verb + c.command.Fit(chunkLabelCols)
 				return
 			}
 		case actionTool:
@@ -755,10 +756,10 @@ func (c *activityChunk) setActionLabel(a callAction, rows []*toolDisclosureRow, 
 // what it was called with.
 func toolRowName(r *toolDisclosureRow) string {
 	if r.toolName == "" {
-		return bashSummaryLine(r.label)
+		return turnfmt.BashSummaryLine(r.label)
 	}
 	subject := strings.TrimSpace(strings.TrimPrefix(r.label, r.toolName))
-	return bashSummaryLine(strings.TrimSpace(compactToolName(r.toolName) + " " + subject))
+	return turnfmt.BashSummaryLine(strings.TrimSpace(compactToolName(r.toolName) + " " + subject))
 }
 
 func actionLabel(a callAction, rows []*toolDisclosureRow, tense labelTense) string {

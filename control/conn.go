@@ -128,11 +128,11 @@ func (c *Conn) fail(err error) {
 		c.err = err
 		pending := c.pending
 		c.pending = map[uint64]chan rpcReply{}
+		close(c.done)
 		c.mu.Unlock()
 		for _, ch := range pending {
 			close(ch)
 		}
-		close(c.done)
 	})
 }
 

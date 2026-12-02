@@ -28,8 +28,8 @@ func (s suspendTrackingScreen) Resume() error {
 
 func TestCtrlZRequestsSuspendWithoutChangingComposerState(t *testing.T) {
 	r := newManagedREPL(&Config{}, "ctx", 0, 0)
-	r.model.ed.setText("unfinished draft")
-	r.model.hist.searching = true
+	r.model.ed.SetText("unfinished draft")
+	r.model.hist.StartSearch()
 
 	if quit := r.handleEvent(ui.Event{Type: ui.KeyboardEvent, ID: "<C-z>"}); quit {
 		t.Fatal("Ctrl-Z requested quit")
@@ -39,10 +39,10 @@ func TestCtrlZRequestsSuspendWithoutChangingComposerState(t *testing.T) {
 	default:
 		t.Fatal("Ctrl-Z did not request process suspension")
 	}
-	if got := r.model.ed.text(); got != "unfinished draft" {
+	if got := r.model.ed.Text(); got != "unfinished draft" {
 		t.Fatalf("composer after Ctrl-Z = %q, want unchanged draft", got)
 	}
-	if !r.model.hist.searching {
+	if !r.model.hist.Searching() {
 		t.Fatal("Ctrl-Z should preserve reverse search across fg")
 	}
 }

@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/style"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnfmt"
 	"github.com/alexschlessinger/pollytool/llm"
 	rw "github.com/mattn/go-runewidth"
 )
@@ -25,23 +26,23 @@ func formatStatusModel(model, speed string) string {
 
 // Use two rows only when necessary. Each row is fitted independently to
 // preserve activity, outcome, and elapsed time.
-func renderLineActivityRows(activity, status []turnDockField, width int) []string {
+func renderLineActivityRows(activity, status []turnfmt.DockField, width int) []string {
 	// At very small widths the outcome and elapsed time need both rows by
 	// themselves. Drop activity/usage first, then indentation, to keep these
 	// two facts whole wherever the terminal can hold their individual labels.
-	if len(status) > 0 && status[0].elapsed != "" && turnDockFieldsWidth(status[:1]) > width {
+	if len(status) > 0 && status[0].Elapsed != "" && turnfmt.DockFieldsWidth(status[:1]) > width {
 		primary := status[0]
 		var rows []string
-		for _, field := range []turnDockField{lineOutcomeField(primary.outcome, ""), mutedField(primary.elapsed, false)} {
-			if field.raw == "" {
+		for _, field := range []turnfmt.DockField{lineOutcomeField(primary.Outcome, ""), mutedField(primary.Elapsed, false)} {
+			if field.Raw == "" {
 				continue
 			}
 			rowWidth := width
-			withoutIndent := rw.StringWidth(field.raw)+2 > width
+			withoutIndent := rw.StringWidth(field.Raw)+2 > width
 			if withoutIndent {
 				rowWidth += 2
 			}
-			row, _ := renderTurnActivityRow([]turnDockField{field}, rowWidth)
+			row, _ := turnfmt.RenderActivityRow([]turnfmt.DockField{field}, rowWidth)
 			if withoutIndent {
 				row = strings.TrimPrefix(row, "  ")
 			}
@@ -49,20 +50,20 @@ func renderLineActivityRows(activity, status []turnDockField, width int) []strin
 		}
 		return rows
 	}
-	all := append(append([]turnDockField(nil), activity...), status...)
+	all := append(append([]turnfmt.DockField(nil), activity...), status...)
 	if len(all) == 0 {
 		return nil
 	}
-	if turnDockFieldsWidth(all) <= width {
-		row, _ := renderTurnActivityRow(all, width)
+	if turnfmt.DockFieldsWidth(all) <= width {
+		row, _ := turnfmt.RenderActivityRow(all, width)
 		return []string{row}
 	}
 	var rows []string
-	for _, fields := range [][]turnDockField{activity, status} {
+	for _, fields := range [][]turnfmt.DockField{activity, status} {
 		if len(fields) == 0 {
 			continue
 		}
-		row, _ := renderTurnActivityRow(fields, width)
+		row, _ := turnfmt.RenderActivityRow(fields, width)
 		if strings.TrimSpace(row) != "" {
 			rows = append(rows, row)
 		}
@@ -73,10 +74,10 @@ func renderLineActivityRows(activity, status []turnDockField, width int) []strin
 // lineOutcomeField is the trailer's outcome. A successful turn needs no mark
 // and opens with its elapsed time alone; the other outcomes keep the TUI's
 // words, and a failure keeps its ✗.
-func lineOutcomeField(outcome turnOutcome, elapsed string) turnDockField {
-	field := turnOutcomeField(outcome, elapsed)
-	if outcome == turnOutcomeDone {
-		field.raw, field.rendered = elapsed, style.Styled(elapsed, "muted", "")
+func lineOutcomeField(outcome turnfmt.Outcome, elapsed string) turnfmt.DockField {
+	field := turnfmt.OutcomeField(outcome, elapsed)
+	if outcome == turnfmt.OutcomeDone {
+		field.Raw, field.Rendered = elapsed, style.Styled(elapsed, "muted", "")
 	}
 	return field
 }
@@ -118,8 +119,8 @@ func formatLiveElapsed(d time.Duration) string {
 // "~102 tok/s", "  98 tok/s") and holds the slot with "   — tok/s" while an
 // attached turnAggregate is waiting for its first sample, keeping model and
 // elapsed columns stationary from turn start.
-func formatLiveTokPerSec(tp turnThroughput, hasAgg bool) string {
-	if s := formatTokPerSec(tp); s != "" {
+func formatLiveTokPerSec(tp turnfmt.Throughput, hasAgg bool) string {
+	if s := turnfmt.FormatTokPerSec(tp); s != "" {
 		return fmt.Sprintf("%10s", s)
 	}
 	if hasAgg {
@@ -132,11 +133,11 @@ func formatLiveTokPerSec(tp turnThroughput, hasAgg bool) string {
 // reserved slot for the estimate mark ("%1s$%.2f", matching the TUI status
 // bar) so settling an estimate or crossing precision thresholds never shifts
 // neighboring fields.
-func formatLiveCost(cost turnCost) string {
-	if !cost.known {
+func formatLiveCost(cost turnfmt.Cost) string {
+	if !cost.Known {
 		return ""
 	}
-	return fmt.Sprintf("%1s$%.2f", estimateMark(cost.estimated), cost.usd)
+	return fmt.Sprintf("%1s$%.2f", turnfmt.EstimateMark(cost.Estimated), cost.USD)
 }
 
 // dimStatusLine paints a settled status line in calm ANSI dim, breaking out to
@@ -322,7 +323,7 @@ func formatLiveStatusRow(left, right []liveStatusField, width int, color bool) s
 
 func (a *lineActivity) liveRow(width int) string {
 	now := time.Now()
-	left := []liveStatusField{{text: a.spinnerAt(now) + " " + a.busyLabelAt(now), drop: 0, alert: a.retry.waiting}}
+	left := []liveStatusField{{text: a.spinnerAt(now) + " " + a.busyLabelAt(now), drop: 0, alert: a.retry.Waiting}}
 	if a.notice != "" {
 		notice := strings.TrimSpace(a.notice)
 		left = append(left, liveStatusField{
@@ -336,7 +337,7 @@ func (a *lineActivity) liveRow(width int) string {
 	// instead of shifting model, elapsed, tok/s, or cost.
 	var right []liveStatusField
 	for _, cf := range a.countFields() {
-		right = append(right, liveStatusField{text: cf.raw, drop: 1})
+		right = append(right, liveStatusField{text: cf.Raw, drop: 1})
 	}
 	if model := formatStatusModel(a.model, a.modelSpeed); model != "" {
 		right = append(right, liveStatusField{text: model, drop: 2})
@@ -370,28 +371,28 @@ func (ui *lineTurnUI) activityRowsLocked(settled bool) []string {
 		return []string{a.liveRow(width)}
 	}
 
-	var activity []turnDockField
-	var status []turnDockField
+	var activity []turnfmt.DockField
+	var status []turnfmt.DockField
 	if model := formatStatusModel(a.model, a.modelSpeed); model != "" {
 		activity = append(activity, mutedField(model, true))
 	}
 	if a.reasoned {
-		activity = append(activity, accentField(reasoningDisclosureLabel(false, false, a.thought)))
+		activity = append(activity, accentField(turnfmt.ReasoningDisclosureLabel(false, false, a.thought)))
 	}
 	activity = append(activity, a.countFields()...)
-	status = append(status, lineOutcomeField(a.outcome, formatElapsed(a.elapsed)))
+	status = append(status, lineOutcomeField(a.outcome, turnfmt.FormatElapsed(a.elapsed)))
 
 	in, out, estimated, cost, tp := a.effectiveUsage()
-	if field, ok := turnTokenField(in, out, estimated); ok {
+	if field, ok := turnfmt.TokenField(in, out, estimated); ok {
 		status = append(status, field)
 	}
-	if field, ok := turnTokPerSecField(tp); ok {
+	if field, ok := turnfmt.TokPerSecField(tp); ok {
 		status = append(status, field)
 	}
-	if field, ok := turnCacheField(a.cache); ok {
+	if field, ok := turnfmt.CacheField(a.cache); ok {
 		status = append(status, field)
 	}
-	if field, ok := turnCostField(cost); ok {
+	if field, ok := turnfmt.CostField(cost); ok {
 		status = append(status, field)
 	}
 	rows := renderLineActivityRows(activity, status, width)

@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/markdown"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnfmt"
 	"github.com/alexschlessinger/pollytool/llm"
 	"github.com/alexschlessinger/pollytool/messages"
 	"github.com/alexschlessinger/pollytool/sessions"
@@ -444,11 +445,11 @@ func newManagedReplCommandContext(r *managedREPL) *replCommandContext {
 			r.model.setPlanProgress(plan, todos)
 			r.model.clearDisplay()
 			r.model.clearRestoredDraft()
-			r.model.lastOutcome = turnOutcomeNone
+			r.model.lastOutcome = turnfmt.OutcomeNone
 			r.model.lastIn = 0
 			r.model.lastOut = 0
 			r.model.lastEstimated = false
-			r.model.lastCost = turnCost{}
+			r.model.lastCost = turnfmt.Cost{}
 			r.model.settledDock = turnDockState{}
 			// Keep the epoch moving so an inspector on a wiped item sees the change.
 			r.model.displayCatalog = displayCatalog{epoch: r.model.displayCatalog.epoch + 1}
@@ -907,9 +908,9 @@ func contextDetails(ctx *replCommandContext) []string {
 		lines = append(lines, "model: "+llm.ModelName(settings.Model))
 	}
 	if budget := ctx.state.currentBudget(settings); budget != nil {
-		lines = append(lines, budget.details(settings.CompactModel)...)
+		lines = append(lines, budget.Details(settings.CompactModel)...)
 	} else if limit := settings.contextLimit(0); limit > 0 {
-		lines = append(lines, "input budget: at most "+humanizeTokens(limit), "")
+		lines = append(lines, "input budget: at most "+turnfmt.HumanizeTokens(limit), "")
 	} else {
 		lines = append(lines, "input budget: unlimited", "")
 	}
@@ -918,7 +919,7 @@ func contextDetails(ctx *replCommandContext) []string {
 		return []string{fmt.Sprintf("context unavailable: %v", err)}
 	}
 	if size, ok := lastCountedSize(history); ok {
-		lines = append(lines, "request: "+humanizeTokens(size)+" (provider count)")
+		lines = append(lines, "request: "+turnfmt.HumanizeTokens(size)+" (provider count)")
 	}
 	if ctx.lastTurn != nil {
 		if turn := ctx.lastTurn(); turn != "" {

@@ -86,7 +86,7 @@ func (r *managedREPL) pickCommandInHost() bool {
 			}
 		case isSkill:
 			// A skill is named at the start of the prompt it is for.
-			r.model.ed.setText("/" + skill + " " + r.model.ed.text())
+			r.model.ed.SetText("/" + skill + " " + r.model.ed.Text())
 		default:
 			if cmd, ok := registry.get(answer.ID); ok {
 				r.typeCommandLocked(cmd)
@@ -101,7 +101,7 @@ func (r *managedREPL) pickCommandInHost() bool {
 // model's lock.
 func (r *managedREPL) typeCommandLocked(cmd replCommand) {
 	m := r.model
-	draft := m.ed.text()
+	draft := m.ed.Text()
 	drafted := strings.TrimSpace(draft) != ""
 	if strings.Contains(cmd.usage, "<") {
 		if drafted {
@@ -109,13 +109,13 @@ func (r *managedREPL) typeCommandLocked(cmd replCommand) {
 			m.appendNoticeLine("usage: " + cmd.usage)
 			return
 		}
-		m.ed.setText(cmd.name + " ")
+		m.ed.SetText(cmd.name + " ")
 		return
 	}
-	m.ed.setText(cmd.name)
+	m.ed.SetText(cmd.name)
 	r.submitComposerLocked()
 	if drafted {
-		m.ed.setText(draft)
+		m.ed.SetText(draft)
 	}
 }
 

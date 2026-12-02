@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnfmt"
 	"github.com/alexschlessinger/pollytool/llm"
 	"github.com/alexschlessinger/pollytool/messages"
 	ui "github.com/metaspartan/gotui/v5"
@@ -393,7 +394,7 @@ func TestThoughtsGoWithTheCallsTheyLed(t *testing.T) {
 	ui.ShowThinking("where to start")
 	m.thinkingSegmentStart = time.Now().Add(-3 * time.Second)
 	alone := onlyChunks(t, m)
-	if len(alone) != 1 || alone[0].group != chunkThought || alone[0].kind != activityThought || !alone[0].live || !strings.HasPrefix(alone[0].label, "thinking… 3s") {
+	if len(alone) != 1 || alone[0].group != chunkThought || alone[0].kind != turnfmt.ActivityThought || !alone[0].live || !strings.HasPrefix(alone[0].label, "thinking… 3s") {
 		t.Fatalf("a streaming thought = %+v", chunkHeaders(alone))
 	}
 	thoughtKey := alone[0].key
@@ -654,7 +655,7 @@ func TestKeyboardReachesEveryHeaderThoughtAndCall(t *testing.T) {
 	}
 	tui.AppendAssistantText("Done.")
 	r.endTurn(nil)
-	m.ed.setText("keep draft")
+	m.ed.SetText("keep draft")
 	record := m.reasoningRecords.get(m.reasoningOrder[0])
 
 	// Folded, the header is the only stop.
@@ -686,8 +687,8 @@ func TestKeyboardReachesEveryHeaderThoughtAndCall(t *testing.T) {
 	second := toolOutputLink{recordID: record.id, key: m.thoughtPartKey(record, 1), action: thoughtPartAction}.keyboardKey()
 	chooseInlineTestAction(t, r, second)
 	inlineTestKey(r, "<Enter>")
-	if record.partOpen(0) || !record.partOpen(1) || m.ed.text() != "keep draft" {
-		t.Fatalf("Enter on the second thought: parts open %v/%v, draft %q", record.partOpen(0), record.partOpen(1), m.ed.text())
+	if record.partOpen(0) || !record.partOpen(1) || m.ed.Text() != "keep draft" {
+		t.Fatalf("Enter on the second thought: parts open %v/%v, draft %q", record.partOpen(0), record.partOpen(1), m.ed.Text())
 	}
 	if text := shown(m, 100); !strings.Contains(text, "reasoning about b") || strings.Contains(text, "reasoning about a") {
 		t.Fatalf("the selected thought alone wants its text: %q", text)

@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnfmt"
 	"github.com/alexschlessinger/pollytool/llm"
 )
 
@@ -26,7 +27,7 @@ func TestModelPricingUsesSelectedRouteAndAdvertisedUnits(t *testing.T) {
 		{"org/model:host", "$3.5 in"},
 		{"org/model:unknown", ""}, {"org/model:missing", ""}, {"org/", ""},
 	} {
-		f.model.setText(tc.name)
+		f.model.SetText(tc.name)
 		if got := f.modelPricing(); got != tc.want {
 			t.Fatalf("%s: %q, want %q", tc.name, got, tc.want)
 		}
@@ -40,7 +41,7 @@ func TestModelPricingPreservesFreeAndOmitsUnspecifiedOrInvalidPrices(t *testing.
 			{Item: "cached_input", Amount: -1, Currency: "USD", Unit: "token"},
 		},
 	}}}
-	f.model.setText("org/model")
+	f.model.SetText("org/model")
 	if got := f.modelPricing(); got != "$0 in" {
 		t.Fatal(got)
 	}
@@ -96,18 +97,18 @@ func TestModelRatesForRoute(t *testing.T) {
 		},
 	}
 	close := func(a, b float64) bool { return math.Abs(a-b) < 1e-15 }
-	aggregate := modelRatesFor(info, "")
-	if !aggregate.known || !close(aggregate.in, 2e-6) || !close(aggregate.out, 8e-6) ||
-		!aggregate.hasCacheRead || !close(aggregate.cacheRead, 0.5e-6) ||
-		!aggregate.hasCacheWrite || !close(aggregate.cacheWrite, 2.5e-6) {
+	aggregate := turnfmt.ModelRatesFor(info, "")
+	if !aggregate.Known || !close(aggregate.In, 2e-6) || !close(aggregate.Out, 8e-6) ||
+		!aggregate.HasCacheRead || !close(aggregate.CacheRead, 0.5e-6) ||
+		!aggregate.HasCacheWrite || !close(aggregate.CacheWrite, 2.5e-6) {
 		t.Fatalf("aggregate rates = %+v", aggregate)
 	}
-	pinned := modelRatesFor(info, "host")
-	if !pinned.known || !close(pinned.in, 3e-6) || !close(pinned.out, 9e-6) || pinned.hasCacheRead || pinned.hasCacheWrite {
+	pinned := turnfmt.ModelRatesFor(info, "host")
+	if !pinned.Known || !close(pinned.In, 3e-6) || !close(pinned.Out, 9e-6) || pinned.HasCacheRead || pinned.HasCacheWrite {
 		t.Fatalf("pinned rates = %+v; endpoint prices must not borrow aggregate cache rates", pinned)
 	}
 	for _, host := range []string{"half", "euro", "missing"} {
-		if rates := modelRatesFor(info, host); rates.known {
+		if rates := turnfmt.ModelRatesFor(info, host); rates.Known {
 			t.Fatalf("%s: rates known = %+v", host, rates)
 		}
 	}

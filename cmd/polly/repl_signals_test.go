@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnfmt"
 	"github.com/alexschlessinger/pollytool/llm"
 	"github.com/alexschlessinger/pollytool/messages"
 )
@@ -69,7 +70,7 @@ func TestHiddenIncompleteTurnSignalsTheVisibleTab(t *testing.T) {
 	busy.model.mu.Lock()
 	unseen := busy.model.unseenOutcome
 	busy.model.mu.Unlock()
-	if unseen != turnOutcomeIncomplete {
+	if unseen != turnfmt.OutcomeIncomplete {
 		t.Fatalf("unseen outcome = %v", unseen)
 	}
 }

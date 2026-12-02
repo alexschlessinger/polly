@@ -48,7 +48,7 @@ func prepareLiveDisplay(saved *replModel, tail []messages.ChatMessage) *replMode
 		}
 	}
 	m.restoredDraft, m.restoredPersistence = nil, nil
-	m.ed.setText("")
+	m.ed.SetText("")
 	m.clearTurnDock()
 	for _, msg := range tail {
 		m.rememberArtifactAttachments(msg)

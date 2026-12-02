@@ -1,4 +1,4 @@
-package main
+package turnfmt
 
 import (
 	"regexp"
@@ -44,7 +44,7 @@ func TestBashSummaryPreservesShellStructure(t *testing.T) {
 		{"echo 'unterminated\nnext line", "echo 'unterminated …"},
 	} {
 		t.Run(tc.command, func(t *testing.T) {
-			if got := newBashSummary(tc.command).fit(200); got != tc.want {
+			if got := NewBashSummary(tc.command).Fit(200); got != tc.want {
 				t.Fatalf("summary = %q, want %q", got, tc.want)
 			}
 		})
@@ -53,51 +53,45 @@ func TestBashSummaryPreservesShellStructure(t *testing.T) {
 
 func TestBashSummaryBudgetsStagesAndPaths(t *testing.T) {
 	command := "go test ./cmd/polly -run TestExpandedToolDisclosure -count=1 | tail -40"
-	summary := newBashSummary(command)
-	if got := summary.fit(40); !strings.HasPrefix(got, "go test ") || !strings.HasSuffix(got, " | tail -40") || !strings.Contains(got, "…") {
+	summary := NewBashSummary(command)
+	if got := summary.Fit(40); !strings.HasPrefix(got, "go test ") || !strings.HasSuffix(got, " | tail -40") || !strings.Contains(got, "…") {
 		t.Fatalf("pipeline lost a stage: %q", got)
 	}
 	path := "cat cmd/polly/internal/termimg/assets/logo.png"
-	if got := newBashSummary(path).fit(32); got != "cat cmd/…/logo.png" {
+	if got := NewBashSummary(path).Fit(32); got != "cat cmd/…/logo.png" {
 		t.Fatalf("path summary = %q", got)
 	}
 	for _, command := range []string{command, path, "echo '界界界界界界界界界界界界界界界界界界界界'", "echo [x] && git status || exit 1", "echo \t hello", strings.Repeat("x", 70<<10)} {
-		summary := newBashSummary(command)
+		summary := NewBashSummary(command)
 		for width := 1; width <= 150; width++ {
-			got := summary.fit(width)
+			got := summary.Fit(width)
 			if rw.StringWidth(got) > width || strings.ContainsAny(got, "\n\t\r") {
 				t.Fatalf("width %d summary overflows: %q", width, got)
 			}
 		}
 	}
-	if got := summary.fit(200); got != command {
+	if got := summary.Fit(200); got != command {
 		t.Fatalf("widening did not restore command: %q", got)
 	}
 }
 
-// A script too long for its row shows how it begins: its first commands, each
-// with room to be read, then an ellipsis after the operator that led to the
-// rest. It is never a stub of every command.
 func TestBashSummaryShowsALongScriptsFirstCommands(t *testing.T) {
 	const script = "set -e -o pipefail; git diff --check; git ls-files -zco --exclude-standard '*.go' | while IFS= read -r -d '' p; do if test -f \"$p\"; then printf '%s\\0' \"$p\"; fi; done | xargs -0 gofmt -l; git diff -U3 -- cmd/polly/repl_transcript.go | grep -C 7 -E 'hold|until'; git diff --stat | grep -A47 handoff || test \"$?\" = 1"
-	summary := newBashSummary(script)
+	summary := NewBashSummary(script)
 	for width, want := range map[int]string{
 		131: `git diff --check ; git ls-files -zco --exclude-standard '*.go' | while IFS= read -r -d '' p; do if test -f… | xargs -0 gofmt -l ; …`,
 		60:  `git diff --check ; git ls-files -zco --exclude-standard… | …`,
 	} {
-		if got := summary.fit(width); got != want {
+		if got := summary.Fit(width); got != want {
 			t.Errorf("width %d:\n got %q\nwant %q", width, got, want)
 		}
 	}
 	operators := regexp.MustCompile(` (;|\||\|\||&&) `)
 	for width := 1; width <= 400; width++ {
-		got := summary.fit(width)
+		got := summary.Fit(width)
 		if rw.StringWidth(got) > width {
 			t.Fatalf("width %d overflows: %q", width, got)
 		}
-		// A command cut short still has a third of the row, up to
-		// bashStageRoom columns; only the first may have less, when the row
-		// is too narrow to promise even that.
 		room := min(bashStageRoom, max(bashStageStub, width/3))
 		for i, stage := range operators.Split(strings.TrimSuffix(got, " …"), -1) {
 			if i > 0 && strings.HasSuffix(stage, "…") && rw.StringWidth(stage) < room {
@@ -105,7 +99,7 @@ func TestBashSummaryShowsALongScriptsFirstCommands(t *testing.T) {
 			}
 		}
 	}
-	if got := summary.fit(400); strings.Contains(got, "…") || !strings.HasPrefix(got, "git diff --check ; git ls-files") || !strings.HasSuffix(got, `|| test "$?" = 1`) {
+	if got := summary.Fit(400); strings.Contains(got, "…") || !strings.HasPrefix(got, "git diff --check ; git ls-files") || !strings.HasSuffix(got, `|| test "$?" = 1`) {
 		t.Fatalf("a row wide enough shows the whole script: %q", got)
 	}
 }
@@ -113,9 +107,9 @@ func TestBashSummaryShowsALongScriptsFirstCommands(t *testing.T) {
 func BenchmarkBashSummaryFitLongScript(b *testing.B) {
 	for _, count := range []int{1000, 4000, 16000, 28000} {
 		b.Run(strconv.Itoa(count), func(b *testing.B) {
-			summary := newBashSummary(strings.Repeat(":;", count) + ":")
+			summary := NewBashSummary(strings.Repeat(":;", count) + ":")
 			for b.Loop() {
-				_ = summary.fit(100)
+				_ = summary.Fit(100)
 			}
 		})
 	}

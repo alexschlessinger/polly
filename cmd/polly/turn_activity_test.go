@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/style"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnfmt"
 	"github.com/alexschlessinger/pollytool/llm"
 	"github.com/alexschlessinger/pollytool/messages"
 )
@@ -18,18 +19,18 @@ import (
 func TestTurnCompletionParity(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
-		completion turnCompletion
-		want       turnOutcome
+		completion turnfmt.Completion
+		want       turnfmt.Outcome
 	}{
-		{"done", turnCompletion{}, turnOutcomeDone},
-		{"tokens", turnCompletion{Reason: messages.StopReasonMaxTokens}, turnOutcomeIncomplete},
-		{"iterations", turnCompletion{Err: llm.ErrMaxIterations}, turnOutcomeIncomplete},
-		{"saved iterations", turnCompletion{Err: &turnProgressSavedError{cause: llm.ErrMaxIterations}, ProgressSaved: true}, turnOutcomeIncomplete},
-		{"cancel", turnCompletion{Err: context.Canceled}, turnOutcomeCanceled},
-		{"cancel wins", turnCompletion{Reason: messages.StopReasonMaxTokens, Err: errors.Join(context.Canceled, io.ErrClosedPipe)}, turnOutcomeCanceled},
-		{"save failure", turnCompletion{Reason: messages.StopReasonMaxTokens, Err: errors.New("save failed")}, turnOutcomeFailed},
-		{"iteration and save failure", turnCompletion{Err: errors.Join(llm.ErrMaxIterations, errors.New("save failed"))}, turnOutcomeFailed},
-		{"output failure", turnCompletion{Reason: messages.StopReasonMaxTokens, Err: io.ErrClosedPipe}, turnOutcomeFailed},
+		{"done", turnfmt.Completion{}, turnfmt.OutcomeDone},
+		{"tokens", turnfmt.Completion{Reason: messages.StopReasonMaxTokens}, turnfmt.OutcomeIncomplete},
+		{"iterations", turnfmt.Completion{Err: llm.ErrMaxIterations}, turnfmt.OutcomeIncomplete},
+		{"saved iterations", turnfmt.Completion{Err: &turnProgressSavedError{cause: llm.ErrMaxIterations}, ProgressSaved: true}, turnfmt.OutcomeIncomplete},
+		{"cancel", turnfmt.Completion{Err: context.Canceled}, turnfmt.OutcomeCanceled},
+		{"cancel wins", turnfmt.Completion{Reason: messages.StopReasonMaxTokens, Err: errors.Join(context.Canceled, io.ErrClosedPipe)}, turnfmt.OutcomeCanceled},
+		{"save failure", turnfmt.Completion{Reason: messages.StopReasonMaxTokens, Err: errors.New("save failed")}, turnfmt.OutcomeFailed},
+		{"iteration and save failure", turnfmt.Completion{Err: errors.Join(llm.ErrMaxIterations, errors.New("save failed"))}, turnfmt.OutcomeFailed},
+		{"output failure", turnfmt.Completion{Reason: messages.StopReasonMaxTokens, Err: io.ErrClosedPipe}, turnfmt.OutcomeFailed},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			line, _, _ := activityTestUI(t, false, &Config{})
@@ -42,7 +43,7 @@ func TestTurnCompletionParity(t *testing.T) {
 			for _, ui := range []TurnUI{line, tui} {
 				ui.AppendAssistantText("partial answer")
 				ui.CompleteTurn(completion)
-				ui.CompleteTurn(turnCompletion{Err: errors.New("late failure"), Elapsed: time.Hour})
+				ui.CompleteTurn(turnfmt.Completion{Err: errors.New("late failure"), Elapsed: time.Hour})
 			}
 			r.endTurn(completion.Err)
 			if line.activity.outcome != tc.want || r.model.lastOutcome != tc.want {
@@ -52,7 +53,7 @@ func TestTurnCompletionParity(t *testing.T) {
 				t.Fatal("elapsed changed after completion")
 			}
 			r.model.beginTurn("new question")
-			tui.CompleteTurn(turnCompletion{Err: errors.New("stale generation")})
+			tui.CompleteTurn(turnfmt.Completion{Err: errors.New("stale generation")})
 			if r.model.completion != nil {
 				t.Fatal("late completion entered a newer turn")
 			}
@@ -93,7 +94,7 @@ func TestOutputFailureOverridesTokenCapAfterFlush(t *testing.T) {
 				ui.capabilities.surface = outputSurfaceLineANSI
 			}
 			code, err := executeTurnWithUserMessage(context.Background(), config, state, messages.ChatMessage{Role: messages.MessageRoleUser, Content: "hi"}, nil, nil, ui, false)
-			if code != 1 || !errors.Is(err, io.ErrClosedPipe) || ui.activity.outcome != turnOutcomeFailed {
+			if code != 1 || !errors.Is(err, io.ErrClosedPipe) || ui.activity.outcome != turnfmt.OutcomeFailed {
 				t.Fatalf("write failure classified as cap: code=%d err=%v outcome=%v", code, err, ui.activity.outcome)
 			}
 			if status.Len() != 0 {
@@ -117,7 +118,7 @@ func TestStderrWriteFailureKeepsDeliveredAnswerExitZero(t *testing.T) {
 				ui.capabilities.surface = outputSurfaceLineANSI
 			}
 			code, err := executeTurnWithUserMessage(context.Background(), config, state, messages.ChatMessage{Role: messages.MessageRoleUser, Content: "hi"}, nil, nil, ui, false)
-			if code != 0 || err != nil || ui.activity.outcome != turnOutcomeDone {
+			if code != 0 || err != nil || ui.activity.outcome != turnfmt.OutcomeDone {
 				t.Fatalf("stderr chrome failure changed the outcome: code=%d err=%v outcome=%v", code, err, ui.activity.outcome)
 			}
 			if !strings.Contains(answer.String(), "answer") {
@@ -140,7 +141,7 @@ func TestActivityRawAnswerBytesAcrossQuietModes(t *testing.T) {
 			line.AppendToolEnd(call, "result", time.Second, nil)
 			line.AppendToolMedia(call, []style.Image{{Alt: "receipt", Inspection: true}})
 			line.AppendAssistantText("after")
-			completion := turnCompletion{}
+			completion := turnfmt.Completion{}
 			want := "before continued\nafter\n"
 			if interrupted {
 				completion.Err = context.Canceled
@@ -179,12 +180,12 @@ func TestTurnActivityScopeParity(t *testing.T) {
 	child.RecordTurnTokens(5000, 5000, true) // live estimates stay off launch rows
 	child.RecordTurnTokens(900, 300, false)
 	child.AppendToolEnd(read, "child result", time.Second, nil)
-	child.CompleteTurn(turnCompletion{Err: context.Canceled})
+	child.CompleteTurn(turnfmt.Completion{Err: context.Canceled})
 	for _, ui := range []TurnUI{line, tui} {
 		ui.AppendToolEnd(spawn, "", time.Second, context.Canceled)
 		ui.RecordTurnTokens(100, 30, false)
 		ui.RecordTurnCost(0.0125, true)
-		ui.CompleteTurn(turnCompletion{Elapsed: time.Second})
+		ui.CompleteTurn(turnfmt.Completion{Elapsed: time.Second})
 	}
 	r.endTurn(nil)
 	dock := r.model.settledDock
@@ -192,7 +193,7 @@ func TestTurnActivityScopeParity(t *testing.T) {
 	if a.Tools != b.Tools || a.Images != b.Images || a.Agents != b.Agents || a.In != b.In || a.Out != b.Out || a.Cost != b.Cost || a.Reasoned != b.Reasoned {
 		t.Fatalf("parent summaries differ: line=%+v TUI=%+v", a, b)
 	}
-	if a.Tools != 1 || a.Images != 1 || a.Agents.Canceled != 1 || a.In != 100 || a.Out != 30 || a.Cost != (turnCost{usd: 0.0125, known: true, estimated: true}) {
+	if a.Tools != 1 || a.Images != 1 || a.Agents.Canceled != 1 || a.In != 100 || a.Out != 30 || a.Cost != (turnfmt.Cost{USD: 0.0125, Known: true, Estimated: true}) {
 		t.Fatalf("wrong parent accounting: %+v", a)
 	}
 	if launch := line.activity.launches[0]; launch.in != 900 || launch.out != 300 || launch.tools != 1 || launch.images != 1 {
@@ -201,33 +202,33 @@ func TestTurnActivityScopeParity(t *testing.T) {
 }
 
 func TestTurnUsageLastWriterWins(t *testing.T) {
-	u := turnUsage{}
-	u.project(llm.ProjectionStats{CountedTokens: 900, Budget: 2000})
-	if u.used != 900 || u.budget.input != 2000 {
+	u := turnfmt.Usage{}
+	u.Project(llm.ProjectionStats{CountedTokens: 900, Budget: 2000})
+	if u.Used != 900 || u.Budget.Input != 2000 {
 		t.Fatalf("projection did not set used/limit: %+v", u)
 	}
-	u.record(0, 10)
-	if u.used != 900 || u.peakIn != 0 || u.totalOut != 10 {
+	u.Record(0, 10)
+	if u.Used != 900 || u.PeakIn != 0 || u.TotalOut != 10 {
 		t.Fatalf("unreported input must keep the projection value: %+v", u)
 	}
-	u.record(1000, 30)
-	if u.used != 1000 {
+	u.Record(1000, 30)
+	if u.Used != 1000 {
 		t.Fatalf("measured input must overwrite the projection: %+v", u)
 	}
-	u.record(1200, 20)
-	if u.used != 1200 || u.peakIn != 1200 || u.totalOut != 60 {
+	u.Record(1200, 20)
+	if u.Used != 1200 || u.PeakIn != 1200 || u.TotalOut != 60 {
 		t.Fatalf("peak/total must accumulate across iterations: %+v", u)
 	}
-	u.project(llm.ProjectionStats{CountedTokens: 400, Budget: 2000})
-	if u.used != 400 || u.budget.input != 2000 {
+	u.Project(llm.ProjectionStats{CountedTokens: 400, Budget: 2000})
+	if u.Used != 400 || u.Budget.Input != 2000 {
 		t.Fatalf("later projection did not take over: %+v", u)
 	}
 }
 
 func TestTurnUsageProjectsTheCountedSize(t *testing.T) {
-	var u turnUsage
-	u.project(llm.ProjectionStats{RequestEstimatedTokens: 300_000, CountedTokens: 180_000, Budget: 180_800})
-	if u.used != 180_000 || u.liveIn != 180_000 || u.budget.input != 180_800 || u.liveInReported {
+	var u turnfmt.Usage
+	u.Project(llm.ProjectionStats{RequestEstimatedTokens: 300_000, CountedTokens: 180_000, Budget: 180_800})
+	if u.Used != 180_000 || u.LiveIn != 180_000 || u.Budget.Input != 180_800 || u.LiveInReported {
 		t.Fatalf("counted projection = %+v", u)
 	}
 }

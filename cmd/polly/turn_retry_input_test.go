@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"testing"
 
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnfmt"
 	"github.com/alexschlessinger/pollytool/llm"
 	"github.com/alexschlessinger/pollytool/messages"
 	ui "github.com/metaspartan/gotui/v5"
@@ -41,7 +42,7 @@ func TestCanceledUsageOnlyTurnReusesUnchangedComposerInput(t *testing.T) {
 				writeImageFixture(t, path, 8, 8)
 				prompt += " " + r.model.registerAttachment(path, "retry.png")
 			}
-			r.model.ed.setText(prompt)
+			r.model.ed.SetText(prompt)
 			r.handleEvent(ui.Event{Type: ui.KeyboardEvent, ID: "<Enter>"})
 			awaitReferencePreparation(t, r)
 			prepared, ok := r.takePending()
@@ -74,7 +75,7 @@ func TestCanceledUsageOnlyTurnReusesUnchangedComposerInput(t *testing.T) {
 			}
 			execution.recordUsage(response)
 			err = execution.settlePersistence(response, context.Cause(ctx))
-			turnUI.CompleteTurn(turnCompletion{Err: err, ProgressSaved: turnProgressSaved(err)})
+			turnUI.CompleteTurn(turnfmt.Completion{Err: err, ProgressSaved: turnProgressSaved(err)})
 			r.endTurn(err)
 			history = testSessionHistory(t, session)
 			if len(history) != 3 || !history[1].IsUsageRecord() || history[1].GetInputTokens() != 80 || history[1].GetOutputTokens() != 7 {
@@ -85,8 +86,8 @@ func TestCanceledUsageOnlyTurnReusesUnchangedComposerInput(t *testing.T) {
 			if len(firstAudit) != 1 || firstAudit[0].InterruptionOrigin != "interactive_stop" {
 				t.Fatalf("cancellation audit=%+v", firstAudit)
 			}
-			if r.model.ed.text() != prompt {
-				t.Fatalf("composer did not restore input: %q", r.model.ed.text())
+			if r.model.ed.Text() != prompt {
+				t.Fatalf("composer did not restore input: %q", r.model.ed.Text())
 			}
 			if attached {
 				mutateAttachmentSource(t, path, "delete")

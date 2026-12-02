@@ -6,6 +6,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnfmt"
 	"github.com/alexschlessinger/pollytool/internal/ids"
 	"github.com/alexschlessinger/pollytool/llm"
 	"github.com/alexschlessinger/pollytool/messages"
@@ -93,7 +94,7 @@ func (a *turnAudit) finish(ctx context.Context, err error) messages.TurnAudit {
 		record.Status = "completed"
 	case record.InterruptionOrigin != "":
 		record.Status = "interrupted"
-	case retryPauseError(err):
+	case turnfmt.RetryPauseError(err):
 		record.Status = "retry_exhausted"
 	default:
 		record.Status = "failed"

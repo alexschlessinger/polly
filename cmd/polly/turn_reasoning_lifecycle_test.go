@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnfmt"
 	"github.com/alexschlessinger/pollytool/llm"
 	"github.com/alexschlessinger/pollytool/messages"
 	"github.com/alexschlessinger/pollytool/tools"
@@ -54,7 +55,7 @@ func TestTurnHiddenTextPausesThinking(t *testing.T) {
 	record := m.currentReasoningRecord()
 	m.thinkingSegmentStart = time.Now().Add(-2 * time.Second)
 	cb.OnCommentary(messages.AssistantText{Text: "hidden commentary"}, true)
-	if m.thinkingSegmentOpen || record.active || m.state == turnStateThinking || record.elapsed < 2*time.Second {
+	if m.thinkingSegmentOpen || record.active || m.state == turnfmt.StateThinking || record.elapsed < 2*time.Second {
 		t.Fatalf("commentary left a running clock: record=%+v state=%v", record, m.state)
 	}
 	first := record.elapsed
@@ -90,7 +91,7 @@ func TestLineHiddenTextPausesThinking(t *testing.T) {
 	cb.OnReasoning("first thought")
 	ui.activity.thinkingSince = time.Now().Add(-2 * time.Second)
 	cb.OnCommentary(messages.AssistantText{Text: "hidden commentary"}, true)
-	if !ui.activity.thinkingSince.IsZero() || ui.activity.state == turnStateThinking || ui.activity.thought < 2*time.Second {
+	if !ui.activity.thinkingSince.IsZero() || ui.activity.state == turnfmt.StateThinking || ui.activity.thought < 2*time.Second {
 		t.Fatalf("commentary left a running line clock: %+v", ui.activity)
 	}
 	first := ui.activity.thought

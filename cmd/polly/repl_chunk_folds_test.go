@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/style"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnfmt"
 	"github.com/alexschlessinger/pollytool/messages"
 	ui "github.com/metaspartan/gotui/v5"
 )
@@ -17,8 +18,8 @@ import (
 // a frame holding all of it shows, as painting does.
 func paintChunks(m *replModel, width int) []disclosurePlacement {
 	rows := (conversationView{}).Rows(m, width)
-	m.disclosurePlacements[activityAll] = m.visibleDisclosurePlacements(fullViewport(len(rows), width), activityAll)
-	return m.disclosurePlacements[activityAll]
+	m.disclosurePlacements[turnfmt.ActivityAll] = m.visibleDisclosurePlacements(fullViewport(len(rows), width), turnfmt.ActivityAll)
+	return m.disclosurePlacements[turnfmt.ActivityAll]
 }
 
 // clickHeader clicks the header of the chunk named key.
@@ -292,8 +293,8 @@ func TestCtrlOAppliesTheOtherStateAndClearsHandFolds(t *testing.T) {
 	if onScreen.end > len(rows) {
 		t.Fatalf("fixture viewport runs past the transcript: %d rows", len(rows))
 	}
-	m.disclosurePlacements[activityAll] = m.visibleDisclosurePlacements(onScreen, activityAll)
-	if got := m.disclosurePlacements[activityAll]; len(got) != 1 || got[0].key != keys[0] {
+	m.disclosurePlacements[turnfmt.ActivityAll] = m.visibleDisclosurePlacements(onScreen, turnfmt.ActivityAll)
+	if got := m.disclosurePlacements[turnfmt.ActivityAll]; len(got) != 1 || got[0].key != keys[0] {
 		t.Fatalf("fixture wants only the opened chunk's header in view: %+v", got)
 	}
 	if !m.toggleAllDisclosures(width) || m.depth != depthCollapsed || len(m.chunkFolds) != 0 {

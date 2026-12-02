@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/style"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnfmt"
 	"github.com/alexschlessinger/pollytool/sessions"
 	"github.com/alexschlessinger/pollytool/swarm"
 	rw "github.com/mattn/go-runewidth"
@@ -181,17 +182,17 @@ func (r *managedREPL) agentsInspectorEntries() map[string]agentsInspectorEntry {
 	return entries
 }
 
-func legacyAgentPresentation(rawStatus string, outcome turnOutcome, attention, active bool) (glyph, glyphColor, status string) {
+func legacyAgentPresentation(rawStatus string, outcome turnfmt.Outcome, attention, active bool) (glyph, glyphColor, status string) {
 	switch {
 	case attention:
 		return "!", "active", "approval"
 	case active:
 		return "●", "run", "running"
-	case outcome == turnOutcomeFailed || rawStatus == "failed":
+	case outcome == turnfmt.OutcomeFailed || rawStatus == "failed":
 		return "✗", "err", "failed"
-	case outcome == turnOutcomeDone || rawStatus == "done":
+	case outcome == turnfmt.OutcomeDone || rawStatus == "done":
 		return "✓", "ok", "done"
-	case outcome == turnOutcomeCanceled:
+	case outcome == turnfmt.OutcomeCanceled:
 		return "·", "muted", "canceled"
 	case rawStatus == "incomplete":
 		return "·", "muted", "paused"

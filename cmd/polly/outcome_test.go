@@ -9,6 +9,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnfmt"
 	"github.com/alexschlessinger/pollytool/llm"
 	"github.com/alexschlessinger/pollytool/messages"
 )
@@ -94,8 +95,8 @@ func TestBuildMetadata(t *testing.T) {
 	stats.record("read", nil)
 	stats.record("fetch", errors.New("timeout"))
 	stats.record("bash", nil)
-	tp := turnThroughput{tokensPerSec: 84.3, known: true}
-	m := buildMetadata(messages.StopReasonEndTurn, r, nil, "deepseek/deepseek-v4-flash", stats, 1200, 600, turnCost{}, tp, 8123)
+	tp := turnfmt.Throughput{TokensPerSec: 84.3, Known: true}
+	m := buildMetadata(messages.StopReasonEndTurn, r, nil, "deepseek/deepseek-v4-flash", stats, 1200, 600, turnfmt.Cost{}, tp, 8123)
 	if m.StopReason != messages.StopReasonEndTurn || m.Iterations != 3 ||
 		m.ToolCalls != 5 || m.ToolErrors != 1 || m.InputTokens != 1200 ||
 		m.OutputTokens != 600 || m.CacheReadTokens != 900 || m.CacheWriteTokens != 300 ||
@@ -111,7 +112,7 @@ func TestBuildMetadata(t *testing.T) {
 }
 
 func TestBuildMetadataHardError(t *testing.T) {
-	m := buildMetadata(messages.StopReasonError, nil, errors.New("api failed"), "m", &turnToolStats{}, 0, 0, turnCost{}, turnThroughput{}, 5)
+	m := buildMetadata(messages.StopReasonError, nil, errors.New("api failed"), "m", &turnToolStats{}, 0, 0, turnfmt.Cost{}, turnfmt.Throughput{}, 5)
 	if m.StopReason != messages.StopReasonError {
 		t.Fatalf("StopReason = %q, want error", m.StopReason)
 	}
@@ -140,7 +141,7 @@ func TestWriteMetadataBasicFields(t *testing.T) {
 		StopReason: messages.StopReasonMaxTokens, Model: "m", Iterations: 2,
 		ToolCalls: 4, ToolErrors: 0, InputTokens: 100, OutputTokens: 50,
 		CacheReadTokens: 80, CacheWriteTokens: 20,
-		Throughput: turnThroughput{tokensPerSec: 84.26, known: true},
+		Throughput: turnfmt.Throughput{TokensPerSec: 84.26, Known: true},
 		DurationMS: 99,
 	})
 	if got["stop_reason"] != "max_tokens" || got["model"] != "m" ||
@@ -199,11 +200,11 @@ func TestWriteMetadataCost(t *testing.T) {
 	if _, ok := got["cost_usd"]; ok {
 		t.Fatalf("unknown cost must be omitted: %#v", got)
 	}
-	_, got = renderMetadataJSON(t, metadataFields{StopReason: messages.StopReasonEndTurn, Cost: turnCost{usd: 0.0043210, known: true, estimated: true}})
+	_, got = renderMetadataJSON(t, metadataFields{StopReason: messages.StopReasonEndTurn, Cost: turnfmt.Cost{USD: 0.0043210, Known: true, Estimated: true}})
 	if got["cost_usd"] != 0.004321 || got["cost_estimated"] != true {
 		t.Fatalf("estimated cost = %#v", got)
 	}
-	_, got = renderMetadataJSON(t, metadataFields{StopReason: messages.StopReasonEndTurn, Cost: turnCost{usd: 1.23456, known: true}})
+	_, got = renderMetadataJSON(t, metadataFields{StopReason: messages.StopReasonEndTurn, Cost: turnfmt.Cost{USD: 1.23456, Known: true}})
 	if got["cost_usd"] != 1.23456 {
 		t.Fatalf("billed cost_usd = %#v", got["cost_usd"])
 	}

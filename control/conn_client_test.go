@@ -267,3 +267,39 @@ func TestConnCancelClearsWriteDeadlineAfterSuccess(t *testing.T) {
 		t.Fatalf("ping result = %s, want {\"ok\":true}", raw)
 	}
 }
+
+func TestConnFailSetsErrBeforeWakingPendingCalls(t *testing.T) {
+	for range 50 {
+		clientSide, serverSide := net.Pipe()
+		conn := NewConn(clientSide, nil)
+		gotReq := make(chan struct{})
+		go func() {
+			scanner := bufio.NewScanner(serverSide)
+			if scanner.Scan() {
+				close(gotReq)
+			}
+			_ = serverSide.Close()
+		}()
+
+		errCh := make(chan error, 1)
+		go func() {
+			_, err := conn.CallRaw(context.Background(), "prompt", []byte(`{}`))
+			if err == nil {
+				errCh <- errors.New("expected error from closed connection")
+				return
+			}
+			if conn.Err() == nil {
+				errCh <- errors.New("conn.Err() was nil after CallRaw woke on connection close")
+				return
+			}
+			errCh <- nil
+		}()
+
+		<-gotReq
+		if err := <-errCh; err != nil {
+			_ = conn.Close()
+			t.Fatal(err)
+		}
+		_ = conn.Close()
+	}
+}

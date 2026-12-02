@@ -10,6 +10,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/style"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnfmt"
 	"github.com/gdamore/tcell/v3"
 	ui "github.com/metaspartan/gotui/v5"
 )
@@ -98,7 +99,7 @@ func (m *replModel) fadeQueuedInput(index int, prefix string) {
 
 // A tab/focus change must not replay old highlights or resurrect queue labels.
 func (m *replModel) resetAffordances() {
-	m.streamTypewriter.instant = true
+	m.streamTypewriter.SnapNext()
 	for index, q := range m.affordances.queued {
 		if !q.fading.IsZero() {
 			m.endQueueFade(index)
@@ -149,8 +150,8 @@ func (m *replModel) expireAffordances(now time.Time) bool {
 }
 
 func (m *replModel) idleAffordanceCursor(now time.Time) bool {
-	return m.affordancesVisible() && !m.busy && m.approval == nil && !m.hist.searching &&
-		!m.pasting && !m.clipboardCapture && m.ed.text() == "" && now.Sub(m.affordances.inputAt) >= 700*time.Millisecond
+	return m.affordancesVisible() && !m.busy && m.approval == nil && !m.hist.Searching() &&
+		!m.pasting && !m.clipboardCapture && m.ed.Text() == "" && now.Sub(m.affordances.inputAt) >= 700*time.Millisecond
 }
 
 type affordanceSpan struct {
@@ -384,14 +385,14 @@ func (m *replModel) affordanceSpans(now time.Time, v transcriptViewport, cursor 
 	for _, block := range m.visual.blocks {
 		if len(block.rows) > 0 {
 			for _, label := range block.activityLabels {
-				if label.chunk < 1 || label.chunk > len(block.chunks) {
+				if label.Chunk < 1 || label.Chunk > len(block.chunks) {
 					continue
 				}
-				chunk := &block.chunks[label.chunk-1]
+				chunk := &block.chunks[label.Chunk-1]
 				visible := v.contains(offset + label.Y)
 				// The running turn's newest chunk hands its header on from
 				// call to call; any other chunk still at work sweeps.
-				if block.currentActivity && label.chunk == len(block.chunks) {
+				if block.currentActivity && label.Chunk == len(block.chunks) {
 					observedActivity = true
 					focus := chunk.latest
 					if focus == "" {
@@ -412,7 +413,7 @@ func (m *replModel) affordanceSpans(now time.Time, v transcriptViewport, cursor 
 				}
 			}
 			for _, field := range block.activityLabels {
-				if field.kind == activityAgents && v.contains(offset+field.Y) && field.Y < len(block.rows) {
+				if field.Kind == turnfmt.ActivityAgents && v.contains(offset+field.Y) && field.Y < len(block.rows) {
 					x, cols := agentCountCells(block.rows[field.Y], field)
 					add(x, v.screenY(offset+field.Y), cols, at, 1300*time.Millisecond, chromeColor("ok"))
 				}
@@ -454,7 +455,7 @@ func (m *replModel) affordanceSpans(now time.Time, v transcriptViewport, cursor 
 }
 
 // Select just the completed number, or the total when no agents remain running.
-func agentCountCells(row []ui.Cell, field turnDockPlacement) (int, int) {
+func agentCountCells(row []ui.Cell, field turnfmt.DockPlacement) (int, int) {
 	var text strings.Builder
 	for _, cx := range ui.BuildCellWithXArray(row) {
 		if cx.X >= field.X && cx.X < field.X+field.Cols {

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/style"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnfmt"
 	"github.com/alexschlessinger/pollytool/control"
 	"github.com/alexschlessinger/pollytool/control/controltest"
 	"github.com/alexschlessinger/pollytool/llm"
@@ -35,7 +36,7 @@ type recordingTurnUI struct {
 	notices    []string
 	in, out    int
 	used       int
-	completion *turnCompletion
+	completion *turnfmt.Completion
 	retries    int
 }
 
@@ -87,12 +88,12 @@ func (u *recordingTurnUI) RecordTurnTokens(in, out int, _ bool) {
 	u.in, u.out = in, out
 	u.mu.Unlock()
 }
-func (u *recordingTurnUI) RecordContextUsage(used int, _ bool, _ contextBudgetDetails) {
+func (u *recordingTurnUI) RecordContextUsage(used int, _ bool, _ turnfmt.BudgetDetails) {
 	u.mu.Lock()
 	u.used = used
 	u.mu.Unlock()
 }
-func (u *recordingTurnUI) CompleteTurn(c turnCompletion) {
+func (u *recordingTurnUI) CompleteTurn(c turnfmt.Completion) {
 	u.mu.Lock()
 	u.completion = &c
 	u.mu.Unlock()
@@ -977,10 +978,10 @@ func TestRemoteChildrenCountReplayedDeltasOnce(t *testing.T) {
 
 type aggregateTurnUIRecorder struct {
 	recordingTurnUI
-	agg *turnAggregate
+	agg *turnfmt.Aggregate
 }
 
-func (u *aggregateTurnUIRecorder) SetTurnAggregate(agg *turnAggregate) { u.agg = agg }
+func (u *aggregateTurnUIRecorder) SetTurnAggregate(agg *turnfmt.Aggregate) { u.agg = agg }
 
 // An agent whose events this view never saw, as after attaching late or a
 // dropped connection, is still in the turn's own record of what its agents
@@ -1003,8 +1004,8 @@ func TestBackendTurnTotalsCountAgentsItsEventsMissed(t *testing.T) {
 	if ui.agg == nil {
 		t.Fatal("the turn bound no aggregate")
 	}
-	if snap := ui.agg.snapshot(); snap.in != 1700 || snap.out != 85 {
-		t.Fatalf("totals = %d in, %d out; want 1700 and 85 with the agent's 700 and 60", snap.in, snap.out)
+	if snap := ui.agg.Snapshot(); snap.In != 1700 || snap.Out != 85 {
+		t.Fatalf("totals = %d in, %d out; want 1700 and 85 with the agent's 700 and 60", snap.In, snap.Out)
 	}
 }
 

@@ -12,7 +12,9 @@ import (
 	"time"
 
 	"github.com/alexschlessinger/pollytool/artifacts"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/sessiontree"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/termimg"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnfmt"
 	"github.com/alexschlessinger/pollytool/messages"
 	"github.com/alexschlessinger/pollytool/sessions"
 	"github.com/gdamore/tcell/v3"
@@ -157,16 +159,16 @@ func TestFocusedNavigationAddressesInspector(t *testing.T) {
 		waitInspector(t, r, mode.width)
 		r.render()
 		s := r.workspace().viewState(i.target)
-		r.model.ed.setText("draft")
+		r.model.ed.SetText("draft")
 		key("<Tab>")
-		if !i.focused || r.model.ed.text() != "draft" {
+		if !i.focused || r.model.ed.Text() != "draft" {
 			t.Fatal("Tab did not focus the inspector while preserving the draft")
 		}
 		key("<Tab>")
 		if i.focused {
 			t.Fatal("Tab did not return focus to the composer")
 		}
-		r.model.ed.setText("")
+		r.model.ed.SetText("")
 		key("<Tab>")
 		if !i.focused {
 			t.Fatal("Tab on an empty composer did not focus the inspector")
@@ -199,13 +201,13 @@ func TestFocusedNavigationAddressesInspector(t *testing.T) {
 		if !r.model.followBottom {
 			t.Fatal("inspector paging scrolled the conversation")
 		}
-		r.model.ed.setText("draft")
+		r.model.ed.SetText("draft")
 		key("<C-a>")
-		if r.model.ed.cursor != 0 || !i.focused {
+		if r.model.ed.Cursor() != 0 || !i.focused {
 			t.Fatal("Ctrl-A stopped addressing the editor")
 		}
 		key("<C-e>")
-		if r.model.ed.cursor != 5 {
+		if r.model.ed.Cursor() != 5 {
 			t.Fatal("Ctrl-E stopped addressing the editor")
 		}
 		key("<Escape>")
@@ -217,13 +219,13 @@ func TestFocusedNavigationAddressesInspector(t *testing.T) {
 		if s.top != top || !s.follow {
 			t.Fatal("unfocused Up scrolled the inspector")
 		}
-		r.model.ed.setText("")
+		r.model.ed.SetText("")
 		key("<Tab>")
 		key("x")
-		if r.model.ed.text() != "x" || i.focused {
+		if r.model.ed.Text() != "x" || i.focused {
 			t.Fatal("typing did not return focus to the composer")
 		}
-		r.model.ed.setText("")
+		r.model.ed.SetText("")
 	}
 }
 
@@ -259,14 +261,14 @@ func TestInspectorEscapeClosesBeforeCancelAndTypingStaysInComposer(t *testing.T)
 	r.model.appendThinking("inspect me")
 	r.inspect(tabViewTarget(r.visibleTab()))
 	r.handleEvent(ui.Event{Type: ui.KeyboardEvent, ID: "x"})
-	if r.model.ed.text() != "x" {
+	if r.model.ed.Text() != "x" {
 		t.Fatal("opening inspection took keyboard focus")
 	}
 	r.handleEvent(ui.Event{Type: ui.KeyboardEvent, ID: "<F6>"})
 	for _, key := range []string{"z", "[", "]", "b", "f", "/", "n", "m", "-", "+", "a", "r"} {
 		r.handleEvent(ui.Event{Type: ui.KeyboardEvent, ID: key})
 	}
-	if r.model.ed.text() != "xz[]bf/nm-+ar" {
+	if r.model.ed.Text() != "xz[]bf/nm-+ar" {
 		t.Fatal("inspector consumed composer input after F6")
 	}
 	r.model.busy = true
@@ -292,11 +294,11 @@ func TestWorkspaceParentIdentitySurvivesDeletionAndNameReuse(t *testing.T) {
 	if err := parent.Close(); err != nil {
 		t.Fatal(err)
 	}
-	e, err := resolveWorkspaceEntry(ctx, store.(sessions.ViewStore), "child")
+	e, err := sessiontree.ResolveWorkspace(ctx, store.(sessions.ViewStore), "child")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if e.root.Metadata.Name != "parent" || e.orphan {
+	if e.Root.Metadata.Name != "parent" || e.Orphan {
 		t.Fatalf("entry = %#v", e)
 	}
 	if err := store.Delete(ctx, "parent"); err != nil {
@@ -304,11 +306,11 @@ func TestWorkspaceParentIdentitySurvivesDeletionAndNameReuse(t *testing.T) {
 	}
 	replacement := testAcquireSession(t, store, "parent")
 	defer replacement.Close()
-	e, err = resolveWorkspaceEntry(ctx, store.(sessions.ViewStore), "child")
+	e, err = sessiontree.ResolveWorkspace(ctx, store.(sessions.ViewStore), "child")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if e.root.ID != e.selected.ID || !e.orphan {
+	if e.Root.ID != e.Selected.ID || !e.Orphan {
 		t.Fatal("reattached agent to unrelated reused parent name")
 	}
 }
@@ -603,7 +605,7 @@ func TestInspectedConversationClickKeepsThoughtTailAcrossProjections(t *testing.
 	r.workspace().viewState(r.workspace().inspector.target).depth = depthExpanded
 	v := waitInspector(t, r, 140)
 	r.render()
-	if len(v.model.disclosurePlacements[activityAll]) == 0 {
+	if len(v.model.disclosurePlacements[turnfmt.ActivityAll]) == 0 {
 		t.Fatal("inspected conversation laid out no chunk header")
 	}
 	// With the chunk expanded, its thought is a closed row. A click on
@@ -649,7 +651,7 @@ func TestWorkspaceSwitchRetiresInspectorWithoutLosingDraft(t *testing.T) {
 	store := testOpenMemoryStore(t, nil)
 	r := newTabTestREPL(t, store, "first", "second")
 	r.model.appendThinking("second thought")
-	r.model.ed.setText("root draft")
+	r.model.ed.SetText("root draft")
 	r.inspect(tabViewTarget(r.visibleTab()))
 	waitInspector(t, r, 140)
 	w := r.workspace()
@@ -663,7 +665,7 @@ func TestWorkspaceSwitchRetiresInspectorWithoutLosingDraft(t *testing.T) {
 	}
 	r.showTab(1)
 	waitInspector(t, r, 140)
-	if r.model.ed.text() != "root draft" || r.workspace().inspector.target != target {
+	if r.model.ed.Text() != "root draft" || r.workspace().inspector.target != target {
 		t.Fatal("workspace did not restore")
 	}
 }
@@ -674,7 +676,7 @@ func TestInspectorAgentApprovalKeepsRootOwnership(t *testing.T) {
 	root, child := r.tabs[0], r.tabs[1]
 	child.parent, child.parentName, child.workspaceRoot = root, root.name, false
 	r.showTab(0)
-	root.model.ed.setText("main draft")
+	root.model.ed.SetText("main draft")
 	child.model.busy = true
 	defer func() { child.model.busy = false }()
 	r.inspect(tabViewTarget(child))
@@ -706,7 +708,7 @@ func TestInspectorAgentApprovalKeepsRootOwnership(t *testing.T) {
 	default:
 		t.Fatal("agent approval not delivered")
 	}
-	if r.workspace().inspector.target != target || r.model != root.model || root.model.ed.text() != "main draft" {
+	if r.workspace().inspector.target != target || r.model != root.model || root.model.ed.Text() != "main draft" {
 		t.Fatal("approval redirected workspace")
 	}
 }
@@ -784,7 +786,7 @@ func TestWorkspaceMainProjectionUsesSharedCache(t *testing.T) {
 	r := newTabTestREPL(t, store, "first", "second")
 	tab := r.visibleTab()
 	tab.model.appendLine("retained root content")
-	tab.model.ed.setText("draft")
+	tab.model.ed.SetText("draft")
 	tab.model.transcriptRows(80)
 	r.showTab(0)
 	r.work.wg.Wait()
@@ -793,7 +795,7 @@ func TestWorkspaceMainProjectionUsesSharedCache(t *testing.T) {
 		t.Fatal("root projection escaped inactive cache budget")
 	}
 	r.showTab(1)
-	if !tab.model.visual.valid || tab.model.ed.text() != "draft" {
+	if !tab.model.visual.valid || tab.model.ed.Text() != "draft" {
 		t.Fatal("root view or draft not restored")
 	}
 }
@@ -856,9 +858,9 @@ func TestEscapeDefersToApprovalAndSearchWhileInspecting(t *testing.T) {
 	default:
 		t.Fatal("escape left the approval pending")
 	}
-	m.hist.searching = true
+	m.hist.StartSearch()
 	r.handleEvent(ui.Event{Type: ui.KeyboardEvent, ID: "<Escape>"})
-	if !r.workspace().inspector.open || m.hist.searching {
+	if !r.workspace().inspector.open || m.hist.Searching() {
 		t.Fatal("escape closed the inspector instead of cancelling the search")
 	}
 	r.handleEvent(ui.Event{Type: ui.KeyboardEvent, ID: "<Escape>"})

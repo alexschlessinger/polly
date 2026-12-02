@@ -103,8 +103,8 @@ func (m *replModel) rememberReferenceSnapshots(msg messages.ChatMessage) {
 }
 func (m *replModel) pruneReferenceSnapshots() {
 	present := map[string]bool{}
-	rs := []rune(m.ed.text())
-	for _, ref := range scanComposerReferences(m.ed.text()) {
+	rs := []rune(m.ed.Text())
+	for _, ref := range scanComposerReferences(m.ed.Text()) {
 		if ref.kind == "@" {
 			present[string(rs[ref.start:ref.end])] = true
 		}
@@ -128,7 +128,7 @@ func (r *managedREPL) prepareComposerAsyncLocked(prompt string) {
 		return
 	}
 	snapshots := m.referenceSnapshotCopy()
-	revision := m.ed.revision
+	revision := m.ed.Revision()
 	root := m.imageBaseDir
 	m.referencePreparing = true
 	ctx := state.sessionContext()
@@ -138,7 +138,7 @@ func (r *managedREPL) prepareComposerAsyncLocked(prompt string) {
 			m.mu.Lock()
 			defer m.mu.Unlock()
 			m.referencePreparing = false
-			if m.ed.revision != revision || r.quitting || ctx.Err() != nil {
+			if m.ed.Revision() != revision || r.quitting || ctx.Err() != nil {
 				return
 			}
 			if err != nil {
@@ -150,8 +150,8 @@ func (r *managedREPL) prepareComposerAsyncLocked(prompt string) {
 			// drafts explicitly rebuild their snapshot bindings.
 			if m.busy {
 				m.referenceSnapshots = nil
-				m.ed.clear()
-				m.hist.record(prompt)
+				m.ed.Clear()
+				m.hist.Record(prompt)
 				r.appendHistory(prompt)
 				m.queue = append(m.queue, queuedREPLInput{text: prompt, turn: &turn})
 				m.appendQueuedInput(&m.queue[len(m.queue)-1])
@@ -159,8 +159,8 @@ func (r *managedREPL) prepareComposerAsyncLocked(prompt string) {
 				select {
 				case r.pending <- pendingTurn{model: m, turn: turn}:
 					m.referenceSnapshots = nil
-					m.ed.clear()
-					m.hist.record(prompt)
+					m.ed.Clear()
+					m.hist.Record(prompt)
 					r.appendHistory(prompt)
 					m.currentPersistence = nil
 					m.clearRestoredDraft()
@@ -179,7 +179,7 @@ func (r *managedREPL) flushReferencePasteLocked() {
 	m, state := r.model, r.state
 	text := string(m.pasteBuf)
 	m.pasteBuf = nil
-	if text == "" || m.approval != nil || m.hist.searching {
+	if text == "" || m.approval != nil || m.hist.Searching() {
 		return
 	}
 	// Keep image-only behavior for unbound test/fallback models.
@@ -196,7 +196,7 @@ func (r *managedREPL) flushReferencePasteLocked() {
 	if len(paths) == 0 {
 		return
 	}
-	revision, end := m.ed.revision, m.ed.cursor
+	revision, end := m.ed.Revision(), m.ed.Cursor()
 	root := m.imageBaseDir
 	ctx := state.sessionContext()
 	m.referencePasting = true
@@ -211,14 +211,14 @@ func (r *managedREPL) flushReferencePasteLocked() {
 				return
 			}
 			m.referencePasting = false
-			if m.ed.revision != revision || ctx.Err() != nil || r.quitting || !recognized {
+			if m.ed.Revision() != revision || ctx.Err() != nil || r.quitting || !recognized {
 				return
 			}
 			if err != nil {
 				m.appendErrorLine(err.Error())
 				return
 			}
-			m.ed.replace(end-len([]rune(text)), end, replacement)
+			m.ed.Replace(end-len([]rune(text)), end, replacement)
 			for _, ref := range scanComposerReferences(replacement) {
 				delete(m.referenceSnapshots, string([]rune(replacement)[ref.start:ref.end]))
 			}

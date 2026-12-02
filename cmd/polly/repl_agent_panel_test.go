@@ -106,7 +106,7 @@ func TestAgentsStatusTogglesOpenPanel(t *testing.T) {
 			}
 			pending := r.model.approval
 			r.setupWidgets()
-			r.model.ed.setText("preserve draft")
+			r.model.ed.SetText("preserve draft")
 			screen.SetSize(160, 40)
 			clickBadge := func() {
 				t.Helper()
@@ -139,7 +139,7 @@ func TestAgentsStatusTogglesOpenPanel(t *testing.T) {
 			if w.viewState(w.inspector.target).agents.selected != ids[1] {
 				t.Fatal("reopening Agents lost the selected agent")
 			}
-			if r.model.ed.text() != "preserve draft" || r.model.approval != pending || r.model.modal != nil {
+			if r.model.ed.Text() != "preserve draft" || r.model.approval != pending || r.model.modal != nil {
 				t.Fatal("toggling Agents changed the draft, approval, or modal")
 			}
 		})
@@ -153,7 +153,7 @@ func TestAgentsStatusStillOpensPanel(t *testing.T) {
 	r, ids := agentsInspectorFixture(t)
 	r.model.approval = nil
 	r.setupWidgets()
-	r.model.ed.setText("preserve draft")
+	r.model.ed.SetText("preserve draft")
 	screen.SetSize(160, 40)
 	r.render()
 	field := r.model.status.agentsField
@@ -167,7 +167,7 @@ func TestAgentsStatusStillOpensPanel(t *testing.T) {
 	waitInspector(t, r, 160)
 	r.inspectorAction("agents-open:" + ids[0])
 	waitInspector(t, r, 160)
-	if r.workspace().inspector.target.session.ID != ids[0] || r.model.ed.text() != "preserve draft" {
+	if r.workspace().inspector.target.session.ID != ids[0] || r.model.ed.Text() != "preserve draft" {
 		t.Fatal("agent did not open or changed the draft")
 	}
 }

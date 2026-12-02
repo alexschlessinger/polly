@@ -12,6 +12,7 @@ import (
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/markdown"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/style"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/termimg"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnfmt"
 	"github.com/alexschlessinger/pollytool/messages"
 	"github.com/gdamore/tcell/v3"
 	ui "github.com/metaspartan/gotui/v5"
@@ -240,9 +241,9 @@ func TestStyleEpochReparsesTheStreamingTypewriter(t *testing.T) {
 	m := r.model
 	m.beginTurn("render")
 	m.appendAssistant("`code` plus a long trailing sentence that keeps revealing past this frame")
-	at := m.streamTypewriter.receivedAt
+	at := m.streamTypewriter.ReceivedAt()
 	m.renderPendingMarkdownAt(at)
-	before := m.streamTypewriter.prefix()
+	before := m.streamTypewriter.Prefix()
 	if before == nil {
 		t.Fatal("the stream was not caught mid-reveal")
 	}
@@ -253,7 +254,7 @@ func TestStyleEpochReparsesTheStreamingTypewriter(t *testing.T) {
 
 	applyEpochTestTheme(t, r)
 	m.renderPendingMarkdownAt(at)
-	after := m.streamTypewriter.prefix()
+	after := m.streamTypewriter.Prefix()
 	if after == nil {
 		t.Fatal("the theme change dropped the visible prefix")
 	}
@@ -288,7 +289,7 @@ func TestAgentLinksStayClickableAfterThemeChange(t *testing.T) {
 	}
 	row.agent.session = "child"
 	r.tabs = append(r.tabs, &replTab{name: "child", model: newReplModel(), agentActivity: row.agent})
-	m.toggleDisclosureGroup(activityAgents, []int64{record.id}, 0)
+	m.toggleDisclosureGroup(turnfmt.ActivityAgents, []int64{record.id}, 0)
 	rows := m.transcriptRows(80)
 	if m.agentLinkPlacements = m.visibleAgentLinks(fullViewport(len(rows), 80)); len(m.agentLinkPlacements) != 1 {
 		t.Fatalf("agent links before the theme change = %+v", m.agentLinkPlacements)
@@ -368,7 +369,7 @@ func TestThemeChangeKeepsImageGeometryInPlace(t *testing.T) {
 	if got := m.visibleImagePlacements(fullViewport(len(rows), 80)); !reflect.DeepEqual(got, placements) {
 		t.Fatalf("native image placements moved across the theme change: %#v became %#v", placements, got)
 	}
-	if len(m.streamTypewriter.cells) != 0 {
+	if m.streamTypewriter.CellCount() != 0 {
 		t.Fatal("a settled model kept typewriter cells")
 	}
 }

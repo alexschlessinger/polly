@@ -87,7 +87,7 @@ func TestCopyCommandUsesSavedAnswerWhileBusyAndAfterClear(t *testing.T) {
 	r.model.hydrateHistory(testSessionHistory(t, session), "copy")
 	r.model.beginTurn("next")
 	r.model.appendAssistant("unfinished streaming text")
-	r.model.ed.setText("/copy")
+	r.model.ed.SetText("/copy")
 	r.handleEvent(ui.Event{Type: ui.KeyboardEvent, ID: "<Enter>"})
 	if screen.text != answer || screen.calls != 1 {
 		t.Fatalf("clipboard = %q (%d writes), want saved answer", screen.text, screen.calls)
@@ -140,7 +140,7 @@ func TestCopyCommandUsesCurrentConversationAndReadOnlyViews(t *testing.T) {
 	tab := &replTab{name: "second", childView: view, viewTarget: sessions.ViewTarget{ID: view.ID}, model: prepareChildDisplay(view, r.config, 80), state: r.childViewState(store, view)}
 	r.tabs = append(r.tabs, tab)
 	r.showTab(len(r.tabs) - 1)
-	r.model.ed.setText("/copy")
+	r.model.ed.SetText("/copy")
 	r.handleEvent(ui.Event{Type: ui.KeyboardEvent, ID: "<Enter>"})
 	if screen.text != "second answer" || tab.state.session != nil || tab.viewOpening {
 		t.Fatalf("read-only copy = %q, session=%v, opening=%v", screen.text, tab.state.session, tab.viewOpening)

@@ -27,14 +27,14 @@ func TestAgentHistorySelectionAndDeferral(t *testing.T) {
 	refreshPickerSwarm(t, r)
 	r.model.mu.Lock()
 	defer r.model.mu.Unlock()
-	r.model.ed.setText("unfinished main draft")
+	r.model.ed.SetText("unfinished main draft")
 	r.openSessionsPicker()
 	m := r.model.modal
 	if len(m.items) != 1 || m.items[0].identity != root.viewID() || m.nested() {
 		t.Fatalf("agent history leaked into sessions: %+v", m.items)
 	}
 	m.refresh()
-	if pickerSelection(m) != root.viewID() || r.model.ed.text() != "unfinished main draft" {
+	if pickerSelection(m) != root.viewID() || r.model.ed.Text() != "unfinished main draft" {
 		t.Fatal("refresh changed current session or draft")
 	}
 	r.closeModal()
@@ -54,7 +54,7 @@ func TestNestedHistoryHidesDescendantsAndRevealsSelectedIdentity(t *testing.T) {
 	if len(m.filteredItems()) != 1 {
 		t.Fatal("descendants leaked through collapsed root")
 	}
-	m.input.setText("agent")
+	m.input.SetText("agent")
 	if items := m.filteredItems(); len(items) != 1 || items[0].identity != "agent" {
 		t.Fatal("search lost historical agent")
 	}
@@ -114,7 +114,7 @@ func TestAgentHistoryForExternallyLeasedRoot(t *testing.T) {
 	root.state = readOnlyConversationState(r.config, owner.sessionStore, view)
 	defer func() { root.state = owner }()
 	root.swarmSnapshot = nil
-	r.model.ed.setText("preserved draft")
+	r.model.ed.SetText("preserved draft")
 	refreshPickerSwarm(t, r)
 	if root.swarmSnapshot == nil || root.state.swarm != nil || root.state.session != nil {
 		t.Fatal("read-only status did not load independently of runtime/lease")
@@ -123,7 +123,7 @@ func TestAgentHistoryForExternallyLeasedRoot(t *testing.T) {
 	defer r.model.mu.Unlock()
 	r.openSessionsPicker()
 	item := pickerItem(t, r.model.modal, root.viewID())
-	if len(r.model.modal.items) != 1 || r.model.ed.text() != "preserved draft" || len(r.tabs) != 1 {
+	if len(r.model.modal.items) != 1 || r.model.ed.Text() != "preserved draft" || len(r.tabs) != 1 {
 		t.Fatalf("read-only history: %+v", item)
 	}
 	r.closeModal()

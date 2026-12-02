@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnfmt"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/typewriter"
 	"github.com/alexschlessinger/pollytool/llm"
 	"github.com/alexschlessinger/pollytool/messages"
 )
@@ -89,7 +91,7 @@ func TestTurnRetryCallbacksDoNotReplayRawOrCustomOutput(t *testing.T) {
 				t.Fatalf("abort opt-in = %v, want %v", cb.OnAttemptAborted != nil, wantCalls == 2)
 			}
 			cb.BeforeFirstRequest = nil
-			cb.OnRequestProjection = func(_ int, stats llm.ProjectionStats) { execution.usage.project(stats) }
+			cb.OnRequestProjection = func(_ int, stats llm.ProjectionStats) { execution.usage.Project(stats) }
 			response, err := agent.Run(context.Background(), &llm.CompletionRequest{RetryPolicy: &llm.RetryPolicy{MaxRetries: 1, MaxElapsed: time.Second, InitialDelay: time.Microsecond, MaxDelay: time.Microsecond}}, cb)
 			if calls != wantCalls || (err == nil) != (wantCalls == 2) {
 				t.Fatalf("calls=%d err=%v want calls=%d", calls, err, wantCalls)
@@ -104,11 +106,11 @@ func TestTurnRetryCallbacksDoNotReplayRawOrCustomOutput(t *testing.T) {
 				t.Fatalf("unsettled attempt reached buffered stdout: %q", out.String())
 			}
 			if wantCalls == 2 {
-				if execution.usage.totalIn != 170 || execution.usage.totalOut != 17 || execution.usage.cost().usd != 7 {
+				if execution.usage.TotalIn != 170 || execution.usage.TotalOut != 17 || execution.usage.Cost().USD != 7 {
 					t.Fatalf("live failed usage lost or doubled: %+v", execution.usage)
 				}
 				execution.recordUsage(response)
-				if execution.usage.totalIn != 170 || execution.usage.totalOut != 17 || execution.usage.cost().usd != 7 {
+				if execution.usage.TotalIn != 170 || execution.usage.TotalOut != 17 || execution.usage.Cost().USD != 7 {
 					t.Fatalf("settled failed usage lost or doubled: %+v", execution.usage)
 				}
 				for _, message := range response.AllMessages {
@@ -143,20 +145,20 @@ func TestTurnRetryMixedBillingRetainsFailedEstimate(t *testing.T) {
 	config := &Config{}
 	ui := &lineTurnUI{config: config, writer: io.Discard, errWriter: io.Discard, settledOutput: true}
 	state := &conversationState{}
-	state.spend.add(turnCost{usd: 2, known: true})
+	state.spend.Add(turnfmt.Cost{USD: 2, Known: true})
 	execution := &turnExecution{turnUI: ui, config: config, state: state, settledOutput: true,
-		usage: turnUsage{rates: turnRates{known: true, in: 1, out: 2}}}
+		usage: turnfmt.Usage{Rates: turnfmt.Rates{Known: true, In: 1, Out: 2}}}
 	cb := execution.callbacks()
 	cb.BeforeFirstRequest = nil
-	cb.OnRequestProjection = func(_ int, stats llm.ProjectionStats) { execution.usage.project(stats) }
+	cb.OnRequestProjection = func(_ int, stats llm.ProjectionStats) { execution.usage.Project(stats) }
 	response, err := agent.Run(context.Background(), &llm.CompletionRequest{RetryPolicy: &llm.RetryPolicy{
 		MaxRetries: 1, MaxElapsed: time.Second, InitialDelay: time.Microsecond, MaxDelay: time.Microsecond,
 	}}, cb)
 	if err != nil || calls != 2 {
 		t.Fatalf("calls=%d err=%v", calls, err)
 	}
-	want := turnCost{usd: 98, known: true, estimated: true}
-	if got := execution.usage.cost(); got != want {
+	want := turnfmt.Cost{USD: 98, Known: true, Estimated: true}
+	if got := execution.usage.Cost(); got != want {
 		t.Fatalf("live cost = %+v, want %+v", got, want)
 	}
 	in, out, cost := execution.recordUsage(response)
@@ -169,11 +171,11 @@ func TestTurnRetryMixedBillingRetainsFailedEstimate(t *testing.T) {
 	if _, billed := response.AllMessages[0].GetReportedCost(); billed {
 		t.Fatal("estimated cost was written into the failed attempt's provider billing")
 	}
-	if got := state.spend.total(); got != (turnCost{usd: 100, known: true, estimated: true}) {
+	if got := state.spend.Total(); got != (turnfmt.Cost{USD: 100, Known: true, Estimated: true}) {
 		t.Fatalf("live session total = %+v", got)
 	}
-	state.spend.finishTurn(cost, true)
-	if got := state.spend.total(); got != (turnCost{usd: 100, known: true, estimated: true}) {
+	state.spend.FinishTurn(cost, true)
+	if got := state.spend.Total(); got != (turnfmt.Cost{USD: 100, Known: true, Estimated: true}) {
 		t.Fatalf("settled session total = %+v", got)
 	}
 }
@@ -187,7 +189,7 @@ func TestTUIRetryStaleObserversAndStreamOwnership(t *testing.T) {
 	m.renderPendingMarkdown()
 	failedIndex := m.currentAssistant
 	ui.ModelAttemptAborted(0, 0, io.ErrUnexpectedEOF)
-	if m.currentAssistant != -1 || m.streamRaw.Len() != 0 || m.streamCodeCache != nil || m.streamShown != 0 || !reflect.DeepEqual(m.streamTypewriter, assistantTypewriter{}) {
+	if m.currentAssistant != -1 || m.streamRaw.Len() != 0 || m.streamCodeCache != nil || m.streamShown != 0 || !reflect.DeepEqual(m.streamTypewriter, typewriter.Assistant{}) {
 		t.Fatal("aborted stream retained typewriter, markdown or cache ownership")
 	}
 	ui.ModelAttemptStarted(0, 1)
@@ -201,12 +203,12 @@ func TestTUIRetryStaleObserversAndStreamOwnership(t *testing.T) {
 		t.Fatalf("retry concealed cancellation: %q", m.busyLabel())
 	}
 	m.canceling, m.turnID = false, 4
-	m.retry = modelRetryStatus{}
+	m.retry = turnfmt.RetryStatus{}
 	count, raw := len(m.transcript), m.streamRaw.String()
 	ui.ModelAttemptAborted(0, 1, io.ErrUnexpectedEOF)
 	ui.ModelRetry(llm.RetryEvent{Waiting: true, RetryCount: 2, NextRetryAt: time.Now()})
 	ui.ModelAttemptStarted(0, 2)
-	if len(m.transcript) != count || m.streamRaw.String() != raw || m.retry.waiting {
+	if len(m.transcript) != count || m.streamRaw.String() != raw || m.retry.Waiting {
 		t.Fatal("stale observers modified the new turn")
 	}
 }

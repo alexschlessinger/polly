@@ -4,6 +4,7 @@ import (
 	"context"
 	"testing"
 
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnfmt"
 	"github.com/alexschlessinger/pollytool/llm"
 	"github.com/alexschlessinger/pollytool/messages"
 	"github.com/alexschlessinger/pollytool/swarm"
@@ -67,13 +68,13 @@ func TestMemberCallbacksCountSpendTowardTheParentSession(t *testing.T) {
 	cb := memberCallbacks(&Config{}, state)(context.Background(), swarm.Member{ID: "m1", Model: "openrouter/org/m"})
 	cb.OnUsageProgress(llm.UsageUpdate{InputTokens: 10, OutputTokens: 5, ReportedCostUSD: 0.03, CostReported: true})
 	cb.OnIterationUsage(0, 10, 5)
-	if got := state.spend.total(); got != (turnCost{usd: 0.03, known: true}) {
+	if got := state.spend.Total(); got != (turnfmt.Cost{USD: 0.03, Known: true}) {
 		t.Fatalf("billed member spend = %+v", got)
 	}
 	// A call that is neither billed nor priceable makes the total an estimate.
 	cb.OnUsageProgress(llm.UsageUpdate{InputTokens: 10, OutputTokens: 5})
 	cb.OnIterationUsage(1, 10, 5)
-	if got := state.spend.total(); got != (turnCost{usd: 0.03, known: true, estimated: true}) {
+	if got := state.spend.Total(); got != (turnfmt.Cost{USD: 0.03, Known: true, Estimated: true}) {
 		t.Fatalf("partly unpriced spend = %+v", got)
 	}
 }

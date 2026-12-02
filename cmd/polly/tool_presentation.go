@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnfmt"
 	"github.com/alexschlessinger/pollytool/messages"
 )
 
@@ -75,7 +76,7 @@ func newToolPresentation(in toolPresentationInput) toolPresentation {
 	case toolWasDenied(content):
 		p.outcome = toolOutcomeDenied
 	case in.err != nil:
-		p.outcome = toolOutcome(toolActivityOutcome(false, in.err))
+		p.outcome = toolOutcome(turnfmt.ToolActivityOutcome(false, in.err))
 		p.failure = toolFailureMeta(in.err)
 	default:
 		// A result that recorded no outcome (history from before outcomes
@@ -165,7 +166,7 @@ func (p toolPresentation) elapsed() string {
 	if p.outcome == toolOutcomeDenied || p.duration <= 0 {
 		return ""
 	}
-	return formatElapsed(p.duration)
+	return turnfmt.FormatElapsed(p.duration)
 }
 
 // File changes: what edit_file, write_file and bash report having changed,

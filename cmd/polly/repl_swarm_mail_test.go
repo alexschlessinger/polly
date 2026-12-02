@@ -45,8 +45,8 @@ func TestHydrateSwarmMailDoesNotBecomeUserTurns(t *testing.T) {
 			if strings.Contains(plain, "peer_messages") || !strings.Contains(plain, "summarize the changes") || !strings.Contains(plain, "Reviewed another result.") {
 				t.Fatalf("hydration lost visible work or exposed mail: %q", plain)
 			}
-			if !m.ed.empty() || m.restoredDraft != nil {
-				t.Fatalf("mail restored to composer: %q", m.ed.text())
+			if !m.ed.Empty() || m.restoredDraft != nil {
+				t.Fatalf("mail restored to composer: %q", m.ed.Text())
 			}
 			after, _ := json.Marshal(history)
 			if string(before) != string(after) {
@@ -61,7 +61,7 @@ func TestHydrateDoesNotHideUserPastedPeerEnvelope(t *testing.T) {
 	for _, metadata := range []map[string]any{nil, {"swarm_messages": "user text"}, {"swarm_messages": []any{17}}, {"swarm_messages": []string{}}} {
 		m := newReplModel()
 		m.hydrateHistory([]messages.ChatMessage{{Role: messages.MessageRoleUser, Content: text, Metadata: metadata}}, "ctx")
-		if m.ed.text() != text {
+		if m.ed.Text() != text {
 			t.Fatalf("real prompt hidden for metadata %#v", metadata)
 		}
 	}

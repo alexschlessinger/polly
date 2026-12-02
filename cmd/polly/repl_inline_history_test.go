@@ -40,7 +40,7 @@ func TestInlineKeyboardReachesWholeToolHistoryAndRecordedDiff(t *testing.T) {
 			t.Cleanup(func() { _ = r.work.close() })
 			screen.SetSize(90, 45)
 			m := r.model
-			m.ed.setText("keep draft")
+			m.ed.SetText("keep draft")
 			var calls []messages.ChatMessageToolCall
 			var results []messages.ChatMessage
 			var diff strings.Builder
@@ -120,7 +120,7 @@ func TestInlineKeyboardReachesWholeToolHistoryAndRecordedDiff(t *testing.T) {
 			if colored != 150 {
 				t.Fatal("wrapped diff color check missed content")
 			}
-			if m.ed.text() != "keep draft" || r.workspace().inspector.open {
+			if m.ed.Text() != "keep draft" || r.workspace().inspector.open {
 				t.Fatal("inline action submitted draft or opened a panel")
 			}
 			// A local enclosure toggle retains the manual row choice; global
@@ -284,7 +284,7 @@ func TestInlineKeyboardOutputProgressionAndEscape(t *testing.T) {
 		{Role: messages.MessageRoleAssistant, ToolCalls: []messages.ChatMessageToolCall{call}},
 		{Role: messages.MessageRoleTool, ToolCallID: call.ID, Content: strings.Repeat("page one\n", inlineOutputLines) + "last page"},
 	}, "ctx")
-	m.ed.setText("draft")
+	m.ed.SetText("draft")
 	expandLines(m, nil)
 	r.render()
 	link := m.toolOutputLinks[0]
@@ -300,12 +300,12 @@ func TestInlineKeyboardOutputProgressionAndEscape(t *testing.T) {
 	link.action = "previous"
 	chooseInlineTestAction(t, r, link.keyboardKey())
 	inlineTestKey(r, "<Escape>")
-	if row.output.offset == 0 || m.inlineKeyboardAction != "" || m.ed.text() != "draft" {
+	if row.output.offset == 0 || m.inlineKeyboardAction != "" || m.ed.Text() != "draft" {
 		t.Fatal("Escape activated the page or altered draft")
 	}
 	chooseInlineTestAction(t, r, link.keyboardKey())
 	inlineTestKey(r, "<Enter>")
-	if row.output.offset != 0 || !row.output.more || m.ed.text() != "draft" {
+	if row.output.offset != 0 || !row.output.more || m.ed.Text() != "draft" {
 		t.Fatal("keyboard Previous lost the first page or submitted draft")
 	}
 	// No press touches an open output: it is still open when collapsing

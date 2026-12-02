@@ -22,13 +22,13 @@ func TestInspectorTabFocusPreservesDraft(t *testing.T) {
 			}
 			waitInspector(t, r, 140)
 			for _, draft := range []string{"unfinished prompt", "/inspect"} {
-				r.model.ed.setText(draft)
+				r.model.ed.SetText(draft)
 				r.handleEvent(ui.Event{Type: ui.KeyboardEvent, ID: "<Tab>"})
-				if !r.inspectorFocused() || r.model.ed.text() != draft {
+				if !r.inspectorFocused() || r.model.ed.Text() != draft {
 					t.Fatal("Tab did not focus inspector while preserving draft")
 				}
 				r.handleEvent(ui.Event{Type: ui.KeyboardEvent, ID: "<Tab>"})
-				if r.inspectorFocused() || r.model.ed.text() != draft {
+				if r.inspectorFocused() || r.model.ed.Text() != draft {
 					t.Fatal("Tab did not return to composer while preserving draft")
 				}
 			}
@@ -54,7 +54,7 @@ func TestEveryInspectorKeyboardActions(t *testing.T) {
 			screen.SetSize(140, 40)
 			waitInspector(t, r, 140)
 			r.render()
-			r.model.ed.setText("preserve draft")
+			r.model.ed.SetText("preserve draft")
 			key := func(id string) { r.handleEvent(ui.Event{Type: ui.KeyboardEvent, ID: id}); r.render() }
 			key("<Tab>")
 			event, ok := headlessKeyEvent("s-tab")
@@ -73,7 +73,7 @@ func TestEveryInspectorKeyboardActions(t *testing.T) {
 				// The first Esc hands the keys back; the second closes.
 				key("<Escape>")
 				key("<Escape>")
-				if r.workspace().inspector.open || r.model.ed.text() != "preserve draft" {
+				if r.workspace().inspector.open || r.model.ed.Text() != "preserve draft" {
 					t.Fatal("Esc did not close or touched the draft")
 				}
 				return
@@ -98,7 +98,7 @@ func TestEveryInspectorKeyboardActions(t *testing.T) {
 				t.Fatal("resize lost action or retained stale geometry")
 			}
 			key("<Enter>")
-			if r.model.ed.text() != "preserve draft" {
+			if r.model.ed.Text() != "preserve draft" {
 				t.Fatal("first action touched the draft")
 			}
 			if kind == conversationViewKind && r.workspace().inspector.open {
@@ -230,14 +230,14 @@ func TestReadOnlyInspectorKeepsKeysDuringApproval(t *testing.T) {
 	waitInspector(t, r, 140)
 	i := &r.workspace().inspector
 	i.focused = true
-	r.model.ed.setText("draft")
+	r.model.ed.SetText("draft")
 	r.model.approval = &approvalState{}
 	state := r.workspace().viewState(i.target)
 	state.top = 10
 	state.follow = false
 	r.handleEvent(ui.Event{Type: ui.KeyboardEvent, ID: "<Home>"})
 	r.handleEvent(ui.Event{Type: ui.KeyboardEvent, ID: "<Enter>"})
-	if state.top != 0 || r.model.approval == nil || r.model.ed.text() != "draft" {
+	if state.top != 0 || r.model.approval == nil || r.model.ed.Text() != "draft" {
 		t.Fatal("inspector keys reached the waiting approval or draft")
 	}
 }

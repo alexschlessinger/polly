@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnfmt"
 	"github.com/alexschlessinger/pollytool/llm"
 	"github.com/alexschlessinger/pollytool/messages"
 	"github.com/alexschlessinger/pollytool/sessions"
@@ -66,17 +67,17 @@ func TestStatusStaysToolUntilParallelToolsAllFinish(t *testing.T) {
 
 	calls := []messages.ChatMessageToolCall{{ID: "a", Name: "bash"}, {ID: "b", Name: "grep"}}
 	tui.AppendToolStart(calls)
-	if m.state != turnStateTool {
+	if m.state != turnfmt.StateTool {
 		t.Fatalf("state after start = %v, want tool", m.state)
 	}
 
 	tui.AppendToolEnd(calls[0], "ok", time.Second, nil)
-	if m.state != turnStateTool {
+	if m.state != turnfmt.StateTool {
 		t.Fatalf("state after 1 of 2 tools finished = %v, want tool (one still running)", m.state)
 	}
 
 	tui.AppendToolEnd(calls[1], "ok", time.Second, nil)
-	if m.state != turnStateWaiting {
+	if m.state != turnfmt.StateWaiting {
 		t.Fatalf("state after all tools finished = %v, want waiting", m.state)
 	}
 	if m.toolName != "" {

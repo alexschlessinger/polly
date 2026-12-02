@@ -390,7 +390,7 @@ func panelRows(m *replModal, width int) int {
 			m.refresh()
 		}
 		rows := len(m.filteredItems())
-		if m.input.text() != "" {
+		if m.input.Text() != "" {
 			rows++
 		}
 		return max(1, rows)
@@ -634,7 +634,7 @@ func (r *managedREPL) frameOwnWindows(cellWidth, cellHeight int) (layers []ui.Dr
 			if docked {
 				m.titleNotice, m.titleNoticeRole = "filter · F2 rename · Tab back", "muted"
 			}
-			if m.input.text() != "" {
+			if m.input.Text() != "" {
 				textRows = max(1, textRows-1)
 			}
 		}
@@ -875,7 +875,7 @@ func (r *managedREPL) ownWindowEvent(e ui.Event) bool {
 			return false
 		}
 		// Approval and history search own Escape first, matching the inspector.
-		if e.ID == "<Escape>" && (r.model.hist.searching || r.model.approval != nil) {
+		if e.ID == "<Escape>" && (r.model.hist.Searching() || r.model.approval != nil) {
 			r.yieldPanelKeys()
 			return false
 		}
