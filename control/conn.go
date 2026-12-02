@@ -128,6 +128,8 @@ func (c *Conn) fail(err error) {
 		c.err = err
 		pending := c.pending
 		c.pending = map[uint64]chan rpcReply{}
+		// The connection has ended before any request hears of it: one that
+		// fails for it finds Err set, and can tell that end from a refusal.
 		close(c.done)
 		c.mu.Unlock()
 		for _, ch := range pending {

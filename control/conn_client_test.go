@@ -303,3 +303,51 @@ func TestConnFailSetsErrBeforeWakingPendingCalls(t *testing.T) {
 		_ = conn.Close()
 	}
 }
+
+// A request that fails because the connection ended finds it ended: Err
+// tells that failure from a refusal, and the request is told why.
+func TestConnHasEndedBeforeItsOpenRequestsFail(t *testing.T) {
+	const requests = 256
+	why := errors.New("the line was cut")
+
+	fromPeer, peer := io.Pipe()
+	toPeer, written := io.Pipe()
+	go func() { _, _ = io.Copy(io.Discard, toPeer) }()
+	conn := NewConn(&pipeRWC{r: fromPeer, w: written}, nil)
+	defer conn.Close()
+	defer toPeer.Close()
+
+	type failure struct{ err, connErr error }
+	failed := make(chan failure, requests)
+	for range requests {
+		go func() {
+			_, err := conn.CallRaw(context.Background(), "wait", nil)
+			failed <- failure{err: err, connErr: conn.Err()}
+		}()
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		conn.mu.Lock()
+		open := len(conn.pending)
+		conn.mu.Unlock()
+		if open == requests {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%d of %d requests are open", open, requests)
+		}
+		time.Sleep(time.Millisecond)
+	}
+
+	_ = peer.CloseWithError(why)
+	for range requests {
+		select {
+		case got := <-failed:
+			if !errors.Is(got.err, why) || !errors.Is(got.connErr, why) {
+				t.Fatalf("a request failed with %v on a connection whose Err was %v, want %v of both", got.err, got.connErr, why)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("a request is still open on a connection that ended")
+		}
+	}
+}

@@ -485,6 +485,287 @@ func TestBackendTurnReconnectedAfterCancelLeavesALaterTurnAlone(t *testing.T) {
 	}
 }
 
+// rejoinAfter holds the launch's way back to the backend, once its connection
+// has ended, until may is closed.
+func (rig *backendRig) rejoinAfter(may <-chan struct{}) {
+	rig.backend.rejoinFn = func(ctx context.Context, boot control.Bootstrap) (*control.Client, error) {
+		select {
+		case <-may:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+		return control.Rejoin(ctx, boot)
+	}
+}
+
+func (u *recordingTurnUI) said(text string) bool {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return strings.Contains(u.text.String(), text)
+}
+
+// turnExit is what a turn run here returned.
+type turnExit struct {
+	code int
+	err  error
+}
+
+// A launch back from a connection that ended follows only the turn it asked.
+// One another launch asked since is not its own: it tells that turn's lines
+// to nobody here, and that turn's answer is not the launch's.
+func TestBackendTurnReconnectedFollowsOnlyItsOwnTurn(t *testing.T) {
+	var rig *backendRig
+	var turns atomic.Int32
+	ownRunning := make(chan struct{})
+	endOwn := make(chan struct{})
+	laterRunning := make(chan struct{})
+	endLater := make(chan struct{})
+	mayRejoin := make(chan struct{})
+	rig = newBackendRig(t, func(ctx context.Context, tt *controltest.Turn) control.Reply {
+		if turns.Add(1) == 1 {
+			close(ownRunning)
+			<-endOwn
+			// The launch is away: this is the store's to read once it is back.
+			tt.Message(controltest.Assistant("kept while away"), nil, nil)
+			tt.Commit()
+			return control.Reply{Stop: control.StopEndTurn}
+		}
+		tt.Text(control.TextAnswer, "said to another launch")
+		tt.EndText()
+		tt.Message(controltest.Assistant("said to another launch"), nil, nil)
+		tt.Commit()
+		close(laterRunning)
+		<-endLater
+		return control.Reply{Stop: control.StopMaxIterations, ModelCalls: 9}
+	})
+	rig.rejoinAfter(mayRejoin)
+	state := rig.open(t, "handed-on")
+	id := state.remote.session.ID()
+	ui := &recordingTurnUI{}
+	returned := make(chan turnExit, 1)
+	go func() {
+		code, err := runRemoteTurn(context.Background(), rig.config, state, messages.ChatMessage{Role: "user", Content: "go"}, nil, nil, ui)
+		returned <- turnExit{code, err}
+	}()
+	<-ownRunning
+	rig.srv.DropConnections(false)
+	close(endOwn)
+	controltest.Wait(t, "the launch's own turn to end", func() bool { return !rig.srv.Running(id) })
+	later := rig.promptElsewhere(t, id, "and then")
+	<-laterRunning
+	close(mayRejoin)
+
+	// The later turn still runs when the launch is back, and is none of its
+	// own: the launch's turn is over, with no answer left of it.
+	var got turnExit
+	select {
+	case got = <-returned:
+	case <-time.After(10 * time.Second):
+		close(endLater)
+		got = <-returned
+		t.Fatalf("the launch followed the turn another launch asked, to its end: turn = %d, %v", got.code, got.err)
+	}
+	if got.code != 1 || got.err == nil || !strings.Contains(got.err.Error(), "not kept") {
+		t.Fatalf("turn = %d, %v, want it to say its answer was not kept", got.code, got.err)
+	}
+	if ui.completion == nil || ui.completion.Err == nil {
+		t.Fatalf("completion = %+v, want the UI told why the turn failed", ui.completion)
+	}
+	if text := ui.text.String(); text != "kept while away" {
+		t.Fatalf("text = %q, want the lines of the launch's own turn and none of the later one's", text)
+	}
+	if stops := rig.srv.Stops(); len(stops) != 0 {
+		t.Fatalf("stops = %+v, want none", stops)
+	}
+	close(endLater)
+	select {
+	case a := <-later:
+		if a.err != nil || a.reply.Stop != control.StopMaxIterations {
+			t.Fatalf("the later turn = %+v, %v, want it to end on its own", a.reply, a.err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the later turn never ended")
+	}
+}
+
+// A launch back from a connection that ended, to a session at rest whose
+// backend kept no answer of its turn, has nothing left to wait for: it tells
+// what the turn kept and says that its answer was not.
+func TestBackendTurnReconnectedToASessionAtRestSaysItsAnswerWasNotKept(t *testing.T) {
+	var rig *backendRig
+	running := make(chan struct{})
+	end := make(chan struct{})
+	mayRejoin := make(chan struct{})
+	rig = newBackendRig(t, func(ctx context.Context, tt *controltest.Turn) control.Reply {
+		close(running)
+		<-end
+		// The launch is away: this is the store's to read once it is back.
+		tt.Message(controltest.Assistant("kept while away"), nil, nil)
+		tt.Commit()
+		return control.Reply{Stop: control.StopEndTurn}
+	})
+	rig.rejoinAfter(mayRejoin)
+	state := rig.open(t, "unkept")
+	id := state.remote.session.ID()
+	ui := &recordingTurnUI{}
+	returned := make(chan turnExit, 1)
+	go func() {
+		code, err := runRemoteTurn(context.Background(), rig.config, state, messages.ChatMessage{Role: "user", Content: "go"}, nil, nil, ui)
+		returned <- turnExit{code, err}
+	}()
+	<-running
+	rig.srv.DropConnections(false)
+	close(end)
+	controltest.Wait(t, "the turn to end", func() bool { return !rig.srv.Running(id) })
+	// A backend that kept no answer of the turn: the session is as it was
+	// left, at rest.
+	kept := rig.srv.Get(id)
+	rig.srv.Add(&controltest.Session{ID: id, Name: kept.Name, Model: kept.Model, Lines: kept.Lines})
+	close(mayRejoin)
+
+	var got turnExit
+	select {
+	case got = <-returned:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the launch waits on a session at rest for an answer that was not kept")
+	}
+	if got.code != 1 || got.err == nil || !strings.Contains(got.err.Error(), "not kept") {
+		t.Fatalf("turn = %d, %v, want it to say its answer was not kept", got.code, got.err)
+	}
+	if ui.completion == nil || ui.completion.Err == nil {
+		t.Fatalf("completion = %+v, want the UI told why the turn failed", ui.completion)
+	}
+	if text := ui.text.String(); text != "kept while away" {
+		t.Fatalf("text = %q, want what the turn kept while the launch was away", text)
+	}
+}
+
+// A worker's row of a session at rest is as old as its own last turn of it.
+// Where another worker has kept lines since, the launch's turn begins past
+// the count that row gives: back from a connection that ended, the launch
+// still knows the turn as its own, and tells none of the lines kept before
+// the turn began.
+func TestBackendTurnReconnectedKnowsItsOwnTurnPastAnOldCount(t *testing.T) {
+	var rig *backendRig
+	ui := &recordingTurnUI{}
+	kept := make(chan struct{})
+	rig = newBackendRig(t, func(ctx context.Context, tt *controltest.Turn) control.Reply {
+		rig.srv.DropConnections(false)
+		tt.Message(controltest.Assistant("kept while away"), nil, nil)
+		tt.Commit()
+		close(kept)
+		for deadline := time.Now().Add(10 * time.Second); !ui.said("kept while away") && time.Now().Before(deadline); {
+			time.Sleep(time.Millisecond)
+		}
+		return control.Reply{Stop: control.StopEndTurn}
+	})
+	rig.rejoinAfter(kept)
+	old := uint64(2)
+	rig.srv.Add(&controltest.Session{
+		Name:  "handed-back",
+		Model: "openai/test-model",
+		RowAt: &old,
+		Lines: []json.RawMessage{
+			json.RawMessage(`{"role":"user","content":"first"}`),
+			json.RawMessage(`{"role":"assistant","content":"said by this worker"}`),
+			json.RawMessage(`{"role":"user","content":"second"}`),
+			json.RawMessage(`{"role":"assistant","content":"said by another worker"}`),
+		},
+	})
+	state := rig.open(t, "handed-back")
+	code, err := runRemoteTurn(context.Background(), rig.config, state, messages.ChatMessage{Role: "user", Content: "go"}, nil, nil, ui)
+	if err != nil || code != 0 {
+		t.Fatalf("turn = %d, %v, want the launch to follow its own turn to its end", code, err)
+	}
+	if text := ui.text.String(); text != "kept while away" {
+		t.Fatalf("text = %q, want the lines of the launch's own turn and none kept before it", text)
+	}
+}
+
+// A watch that asks for the root's answer comes after the turn was asked, so
+// a root that does not run that turn says it is over. The answer the backend
+// kept is the turn's only where the root rests from that turn.
+func TestRemoteFollowTakesAnAnswerOnlyOfItsOwnTurn(t *testing.T) {
+	at := func(n uint64) *uint64 { return &n }
+	running := func(from *uint64) *control.Row { return &control.Row{State: control.StateRunning, From: from} }
+	resting := func(from *uint64) *control.Row { return &control.Row{State: control.StateIdle, From: from} }
+	reply := &control.Reply{Stop: control.StopEndTurn}
+	refused := &control.Refusal{Kind: control.RefusedFailed, Text: "the model is gone"}
+	for _, tc := range []struct {
+		name            string
+		stopFrom, began *uint64
+		watched         control.Watched
+		// over is whether the turn is over; answered, whether by an answer.
+		over, answered bool
+	}{
+		{name: "its own turn still runs", began: at(4), watched: control.Watched{Row: running(at(4))}},
+		{name: "a turn followed from elsewhere still runs", stopFrom: at(7), watched: control.Watched{Row: running(at(7))}},
+		{name: "the running turn has not said where it begins", began: at(4), watched: control.Watched{Row: running(nil)}},
+		{name: "where the turn began is not known", watched: control.Watched{Row: running(at(9))}},
+		{name: "a later turn runs", began: at(4), watched: control.Watched{Row: running(at(9))}, over: true},
+		{name: "a later turn runs where one was followed", stopFrom: at(7), watched: control.Watched{Row: running(at(9))}, over: true},
+		{name: "an earlier turn still runs", began: at(4), watched: control.Watched{Row: running(at(2))}, over: true},
+		{name: "the session rests from its own turn", began: at(4), watched: control.Watched{Row: resting(at(4)), Reply: reply}, over: true, answered: true},
+		{name: "its own turn was refused", began: at(4), watched: control.Watched{Row: resting(at(4)), Refused: refused}, over: true, answered: true},
+		{name: "the resting row does not say where its turn began", began: at(4), watched: control.Watched{Row: resting(nil), Reply: reply}, over: true, answered: true},
+		{name: "the session rests where the turn's start is not known", watched: control.Watched{Row: resting(at(9)), Reply: reply}, over: true, answered: true},
+		{name: "the session rests from a later turn", began: at(4), watched: control.Watched{Row: resting(at(9)), Reply: reply}, over: true},
+		{name: "the session rests from an earlier turn", began: at(4), watched: control.Watched{Row: resting(at(2)), Reply: reply}, over: true},
+		{name: "the session rests and its answer was not kept", began: at(4), watched: control.Watched{Row: resting(at(4))}, over: true},
+		{name: "the backend knows no turn of the session", began: at(4), watched: control.Watched{}, over: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			view := &remoteTurnView{}
+			f := &remoteFollow{view: view, stopFrom: tc.stopFrom, began: tc.began}
+			f.settle(tc.watched)
+			if view.ended != tc.over || (view.endReply != nil || view.endRefused != nil) != tc.answered {
+				t.Fatalf("over %v with reply %v, refusal %v; want over %v, answered %v", view.ended, view.endReply, view.endRefused, tc.over, tc.answered)
+			}
+			if !tc.over {
+				return
+			}
+			_, err := view.endAnswer()
+			if kept := err == nil || view.endRefused != nil; kept != tc.answered {
+				t.Fatalf("endAnswer() = %v, want an answer: %v", err, tc.answered)
+			}
+		})
+	}
+}
+
+// The end of a turn names the turn, by where its lines begin. The end of a
+// later turn of the root ends the one followed here with no answer; the end
+// of an earlier one, told late, says nothing of it.
+func TestRemoteFollowTakesAnEndOnlyOfItsOwnTurn(t *testing.T) {
+	at := func(n uint64) *uint64 { return &n }
+	const root = control.ID("root")
+	reply := &control.Reply{Stop: control.StopEndTurn}
+	refused := &control.Refusal{Kind: control.RefusedFailed, Text: "the model is gone"}
+	for _, tc := range []struct {
+		name            string
+		stopFrom, began *uint64
+		end             control.End
+		over, answered  bool
+	}{
+		{name: "its own turn", began: at(4), end: control.End{From: at(4), Reply: reply}, over: true, answered: true},
+		{name: "a turn followed from elsewhere", stopFrom: at(7), end: control.End{From: at(7), Reply: reply}, over: true, answered: true},
+		{name: "its own turn, refused before it kept a line", began: at(4), end: control.End{Refused: refused}, over: true, answered: true},
+		{name: "where the turn began is not known", end: control.End{From: at(9), Reply: reply}, over: true, answered: true},
+		{name: "a later turn", began: at(4), end: control.End{From: at(9), Reply: reply}, over: true},
+		{name: "a later turn where one was followed", stopFrom: at(7), end: control.End{From: at(9), Reply: reply}, over: true},
+		{name: "an earlier turn, told late", began: at(4), end: control.End{From: at(2), Reply: reply}},
+		{name: "an earlier turn where one was followed", stopFrom: at(7), end: control.End{From: at(4), Reply: reply}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			view := &remoteTurnView{root: root}
+			f := &remoteFollow{id: root, view: view, stopFrom: tc.stopFrom, began: tc.began}
+			f.tell(control.Event{Agent: root, End: &tc.end})
+			if view.ended != tc.over || (view.endReply != nil || view.endRefused != nil) != tc.answered {
+				t.Fatalf("over %v with reply %v, refusal %v; want over %v, answered %v", view.ended, view.endReply, view.endRefused, tc.over, tc.answered)
+			}
+		})
+	}
+}
+
 func TestBackendTurnCatchesUpAfterItsConnectionEnds(t *testing.T) {
 	var rig *backendRig
 	rig = newBackendRig(t, func(ctx context.Context, tt *controltest.Turn) control.Reply {
@@ -637,20 +918,28 @@ func TestBackendHeadlessTUIRunsATurnAndListsSessions(t *testing.T) {
 
 func TestBackendTurnTellsLinesItMissedWhileAway(t *testing.T) {
 	var rig *backendRig
-	dropped := make(chan struct{})
+	ui := &recordingTurnUI{}
+	kept := make(chan struct{})
 	rig = newBackendRig(t, func(ctx context.Context, tt *controltest.Turn) control.Reply {
 		// The connection is gone before these are told: they are the
 		// store's to read once the launch is back.
 		rig.srv.DropConnections(false)
-		close(dropped)
 		iter := uint32(0)
 		tt.Message(controltest.Assistant("kept while away"), &iter, nil)
 		tt.Commit()
-		time.Sleep(300 * time.Millisecond)
+		close(kept)
+		// The turn goes on until the launch has told what it missed.
+		for deadline := time.Now().Add(10 * time.Second); !ui.said("kept while away") && time.Now().Before(deadline); {
+			time.Sleep(time.Millisecond)
+		}
 		return control.Reply{Stop: control.StopEndTurn}
 	})
+	// The launch is back only once the line is kept. Back sooner, it would
+	// be told the line as it is made, and a line told whole draws no text: a
+	// backend streams a reply's text ahead of its line, which this script
+	// does not.
+	rig.rejoinAfter(kept)
 	state := rig.open(t, "away")
-	ui := &recordingTurnUI{}
 	code, err := runRemoteTurn(context.Background(), rig.config, state, messages.ChatMessage{Role: "user", Content: "go"}, nil, nil, ui)
 	if err != nil || code != 0 {
 		t.Fatalf("turn = %d, %v", code, err)
