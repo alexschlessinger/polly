@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"sync"
 
 	"github.com/alexschlessinger/pollytool/llm/internal/contract"
 	"github.com/alexschlessinger/pollytool/llm/streaming"
@@ -125,6 +126,10 @@ func mapEffort(effort contract.ThinkingEffort) Effort {
 // wire Client, and translates responses through the streaming Adapter.
 type Provider struct {
 	client *Client
+	// bindingRefused holds the models for which this endpoint has refused
+	// thinking.block_binding. Their later requests leave the binding out
+	// instead of each failing once before the fallback resends them.
+	bindingRefused sync.Map
 }
 
 // NewProvider uses the public endpoint when baseURL is empty.
@@ -287,6 +292,9 @@ func (p *Provider) ChatCompletionStream(ctx context.Context, req *contract.Compl
 	adapter := NewAdapter()
 	return contract.RunStream(ctx, req.Timeout, req.Deadline, processor, adapter, func(ctx context.Context, streamCore *streaming.StreamingCore) {
 		params := p.BuildRequest(req)
+		if _, refused := p.bindingRefused.Load(params.Model); refused {
+			params = withoutBlockBinding(params)
+		}
 		isStreaming := req.IsStreaming()
 		slog.Debug("anthropic_completion_started", "model", req.Model, "stream", isStreaming)
 
@@ -306,7 +314,7 @@ func (p *Provider) processStream(ctx context.Context, params *MessageRequest, re
 		for event, err := range p.client.CreateMessageStream(ctx, params) {
 			if err != nil {
 				if !sawEvent {
-					if next, reason, ok := nextThinkingFallback(params, err); ok {
+					if next, reason, ok := p.nextThinkingFallback(params, err); ok {
 						slog.Debug("anthropic_thinking_fallback", "model", req.Model, "reason", reason)
 						retry = next
 						break
@@ -363,7 +371,7 @@ func (p *Provider) processNonStreaming(ctx context.Context, params *MessageReque
 		if err == nil {
 			break
 		}
-		if next, reason, ok := nextThinkingFallback(params, err); ok {
+		if next, reason, ok := p.nextThinkingFallback(params, err); ok {
 			slog.Debug("anthropic_thinking_fallback", "model", req.Model, "reason", reason)
 			params = next
 			continue
@@ -445,8 +453,10 @@ func stripThinkingBlocks(params *MessageRequest) *MessageRequest {
 // off or on a model/proxy without drop_block) or by a server/proxy rejecting
 // thinking.block_binding / thinking-binding-controls-2026-08-01. Each fallback
 // strictly shrinks the request state (clearing BlockBinding, then stripping
-// replayed thinking blocks), bounding retries to at most two attempts.
-func nextThinkingFallback(params *MessageRequest, err error) (*MessageRequest, string, bool) {
+// replayed thinking blocks), bounding retries to at most two attempts. A
+// refused block_binding is remembered for the model on the provider, which
+// serves one endpoint, so its later requests leave the binding out.
+func (p *Provider) nextThinkingFallback(params *MessageRequest, err error) (*MessageRequest, string, bool) {
 	var apiErr *APIError
 	if !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusBadRequest || !strings.EqualFold(apiErr.Type, "invalid_request_error") {
 		return nil, "", false
@@ -464,6 +474,7 @@ func nextThinkingFallback(params *MessageRequest, err error) (*MessageRequest, s
 			strings.Contains(msg, "prefix_mismatch_behavior") ||
 			strings.Contains(msg, "thinking-binding-controls") ||
 			strings.Contains(msg, "anthropic-beta")) {
+		p.bindingRefused.Store(params.Model, struct{}{})
 		return withoutBlockBinding(params), "unsupported_block_binding", true
 	}
 
