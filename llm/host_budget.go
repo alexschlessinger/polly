@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/alexschlessinger/pollytool/artifacts"
 	"github.com/alexschlessinger/pollytool/messages"
@@ -87,11 +86,7 @@ func EstimateContextFloor(opts ContextFloorOptions) (int, error) {
 		Tools:    toolList,
 	}
 	estimate := messageEstimator(&req)
-	total := estimateRequestToolSchemaTokens(&req, nil)
-	for i := range msgs {
-		total += estimate(msgs[i])
-	}
-	return total, nil
+	return estimateRequestToolSchemaTokens(&req, nil) + estimateMessagesTokens(estimate, msgs), nil
 }
 
 // BoundMessage replaces a message whose estimated token size exceeds maxTokens
@@ -189,6 +184,18 @@ func BoundMessage(ctx context.Context, store artifacts.Store, msg messages.ChatM
 		if budgetBytes <= 0 {
 			return receiptOnly, nil
 		}
+		// Many tiny text parts can inflate per-part ceiling estimates even when
+		// the joined text fits whole alongside the receipt; never slice when
+		// head and tail would overlap and duplicate middle bytes.
+		if budgetBytes >= len(text) {
+			if whole := withText(text + "\n" + receipt); EstimateMessageTokens(whole) <= maxTokens {
+				return whole, nil
+			}
+			budgetBytes = max(0, len(text)-1)
+			if budgetBytes == 0 {
+				return receiptOnly, nil
+			}
+		}
 		head := sliceUTF8Head(text, budgetBytes/2)
 		tail := sliceUTF8Tail(text, budgetBytes-len(head))
 		candidate := withText(head + sep + tail + "\n" + receipt)
@@ -207,36 +214,19 @@ func BoundMessage(ctx context.Context, store artifacts.Store, msg messages.ChatM
 
 	// Pre-flight with deterministic RefForBlob so an impossibly tight budget
 	// fails cleanly without leaving an orphaned blob in store.
-	if _, err := buildBounded(artifacts.RefForBlob(blob)); err != nil {
+	preflightRef := artifacts.RefForBlob(blob)
+	preflightMsg, err := buildBounded(preflightRef)
+	if err != nil {
 		return msg, err
 	}
 	ref, err := store.Put(ctx, blob)
 	if err != nil {
 		return msg, err
 	}
+	if ref == preflightRef {
+		return preflightMsg, nil
+	}
 	return buildBounded(ref)
-}
-
-func sliceUTF8Head(s string, maxBytes int) string {
-	if len(s) <= maxBytes {
-		return s
-	}
-	end := maxBytes
-	for end > 0 && !utf8.RuneStart(s[end]) {
-		end--
-	}
-	return s[:end]
-}
-
-func sliceUTF8Tail(s string, maxBytes int) string {
-	if len(s) <= maxBytes {
-		return s
-	}
-	start := len(s) - maxBytes
-	for start < len(s) && !utf8.RuneStart(s[start]) {
-		start++
-	}
-	return s[start:]
 }
 
 // FlattenToolHistory rewrites tool-call and tool-result messages into plain

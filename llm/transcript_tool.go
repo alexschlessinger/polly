@@ -21,21 +21,16 @@ type readTranscriptTool struct {
 	open func(context.Context) *transcriptReader
 }
 
-func (t *readTranscriptTool) GetName() string { return "read_transcript" }
+func (t *readTranscriptTool) GetName() string { return BuiltinReadTranscript }
 func (t *readTranscriptTool) ReadsOnly() bool { return true }
 func (t *readTranscriptTool) RecallStub() string {
 	return "[read_transcript result elided to save space; the call above shows its arguments. Call read_transcript again to re-read.]"
 }
 
 var readTranscriptSchema = schema.Tool(
-	"read_transcript",
+	BuiltinReadTranscript,
 	"Page or search the durable conversation transcript as numbered lines or raw byte windows, including the conversation compaction summarized and the full content of cleared tool results.",
-	schema.Params{
-		"offset":      schema.Int("1-based starting line (default 1)"),
-		"limit":       schema.Int("Maximum lines or matches (default 200, maximum 500)"),
-		"query":       schema.S("Optional case-sensitive literal search"),
-		"byte_offset": schema.Int("0-based byte position; returns a raw byte window instead of numbered lines (for transcripts with very long lines)"),
-	},
+	pageReadSchemaParams("transcripts", nil),
 )
 
 func (t *readTranscriptTool) GetSchema() *schema.ToolSchema {
@@ -43,39 +38,23 @@ func (t *readTranscriptTool) GetSchema() *schema.ToolSchema {
 }
 
 func (t *readTranscriptTool) Execute(ctx context.Context, raw map[string]any) (string, error) {
-	args := tools.Args(raw)
-	if _, hasByteOffset := raw["byte_offset"]; hasByteOffset {
-		for _, key := range []string{"offset", "limit", "query"} {
-			if _, conflict := raw[key]; conflict {
-				return "", fmt.Errorf("byte_offset cannot be combined with offset, limit, or query")
-			}
-		}
-		byteOffset := int64(args.Int("byte_offset", -1))
-		if byteOffset < 0 {
-			return "", fmt.Errorf("byte_offset must be at least 0")
-		}
-		r := t.open(ctx)
-		defer r.Close()
+	page, err := parsePageReadArgs(raw)
+	if err != nil {
+		return "", err
+	}
+	r := t.open(ctx)
+	defer r.Close()
+	if page.hasByteOffset {
 		size, err := r.size()
 		if err != nil {
 			return "", err
 		}
-		if byteOffset >= size {
-			return fmt.Sprintf("Transcript has no content at or after byte %d.", byteOffset), nil
+		if page.byteOffset >= size {
+			return fmt.Sprintf("Transcript has no content at or after byte %d.", page.byteOffset), nil
 		}
-		return tools.PageByteWindow(ctx, r, "transcript", "conversation", size, byteOffset)
+		return tools.PageByteWindow(ctx, r, "transcript", "conversation", size, page.byteOffset)
 	}
-	offset := args.Int("offset", 1)
-	if offset < 1 {
-		return "", fmt.Errorf("offset must be at least 1")
-	}
-	limit := args.Int("limit", artifactReadDefaultLines)
-	if limit < 1 || limit > artifactReadMaxLines {
-		return "", fmt.Errorf("limit must be between 1 and %d", artifactReadMaxLines)
-	}
-	r := t.open(ctx)
-	defer r.Close()
-	text, err := tools.PageLines(ctx, r, "transcript", offset, limit, args.String("query"))
+	text, err := tools.PageLines(ctx, r, "transcript", page.offset, page.limit, page.query)
 	if err != nil {
 		return "", err
 	}

@@ -1,8 +1,11 @@
 package httpx
 
 import (
+	"fmt"
 	"net"
 	"net/http"
+	"runtime"
+	"runtime/debug"
 	"sync"
 	"time"
 )
@@ -82,28 +85,49 @@ func WithTerminalError(fn func(error) bool) ClientOption {
 	return func(o *clientOptions) { o.terminal = fn }
 }
 
-// TerminalError resolves the terminal-error predicate, nil when none was
-// given.
-func TerminalError(opts ...ClientOption) func(error) bool {
+func resolveOptions(opts ...ClientOption) clientOptions {
 	var o clientOptions
 	for _, opt := range opts {
 		if opt != nil {
 			opt(&o)
 		}
 	}
-	return o.terminal
+	return o
+}
+
+// TerminalError resolves the terminal-error predicate, nil when none was
+// given.
+func TerminalError(opts ...ClientOption) func(error) bool {
+	return resolveOptions(opts...).terminal
 }
 
 // HTTPClient resolves options once during construction.
 func HTTPClient(opts ...ClientOption) *http.Client {
-	var o clientOptions
-	for _, opt := range opts {
-		if opt != nil {
-			opt(&o)
-		}
-	}
-	if o.client != nil {
-		return o.client
+	if client := resolveOptions(opts...).client; client != nil {
+		return client
 	}
 	return DefaultClient()
+}
+
+// UserAgent identifies the harness build in provider HTTP logs.
+var UserAgent = sync.OnceValue(func() string {
+	return fmt.Sprintf("polly/%s (%s %s)", buildVersion(), runtime.GOOS, runtime.GOARCH)
+})
+
+// buildVersion is the module version when the binary was built from a
+// tagged release, else the commit it was built from, else "dev".
+func buildVersion() string {
+	info, ok := debug.ReadBuildInfo()
+	if !ok {
+		return "dev"
+	}
+	if v := info.Main.Version; v != "" && v != "(devel)" {
+		return v
+	}
+	for _, setting := range info.Settings {
+		if setting.Key == "vcs.revision" && setting.Value != "" {
+			return setting.Value[:min(8, len(setting.Value))]
+		}
+	}
+	return "dev"
 }

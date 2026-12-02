@@ -44,11 +44,17 @@ func prepareWithCapabilities(req *CompletionRequest, caps *ModelCapabilities, re
 	return &out, notes, nil
 }
 
+func disablesTools(c *ModelCapabilities) bool {
+	return c != nil && c.Tools != nil && !*c.Tools
+}
+
 // PrepareCapabilities copies a request and omits only explicitly unsupported
 // optional features. Durable messages, tools and caller settings are untouched.
 func PrepareCapabilities(req *CompletionRequest, c ModelCapabilities, requireTools bool) (*CompletionRequest, []RequestAdaptation, error) {
 	out := *req
 	out.Capabilities = &c // Wire builders must see the same advertised tiers and policy.
+	target := targetForRequest(req)
+	spec := providerFor(target.Provider)
 	// A model refuses an output limit over its own as an invalid request, not
 	// an overflow a rejection could teach.
 	if c.OutputTokens != nil && *c.OutputTokens > 0 && out.MaxTokens > *c.OutputTokens {
@@ -56,19 +62,19 @@ func PrepareCapabilities(req *CompletionRequest, c ModelCapabilities, requireToo
 	}
 	if window := c.ContextWindow(); window > 0 {
 		var budget int
-		budget, out.MaxTokens = windowFit(targetForRequest(req).Provider, window, out.MaxTokens)
+		budget, out.MaxTokens = windowFit(target.Provider, window, out.MaxTokens)
 		if out.MaxContextTokens > budget {
 			out.MaxContextTokens = budget
 		}
 	}
-	unsupportedTools := c.Tools != nil && !*c.Tools
+	unsupportedTools := disablesTools(&c)
 	if unsupportedTools && requireTools {
 		return nil, nil, fmt.Errorf("model %s does not support required tool calling", req.Model)
 	}
 	// A provider that carries response schemas in a tool accepts them
 	// independently of native structured-output support advertised by model
 	// discovery.
-	schemaTool := providerFor(targetForRequest(req).Provider).schemaViaTool && !unsupportedTools
+	schemaTool := spec.schemaViaTool && !unsupportedTools
 	if c.StructuredOutput != nil && !*c.StructuredOutput && req.ResponseSchema != nil && !schemaTool {
 		return nil, nil, fmt.Errorf("model %s does not support the requested structured output", req.Model)
 	}
@@ -114,8 +120,8 @@ func PrepareCapabilities(req *CompletionRequest, c ModelCapabilities, requireToo
 	if note, omitted := omitServiceTier(providerTable(), &out, c); omitted {
 		notes = append(notes, note)
 	}
-	if adapt := providerFor(targetForRequest(req).Provider).adaptRequestThinking; adapt != nil {
-		if notice := adapt(&out, c); notice != "" {
+	if spec.adaptRequestThinking != nil {
+		if notice := spec.adaptRequestThinking(&out, c); notice != "" {
 			add("reasoning", 1, notice)
 		}
 	} else if out.ThinkingEffort.IsEnabled() {
@@ -134,7 +140,9 @@ func PrepareCapabilities(req *CompletionRequest, c ModelCapabilities, requireToo
 		}
 	}
 	// After thinking is settled: a provider's sampling rules can turn on it.
-	notes = append(notes, adaptSampling(&out)...)
+	if spec.adaptSampling != nil {
+		notes = append(notes, spec.adaptSampling(&out, target)...)
+	}
 	return &out, notes, nil
 }
 
@@ -237,8 +245,7 @@ func lookupRequestCapabilities(ctx context.Context, client LLM, req *CompletionR
 	if err != nil || info == nil {
 		return nil
 	}
-	c := info.EffectiveCapabilities(routeHost(t))
-	return &c
+	return new(info.EffectiveCapabilities(routeHost(t)))
 }
 
 // flattenToolExchange rewrites m's tool calls and tool result as text, so a
@@ -270,4 +277,59 @@ func flattenToolExchange(m *messages.ChatMessage) int {
 		promoteMessageContentToTextPart(m)
 	}
 	return calls
+}
+
+const (
+	// ServiceTierPriority selects priority processing (Codex fast mode).
+	ServiceTierPriority = contract.ServiceTierPriority
+	// ServiceTierUltrafast selects ultrafast processing on supported OpenAI models.
+	ServiceTierUltrafast = contract.ServiceTierUltrafast
+)
+
+// tierUnavailable explains why a tier cannot reach the target, or returns
+// empty when the request can pass. Codex Ultrafast requires catalog confirmation.
+func tierUnavailable(providers map[string]providerSpec, model, baseURL string, c ModelCapabilities, tier string) string {
+	switch tier {
+	case "":
+		return ""
+	case ServiceTierPriority, ServiceTierUltrafast:
+	default:
+		return fmt.Sprintf("unknown service tier %q", tier)
+	}
+	provider, slug, ok := splitModelProvider(model)
+	if !ok {
+		return "not available for " + model
+	}
+	spec := providers[provider]
+	if spec.supportsTier == nil {
+		return "not available for " + provider + "/ models"
+	}
+	if tier == ServiceTierUltrafast && strings.TrimSpace(spec.scopeBaseURL(baseURL)) != "" {
+		return "not available on Chat Completions endpoints"
+	}
+	if !spec.supportsTier(slug, tier, c) {
+		if spec.signIn && tier == ServiceTierUltrafast {
+			return "not advertised for " + model + " in the signed-in account's model catalog"
+		}
+		return "not available for " + model
+	}
+	return ""
+}
+
+// ServiceTierFor validates a service tier for model (provider/name) at
+// baseURL. Empty baseURL uses the native endpoint; an empty tier is always
+// valid and leaves the provider's default unchanged.
+func ServiceTierFor(model, baseURL string, c ModelCapabilities, tier string) error {
+	if why := tierUnavailable(providerTable(), model, baseURL, c, tier); why != "" {
+		if tier == ServiceTierPriority {
+			return fmt.Errorf("fast mode is %s", why)
+		}
+		return fmt.Errorf("cannot use service tier %q: %s", tier, why)
+	}
+	return nil
+}
+
+// FastModeFor reports whether model can use the priority service tier.
+func FastModeFor(model string, c ModelCapabilities) error {
+	return ServiceTierFor(model, "", c, ServiceTierPriority)
 }

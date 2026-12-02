@@ -32,7 +32,7 @@ type readArtifactTool struct {
 	open   func(context.Context, string) (artifacts.Ref, io.ReadCloser, error)
 }
 
-func (t *readArtifactTool) GetName() string { return "read_artifact" }
+func (t *readArtifactTool) GetName() string { return BuiltinReadArtifact }
 func (t *readArtifactTool) ReadsOnly() bool { return true }
 func (t *readArtifactTool) RecallStub() string {
 	return "[read_artifact result elided to save space; the call above shows its arguments. Call read_artifact again to re-read.]"
@@ -43,21 +43,63 @@ var (
 	readArtifactSchemaShared = buildReadArtifactSchema(true)
 )
 
+func pageReadSchemaParams(nounPlural string, extra schema.Params) schema.Params {
+	params := schema.Params{
+		"offset":      schema.Int("1-based starting line (default 1)"),
+		"limit":       schema.Int("Maximum lines or matches (default 200, maximum 500)"),
+		"query":       schema.S("Optional case-sensitive literal search"),
+		"byte_offset": schema.Int("0-based byte position; returns a raw byte window instead of numbered lines (for " + nounPlural + " with very long lines)"),
+	}
+	for k, v := range extra {
+		params[k] = v
+	}
+	return params
+}
+
+type pageReadArgs struct {
+	hasByteOffset bool
+	byteOffset    int64
+	offset        int
+	limit         int
+	query         string
+}
+
+func parsePageReadArgs(raw map[string]any) (pageReadArgs, error) {
+	args := tools.Args(raw)
+	if _, hasByteOffset := raw["byte_offset"]; hasByteOffset {
+		for _, key := range []string{"offset", "limit", "query"} {
+			if _, conflict := raw[key]; conflict {
+				return pageReadArgs{}, fmt.Errorf("byte_offset cannot be combined with offset, limit, or query")
+			}
+		}
+		byteOffset := int64(args.Int("byte_offset", -1))
+		if byteOffset < 0 {
+			return pageReadArgs{}, fmt.Errorf("byte_offset must be at least 0")
+		}
+		return pageReadArgs{hasByteOffset: true, byteOffset: byteOffset}, nil
+	}
+	offset := args.Int("offset", 1)
+	if offset < 1 {
+		return pageReadArgs{}, fmt.Errorf("offset must be at least 1")
+	}
+	limit := args.Int("limit", artifactReadDefaultLines)
+	if limit < 1 || limit > artifactReadMaxLines {
+		return pageReadArgs{}, fmt.Errorf("limit must be between 1 and %d", artifactReadMaxLines)
+	}
+	return pageReadArgs{offset: offset, limit: limit, query: args.String("query")}, nil
+}
+
 func buildReadArtifactSchema(shared bool) *schema.ToolSchema {
 	description := "Read a bounded section of a text artifact, search it literally, page raw bytes, or return stored image/binary media. IDs must come from this conversation."
 	if shared {
 		description = "Read a bounded section of a text artifact, search it literally, page raw bytes, or return stored image/binary media. IDs may come from this conversation or evidence explicitly shared with it. Private artifacts remain inaccessible."
 	}
 	return schema.Tool(
-		"read_artifact",
+		BuiltinReadArtifact,
 		description,
-		schema.Params{
-			"id":          schema.S("Artifact ID from a tool-result receipt, image reference, or shared publication"),
-			"offset":      schema.Int("1-based starting line (default 1)"),
-			"limit":       schema.Int("Maximum lines or matches (default 200, maximum 500)"),
-			"query":       schema.S("Optional case-sensitive literal search"),
-			"byte_offset": schema.Int("0-based byte position; returns a raw byte window instead of numbered lines (for artifacts with very long lines)"),
-		},
+		pageReadSchemaParams("artifacts", schema.Params{
+			"id": schema.S("Artifact ID from a tool-result receipt, image reference, or shared publication"),
+		}),
 		"id",
 	)
 }
@@ -104,32 +146,18 @@ func (t *readArtifactTool) ExecuteOutput(ctx context.Context, raw map[string]any
 		return tools.ToolOutput{Text: tools.CapPageText(ctx, fmt.Sprintf("Artifact %s is %s (%s, %d bytes); binary payloads are not inserted into model context.", ref.ID, ref.Kind, ref.MIMEType, ref.Bytes))}, nil
 	}
 
-	if _, hasByteOffset := raw["byte_offset"]; hasByteOffset {
-		for _, key := range []string{"offset", "limit", "query"} {
-			if _, conflict := raw[key]; conflict {
-				return tools.ToolOutput{}, fmt.Errorf("byte_offset cannot be combined with offset, limit, or query")
-			}
+	page, err := parsePageReadArgs(raw)
+	if err != nil {
+		return tools.ToolOutput{}, err
+	}
+	if page.hasByteOffset {
+		if page.byteOffset >= ref.Bytes {
+			return tools.ToolOutput{Text: fmt.Sprintf("Artifact has no content at or after byte %d.", page.byteOffset)}, nil
 		}
-		byteOffset := int64(args.Int("byte_offset", -1))
-		if byteOffset < 0 {
-			return tools.ToolOutput{}, fmt.Errorf("byte_offset must be at least 0")
-		}
-		if byteOffset >= ref.Bytes {
-			return tools.ToolOutput{Text: fmt.Sprintf("Artifact has no content at or after byte %d.", byteOffset)}, nil
-		}
-		text, err := byteWindowArtifactText(ctx, r, ref, byteOffset)
+		text, err := byteWindowArtifactText(ctx, r, ref, page.byteOffset)
 		return tools.ToolOutput{Text: text}, err
 	}
-
-	offset := args.Int("offset", 1)
-	if offset < 1 {
-		return tools.ToolOutput{}, fmt.Errorf("offset must be at least 1")
-	}
-	limit := args.Int("limit", artifactReadDefaultLines)
-	if limit < 1 || limit > artifactReadMaxLines {
-		return tools.ToolOutput{}, fmt.Errorf("limit must be between 1 and %d", artifactReadMaxLines)
-	}
-	text, err := tools.PageLines(ctx, r, "artifact", offset, limit, args.String("query"))
+	text, err := tools.PageLines(ctx, r, "artifact", page.offset, page.limit, page.query)
 	return tools.ToolOutput{Text: tools.CapPageText(ctx, text)}, err
 }
 
@@ -170,14 +198,14 @@ type listArtifactsTool struct {
 	page func(offset, limit int) (refs []artifacts.Ref, total int)
 }
 
-func (t *listArtifactsTool) GetName() string { return "list_artifacts" }
+func (t *listArtifactsTool) GetName() string { return BuiltinListArtifacts }
 func (t *listArtifactsTool) ReadsOnly() bool { return true }
 func (t *listArtifactsTool) RecallStub() string {
 	return "[list_artifacts result elided; call list_artifacts again for the current catalog.]"
 }
 
 var listArtifactsSchema = schema.Tool(
-	"list_artifacts",
+	BuiltinListArtifacts,
 	"List the artifacts referenced by this conversation, in the order first referenced, including ones from context that is no longer shown. Read one with read_artifact.",
 	schema.Params{
 		"offset": schema.Int("1-based starting position in the list (default 1)"),
@@ -236,4 +264,59 @@ func artifactListEntry(position int, ref artifacts.Ref) string {
 	}
 	b.WriteByte('\n')
 	return b.String()
+}
+
+// restoreArtifactTool is a mutation, deliberately not a RecallTool. Its reader
+// shares read_artifact's conversation/publication authorization, not its paging
+// or media projection: restoration always copies the original stored bytes.
+type restoreArtifactTool struct {
+	tools.NativeTool
+	registry *tools.ToolRegistry
+	reader   *readArtifactTool
+}
+
+func (t *restoreArtifactTool) GetName() string { return BuiltinRestoreArtifact }
+
+var restoreArtifactSchema = schema.Tool(
+	BuiltinRestoreArtifact,
+	"Restore an authorized artifact's exact bytes into a NEW regular file. IDs must be referenced by this conversation or explicitly shared with it; private artifacts remain inaccessible. The destination directory must already exist and allow temporary sibling files. Refuses overwrites, validates size and SHA-256, and preserves no executable permissions. Does not execute the file.",
+	schema.Params{
+		"id":   schema.S("Artifact ID from this conversation or a shared publication"),
+		"path": schema.S("New destination file path, relative to the execution root or absolute"),
+	},
+	"id", "path",
+)
+
+func (t *restoreArtifactTool) GetSchema() *schema.ToolSchema {
+	return restoreArtifactSchema
+}
+
+// BindExecutionContext must replace the registry pointer: keeping the source
+// registry would retain its filesystem root and write authority in the child.
+func (t *restoreArtifactTool) BindExecutionContext(bound *tools.ToolRegistry, _ tools.ExecutionContext) (tools.Tool, error) {
+	return &restoreArtifactTool{registry: bound, reader: t.reader}, nil
+}
+
+func (t *restoreArtifactTool) Execute(ctx context.Context, raw map[string]any) (string, error) {
+	args := tools.Args(raw)
+	id := strings.TrimSpace(args.String("id"))
+	path := strings.TrimSpace(args.String("path"))
+	if !artifacts.ValidID(id) {
+		return "", tools.NewToolError("invalid artifact ID", "invalid_argument")
+	}
+	if path == "" {
+		return "", tools.NewToolError("path is required", "invalid_argument")
+	}
+	if err := ctx.Err(); err != nil {
+		return "", tools.NewToolError(err.Error(), "artifact_restore_failed")
+	}
+	ref, source, err := t.reader.openArtifact(ctx, id)
+	if err != nil {
+		return "", tools.NewToolError(err.Error(), "artifact_unavailable")
+	}
+	abs, err := tools.RestoreArtifact(ctx, t.registry, path, ref, source)
+	if err != nil {
+		return "", tools.NewToolError(err.Error(), "artifact_restore_failed")
+	}
+	return fmt.Sprintf("Restored artifact %s to %s (%d bytes; SHA-256 verified).", id, abs, ref.Bytes), nil
 }

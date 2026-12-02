@@ -87,7 +87,7 @@ func (c *ReplayCache) AnthropicInput(source string) json.RawMessage {
 		if len(raw) == 0 || json.Unmarshal(raw, &object) != nil || object == nil {
 			raw, _ = json.Marshal(ToolArguments(source))
 		}
-		return replayValue{raw: raw, valid: true}
+		return replayValue{raw: raw}
 	}).raw
 }
 
@@ -115,10 +115,10 @@ func (c *ReplayCache) GeminiResult(source string) json.RawMessage {
 			response = map[string]any{"result": output}
 		}
 		if len(response) == 0 {
-			return replayValue{valid: true}
+			return replayValue{}
 		}
 		raw, _ := json.Marshal(response)
-		return replayValue{raw: raw, valid: true}
+		return replayValue{raw: raw}
 	}).raw
 }
 

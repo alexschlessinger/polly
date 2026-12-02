@@ -2,7 +2,9 @@ package streaming
 
 import (
 	"context"
+	"errors"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/alexschlessinger/pollytool/messages"
@@ -181,6 +183,35 @@ func TestWatchdogErrorStopsWhenConsumerCancels(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("watchdog error blocked after consumer cancellation")
 	}
+}
+
+// An error the consumer never took does not stand in for the watchdog's: its
+// send was abandoned when the watchdog canceled the stream, and the error the
+// aborted read reports next is the one the consumer gets.
+func TestWatchdogErrorFollowsAnErrorItCutOff(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		provider, cancelProvider := context.WithCancelCause(context.Background())
+		defer cancelProvider(nil)
+		ch := make(chan messages.ChatMessage)
+		core := NewStreamingCore(provider, ch, nil)
+		core.SetDeliveryContext(context.Background())
+		cutOff := make(chan struct{})
+		go func() { defer close(cutOff); core.EmitError(errors.New("provider error")) }()
+		synctest.Wait() // nobody takes the error: its send waits
+		stall := &StallError{Timeout: time.Minute}
+		cancelProvider(stall)
+		<-cutOff
+		go core.EmitError(context.Canceled)
+		synctest.Wait()
+		select {
+		case msg := <-ch:
+			if got := msg.GetError(); got != error(stall) {
+				t.Fatalf("error after the watchdog cut one off = %v, want %v", got, stall)
+			}
+		default:
+			t.Fatal("the watchdog's error was dropped after an error it cut off")
+		}
+	})
 }
 
 // usageAdapter reports the usage each chunk carries.

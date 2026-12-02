@@ -9,12 +9,15 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"iter"
 	"net/http"
+	"net/url"
+	"strings"
 	"time"
 
 	"github.com/alexschlessinger/pollytool/llm/internal/retry"
@@ -28,7 +31,9 @@ const DefaultMaxRetries = 2
 // retry loop budget. Otherwise it uses the official SDKs' legacy policy:
 // transport errors and 408/409/429/5xx responses are retried up to MaxRetries
 // times with exponential backoff (0.5s doubling, 8s cap), honoring Retry-After
-// and Retry-After-Ms hints. Typed errors may rule out retrying a transient status.
+// and Retry-After-Ms hints up to maxLegacyRetryAfter and returning the error
+// when a server hint exceeds that cap instead of retrying early. Typed errors
+// may rule out retrying a transient status.
 type Retrier struct {
 	Client     *http.Client
 	MaxRetries int
@@ -60,7 +65,7 @@ func (r Retrier) Do(ctx context.Context, newRequest func() (*http.Request, error
 		if attempt >= r.MaxRetries {
 			return err
 		}
-		return sleepBeforeRetry(ctx, resp, attempt)
+		return sleepBeforeRetry(ctx, err, resp, attempt)
 	}
 	for attempt := 0; ; attempt++ {
 		if ctx.Err() != nil {
@@ -74,6 +79,9 @@ func (r Retrier) Do(ctx context.Context, newRequest func() (*http.Request, error
 		resp, err := r.Client.Do(req)
 		if err != nil {
 			err = fmt.Errorf("%s: request failed: %w", r.Prefix, err)
+			if r.isTerminal(err) || isPermanentTransportError(err) {
+				return nil, err
+			}
 			if err := wait(err, nil, attempt); err != nil {
 				return nil, err
 			}
@@ -93,15 +101,51 @@ func (r Retrier) Do(ctx context.Context, newRequest func() (*http.Request, error
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		var classified interface{ Retryable() bool }
-		if !retryableStatus(resp.StatusCode) || (r.Terminal != nil && r.Terminal(apiErr)) ||
-			(errors.As(apiErr, &classified) && !classified.Retryable()) {
+		if !retryableStatus(resp.StatusCode) || r.isTerminal(apiErr) {
 			return nil, apiErr
 		}
 		if err := wait(apiErr, resp, attempt); err != nil {
 			return nil, err
 		}
 	}
+}
+
+func (r Retrier) isTerminal(err error) bool {
+	if r.Terminal != nil && r.Terminal(err) {
+		return true
+	}
+	if classified, ok := errors.AsType[interface {
+		error
+		Retryable() bool
+	}](err); ok && !classified.Retryable() {
+		return true
+	}
+	return false
+}
+
+// isPermanentTransportError identifies client-side transport errors (TLS
+// certificate verification failures, invalid URL schemes) that no retry can
+// resolve.
+func isPermanentTransportError(err error) bool {
+	if _, ok := errors.AsType[x509.UnknownAuthorityError](err); ok {
+		return true
+	}
+	if _, ok := errors.AsType[x509.HostnameError](err); ok {
+		return true
+	}
+	if _, ok := errors.AsType[x509.CertificateInvalidError](err); ok {
+		return true
+	}
+	if _, ok := errors.AsType[x509.SystemRootsError](err); ok {
+		return true
+	}
+	if urlErr, ok := errors.AsType[*url.Error](err); ok && urlErr.Err != nil {
+		msg := urlErr.Err.Error()
+		if strings.Contains(msg, "unsupported protocol scheme") || strings.Contains(msg, "missing protocol scheme") {
+			return true
+		}
+	}
+	return false
 }
 
 func retryableStatus(code int) bool {
@@ -185,7 +229,9 @@ const maxSSELine = 256 << 20
 // are skipped; payload type fields are authoritative. Any other line is
 // handed to stray, whose non-nil error is yielded in place and the stream
 // continues; a nil stray ignores such lines. A read failure ends the stream
-// with an error wrapped as "reading stream".
+// with an error wrapped as "reading stream". Yielded payload slices may reuse
+// an internal buffer across events; callers that retain raw bytes past the
+// current iteration must copy them.
 func ScanSSE(r io.Reader, stray func(line []byte) error) iter.Seq2[[]byte, error] {
 	return func(yield func([]byte, error) bool) {
 		var data []byte
@@ -194,7 +240,11 @@ func ScanSSE(r io.Reader, stray func(line []byte) error) iter.Seq2[[]byte, error
 				return true
 			}
 			payload := data
-			data = nil
+			if cap(data) > 64<<10 {
+				data = nil
+			} else {
+				data = data[:0]
+			}
 			return yield(payload, nil)
 		}
 
@@ -233,4 +283,99 @@ func ScanSSE(r io.Reader, stray func(line []byte) error) iter.Seq2[[]byte, error
 		}
 		flush()
 	}
+}
+
+// retryAfter returns the longest valid server hint, or -1 if absent. A huge
+// positive hint saturates rather than overflowing into a short or negative wait.
+func retryAfter(resp *http.Response, now time.Time) time.Duration {
+	if resp == nil {
+		return -1
+	}
+	delay := durationHint(resp.Header.Get("Retry-After-Ms"), time.Millisecond)
+	raw := strings.TrimSpace(resp.Header.Get("Retry-After"))
+	if seconds := durationHint(raw, time.Second); seconds >= 0 {
+		delay = max(delay, seconds)
+	} else if at, err := http.ParseTime(raw); err == nil {
+		delay = max(delay, max(at.Sub(now), 0))
+	}
+	return delay
+}
+
+func durationHint(raw string, unit time.Duration) time.Duration {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return -1
+	}
+	const maxDuration = time.Duration(1<<63 - 1)
+	limit := maxDuration / unit
+	var n time.Duration
+	overflow := false
+	for _, r := range raw {
+		if r < '0' || r > '9' {
+			return -1
+		}
+		digit := time.Duration(r - '0')
+		if n > limit/10 || n == limit/10 && digit > limit%10 {
+			overflow = true
+		}
+		if !overflow {
+			n = n*10 + digit
+		}
+	}
+	if overflow {
+		return maxDuration
+	}
+	return n * unit
+}
+
+// maxLegacyRetryAfter bounds Retry-After waits when no shared retry.Budget is
+// in context, matching retry.DefaultPolicy().MaxElapsed so a huge or saturated
+// header cannot stall a caller indefinitely. Hints above this cap fail fast
+// with the response error rather than retrying early inside the server's window.
+const maxLegacyRetryAfter = 5 * time.Minute
+
+// sleepBeforeRetry retains the legacy policy when no shared budget is present.
+func sleepBeforeRetry(ctx context.Context, err error, resp *http.Response, attempt int) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	now := time.Now()
+	delay := 500 * time.Millisecond * time.Duration(1<<min(max(attempt, 0), 4))
+	if hint := retryAfter(resp, now); hint >= 0 {
+		if hint > maxLegacyRetryAfter {
+			return err
+		}
+		delay = hint
+	}
+	observer := retry.Observer(ctx)
+	event := retry.RetryEvent{
+		Waiting:     true,
+		Err:         err,
+		RetryCount:  attempt + 1,
+		Delay:       delay,
+		NextRetryAt: now.Add(delay),
+		Source:      "http",
+	}
+	if observer != nil {
+		observer(event)
+	}
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	var waitErr error
+	select {
+	case <-ctx.Done():
+		waitErr = ctx.Err()
+	case <-timer.C:
+		waitErr = ctx.Err()
+	}
+	if observer != nil {
+		event.Waiting = false
+		event.WaitError = waitErr
+		if ctx.Err() != nil {
+			event.Canceled = true
+			event.WaitError = context.Cause(ctx)
+		}
+		observer(event)
+	}
+	return waitErr
 }
