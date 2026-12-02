@@ -123,42 +123,11 @@ func (s *SQLiteStore) ReadView(ctx context.Context, target ViewTarget, knownRevi
 			// A concurrent Clear/Reset settled the writer and reset next_sequence.
 			return false, errReadViewRetry
 		}
-		nextSeq := snap.nextSeq
-		updatedNS := snap.updatedNS
-		if hasPending {
-			if len(pending.tail) > 0 {
-				nextSeq = max(nextSeq, pending.start+int64(len(pending.tail)))
-			}
-			if pending.usedNS > updatedNS {
-				updatedNS = pending.usedNS
-			}
-		}
 		view.Metadata, err = metadataFromSnapshot(snap)
 		if err != nil {
 			return false, err
 		}
-		overlaidTranscript := false
-		overlaidOutcome := false
-		if hasPending {
-			if pending.transcript != nil && pending.transcript.Sequence <= nextSeq &&
-				(view.Metadata.Transcript == nil || view.Metadata.Transcript.Sequence <= pending.transcript.Sequence) {
-				if view.Metadata.Transcript == nil || *view.Metadata.Transcript != *pending.transcript {
-					copied := *pending.transcript
-					view.Metadata.Transcript = &copied
-					overlaidTranscript = true
-				}
-			}
-			if pending.outcome != "" && view.Metadata.SpawnOutcome == "" {
-				view.Metadata.SpawnOutcome = pending.outcome
-				overlaidOutcome = true
-				if pending.outcomeNS > updatedNS {
-					updatedNS = pending.outcomeNS
-				}
-			}
-			if updatedNS > snap.updatedNS {
-				view.Metadata.LastUsed = time.Unix(0, updatedNS).UTC()
-			}
-		}
+		nextSeq, updatedNS, overlaidTranscript, overlaidOutcome := applyPendingViewOverlay(snap, view.Metadata, pending, hasPending)
 		view.InUse, err = s.visibleSession(ctx, conn, id, updatedNS, snap.ttlNS, time.Now().UnixNano())
 		if err != nil {
 			return false, err
@@ -167,26 +136,7 @@ func (s *SQLiteStore) ReadView(ctx context.Context, target ViewTarget, knownRevi
 		view.ID = hex.EncodeToString(id)
 		view.Sequence = nextSeq
 		view.ParentID = hex.EncodeToString(snap.parentID)
-		// Includes metadata and parent/name changes, as well as history changes
-		// that preserve the message count (Clear/Reset followed by appends).
-		// Writers advance updated_ns monotonically, even within one clock tick.
-		hasher := sha256.New()
-		for _, part := range [][]byte{[]byte(snap.name), []byte(snap.parent.String), strconv.AppendInt(nil, updatedNS, 10), strconv.AppendInt(nil, nextSeq, 10)} {
-			hasher.Write(part)
-			hasher.Write([]byte{0})
-		}
-		hasher.Write(snap.settings)
-		if overlaidTranscript {
-			if encoded, mErr := json.Marshal(view.Metadata.Transcript); mErr == nil {
-				hasher.Write([]byte{0, 't'})
-				hasher.Write(encoded)
-			}
-		}
-		if overlaidOutcome {
-			hasher.Write([]byte{0, 'o'})
-			hasher.Write([]byte(view.Metadata.SpawnOutcome))
-		}
-		view.Revision = hex.EncodeToString(hasher.Sum(nil))
+		view.Revision = computeViewRevision(snap, view.Metadata, nextSeq, updatedNS, overlaidTranscript, overlaidOutcome)
 		view.Unchanged = view.Revision == knownRevision
 		if !view.Unchanged {
 			payloads, err = readHistoryPayloads(ctx, conn, id, snap.nextSeq)
@@ -195,7 +145,7 @@ func (s *SQLiteStore) ReadView(ctx context.Context, target ViewTarget, knownRevi
 	}
 	var pending pendingSessionView
 	var pendingApplied bool
-	for attempt := 0; attempt < 2; attempt++ {
+	for range 2 {
 		// Read pending in-memory updates first: a checkpoint landing between
 		// this read and the WAL read transaction moves updates into SQLite,
 		// never out of both. This keeps ReadView on the WAL reader pool and
@@ -241,6 +191,62 @@ func (s *SQLiteStore) ReadView(ctx context.Context, target ViewTarget, knownRevi
 	return view, nil
 }
 
+func applyPendingViewOverlay(snap sessionSnapshot, metadata *Metadata, pending pendingSessionView, hasPending bool) (nextSeq, updatedNS int64, overlaidTranscript, overlaidOutcome bool) {
+	nextSeq = snap.nextSeq
+	updatedNS = snap.updatedNS
+	if !hasPending {
+		return nextSeq, updatedNS, false, false
+	}
+	if len(pending.tail) > 0 {
+		nextSeq = max(nextSeq, pending.start+int64(len(pending.tail)))
+	}
+	updatedNS = max(updatedNS, pending.usedNS)
+	if pending.transcript != nil && pending.transcript.Sequence <= nextSeq &&
+		(metadata.Transcript == nil || metadata.Transcript.Sequence <= pending.transcript.Sequence) {
+		if metadata.Transcript == nil || *metadata.Transcript != *pending.transcript {
+			metadata.Transcript = new(*pending.transcript)
+			overlaidTranscript = true
+		}
+	}
+	if pending.outcome != "" && metadata.SpawnOutcome == "" {
+		metadata.SpawnOutcome = pending.outcome
+		overlaidOutcome = true
+		updatedNS = max(updatedNS, pending.outcomeNS)
+	}
+	if updatedNS > snap.updatedNS {
+		metadata.LastUsed = time.Unix(0, updatedNS).UTC()
+	}
+	return nextSeq, updatedNS, overlaidTranscript, overlaidOutcome
+}
+
+// computeViewRevision hashes metadata, parent/name, updated_ns, sequence, and
+// any overlaid pending fields so revisions reflect every visible change,
+// including history changes that preserve the message count.
+func computeViewRevision(snap sessionSnapshot, metadata *Metadata, nextSeq, updatedNS int64, overlaidTranscript, overlaidOutcome bool) string {
+	hasher := sha256.New()
+	var intBuf [20]byte
+	writeHashPart := func(part []byte) {
+		hasher.Write(part)
+		hasher.Write([]byte{0})
+	}
+	writeHashPart([]byte(snap.name))
+	writeHashPart([]byte(snap.parent.String))
+	writeHashPart(strconv.AppendInt(intBuf[:0], updatedNS, 10))
+	writeHashPart(strconv.AppendInt(intBuf[:0], nextSeq, 10))
+	hasher.Write(snap.settings)
+	if overlaidTranscript {
+		if encoded, mErr := json.Marshal(metadata.Transcript); mErr == nil {
+			hasher.Write([]byte{0, 't'})
+			hasher.Write(encoded)
+		}
+	}
+	if overlaidOutcome {
+		hasher.Write([]byte{0, 'o'})
+		hasher.Write([]byte(metadata.SpawnOutcome))
+	}
+	return hex.EncodeToString(hasher.Sum(nil))
+}
+
 // childIDBySpawn resolves the session that the spawn_agent call spawnCallID
 // of the session named parent created. None is ErrSessionNotFound; more than
 // one fails closed.
@@ -259,43 +265,4 @@ func childIDBySpawn(ctx context.Context, conn *sql.Conn, parent, spawnCallID str
 		return nil, ErrSessionNotFound
 	}
 	return id, nil
-}
-
-// readHistoryPayloads reads a transcript's encoded messages, in order. A
-// caller that decodes them after letting go of the connection keeps the
-// connection only for the read.
-func readHistoryPayloads(ctx context.Context, conn *sql.Conn, id []byte, next int64) ([][]byte, error) {
-	var payloads [][]byte
-	err := queryEach(ctx, conn, "SELECT sequence,payload_json FROM messages WHERE session_id=? ORDER BY sequence", []any{id}, func(rows *sql.Rows) error {
-		var sequence int64
-		var payload []byte
-		if err := rows.Scan(&sequence, &payload); err != nil {
-			return err
-		}
-		if sequence != int64(len(payloads)) {
-			return fmt.Errorf("session message sequence is corrupt: got %d, want %d", sequence, len(payloads))
-		}
-		payloads = append(payloads, payload)
-		return nil
-	})
-	if err != nil {
-		return nil, err
-	}
-	if int64(len(payloads)) != next {
-		return nil, fmt.Errorf("session message sequence is corrupt: read %d messages, expected %d", len(payloads), next)
-	}
-	return payloads, nil
-}
-
-func decodeHistory(payloads [][]byte) ([]messages.ChatMessage, error) {
-	var history []messages.ChatMessage
-	if len(payloads) > 0 {
-		history = make([]messages.ChatMessage, len(payloads))
-	}
-	for sequence, payload := range payloads {
-		if err := json.Unmarshal(payload, &history[sequence]); err != nil {
-			return nil, fmt.Errorf("decode session message %d: %w", sequence, err)
-		}
-	}
-	return history, nil
 }

@@ -13,9 +13,11 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 	"sync"
+
+	"github.com/alexschlessinger/pollytool/internal/filelock"
 )
 
 // A disk store keeps an update log beside its database: a directory of
@@ -51,6 +53,17 @@ var logChecksums = crc32.MakeTable(crc32.Castagnoli)
 
 // appendLogUpdate encodes update after dst.
 func appendLogUpdate(dst []byte, update *queuedUpdate) ([]byte, error) {
+	need := 4*logIDBytes + 32 + len(update.outcome)
+	for _, payload := range update.appended {
+		need += len(payload) + 4
+	}
+	for kind, group := range update.changes {
+		need += len(kind) + 4
+		for id, value := range group {
+			need += len(id) + len(value) + 8
+		}
+	}
+	dst = slices.Grow(dst, need)
 	for _, id := range [][]byte{update.parent, update.parentToken, update.session, update.sessionToken} {
 		if len(id) != logIDBytes {
 			return nil, errors.New("coordination update names a malformed session")
@@ -291,27 +304,56 @@ func logLockPath(dir string, owner []byte) string {
 	return filepath.Join(dir, hex.EncodeToString(owner)+".lock")
 }
 
+func sameFilePath(f *os.File, path string) (bool, error) {
+	openInfo, err := f.Stat()
+	if err != nil {
+		return false, err
+	}
+	pathInfo, err := os.Stat(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return false, nil
+		}
+		return false, err
+	}
+	return os.SameFile(openInfo, pathInfo), nil
+}
+
 // openUpdateLog creates a new owner's part of the log beside the database.
 func openUpdateLog(databasePath string) (*updateLog, error) {
 	dir := logDir(databasePath)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, fmt.Errorf("create update log directory: %w", err)
 	}
-	owner, err := randomBytes(logIDBytes)
-	if err != nil {
-		return nil, err
-	}
-	lock, err := os.OpenFile(logLockPath(dir, owner), os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
-	if err != nil {
-		return nil, fmt.Errorf("create update log lock: %w", err)
-	}
-	if held, err := lockLogFile(lock); err != nil || !held {
-		if err == nil {
-			err = errors.New("this platform cannot lock it")
+	for range 8 {
+		owner, err := randomBytes(logIDBytes)
+		if err != nil {
+			return nil, err
 		}
-		return nil, fmt.Errorf("lock update log: %w", errors.Join(err, lock.Close(), os.Remove(lock.Name())))
+		lockPath := logLockPath(dir, owner)
+		lock, err := os.OpenFile(lockPath, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
+		if err != nil {
+			return nil, fmt.Errorf("create update log lock: %w", err)
+		}
+		if held, err := lockLogFile(lock); err != nil || !held {
+			if err == nil {
+				err = errors.New("this platform cannot lock it")
+			}
+			return nil, fmt.Errorf("lock update log: %w", errors.Join(err, lock.Close(), removeIfPresent(lockPath)))
+		}
+		// Confirm a concurrent recoverOwner did not unlink lockPath between
+		// OpenFile and lockLogFile; if it did, retry with a fresh owner ID.
+		same, err := sameFilePath(lock, lockPath)
+		if err != nil {
+			return nil, fmt.Errorf("stat update log lock: %w", errors.Join(err, lock.Close(), removeIfPresent(lockPath)))
+		}
+		if !same {
+			_ = lock.Close()
+			continue
+		}
+		return &updateLog{dir: dir, owner: owner, lock: lock}, nil
 	}
-	return &updateLog{dir: dir, owner: owner, lock: lock}, nil
+	return nil, errors.New("lock update log: lock file unlinked during creation")
 }
 
 // append writes one frame holding updates, whose places run from first to last.
@@ -404,24 +446,29 @@ func applyLoggedSession(ctx context.Context, conn *sql.Conn, update *queuedUpdat
 	if err != nil || !held {
 		return err
 	}
-	end := update.sequence + int64(len(update.appended))
-	if update.transcript != nil {
-		if err := writeTranscriptIdentity(ctx, conn, update.session, update.transcript, end); err != nil {
-			return err
-		}
-	}
 	if update.outcome != "" {
 		if err := writeSpawnOutcome(ctx, conn, update.session, update.outcome, update.nowNS); err != nil {
 			return err
 		}
 	}
-	// A transcript past the update already holds it; one short of it lost
-	// an earlier update, and this one cannot follow.
-	if len(update.appended) == 0 || next != update.sequence {
+	// A transcript past the update already holds it; one short of it lost an
+	// earlier update, and neither messages nor transcript identity may jump
+	// backward or past what the table actually stores.
+	if next != update.sequence {
+		return nil
+	}
+	end := update.sequence + int64(len(update.appended))
+	if len(update.appended) == 0 {
+		if update.transcript != nil {
+			return writeTranscriptIdentity(ctx, conn, update.session, update.transcript, end)
+		}
 		return nil
 	}
 	if _, err := insertMessages(ctx, conn, update.session, update.sequence, update.appended); err != nil {
 		return err
+	}
+	if update.transcript != nil {
+		return recordTurnWithIdentity(ctx, conn, update.session, end, update.transcript, end)
 	}
 	return recordTurn(ctx, conn, update.session, end, update.nowNS)
 }
@@ -446,10 +493,8 @@ var errRecoverLogs = errors.New("recover the update log first")
 // update log, and removes their files. An update's records are written only
 // while the family's root is still leased as it was when the update was
 // accepted, and its transcript part only while its session is: a lease taken
-// since means someone has gone on from what the database held. The caller
-// says whether it holds the coordination cache, which forgets every family
-// once records were written behind it.
-func (s *SQLiteStore) recoverLogs(ctx context.Context, holdingCache bool) error {
+// since means someone has gone on from what the database held.
+func (s *SQLiteStore) recoverLogs(ctx context.Context) error {
 	s.dbMu.RLock()
 	mode, dir := s.mode, logDir(s.path)
 	s.dbMu.RUnlock()
@@ -464,7 +509,7 @@ func (s *SQLiteStore) recoverLogs(ctx context.Context, holdingCache bool) error 
 		return fmt.Errorf("read update log directory: %w", err)
 	}
 	own := s.writer.owner()
-	owners := map[string][]string{}
+	owners := map[string]bool{} // true when at least one .log file was observed
 	for _, entry := range entries {
 		name := entry.Name()
 		if len(name) < 2*logIDBytes || entry.IsDir() {
@@ -475,18 +520,20 @@ func (s *SQLiteStore) recoverLogs(ctx context.Context, holdingCache bool) error 
 			continue
 		}
 		if strings.HasSuffix(name, ".log") {
-			owners[owner] = append(owners[owner], filepath.Join(dir, name))
-		} else if _, seen := owners[owner]; !seen {
-			owners[owner] = nil
+			owners[owner] = true
+		} else if strings.HasSuffix(name, ".lock") {
+			if _, seen := owners[owner]; !seen {
+				owners[owner] = false
+			}
 		}
 	}
 	recovered := false
-	for owner, files := range owners {
+	for owner, hasLogs := range owners {
 		id, err := hex.DecodeString(owner)
 		if err != nil {
 			continue
 		}
-		wrote, err := s.recoverOwner(ctx, dir, id, files)
+		wrote, err := s.recoverOwner(ctx, dir, id, hasLogs)
 		if err != nil {
 			return fmt.Errorf("recover update log of %s: %w", owner, err)
 		}
@@ -498,11 +545,39 @@ func (s *SQLiteStore) recoverLogs(ctx context.Context, holdingCache bool) error 
 	return nil
 }
 
+func ownerLogFiles(dir string, owner []byte) ([]string, error) {
+	entries, err := os.ReadDir(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	prefix := hex.EncodeToString(owner) + "-"
+	var files []string
+	for _, entry := range entries {
+		name := entry.Name()
+		if !entry.IsDir() && strings.HasPrefix(name, prefix) && strings.HasSuffix(name, ".log") {
+			files = append(files, filepath.Join(dir, name))
+		}
+	}
+	slices.Sort(files)
+	return files, nil
+}
+
 // recoverOwner recovers one owner's files if the owner is gone, and reports
 // whether it wrote anything to the database.
-func (s *SQLiteStore) recoverOwner(ctx context.Context, dir string, owner []byte, files []string) (wrote bool, err error) {
-	lock, err := os.OpenFile(logLockPath(dir, owner), os.O_RDWR|os.O_CREATE, 0o600)
+func (s *SQLiteStore) recoverOwner(ctx context.Context, dir string, owner []byte, hasLogs bool) (wrote bool, err error) {
+	lockPath := logLockPath(dir, owner)
+	flags := os.O_RDWR
+	if hasLogs {
+		flags |= os.O_CREATE
+	}
+	lock, err := os.OpenFile(lockPath, flags, 0o600)
 	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return false, nil
+		}
 		return false, err
 	}
 	// The lock file goes last, after it is closed: an open file cannot be
@@ -511,11 +586,23 @@ func (s *SQLiteStore) recoverOwner(ctx context.Context, dir string, owner []byte
 	defer func() {
 		closeErr := lock.Close()
 		if done {
-			err = errors.Join(err, closeErr, removeIfPresent(lock.Name()))
+			err = errors.Join(err, closeErr, removeIfPresent(lockPath))
 		}
 	}()
 	if held, err := lockLogFile(lock); err != nil || !held {
 		// The owner is alive and writes its own updates.
+		return false, err
+	}
+	// If another recoverer or clean close unlinked lockPath before we locked it,
+	// we hold a dead inode and must not recreate or remove lockPath.
+	same, err := sameFilePath(lock, lockPath)
+	if err != nil || !same {
+		return false, err
+	}
+	// Re-scan the owner's .log files under the lock so a concurrent clean close
+	// or recovery before we acquired the lock does not cause ENOENT.
+	files, err := ownerLogFiles(dir, owner)
+	if err != nil {
 		return false, err
 	}
 	forget := func() error {
@@ -527,11 +614,13 @@ func (s *SQLiteStore) recoverOwner(ctx context.Context, dir string, owner []byte
 		done = true
 		return false, forget()
 	}
-	sort.Strings(files)
 	var updates []loggedUpdate
 	for _, path := range files {
 		data, err := os.ReadFile(path)
 		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
 			return false, err
 		}
 		named, read, err := readLogFile(data)
@@ -604,4 +693,19 @@ func removeIfPresent(path string) error {
 		return err
 	}
 	return nil
+}
+
+// lockLogFile takes the exclusive lock on an owner's lock file without
+// waiting, and reports whether it got it. The lock goes when the file is
+// closed or the process ends. Where file locks are unavailable, it reports
+// no lock taken so logs whose owners may still be running are not recovered.
+func lockLogFile(f *os.File) (bool, error) {
+	err := filelock.TryLock(f)
+	if err == nil {
+		return true, nil
+	}
+	if errors.Is(err, filelock.ErrLocked) || errors.Is(err, filelock.ErrUnsupported) {
+		return false, nil
+	}
+	return false, err
 }

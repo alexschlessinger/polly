@@ -1,0 +1,500 @@
+package sessions
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/alexschlessinger/pollytool/artifacts"
+	"github.com/alexschlessinger/pollytool/messages"
+)
+
+func TestSyncSucceedsWithActiveWALReader(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "sessions.db")
+	store, err := OpenStore(StoreConfig{Mode: ModeDisk, Path: dbPath})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	ctx := context.Background()
+	sess, err := store.Create(ctx, "sync-reader", AcquireOptions{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sess.Close()
+	if err := sess.AddMessage(ctx, messages.ChatMessage{Role: messages.MessageRoleUser, Content: "hello"}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Pin a read snapshot on the reader pool so PRAGMA wal_checkpoint(FULL)
+	// reports busy=1, checkpointed < logged and Sync exercises syncWALFile.
+	readConn, err := store.readers.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer readConn.Close()
+	if _, err := readConn.ExecContext(ctx, "BEGIN"); err != nil {
+		t.Fatal(err)
+	}
+	var count int
+	if err := readConn.QueryRowContext(ctx, "SELECT count(*) FROM sessions").Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if err := sess.AddMessage(ctx, messages.ChatMessage{Role: messages.MessageRoleAssistant, Content: "world"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Sync(ctx); err != nil {
+		t.Fatalf("Sync with pinned reader failed: %v", err)
+	}
+	_, _ = readConn.ExecContext(ctx, "COMMIT")
+}
+
+func TestApplyLoggedSessionDoesNotRewindOrDangleTranscriptIdentity(t *testing.T) {
+	store, err := OpenStore(StoreConfig{Mode: ModeMemory})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	ctx := context.Background()
+	sess, err := store.Create(ctx, "log-identity", AcquireOptions{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sess.Close()
+	raw := sess.(*sqliteSession)
+
+	// Write 2 messages and set transcript identity to generation 2 at sequence 2.
+	if err := sess.AddMessages(ctx, []messages.ChatMessage{
+		{Role: messages.MessageRoleUser, Content: "m0"},
+		{Role: messages.MessageRoleAssistant, Content: "m1"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	want := &TranscriptIdentity{Execution: "exec-new", Generation: 2, Sequence: 2}
+	if err := store.withTransactionNow(ctx, "BEGIN IMMEDIATE", func(conn *sql.Conn) error {
+		return writeTranscriptIdentity(ctx, conn, raw.id, want, 2)
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	m0, err := json.Marshal(messages.ChatMessage{Role: messages.MessageRoleUser, Content: "stale"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Case 1: Replaying an older logged update (sequence=0 < next=2) must NOT
+	// rewind settings_json.transcript back to exec-old.
+	older := &queuedUpdate{
+		session:      raw.id,
+		sessionToken: raw.ownerToken,
+		sequence:     0,
+		appended:     [][]byte{m0},
+		transcript:   &TranscriptIdentity{Execution: "exec-old", Generation: 1, Sequence: 1},
+		nowNS:        time.Now().UnixNano(),
+	}
+	if err := store.withTransactionNow(ctx, "BEGIN IMMEDIATE", func(conn *sql.Conn) error {
+		return applyLoggedSession(ctx, conn, older)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	meta, err := sess.GetMetadata(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if meta.Transcript == nil || meta.Transcript.Execution != "exec-new" || meta.Transcript.Sequence != 2 {
+		t.Fatalf("older logged update rewound transcript identity: %+v", meta.Transcript)
+	}
+
+	// Case 2: Replaying a future logged update (sequence=4 > next=2) must NOT
+	// write a dangling transcript identity pointing past stored messages.
+	future := &queuedUpdate{
+		session:      raw.id,
+		sessionToken: raw.ownerToken,
+		sequence:     4,
+		appended:     [][]byte{m0},
+		transcript:   &TranscriptIdentity{Execution: "exec-future", Generation: 3, Sequence: 5},
+		nowNS:        time.Now().UnixNano(),
+	}
+	if err := store.withTransactionNow(ctx, "BEGIN IMMEDIATE", func(conn *sql.Conn) error {
+		return applyLoggedSession(ctx, conn, future)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	meta, err = sess.GetMetadata(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if meta.Transcript == nil || meta.Transcript.Execution != "exec-new" || meta.Transcript.Sequence != 2 {
+		t.Fatalf("future logged update wrote dangling transcript identity: %+v", meta.Transcript)
+	}
+}
+
+func TestPendingTailAndIdentityFilterByOwnerTokenAndLostTenure(t *testing.T) {
+	w := &coordinationWriter{
+		window: newPendingWindow(),
+		lost:   map[string]struct{}{},
+	}
+	id := []byte("0123456789abcdef")
+	tok1 := []byte("token-1")
+	tok2 := []byte("token-2")
+	w.window.sessions[string(id)] = &pendingSession{
+		id:         id,
+		token:      tok1,
+		start:      0,
+		tail:       [][]byte{[]byte(`{"role":"user","content":"from-tok1"}`)},
+		transcript: &TranscriptIdentity{Execution: "e1", Generation: 1, Sequence: 1},
+		nowNS:      1234,
+		outcome:    ReportFinished,
+	}
+
+	// Different token must see nothing from tok1's tenure.
+	if start, tail, _ := w.pendingTail(id, tok2); start != 0 || len(tail) != 0 {
+		t.Fatalf("pendingTail leaked other tenure: start=%d tail=%d", start, len(tail))
+	}
+	if ident, used, out := w.pendingIdentity(id, tok2); ident != nil || used != 0 || out != "" {
+		t.Fatalf("pendingIdentity leaked other tenure: %+v %d %q", ident, used, out)
+	}
+
+	// Matching live token sees its own pending tail and identity.
+	if start, tail, _ := w.pendingTail(id, tok1); start != 0 || len(tail) != 1 {
+		t.Fatalf("pendingTail missed live tenure: start=%d tail=%d", start, len(tail))
+	}
+	if ident, used, out := w.pendingIdentity(id, tok1); ident == nil || ident.Execution != "e1" || used != 1234 || out != ReportFinished {
+		t.Fatalf("pendingIdentity missed live tenure: %+v %d %q", ident, used, out)
+	}
+
+	// Once tok1 is marked lost, even tok1 sees nothing.
+	w.lost[string(tok1)] = struct{}{}
+	if start, tail, _ := w.pendingTail(id, tok1); start != 0 || len(tail) != 0 {
+		t.Fatalf("pendingTail leaked lost tenure: start=%d tail=%d", start, len(tail))
+	}
+	if ident, used, out := w.pendingIdentity(id, tok1); ident != nil || used != 0 || out != "" {
+		t.Fatalf("pendingIdentity leaked lost tenure: %+v %d %q", ident, used, out)
+	}
+}
+
+func TestGetHistoryDoesNotStaleCacheAcrossClear(t *testing.T) {
+	store, err := OpenStore(StoreConfig{Mode: ModeMemory})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	ctx := context.Background()
+	sess, err := store.Create(ctx, "aba-clear", AcquireOptions{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sess.Close()
+	raw := sess.(*sqliteSession)
+
+	// Establish driven coordination family and populate history cache with 2 messages.
+	if err := raw.UpdateCoordination(ctx, func(s *CoordinationState) error {
+		s.Append = []messages.ChatMessage{
+			{Role: messages.MessageRoleUser, Content: "old-0"},
+			{Role: messages.MessageRoleAssistant, Content: "old-1"},
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	h1, err := sess.GetHistory(ctx)
+	if err != nil || len(h1) != 2 || h1[0].Content != "old-0" {
+		t.Fatalf("initial history = %+v, err=%v", h1, err)
+	}
+
+	// Clear and repopulate to the exact same length (2); gen bump prevents ABA.
+	if err := sess.Clear(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := raw.UpdateCoordination(ctx, func(s *CoordinationState) error {
+		s.Append = []messages.ChatMessage{
+			{Role: messages.MessageRoleUser, Content: "new-0"},
+			{Role: messages.MessageRoleAssistant, Content: "new-1"},
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	h2, err := sess.GetHistory(ctx)
+	if err != nil || len(h2) != 2 || h2[0].Content != "new-0" || h2[1].Content != "new-1" {
+		t.Fatalf("post-clear history poisoned: %+v, err=%v", h2, err)
+	}
+}
+
+func TestRunCreateMemberBatchRespectsNamedSessionTTL(t *testing.T) {
+	ttl := time.Hour
+	store, err := OpenStore(StoreConfig{
+		Mode:            ModeMemory,
+		NamedSessionTTL: func() time.Duration { return ttl },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	ctx := context.Background()
+	parent, err := store.Create(ctx, "parent-ttl", AcquireOptions{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer parent.Close()
+
+	// Create a named standalone session with ttl_ns=0, then age its updated_ns
+	// past NamedSessionTTL (1h).
+	stale, err := store.Create(ctx, "stale-member-name", AcquireOptions{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	staleID := stale.(*sqliteSession).id
+	if err := stale.Close(); err != nil {
+		t.Fatal(err)
+	}
+	oldNS := time.Now().Add(-2 * time.Hour).UnixNano()
+	if err := store.withTransactionNow(ctx, "BEGIN IMMEDIATE", func(conn *sql.Conn) error {
+		_, err := conn.ExecContext(ctx, "UPDATE sessions SET updated_ns = ?, ttl_ns = 0, ttl_explicit = 0 WHERE id = ?", oldNS, staleID)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Batched member creation must respect NamedSessionTTL and retire stale-member-name.
+	member, err := store.Create(ctx, "stale-member-name", AcquireOptions{Parent: "parent-ttl", Member: true}, nil)
+	if err != nil {
+		t.Fatalf("Create member failed to retire NamedSessionTTL-expired session: %v", err)
+	}
+	_ = member.Close()
+}
+
+func TestArtifactReaderDoesNotLatchEOFOnCorruptFinalCheck(t *testing.T) {
+	store, err := OpenStore(StoreConfig{Mode: ModeMemory})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	ctx := context.Background()
+	sess, err := store.Create(ctx, "corrupt-artifact", AcquireOptions{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sess.Close()
+
+	ref, err := sess.ArtifactStore().Put(ctx, artifacts.Blob{Data: []byte("good payload"), MIMEType: "text/plain"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Corrupt the stored chunk bytes while keeping size identical so SHA-256 fails at EOF.
+	if err := store.withTransactionNow(ctx, "BEGIN IMMEDIATE", func(conn *sql.Conn) error {
+		_, err := conn.ExecContext(ctx, "UPDATE artifact_chunks SET data = ? WHERE chunk_index = 0", []byte("BAD! payload"))
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	rc, err := sess.ArtifactStore().Open(ctx, ref.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rc.Close()
+
+	buf := make([]byte, 64)
+	// Drain payload bytes first.
+	if _, err := rc.Read(buf); err != nil {
+		t.Fatalf("unexpected error draining payload: %v", err)
+	}
+	// Final verification must fail with ErrArtifactCorrupt.
+	if _, err := rc.Read(buf); !errors.Is(err, ErrArtifactCorrupt) {
+		t.Fatalf("first EOF read err = %v, want ErrArtifactCorrupt", err)
+	}
+	// Calling Read again must still report ErrArtifactCorrupt, never clean io.EOF.
+	if _, err := rc.Read(buf); !errors.Is(err, ErrArtifactCorrupt) || errors.Is(err, io.EOF) {
+		t.Fatalf("second EOF read err = %v, want ErrArtifactCorrupt (not io.EOF)", err)
+	}
+}
+
+func TestRecoverOwnerHandlesVanishedLockWithoutCreatingOrphan(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "sessions.db")
+	store, err := OpenStore(StoreConfig{Mode: ModeDisk, Path: dbPath})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	logsDir := logDir(dbPath)
+	if err := os.MkdirAll(logsDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	ghostOwner, err := randomBytes(logIDBytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// hasLogs=false simulates a .lock seen by ReadDir that vanished before recoverOwner ran.
+	wrote, err := store.recoverOwner(context.Background(), logsDir, ghostOwner, false)
+	if err != nil || wrote {
+		t.Fatalf("recoverOwner on vanished lock = (%v, %v), want (false, nil)", wrote, err)
+	}
+	if _, statErr := os.Stat(logLockPath(logsDir, ghostOwner)); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("recoverOwner created orphan lock file: %v", statErr)
+	}
+}
+
+func TestRenameDoesNotOverwriteInvalidatedCache(t *testing.T) {
+	store, err := OpenStore(StoreConfig{Mode: ModeMemory})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	ctx := context.Background()
+	sess, err := store.Create(ctx, "initial-name", AcquireOptions{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sess.Close()
+	raw := sess.(*sqliteSession)
+
+	if err := sess.Rename(ctx, "renamed-once"); err != nil {
+		t.Fatal(err)
+	}
+	got, err := sess.GetName(ctx)
+	if err != nil || got != "renamed-once" {
+		t.Fatalf("GetName = %q, %v; want renamed-once", got, err)
+	}
+	// Clearing the cached name (as Promote does) forces GetName to query SQLite.
+	raw.name.Store(nil)
+	got, err = sess.GetName(ctx)
+	if err != nil || got != "renamed-once" {
+		t.Fatalf("GetName after invalidate = %q, %v", got, err)
+	}
+}
+
+func TestPromoteAfterCloseDoesNotLeakUpdateLogLock(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "promoted.db")
+	store, err := OpenStore(StoreConfig{Mode: ModeMemory})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Promote(context.Background(), dbPath); !errors.Is(err, ErrStoreClosed) {
+		t.Fatalf("Promote after Close = %v, want ErrStoreClosed", err)
+	}
+	entries, err := os.ReadDir(logDir(dbPath))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		t.Fatal(err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("leaked update log entries after refused Promote: %v", entries)
+	}
+}
+
+func TestGetHistoryNeverReturnsEmptyWhenClearsOverlap(t *testing.T) {
+	store, err := OpenStore(StoreConfig{Mode: ModeMemory})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	ctx := context.Background()
+	sess, err := store.Create(ctx, "overlap-clear", AcquireOptions{}, func(m *Metadata) {
+		m.SystemPrompt = "keep me"
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sess.Close()
+
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				if err := sess.Clear(ctx); err != nil {
+					t.Errorf("Clear failed: %v", err)
+					return
+				}
+			}
+		}
+	}()
+
+	for range 100 {
+		h, err := sess.GetHistory(ctx)
+		if err != nil {
+			close(stop)
+			wg.Wait()
+			t.Fatalf("GetHistory failed during concurrent Clear: %v", err)
+		}
+		if len(h) == 0 || h[0].Role != messages.MessageRoleSystem || h[0].Content != "keep me" {
+			close(stop)
+			wg.Wait()
+			t.Fatalf("GetHistory lost system prompt during concurrent Clear: %+v", h)
+		}
+	}
+	close(stop)
+	wg.Wait()
+}
+
+func TestConcurrentRenameNeverLeavesStaleCachedName(t *testing.T) {
+	store, err := OpenStore(StoreConfig{Mode: ModeMemory})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	ctx := context.Background()
+	sess, err := store.Create(ctx, "race-start", AcquireOptions{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sess.Close()
+	raw := sess.(*sqliteSession)
+
+	for round := range 25 {
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		for i := range 4 {
+			name := fmt.Sprintf("race-%d-%d", round, i)
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				<-start
+				if err := sess.Rename(ctx, name); err != nil {
+					t.Errorf("Rename(%q) failed: %v", name, err)
+				}
+			}()
+		}
+		close(start)
+		wg.Wait()
+
+		got, err := sess.GetName(ctx)
+		if err != nil {
+			t.Fatalf("round %d GetName: %v", round, err)
+		}
+		snap, err := raw.readSnapshot(ctx)
+		if err != nil {
+			t.Fatalf("round %d readSnapshot: %v", round, err)
+		}
+		if got != snap.name {
+			t.Fatalf("round %d stale cached name: GetName=%q, SQLite=%q", round, got, snap.name)
+		}
+	}
+}

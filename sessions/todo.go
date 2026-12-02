@@ -112,11 +112,7 @@ func (s *sqliteSession) AddTodo(ctx context.Context, text string) error {
 		return err
 	}
 	return s.leased(ctx, true, func(ctx context.Context, conn *sql.Conn) error {
-		res, err := conn.ExecContext(ctx, insertTodoSQL+` ON CONFLICT(session_id,text) WHERE plan_step=0 DO NOTHING`, s.id, text, 0, s.id)
-		if err != nil {
-			return err
-		}
-		if n, err := res.RowsAffected(); err != nil || n == 0 {
+		if n, err := execAffected(ctx, conn, insertTodoSQL+` ON CONFLICT(session_id,text) WHERE plan_step=0 DO NOTHING`, s.id, text, 0, s.id); err != nil || n == 0 {
 			return err // A retry is not a new session mutation.
 		}
 		return s.touchSession(ctx, conn)
@@ -129,11 +125,7 @@ func (s *sqliteSession) RenameTodo(ctx context.Context, number int, text string)
 		return err
 	}
 	return s.leased(ctx, true, func(ctx context.Context, conn *sql.Conn) error {
-		res, err := conn.ExecContext(ctx, `UPDATE session_todos SET text=? WHERE session_id=? AND number=? AND plan_step=0`, text, s.id, number)
-		if err != nil {
-			return err
-		}
-		n, err := res.RowsAffected()
+		n, err := execAffected(ctx, conn, `UPDATE session_todos SET text=? WHERE session_id=? AND number=? AND plan_step=0`, text, s.id, number)
 		if err != nil {
 			return err
 		}

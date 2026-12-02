@@ -6,7 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"reflect"
+	"maps"
 	"slices"
 	"strings"
 
@@ -603,7 +603,7 @@ func validateSchemaTable(ctx context.Context, conn *sql.Conn, table string, spec
 	if err != nil {
 		return err
 	}
-	if !reflect.DeepEqual(actual, spec.columns) {
+	if !slices.Equal(actual, spec.columns) {
 		return fmt.Errorf("column shape differs: got %+v", actual)
 	}
 	var columnCount, withoutRowID, strict int
@@ -701,8 +701,13 @@ func validateForeignKeys(ctx context.Context, conn *sql.Conn, table string, expe
 	if err != nil {
 		return err
 	}
-	if !reflect.DeepEqual(actual, expected) {
+	if !maps.Equal(actual, expected) {
 		return fmt.Errorf("session database table %s foreign keys differ: got %v", table, actual)
 	}
 	return nil
+}
+
+func applySchemaV7(ctx context.Context, conn *sql.Conn) error {
+	return execAll(ctx, conn,
+		`CREATE TABLE IF NOT EXISTS model_metadata_cache(cache_key TEXT PRIMARY KEY NOT NULL, payload BLOB NOT NULL) STRICT`)
 }
