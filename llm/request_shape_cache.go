@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/alexschlessinger/pollytool/llm/internal/recall"
 	"github.com/alexschlessinger/pollytool/messages"
 	"github.com/alexschlessinger/pollytool/schema"
 	"github.com/alexschlessinger/pollytool/tools"
@@ -52,12 +53,7 @@ var (
 )
 
 func initStaticBuiltinSchemas() {
-	candidates := []*schema.ToolSchema{
-		readTranscriptSchema,
-		readArtifactSchemaLocal,
-		readArtifactSchemaShared,
-		listArtifactsSchema,
-		restoreArtifactSchema,
+	candidates := append(recall.StaticSchemas(),
 		tools.NewReadFileTool(nil).GetSchema(),
 		tools.NewListDirTool(nil).GetSchema(),
 		tools.NewWriteFileTool(nil).GetSchema(),
@@ -65,7 +61,7 @@ func initStaticBuiltinSchemas() {
 		tools.NewViewImageTool(nil).GetSchema(),
 		(&tools.SkillActivateTool{}).GetSchema(),
 		(&tools.SkillReadFileTool{}).GetSchema(),
-	}
+	)
 	m := make(map[*schema.ToolSchema]*cachedRequestSchema, len(candidates))
 	for _, ts := range candidates {
 		if ts == nil {

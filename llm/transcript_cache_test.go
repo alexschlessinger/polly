@@ -9,6 +9,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/alexschlessinger/pollytool/llm/internal/recall"
 	"github.com/alexschlessinger/pollytool/messages"
 )
 
@@ -24,10 +25,10 @@ func (a *Agent) renderedTranscript() string {
 	return string(text)
 }
 
-func testReadTranscriptTool(history []messages.ChatMessage) *readTranscriptTool {
-	return &readTranscriptTool{open: func(ctx context.Context) *transcriptReader {
-		return newTranscriptReader(ctx, history, builtinProjectionTools(false).recall)
-	}}
+func testReadTranscriptTool(history []messages.ChatMessage) *recall.ReadTranscriptTool {
+	return recall.NewReadTranscriptTool(func(ctx context.Context) *recall.TranscriptReader {
+		return recall.NewTranscriptReader(ctx, history, builtinProjectionTools(false).recall, nil)
+	})
 }
 
 func TestTranscriptReaderAppendAndReplace(t *testing.T) {
@@ -44,16 +45,16 @@ func TestTranscriptReaderAppendAndReplace(t *testing.T) {
 		messages.ChatMessage{Role: messages.MessageRoleTool, ToolName: "read_transcript", Content: first},
 		messages.ChatMessage{Role: messages.MessageRoleAssistant, Content: "answer"},
 	)
-	if got, want := a.renderedTranscript(), renderTranscript(a.transcript, a.projectionTools().recall); got != want {
+	if got, want := a.renderedTranscript(), recall.RenderTranscript(a.transcript, a.projectionTools().recall); got != want {
 		t.Fatalf("streaming rendering differs: %q != %q", got, want)
 	}
-	if first != renderTranscript(history, a.projectionTools().recall) || len(history) != 2 {
+	if first != recall.RenderTranscript(history, a.projectionTools().recall) || len(history) != 2 {
 		t.Fatal("appending changed caller-owned history or rendered text")
 	}
 	replacement := make([]messages.ChatMessage, len(a.transcript))
 	replacement[0] = messages.ChatMessage{Role: messages.MessageRoleUser, Content: "new run, same length"}
 	a.setTranscript(replacement)
-	if got, want := a.renderedTranscript(), renderTranscript(replacement, a.projectionTools().recall); got != want || strings.Contains(got, "answer") {
+	if got, want := a.renderedTranscript(), recall.RenderTranscript(replacement, a.projectionTools().recall); got != want || strings.Contains(got, "answer") {
 		t.Fatalf("same-length run replacement reused stale text: %q", got)
 	}
 }
@@ -61,7 +62,7 @@ func TestTranscriptReaderAppendAndReplace(t *testing.T) {
 func TestTranscriptReaderConcurrentReaders(t *testing.T) {
 	a := &Agent{}
 	a.setTranscript(messages.User("question"))
-	tool := &readTranscriptTool{open: a.openTranscript}
+	tool := recall.NewReadTranscriptTool(a.openTranscript)
 	var readers sync.WaitGroup
 	for range 4 {
 		readers.Go(func() {
@@ -95,7 +96,7 @@ func TestTranscriptReaderStableViewAndCancellation(t *testing.T) {
 	a.setTranscript(messages.User("new"))
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	tool := &readTranscriptTool{open: a.openTranscript}
+	tool := recall.NewReadTranscriptTool(a.openTranscript)
 	for _, args := range []map[string]any{{"query": "missing"}, {"byte_offset": 0}} {
 		if _, err := tool.Execute(ctx, args); !errors.Is(err, context.Canceled) {
 			t.Fatalf("canceled recall: %v", err)

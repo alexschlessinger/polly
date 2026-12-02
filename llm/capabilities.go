@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/alexschlessinger/pollytool/llm/internal/contract"
+	"github.com/alexschlessinger/pollytool/llm/internal/imgproj"
 	"github.com/alexschlessinger/pollytool/messages"
 )
 
@@ -90,7 +91,7 @@ func PrepareCapabilities(req *CompletionRequest, c ModelCapabilities, requireToo
 		for i := range out.Messages {
 			m := &out.Messages[i]
 			for j, p := range m.Parts {
-				if noImages && isImagePart(p) {
+				if noImages && imgproj.IsImagePart(p) {
 					m.Parts[j] = messages.ContentPart{Type: "text", Text: omittedImageText(p)}
 					images++
 				}

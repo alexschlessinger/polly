@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/alexschlessinger/pollytool/llm/internal/imgproj"
 	"github.com/alexschlessinger/pollytool/messages"
 	"github.com/alexschlessinger/pollytool/tools"
 )
@@ -62,10 +63,10 @@ func contextViewWithExtra(history []messages.ChatMessage, p projectionTools, ext
 		// message follows it), keep its selected images, including historical
 		// attachments named by the latest user, not just direct attachments.
 		current, reply := -1, len(covered)
-		var selection imageSelection
+		var selection imgproj.Selection
 		if start == summary+1 && lastIndex(history[summary+1:], isRealUser) < 0 {
 			var err error
-			selection, err = selectProjectedImages(covered)
+			selection, err = imgproj.Select(covered)
 			if err != nil {
 				// Invalid references cannot select historical images; direct
 				// attachments remain available as they were before compaction.
@@ -79,8 +80,8 @@ func contextViewWithExtra(history []messages.ChatMessage, p projectionTools, ext
 			}
 			for j, part := range msg.Parts {
 				switch {
-				case !isImagePart(part):
-				case selection.selected[[2]int{i, j}] || current >= 0 && (i == current || msg.Role == messages.MessageRoleTool && i > reply):
+				case !imgproj.IsImagePart(part):
+				case selection.Selected[[2]int{i, j}] || current >= 0 && (i == current || msg.Role == messages.MessageRoleTool && i > reply):
 					working = append(working, part)
 				default:
 					images = append(images, part)

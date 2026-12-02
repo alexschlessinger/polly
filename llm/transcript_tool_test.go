@@ -9,6 +9,7 @@ import (
 	"testing"
 	"unicode/utf8"
 
+	"github.com/alexschlessinger/pollytool/llm/internal/recall"
 	"github.com/alexschlessinger/pollytool/messages"
 	"github.com/alexschlessinger/pollytool/tools"
 )
@@ -22,7 +23,7 @@ func TestRenderTranscriptSkipsInternalAndElidesRecallResults(t *testing.T) {
 		{Role: messages.MessageRoleAssistant, ToolCalls: []messages.ChatMessageToolCall{{ID: "r", Name: "read_artifact", Arguments: `{}`}}},
 		{Role: messages.MessageRoleTool, ToolName: "read_artifact", ToolCallID: "r", Content: "RECALLED PAYLOAD"},
 	}
-	rendered := renderTranscript(history, builtinProjectionTools(false).recall)
+	rendered := recall.RenderTranscript(history, builtinProjectionTools(false).recall)
 	if strings.Contains(rendered, "app state") {
 		t.Fatalf("internal message leaked into the rendering: %q", rendered)
 	}
@@ -64,7 +65,7 @@ func TestReadTranscriptToolPagesAndSearches(t *testing.T) {
 	if _, err := tool.Execute(context.Background(), map[string]any{"offset": 0}); err == nil {
 		t.Fatal("offset 0 was accepted")
 	}
-	if _, err := tool.Execute(context.Background(), map[string]any{"limit": artifactReadMaxLines + 1}); err == nil {
+	if _, err := tool.Execute(context.Background(), map[string]any{"limit": recall.ReadMaxLines + 1}); err == nil {
 		t.Fatal("oversized limit was accepted")
 	}
 }
@@ -89,7 +90,7 @@ func TestReadTranscriptFollowsByteContinuation(t *testing.T) {
 				t.Fatalf("page lacks continuation: %q", page[:min(200, len(page))])
 			}
 			start, _ := strconv.Atoi(match[1])
-			rendered := renderTranscript(history, builtinProjectionTools(false).recall)
+			rendered := recall.RenderTranscript(history, builtinProjectionTools(false).recall)
 			nextPattern := regexp.MustCompile(`\n\[transcript continues; next byte_offset=(\d+)\]$`)
 			var rebuilt strings.Builder
 			offset := start
@@ -135,7 +136,7 @@ func TestReadTranscriptByteOffsetValidation(t *testing.T) {
 	if _, err := tool.Execute(context.Background(), map[string]any{"byte_offset": -1}); err == nil {
 		t.Fatal("accepted negative byte_offset")
 	}
-	end := len(renderTranscript(history, builtinProjectionTools(false).recall))
+	end := len(recall.RenderTranscript(history, builtinProjectionTools(false).recall))
 	for _, offset := range []int{end, end + 10} {
 		out, err := tool.Execute(context.Background(), map[string]any{"byte_offset": offset})
 		if err != nil || out != fmt.Sprintf("Transcript has no content at or after byte %d.", offset) {

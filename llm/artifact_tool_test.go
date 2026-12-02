@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/alexschlessinger/pollytool/artifacts"
+	"github.com/alexschlessinger/pollytool/llm/internal/recall"
 	"github.com/alexschlessinger/pollytool/tools"
 )
 
@@ -32,8 +33,8 @@ func TestReadArtifactToolBoundsAndNumbersText(t *testing.T) {
 	if !strings.HasPrefix(output.Text, "1: line 001\n") || !strings.Contains(output.Text, "200: line 200") || strings.Contains(output.Text, "201: line 201") {
 		t.Fatalf("default bounded read = %q", output.Text)
 	}
-	if len(output.Text) > artifactReadMaxBytes {
-		t.Fatalf("default output has %d bytes, max %d", len(output.Text), artifactReadMaxBytes)
+	if len(output.Text) > recall.ReadMaxBytes {
+		t.Fatalf("default output has %d bytes, max %d", len(output.Text), recall.ReadMaxBytes)
 	}
 
 	output, err = tool.ExecuteOutput(context.Background(), map[string]any{"id": ref.ID, "offset": 10, "limit": 2})
@@ -72,7 +73,7 @@ func TestReadArtifactToolEnforcesLineAndByteCaps(t *testing.T) {
 	for _, args := range []map[string]any{
 		{"id": ref.ID, "offset": 0},
 		{"id": ref.ID, "limit": 0},
-		{"id": ref.ID, "limit": artifactReadMaxLines + 1},
+		{"id": ref.ID, "limit": recall.ReadMaxLines + 1},
 	} {
 		if _, err := tool.ExecuteOutput(context.Background(), args); err == nil {
 			t.Fatalf("args %#v unexpectedly succeeded", args)
@@ -82,18 +83,18 @@ func TestReadArtifactToolEnforcesLineAndByteCaps(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(output.Text) > artifactReadMaxBytes {
-		t.Fatalf("byte-capped output has %d bytes, max %d", len(output.Text), artifactReadMaxBytes)
+	if len(output.Text) > recall.ReadMaxBytes {
+		t.Fatalf("byte-capped output has %d bytes, max %d", len(output.Text), recall.ReadMaxBytes)
 	}
 
 	output, err = tool.ExecuteOutput(context.Background(), map[string]any{
-		"id": ref.ID, "query": strings.Repeat("missing", artifactReadMaxBytes),
+		"id": ref.ID, "query": strings.Repeat("missing", recall.ReadMaxBytes),
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(output.Text) > artifactReadMaxBytes {
-		t.Fatalf("no-match response has %d bytes, max %d", len(output.Text), artifactReadMaxBytes)
+	if len(output.Text) > recall.ReadMaxBytes {
+		t.Fatalf("no-match response has %d bytes, max %d", len(output.Text), recall.ReadMaxBytes)
 	}
 }
 
@@ -102,10 +103,10 @@ func TestReadArtifactToolReturnsTypedImageAndBinaryMedia(t *testing.T) {
 	imageRef := putTestArtifact(t, store, artifacts.Blob{Kind: artifacts.KindImage, MIMEType: "image/png", Name: "pixel.png", Reference: "[image #7]", Data: []byte("image bytes")})
 	binaryRef := putTestArtifact(t, store, artifacts.Blob{Kind: artifacts.KindBinary, MIMEType: "application/octet-stream", Name: "data.bin", Data: []byte("binary bytes")})
 	refs := map[string]artifacts.Ref{imageRef.ID: imageRef, binaryRef.ID: binaryRef}
-	tool := &readArtifactTool{store: store, lookup: func(id string) (artifacts.Ref, bool) {
+	tool := recall.NewReadArtifactTool(store, func(id string) (artifacts.Ref, bool) {
 		ref, ok := refs[id]
 		return ref, ok
-	}}
+	}, nil)
 
 	imageOutput, err := tool.ExecuteOutput(context.Background(), map[string]any{"id": imageRef.ID})
 	if err != nil {
@@ -128,15 +129,19 @@ func TestReadArtifactToolReturnsTypedImageAndBinaryMedia(t *testing.T) {
 	}
 }
 
-func testReadArtifactTool(store artifacts.Store, refs ...artifacts.Ref) *readArtifactTool {
+func testReadArtifactTool(store artifacts.Store, refs ...artifacts.Ref) *recall.ReadArtifactTool {
+	return testReadArtifactToolWithOpen(store, nil, refs...)
+}
+
+func testReadArtifactToolWithOpen(store artifacts.Store, open func(context.Context, string) (artifacts.Ref, io.ReadCloser, error), refs ...artifacts.Ref) *recall.ReadArtifactTool {
 	byID := make(map[string]artifacts.Ref, len(refs))
 	for _, ref := range refs {
 		byID[ref.ID] = ref
 	}
-	return &readArtifactTool{store: store, lookup: func(id string) (artifacts.Ref, bool) {
+	return recall.NewReadArtifactTool(store, func(id string) (artifacts.Ref, bool) {
 		ref, ok := byID[id]
 		return ref, ok
-	}}
+	}, open)
 }
 
 func TestReadArtifactSharedReaderKeepsAuthorizationScoped(t *testing.T) {
@@ -144,16 +149,15 @@ func TestReadArtifactSharedReaderKeepsAuthorizationScoped(t *testing.T) {
 	store := newTestArtifactStore()
 	local := putTestArtifact(t, store, artifacts.Blob{Kind: artifacts.KindText, Data: []byte("local")})
 	shared := artifacts.RefForBlob(artifacts.Blob{Kind: artifacts.KindText, Data: []byte("shared")})
-	tool := testReadArtifactTool(store, local)
 	denied := errors.New("not published")
 	allowed, opened := true, 0
-	tool.open = func(ctx context.Context, id string) (artifacts.Ref, io.ReadCloser, error) {
+	tool := testReadArtifactToolWithOpen(store, func(ctx context.Context, id string) (artifacts.Ref, io.ReadCloser, error) {
 		opened++
 		if !allowed || id != shared.ID {
 			return artifacts.Ref{}, nil, denied
 		}
 		return shared, io.NopCloser(strings.NewReader("shared")), nil
-	}
+	}, local)
 	if out, err := tool.Execute(ctx, map[string]any{"id": local.ID}); err != nil || out != "1: local\n" || opened != 0 {
 		t.Fatalf("local read used shared authority: %q, %v, opens=%d", out, err, opened)
 	}
@@ -170,10 +174,9 @@ func TestReadArtifactSharedReaderRejectsMismatchedMetadataAndCloses(t *testing.T
 	ref := artifacts.RefForBlob(artifacts.Blob{Kind: artifacts.KindText, Data: []byte("shared")})
 	other := artifacts.RefForBlob(artifacts.Blob{Kind: artifacts.KindText, Data: []byte("other")})
 	closeErr := errors.New("closed shared reader")
-	tool := testReadArtifactTool(newTestArtifactStore())
-	tool.open = func(context.Context, string) (artifacts.Ref, io.ReadCloser, error) {
+	tool := testReadArtifactToolWithOpen(newTestArtifactStore(), func(context.Context, string) (artifacts.Ref, io.ReadCloser, error) {
 		return other, closeErrorReadCloser{ReadCloser: io.NopCloser(strings.NewReader("other")), err: closeErr}, nil
-	}
+	})
 	if _, err := tool.Execute(context.Background(), map[string]any{"id": ref.ID}); !errors.Is(err, closeErr) || !strings.Contains(err.Error(), "invalid metadata") {
 		t.Fatalf("mismatched reference error = %v", err)
 	}
@@ -182,15 +185,14 @@ func TestReadArtifactSharedReaderRejectsMismatchedMetadataAndCloses(t *testing.T
 func TestReadArtifactReturnsPublishedPDFMediaAfterAuthorization(t *testing.T) {
 	data := []byte("%PDF-1.7\n\x00published payload")
 	ref := artifacts.RefForBlob(artifacts.Blob{Kind: artifacts.KindBinary, MIMEType: "application/pdf", Data: data})
-	tool := testReadArtifactTool(newTestArtifactStore())
 	allowed := true
 	denied := errors.New("not published")
-	tool.open = func(_ context.Context, id string) (artifacts.Ref, io.ReadCloser, error) {
+	tool := testReadArtifactToolWithOpen(newTestArtifactStore(), func(_ context.Context, id string) (artifacts.Ref, io.ReadCloser, error) {
 		if !allowed || id != ref.ID {
 			return artifacts.Ref{}, nil, denied
 		}
 		return ref, io.NopCloser(bytes.NewReader(data)), nil
-	}
+	})
 	out, err := tool.ExecuteOutput(context.Background(), map[string]any{"id": ref.ID})
 	if err != nil || len(out.Media) != 1 || !bytes.Equal(out.Media[0].Data, data) || out.Media[0].MIMEType != "application/pdf" {
 		t.Fatalf("published PDF media missing: %+v %v", out, err)
@@ -348,7 +350,7 @@ func TestReadArtifactLinesAfterOverlongLineRemainReachable(t *testing.T) {
 func TestReadArtifactQueryMatchesInsideOverlongLine(t *testing.T) {
 	store := newTestArtifactStore()
 	// The needle spans the 1MiB hold boundary, so only a full-line carry search finds it.
-	long := strings.Repeat("a", artifactScanMaxLine-3) + "NEEDLE" + strings.Repeat("b", 500)
+	long := strings.Repeat("a", recall.ScanMaxLine-3) + "NEEDLE" + strings.Repeat("b", 500)
 	content := "plain NEEDLE here\n" + long + "\nno hit line"
 	ref := putTestArtifact(t, store, artifacts.Blob{Kind: artifacts.KindText, MIMEType: "text/plain", Data: []byte(content)})
 	tool := testReadArtifactTool(store, ref)
@@ -487,7 +489,7 @@ func TestReadArtifactByteWindowAdvancesOnBinaryContent(t *testing.T) {
 		t.Fatalf("large binary window did not continue: %q", out[len(out)-min(100, len(out)):])
 	}
 	next, _ := strconv.Atoi(match[1])
-	if next < artifactReadMaxBytes-256-int(utf8.UTFMax) {
+	if next < recall.ReadMaxBytes-256-int(utf8.UTFMax) {
 		t.Fatalf("binary window advanced only to %d", next)
 	}
 }

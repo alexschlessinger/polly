@@ -251,7 +251,7 @@ func (r *agentRun) build(ctx context.Context, admitted []messages.ChatMessage) (
 	}
 	// Preparation may have rewritten media to text and changed the system
 	// prompts the prompt-cache key covers.
-	r.state.images.omit = req.Capabilities != nil && omitsImages(*req.Capabilities)
+	r.state.images.Omit = req.Capabilities != nil && omitsImages(*req.Capabilities)
 	r.state.shape.reseed(req.Messages)
 	r.state.shape.prepareTools(req.Tools)
 	projected, stats, err := projectCompletionRequestOwned(ctx, &req, a.artifactStore, r.state, true)

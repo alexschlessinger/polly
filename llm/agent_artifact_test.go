@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/alexschlessinger/pollytool/artifacts"
+	"github.com/alexschlessinger/pollytool/llm/internal/imgproj"
 	"github.com/alexschlessinger/pollytool/messages"
 	"github.com/alexschlessinger/pollytool/schema"
 	"github.com/alexschlessinger/pollytool/tools"
@@ -64,7 +65,7 @@ func TestAgentExternalizesRichToolImageAndAttachesItOnce(t *testing.T) {
 	if len(observedTool.Parts) != 1 || observedTool.Parts[0].Artifact == nil || observedTool.Parts[0].Artifact.ID != durableTool.Parts[0].Artifact.ID {
 		t.Fatalf("typed tool observer = %#v, want durable image artifact %q", observedTool, durableTool.Parts[0].Artifact.ID)
 	}
-	if token := durableTool.Parts[0].Artifact.ImageToken; !stableImageTokenPattern.MatchString(token) || !strings.Contains(durableTool.Content, token) {
+	if token := durableTool.Parts[0].Artifact.ImageToken; !imgproj.StableImageTokenPattern.MatchString(token) || !strings.Contains(durableTool.Content, token) {
 		t.Fatalf("tool image has no visible stable token: ref=%#v content=%q", durableTool.Parts[0].Artifact, durableTool.Content)
 	}
 	encodedImage := base64.StdEncoding.EncodeToString(imageBytes)

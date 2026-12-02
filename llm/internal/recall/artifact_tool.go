@@ -1,4 +1,6 @@
-package llm
+// Package recall implements the private built-in tools an agent uses to page
+// and restore artifacts and to read back the durable conversation transcript.
+package recall
 
 import (
 	"context"
@@ -6,35 +8,62 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/alexschlessinger/pollytool/artifacts"
+	"github.com/alexschlessinger/pollytool/llm/internal/imgproj"
 	"github.com/alexschlessinger/pollytool/schema"
 	"github.com/alexschlessinger/pollytool/tools"
 )
 
+// Tool names for the private built-ins an agent installs.
 const (
-	artifactReadDefaultLines = tools.PageDefaultLines
-	artifactReadMaxLines     = tools.PageMaxLines
-	artifactReadMaxBytes     = tools.PageMaxBytes
-	artifactScanMaxLine      = tools.PageScanMaxLine
-
-	artifactListPageEntries = 50
-	// artifactListMaxBytes bounds a catalog page, which as a recall tool's
-	// result is never stored; the 50-entry page keeps worst-case output well
-	// below it regardless.
-	artifactListMaxBytes = 36 << 10
+	ListArtifacts   = "list_artifacts"
+	ReadArtifact    = "read_artifact"
+	ReadTranscript  = "read_transcript"
+	RestoreArtifact = "restore_artifact"
 )
 
-type readArtifactTool struct {
+// Paging limits shared by the recall tools and their tests.
+const (
+	ReadDefaultLines = tools.PageDefaultLines
+	ReadMaxLines     = tools.PageMaxLines
+	ReadMaxBytes     = tools.PageMaxBytes
+	ScanMaxLine      = tools.PageScanMaxLine
+
+	ListPageEntries = 50
+	// listMaxBytes bounds a catalog page, which as a recall tool's result is
+	// never stored; the 50-entry page keeps worst-case output well below it.
+	listMaxBytes = 36 << 10
+)
+
+// StaticSchemas returns the immutable tool schema singletons owned by recall.
+func StaticSchemas() []*schema.ToolSchema {
+	return []*schema.ToolSchema{
+		readTranscriptSchema,
+		readArtifactSchemaLocal,
+		readArtifactSchemaShared,
+		listArtifactsSchema,
+		restoreArtifactSchema,
+	}
+}
+
+// ReadArtifactTool reads bounded line/byte windows or media from authorized artifacts.
+type ReadArtifactTool struct {
 	tools.NativeTool
 	store  artifacts.Store
 	lookup func(string) (artifacts.Ref, bool)
 	open   func(context.Context, string) (artifacts.Ref, io.ReadCloser, error)
 }
 
-func (t *readArtifactTool) GetName() string { return BuiltinReadArtifact }
-func (t *readArtifactTool) ReadsOnly() bool { return true }
-func (t *readArtifactTool) RecallStub() string {
+// NewReadArtifactTool constructs a read_artifact tool bound to store and authorization hooks.
+func NewReadArtifactTool(store artifacts.Store, lookup func(string) (artifacts.Ref, bool), open func(context.Context, string) (artifacts.Ref, io.ReadCloser, error)) *ReadArtifactTool {
+	return &ReadArtifactTool{store: store, lookup: lookup, open: open}
+}
+
+func (t *ReadArtifactTool) GetName() string { return ReadArtifact }
+func (t *ReadArtifactTool) ReadsOnly() bool { return true }
+func (t *ReadArtifactTool) RecallStub() string {
 	return "[read_artifact result elided to save space; the call above shows its arguments. Call read_artifact again to re-read.]"
 }
 
@@ -82,9 +111,9 @@ func parsePageReadArgs(raw map[string]any) (pageReadArgs, error) {
 	if offset < 1 {
 		return pageReadArgs{}, fmt.Errorf("offset must be at least 1")
 	}
-	limit := args.Int("limit", artifactReadDefaultLines)
-	if limit < 1 || limit > artifactReadMaxLines {
-		return pageReadArgs{}, fmt.Errorf("limit must be between 1 and %d", artifactReadMaxLines)
+	limit := args.Int("limit", ReadDefaultLines)
+	if limit < 1 || limit > ReadMaxLines {
+		return pageReadArgs{}, fmt.Errorf("limit must be between 1 and %d", ReadMaxLines)
 	}
 	return pageReadArgs{offset: offset, limit: limit, query: args.String("query")}, nil
 }
@@ -95,7 +124,7 @@ func buildReadArtifactSchema(shared bool) *schema.ToolSchema {
 		description = "Read a bounded section of a text artifact, search it literally, page raw bytes, or return stored image/binary media. IDs may come from this conversation or evidence explicitly shared with it. Private artifacts remain inaccessible."
 	}
 	return schema.Tool(
-		BuiltinReadArtifact,
+		ReadArtifact,
 		description,
 		pageReadSchemaParams("artifacts", schema.Params{
 			"id": schema.S("Artifact ID from a tool-result receipt, image reference, or shared publication"),
@@ -104,19 +133,19 @@ func buildReadArtifactSchema(shared bool) *schema.ToolSchema {
 	)
 }
 
-func (t *readArtifactTool) GetSchema() *schema.ToolSchema {
+func (t *ReadArtifactTool) GetSchema() *schema.ToolSchema {
 	if t.open != nil {
 		return readArtifactSchemaShared
 	}
 	return readArtifactSchemaLocal
 }
 
-func (t *readArtifactTool) Execute(ctx context.Context, args map[string]any) (string, error) {
+func (t *ReadArtifactTool) Execute(ctx context.Context, args map[string]any) (string, error) {
 	output, err := t.ExecuteOutput(ctx, args)
 	return output.Text, err
 }
 
-func (t *readArtifactTool) ExecuteOutput(ctx context.Context, raw map[string]any) (output tools.ToolOutput, err error) {
+func (t *ReadArtifactTool) ExecuteOutput(ctx context.Context, raw map[string]any) (output tools.ToolOutput, err error) {
 	args := tools.Args(raw)
 	id := strings.TrimSpace(args.String("id"))
 	if !artifacts.ValidID(id) {
@@ -133,7 +162,7 @@ func (t *readArtifactTool) ExecuteOutput(ctx context.Context, raw map[string]any
 		}
 	}()
 	if ref.Kind == artifacts.KindImage || ref.Kind == artifacts.KindBinary {
-		data, err := readArtifactData(r, ref.Bytes)
+		data, err := imgproj.ReadArtifactData(r, ref.Bytes)
 		if err != nil {
 			return tools.ToolOutput{}, err
 		}
@@ -161,7 +190,7 @@ func (t *readArtifactTool) ExecuteOutput(ctx context.Context, raw map[string]any
 	return tools.ToolOutput{Text: tools.CapPageText(ctx, text)}, err
 }
 
-func (t *readArtifactTool) openArtifact(ctx context.Context, id string) (artifacts.Ref, io.ReadCloser, error) {
+func (t *ReadArtifactTool) openArtifact(ctx context.Context, id string) (artifacts.Ref, io.ReadCloser, error) {
 	if ref, ok := t.lookup(id); ok {
 		r, err := t.store.Open(ctx, id)
 		return ref, r, err
@@ -193,30 +222,36 @@ func byteWindowArtifactText(ctx context.Context, r io.Reader, ref artifacts.Ref,
 	return text, err
 }
 
-type listArtifactsTool struct {
+// ListArtifactsTool lists artifacts referenced by a conversation in stable order.
+type ListArtifactsTool struct {
 	tools.NativeTool
 	page func(offset, limit int) (refs []artifacts.Ref, total int)
 }
 
-func (t *listArtifactsTool) GetName() string { return BuiltinListArtifacts }
-func (t *listArtifactsTool) ReadsOnly() bool { return true }
-func (t *listArtifactsTool) RecallStub() string {
+// NewListArtifactsTool constructs a list_artifacts tool backed by page.
+func NewListArtifactsTool(page func(offset, limit int) (refs []artifacts.Ref, total int)) *ListArtifactsTool {
+	return &ListArtifactsTool{page: page}
+}
+
+func (t *ListArtifactsTool) GetName() string { return ListArtifacts }
+func (t *ListArtifactsTool) ReadsOnly() bool { return true }
+func (t *ListArtifactsTool) RecallStub() string {
 	return "[list_artifacts result elided; call list_artifacts again for the current catalog.]"
 }
 
 var listArtifactsSchema = schema.Tool(
-	BuiltinListArtifacts,
+	ListArtifacts,
 	"List the artifacts referenced by this conversation, in the order first referenced, including ones from context that is no longer shown. Read one with read_artifact.",
 	schema.Params{
 		"offset": schema.Int("1-based starting position in the list (default 1)"),
 	},
 )
 
-func (t *listArtifactsTool) GetSchema() *schema.ToolSchema {
+func (t *ListArtifactsTool) GetSchema() *schema.ToolSchema {
 	return listArtifactsSchema
 }
 
-func (t *listArtifactsTool) Execute(ctx context.Context, raw map[string]any) (string, error) {
+func (t *ListArtifactsTool) Execute(ctx context.Context, raw map[string]any) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
@@ -224,7 +259,7 @@ func (t *listArtifactsTool) Execute(ctx context.Context, raw map[string]any) (st
 	if offset < 1 {
 		return "", fmt.Errorf("offset must be at least 1")
 	}
-	refs, total := t.page(offset, artifactListPageEntries)
+	refs, total := t.page(offset, ListPageEntries)
 	if total == 0 {
 		return "No artifacts are referenced by this conversation.", nil
 	}
@@ -236,7 +271,7 @@ func (t *listArtifactsTool) Execute(ctx context.Context, raw map[string]any) (st
 	shown := 0
 	for _, ref := range refs {
 		entry := artifactListEntry(offset+shown, ref)
-		if out.Len()+len(entry) > artifactListMaxBytes {
+		if out.Len()+len(entry) > listMaxBytes {
 			break
 		}
 		out.WriteString(entry)
@@ -254,11 +289,11 @@ func artifactListEntry(position int, ref artifacts.Ref) string {
 	if ref.Kind == artifacts.KindText && ref.Lines > 0 {
 		fmt.Fprintf(&b, "; %d lines", ref.Lines)
 	}
-	if name := sanitizeArtifactDescriptor(ref.Name); name != "" {
+	if name := sanitizeDescriptor(ref.Name); name != "" {
 		b.WriteString("; " + name)
 	}
 	if ref.Kind == artifacts.KindImage {
-		if token := sanitizeArtifactDescriptor(ref.ImageToken); token != "" {
+		if token := sanitizeDescriptor(ref.ImageToken); token != "" {
 			b.WriteString("; reference " + token)
 		}
 	}
@@ -266,19 +301,36 @@ func artifactListEntry(position int, ref artifacts.Ref) string {
 	return b.String()
 }
 
-// restoreArtifactTool is a mutation, deliberately not a RecallTool. Its reader
-// shares read_artifact's conversation/publication authorization, not its paging
-// or media projection: restoration always copies the original stored bytes.
-type restoreArtifactTool struct {
-	tools.NativeTool
-	registry *tools.ToolRegistry
-	reader   *readArtifactTool
+func sanitizeDescriptor(value string) string {
+	value = strings.Join(strings.Fields(value), " ")
+	if len(value) <= 256 {
+		return value
+	}
+	end := 256
+	for end > 0 && !utf8.RuneStart(value[end]) {
+		end--
+	}
+	return value[:end]
 }
 
-func (t *restoreArtifactTool) GetName() string { return BuiltinRestoreArtifact }
+// RestoreArtifactTool is a mutation, deliberately not a RecallTool. Its reader
+// shares read_artifact's conversation/publication authorization, not its paging
+// or media projection: restoration always copies the original stored bytes.
+type RestoreArtifactTool struct {
+	tools.NativeTool
+	registry *tools.ToolRegistry
+	reader   *ReadArtifactTool
+}
+
+// NewRestoreArtifactTool constructs a restore_artifact tool sharing reader's authorization.
+func NewRestoreArtifactTool(registry *tools.ToolRegistry, reader *ReadArtifactTool) *RestoreArtifactTool {
+	return &RestoreArtifactTool{registry: registry, reader: reader}
+}
+
+func (t *RestoreArtifactTool) GetName() string { return RestoreArtifact }
 
 var restoreArtifactSchema = schema.Tool(
-	BuiltinRestoreArtifact,
+	RestoreArtifact,
 	"Restore an authorized artifact's exact bytes into a NEW regular file. IDs must be referenced by this conversation or explicitly shared with it; private artifacts remain inaccessible. The destination directory must already exist and allow temporary sibling files. Refuses overwrites, validates size and SHA-256, and preserves no executable permissions. Does not execute the file.",
 	schema.Params{
 		"id":   schema.S("Artifact ID from this conversation or a shared publication"),
@@ -287,17 +339,17 @@ var restoreArtifactSchema = schema.Tool(
 	"id", "path",
 )
 
-func (t *restoreArtifactTool) GetSchema() *schema.ToolSchema {
+func (t *RestoreArtifactTool) GetSchema() *schema.ToolSchema {
 	return restoreArtifactSchema
 }
 
 // BindExecutionContext must replace the registry pointer: keeping the source
 // registry would retain its filesystem root and write authority in the child.
-func (t *restoreArtifactTool) BindExecutionContext(bound *tools.ToolRegistry, _ tools.ExecutionContext) (tools.Tool, error) {
-	return &restoreArtifactTool{registry: bound, reader: t.reader}, nil
+func (t *RestoreArtifactTool) BindExecutionContext(bound *tools.ToolRegistry, _ tools.ExecutionContext) (tools.Tool, error) {
+	return &RestoreArtifactTool{registry: bound, reader: t.reader}, nil
 }
 
-func (t *restoreArtifactTool) Execute(ctx context.Context, raw map[string]any) (string, error) {
+func (t *RestoreArtifactTool) Execute(ctx context.Context, raw map[string]any) (string, error) {
 	args := tools.Args(raw)
 	id := strings.TrimSpace(args.String("id"))
 	path := strings.TrimSpace(args.String("path"))

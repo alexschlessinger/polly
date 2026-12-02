@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/alexschlessinger/pollytool/artifacts"
+	"github.com/alexschlessinger/pollytool/llm/internal/imgproj"
 	"github.com/alexschlessinger/pollytool/messages"
 	"github.com/alexschlessinger/pollytool/tools"
 )
@@ -199,7 +200,7 @@ func TestPlanCompactionSkipsZeroSavingsClearPoint(t *testing.T) {
 	}
 	run := &agentRun{
 		agent:         agent,
-		state:         &runState{shape: newRequestShapeCache(history), images: &imageCache{}},
+		state:         &runState{shape: newRequestShapeCache(history), images: &imgproj.Cache{}},
 		msgs:          history,
 		summaryFailed: true, // force fallback to clear-only path
 	}
@@ -264,54 +265,27 @@ func TestSelectProjectedImagesAllowsDisambiguatedFilenameAndChecksBoundaries(t *
 	}
 
 	// Disambiguated with stable token: must succeed and select img1 without failing on "image.png".
-	sel, err := selectProjectedImages(append(append([]messages.ChatMessage(nil), base...), messages.ChatMessage{
+	sel, err := imgproj.Select(append(append([]messages.ChatMessage(nil), base...), messages.ChatMessage{
 		Role:    messages.MessageRoleUser,
 		Content: "compare image.png [image " + id1 + "]",
 	}))
 	if err != nil {
 		t.Fatalf("disambiguated filename prompt failed: %v", err)
 	}
-	if !sel.selected[[2]int{0, 0}] || sel.selected[[2]int{2, 0}] {
+	if !sel.Selected[[2]int{0, 0}] || sel.Selected[[2]int{2, 0}] {
 		t.Fatalf("unexpected selection for disambiguated prompt: %+v", sel)
 	}
 
 	// Substring inside another filename ("image.png.bak"): must not falsely match "image.png".
-	sel, err = selectProjectedImages(append(append([]messages.ChatMessage(nil), base...), messages.ChatMessage{
+	sel, err = imgproj.Select(append(append([]messages.ChatMessage(nil), base...), messages.ChatMessage{
 		Role:    messages.MessageRoleUser,
 		Content: "inspect image.png.bak please",
 	}))
 	if err != nil {
 		t.Fatalf("unrelated filename suffix triggered ambiguity: %v", err)
 	}
-	if sel.selected[[2]int{0, 0}] || sel.selected[[2]int{2, 0}] {
+	if sel.Selected[[2]int{0, 0}] || sel.Selected[[2]int{2, 0}] {
 		t.Fatalf("unrelated filename suffix selected stored images: %+v", sel)
-	}
-}
-
-func TestContainsFilenameMentionBoundaries(t *testing.T) {
-	for _, tc := range []struct {
-		text string
-		want bool
-	}{
-		{"check chart.png", true},
-		{"check chart.png.", true},
-		{"what's wrong in chart.png...", true},
-		{"what's wrong in chart.png...)", true},
-		{"chart.png...and why", true},
-		{"check chart.png.. ", true},
-		{"check `chart.png` and *chart.png*", true},
-		{"see dir/chart.png", true},
-		{"ignore new_chart.png, check chart.png...", true},
-		{"check chart.png.bak", false},
-		{"check chart.png..bak", false},
-		{"check new_chart.png", false},
-		{"check old-chart.png", false},
-		{"check chart.png_v2", false},
-		{"check _chart.png_", false}, // deliberately unmatched: '_' stays an identifier byte
-	} {
-		if got := containsFilenameMention(tc.text, "chart.png"); got != tc.want {
-			t.Errorf("containsFilenameMention(%q, %q) = %v, want %v", tc.text, "chart.png", got, tc.want)
-		}
 	}
 }
 
@@ -328,7 +302,7 @@ func TestBoundMessageDoesNotDuplicateMiddleOnManyTinyParts(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BoundMessage failed: %v", err)
 	}
-	text := messageText(bounded)
+	text := bounded.ModelText()
 	if strings.Contains(text, "\n...\n") {
 		t.Fatalf("BoundMessage inserted omission marker when joined text fit whole: %q", text)
 	}
