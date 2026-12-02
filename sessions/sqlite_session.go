@@ -613,7 +613,12 @@ func (s *sqliteSession) close(cause error) error {
 	known := s.coord.known && s.coord.writers == 0
 	var hist historyCache
 	if known && s.coord.hist.valid {
+		// The next handle gets no room to spare in either array, so it
+		// appends to arrays of its own: a read still under way on this
+		// handle may yet append what it decoded to these.
 		hist = s.coord.hist
+		hist.msgs = hist.msgs[:len(hist.msgs):len(hist.msgs)]
+		hist.pending = hist.pending[:len(hist.pending):len(hist.pending)]
 	}
 	kept := &keptLease{
 		lease:    lease{id: s.id, token: s.ownerToken},
