@@ -14,8 +14,9 @@ import (
 )
 
 const (
-	defaultBaseURL = "https://api.anthropic.com/v1"
-	apiVersion     = "2023-06-01"
+	defaultBaseURL             = "https://api.anthropic.com/v1"
+	apiVersion                 = "2023-06-01"
+	thinkingBindingBetaVersion = "thinking-binding-controls-2026-08-01"
 )
 
 // Client talks to the Anthropic Messages API with an API key.
@@ -153,6 +154,9 @@ func (c *Client) post(ctx context.Context, body *MessageRequest) (*http.Response
 			return nil, err
 		}
 		req.Header.Set("Content-Type", "application/json")
+		if body.Thinking != nil && body.Thinking.BlockBinding != nil {
+			req.Header.Set("anthropic-beta", thinkingBindingBetaVersion)
+		}
 		return req, nil
 	})
 }

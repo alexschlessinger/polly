@@ -1,6 +1,11 @@
 package anthropic
 
 import (
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -666,4 +671,461 @@ func TestMessagesToParams_AssistantTextPartsAndBoundedContent(t *testing.T) {
 	if len(params[3].Content) != 1 || params[3].Content[0].Text != "authoritative part" {
 		t.Fatalf("assistant with both Content and text Part = %+v, want [authoritative part]", params[3].Content)
 	}
+}
+
+func TestBuildRequest_ThinkingBlockBinding(t *testing.T) {
+	provider := NewProvider("", "")
+	withSigned := []messages.ChatMessage{
+		{Role: messages.MessageRoleUser, Content: "first"},
+		{
+			Role:    messages.MessageRoleAssistant,
+			Content: "reply",
+			Metadata: map[string]any{
+				ThinkingBlocksKey: []map[string]any{{"type": "thinking", "thinking": "chain", "signature": "sig"}},
+			},
+		},
+		{Role: messages.MessageRoleUser, Content: "second"},
+	}
+	withRedacted := []messages.ChatMessage{
+		{Role: messages.MessageRoleUser, Content: "first"},
+		{
+			Role:    messages.MessageRoleAssistant,
+			Content: "reply",
+			Metadata: map[string]any{
+				ThinkingBlocksKey: []map[string]any{{"type": "redacted_thinking", "data": "opaque"}},
+			},
+		},
+		{Role: messages.MessageRoleUser, Content: "second"},
+	}
+	noThinking := []messages.ChatMessage{
+		{Role: messages.MessageRoleUser, Content: "first"},
+	}
+
+	tests := []struct {
+		name        string
+		model       string
+		effort      contract.ThinkingEffort
+		msgs        []messages.ChatMessage
+		wantBinding bool
+	}{
+		{"adaptive_signed_replay", "claude-fable-5-2", contract.EffortLevel(contract.LevelMedium), withSigned, true},
+		{"adaptive_redacted_replay", "claude-opus-5-5", contract.EffortLevel(contract.LevelHigh), withRedacted, true},
+		{"adaptive_no_replay", "claude-fable-5-2", contract.EffortLevel(contract.LevelMedium), noThinking, false},
+		{"legacy_signed_replay", "claude-sonnet-4-5", contract.EffortLevel(contract.LevelMedium), withSigned, false},
+		{"adaptive_thinking_off", "claude-fable-5-2", contract.EffortOff(), withSigned, false},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			params := provider.BuildRequest(&contract.CompletionRequest{
+				Model:          tc.model,
+				MaxTokens:      8192,
+				ThinkingEffort: tc.effort,
+				Messages:       tc.msgs,
+			})
+			gotBinding := params.Thinking != nil && params.Thinking.BlockBinding != nil
+			if gotBinding != tc.wantBinding {
+				t.Fatalf("BlockBinding set = %v, want %v (thinking=%+v)", gotBinding, tc.wantBinding, params.Thinking)
+			}
+			if gotBinding && params.Thinking.BlockBinding.PrefixMismatchBehavior != PrefixMismatchDropBlock {
+				t.Fatalf("PrefixMismatchBehavior = %q, want %q", params.Thinking.BlockBinding.PrefixMismatchBehavior, PrefixMismatchDropBlock)
+			}
+		})
+	}
+}
+
+func TestThinkingBlockBindingFallbacks(t *testing.T) {
+	const prodSignatureErr = `{"type":"error","error":{"type":"invalid_request_error","message":"messages.1.content.0: Invalid ` + "`signature`" + ` in ` + "`thinking`" + ` block. The block is bound to a different conversation. Remove the block, or set ` + "`thinking.block_binding.prefix_mismatch_behavior`" + ` to \"drop_block\". That setting requires the ` + "`thinking-binding-controls-2026-08-01`" + ` value in the ` + "`anthropic-beta`" + ` header. The ` + "`tools`" + ` list differs from the one this block was created with."}}`
+	const unsupportedBindingErr = `{"type":"error","error":{"type":"invalid_request_error","message":"thinking.block_binding: Extra inputs are not permitted"}}`
+	const unrelatedErr = `{"type":"error","error":{"type":"invalid_request_error","message":"bad thinking config"}}`
+
+	history := []messages.ChatMessage{
+		{Role: messages.MessageRoleUser, Content: "first"},
+		{
+			Role:    messages.MessageRoleAssistant,
+			Content: "answer",
+			Metadata: map[string]any{
+				ThinkingBlocksKey: []map[string]any{
+					{"type": "thinking", "thinking": "chain", "signature": "stale-sig"},
+					{"type": "redacted_thinking", "data": "opaque"},
+				},
+			},
+		},
+		{
+			// Signed tool call turn: stripping thinking blocks must keep the
+			// tool_use call intact alongside its matching tool_result.
+			Role: messages.MessageRoleAssistant,
+			ToolCalls: []messages.ChatMessageToolCall{
+				{ID: "toolu_1", Name: "lookup", Arguments: `{"q":"alpha"}`},
+			},
+			Metadata: map[string]any{
+				ThinkingBlocksKey: []map[string]any{
+					{"type": "thinking", "thinking": "plan lookup", "signature": "stale-sig-tool"},
+				},
+			},
+		},
+		{
+			Role:       messages.MessageRoleTool,
+			ToolCallID: "toolu_1",
+			ToolName:   "lookup",
+			Content:    "found alpha",
+		},
+		{
+			// Assistant turn with only a thinking block: stripping must omit it
+			// rather than sending empty content: [].
+			Role: messages.MessageRoleAssistant,
+			Metadata: map[string]any{
+				ThinkingBlocksKey: []map[string]any{
+					{"type": "thinking", "thinking": "aborted", "signature": "stale-sig-2"},
+				},
+			},
+		},
+		{Role: messages.MessageRoleUser, Content: "second"},
+	}
+
+	assertStrippedHistory := func(t *testing.T, msgs []MessageParam) {
+		t.Helper()
+		if hasReplayedThinkingBlocks(msgs) {
+			t.Fatalf("still had thinking blocks: %+v", msgs)
+		}
+		// Thinking-only assistant message was omitted; 5 messages remain:
+		// user("first"), assistant("answer"), assistant(tool_use), user(tool_result), user("second").
+		if len(msgs) != 5 {
+			t.Fatalf("message count = %d, want 5: %+v", len(msgs), msgs)
+		}
+		if len(msgs[1].Content) != 1 || msgs[1].Content[0].Type != "text" || msgs[1].Content[0].Text != "answer" {
+			t.Errorf("assistant text turn = %+v, want [text:answer]", msgs[1].Content)
+		}
+		if len(msgs[2].Content) != 1 {
+			t.Fatalf("tool_use turn blocks = %+v, want 1 block", msgs[2].Content)
+		}
+		call := msgs[2].Content[0]
+		if call.Type != "tool_use" || call.ID != "toolu_1" || call.Name != "lookup" || string(call.Input) != `{"q":"alpha"}` {
+			t.Errorf("tool_use block = %+v, want toolu_1 lookup {\"q\":\"alpha\"}", call)
+		}
+		if len(msgs[3].Content) != 1 {
+			t.Fatalf("tool_result turn blocks = %+v, want 1 block", msgs[3].Content)
+		}
+		res := msgs[3].Content[0]
+		if res.Type != "tool_result" || res.ToolUseID != "toolu_1" || len(res.Content) != 1 || res.Content[0].Text != "found alpha" {
+			t.Errorf("tool_result block = %+v, want toolu_1 'found alpha'", res)
+		}
+	}
+
+	writeOK := func(w http.ResponseWriter, stream bool) {
+		if stream {
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.Write([]byte(
+				"event: message_start\n" +
+					"data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\",\"usage\":{\"input_tokens\":5}}}\n\n" +
+					"event: content_block_start\n" +
+					"data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n" +
+					"event: content_block_delta\n" +
+					"data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"recovered\"}}\n\n" +
+					"event: content_block_stop\n" +
+					"data: {\"type\":\"content_block_stop\",\"index\":0}\n\n" +
+					"event: message_delta\n" +
+					"data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":2}}\n\n" +
+					"event: message_stop\n\n"))
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(`{"id":"msg_1","role":"assistant","content":[{"type":"text","text":"recovered"}],"stop_reason":"end_turn","usage":{"input_tokens":5,"output_tokens":2}}`))
+	}
+
+	complete := func(p *Provider, req *contract.CompletionRequest) (string, error) {
+		msg, err := contract.Complete(context.Background(), p, req)
+		if err != nil {
+			return "", err
+		}
+		return msg.GetContent(), nil
+	}
+
+	type seenReq struct {
+		beta string
+		req  MessageRequest
+	}
+
+	for _, stream := range []bool{true, false} {
+		mode := "buffered"
+		streamMode := contract.Buffered
+		if stream {
+			mode = "streaming"
+			streamMode = contract.Streaming
+		}
+
+		t.Run(mode+"/adaptive_sends_drop_block_succeeds_first_try", func(t *testing.T) {
+			var seen []seenReq
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				raw, _ := io.ReadAll(r.Body)
+				var req MessageRequest
+				if err := json.Unmarshal(raw, &req); err != nil {
+					t.Errorf("decode request: %v", err)
+				}
+				seen = append(seen, seenReq{beta: r.Header.Get("anthropic-beta"), req: req})
+				writeOK(w, stream)
+			}))
+			defer srv.Close()
+
+			p := NewProvider("test-key", srv.URL)
+			got, err := complete(p, &contract.CompletionRequest{
+				Model:          "claude-fable-5-2",
+				MaxTokens:      4096,
+				ThinkingEffort: contract.EffortLevel(contract.LevelMedium),
+				Messages:       history,
+				StreamMode:     streamMode,
+			})
+			if err != nil || got != "recovered" {
+				t.Fatalf("got=%q err=%v", got, err)
+			}
+			if len(seen) != 1 {
+				t.Fatalf("attempts = %d, want 1", len(seen))
+			}
+			if seen[0].beta != thinkingBindingBetaVersion {
+				t.Errorf("anthropic-beta = %q, want %q", seen[0].beta, thinkingBindingBetaVersion)
+			}
+			if seen[0].req.Thinking == nil || seen[0].req.Thinking.BlockBinding == nil ||
+				seen[0].req.Thinking.BlockBinding.PrefixMismatchBehavior != PrefixMismatchDropBlock {
+				t.Errorf("thinking = %+v, want drop_block", seen[0].req.Thinking)
+			}
+		})
+
+		t.Run(mode+"/thinking_off_stale_signature_strips_and_retries", func(t *testing.T) {
+			var seen []seenReq
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				raw, _ := io.ReadAll(r.Body)
+				var req MessageRequest
+				_ = json.Unmarshal(raw, &req)
+				seen = append(seen, seenReq{beta: r.Header.Get("anthropic-beta"), req: req})
+				if len(seen) == 1 {
+					w.WriteHeader(http.StatusBadRequest)
+					w.Write([]byte(prodSignatureErr))
+					return
+				}
+				writeOK(w, stream)
+			}))
+			defer srv.Close()
+
+			p := NewProvider("test-key", srv.URL)
+			got, err := complete(p, &contract.CompletionRequest{
+				Model:          "claude-fable-5-2",
+				MaxTokens:      4096,
+				ThinkingEffort: contract.EffortOff(),
+				Messages:       history,
+				StreamMode:     streamMode,
+			})
+			if err != nil || got != "recovered" {
+				t.Fatalf("got=%q err=%v", got, err)
+			}
+			if len(seen) != 2 {
+				t.Fatalf("attempts = %d, want 2", len(seen))
+			}
+			if !hasReplayedThinkingBlocks(seen[0].req.Messages) {
+				t.Errorf("attempt 1 should include replayed thinking blocks")
+			}
+			assertStrippedHistory(t, seen[1].req.Messages)
+		})
+
+		t.Run(mode+"/unsupported_block_binding_drops_binding_and_keeps_thinking", func(t *testing.T) {
+			var seen []seenReq
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				raw, _ := io.ReadAll(r.Body)
+				var req MessageRequest
+				_ = json.Unmarshal(raw, &req)
+				seen = append(seen, seenReq{beta: r.Header.Get("anthropic-beta"), req: req})
+				if len(seen) == 1 {
+					w.WriteHeader(http.StatusBadRequest)
+					w.Write([]byte(unsupportedBindingErr))
+					return
+				}
+				writeOK(w, stream)
+			}))
+			defer srv.Close()
+
+			p := NewProvider("test-key", srv.URL)
+			got, err := complete(p, &contract.CompletionRequest{
+				Model:          "claude-sonnet-4-6",
+				MaxTokens:      4096,
+				ThinkingEffort: contract.EffortLevel(contract.LevelMedium),
+				Messages:       history,
+				StreamMode:     streamMode,
+			})
+			if err != nil || got != "recovered" {
+				t.Fatalf("got=%q err=%v", got, err)
+			}
+			if len(seen) != 2 {
+				t.Fatalf("attempts = %d, want 2", len(seen))
+			}
+			if seen[0].beta != thinkingBindingBetaVersion || seen[1].beta != "" {
+				t.Errorf("betas = [%q, %q], want [%q, \"\"]", seen[0].beta, seen[1].beta, thinkingBindingBetaVersion)
+			}
+			if seen[1].req.Thinking == nil || seen[1].req.Thinking.BlockBinding != nil {
+				t.Errorf("attempt 2 thinking = %+v, want nil BlockBinding", seen[1].req.Thinking)
+			}
+			if !hasReplayedThinkingBlocks(seen[1].req.Messages) {
+				t.Errorf("attempt 2 should preserve thinking blocks when only block_binding was unsupported")
+			}
+		})
+
+		t.Run(mode+"/unsupported_binding_then_signature_mismatch_strips_blocks", func(t *testing.T) {
+			var seen []seenReq
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				raw, _ := io.ReadAll(r.Body)
+				var req MessageRequest
+				_ = json.Unmarshal(raw, &req)
+				seen = append(seen, seenReq{beta: r.Header.Get("anthropic-beta"), req: req})
+				switch len(seen) {
+				case 1:
+					w.WriteHeader(http.StatusBadRequest)
+					w.Write([]byte(unsupportedBindingErr))
+				case 2:
+					w.WriteHeader(http.StatusBadRequest)
+					w.Write([]byte(prodSignatureErr))
+				default:
+					writeOK(w, stream)
+				}
+			}))
+			defer srv.Close()
+
+			p := NewProvider("test-key", srv.URL)
+			got, err := complete(p, &contract.CompletionRequest{
+				Model:          "claude-sonnet-4-6",
+				MaxTokens:      4096,
+				ThinkingEffort: contract.EffortLevel(contract.LevelMedium),
+				Messages:       history,
+				StreamMode:     streamMode,
+			})
+			if err != nil || got != "recovered" {
+				t.Fatalf("got=%q err=%v", got, err)
+			}
+			if len(seen) != 3 {
+				t.Fatalf("attempts = %d, want 3", len(seen))
+			}
+			if seen[2].beta != "" {
+				t.Errorf("attempt 3 beta = %q, want empty", seen[2].beta)
+			}
+			assertStrippedHistory(t, seen[2].req.Messages)
+		})
+
+		t.Run(mode+"/refused_block_binding_is_remembered_per_model", func(t *testing.T) {
+			var seen []seenReq
+			bound := func(r seenReq) bool { return r.req.Thinking != nil && r.req.Thinking.BlockBinding != nil }
+			// This endpoint refuses every request that carries the binding.
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				raw, _ := io.ReadAll(r.Body)
+				var req MessageRequest
+				_ = json.Unmarshal(raw, &req)
+				seen = append(seen, seenReq{beta: r.Header.Get("anthropic-beta"), req: req})
+				if bound(seen[len(seen)-1]) {
+					w.WriteHeader(http.StatusBadRequest)
+					w.Write([]byte(unsupportedBindingErr))
+					return
+				}
+				writeOK(w, stream)
+			}))
+			defer srv.Close()
+
+			ask := func(p *Provider, model string) {
+				t.Helper()
+				got, err := complete(p, &contract.CompletionRequest{
+					Model:          model,
+					MaxTokens:      4096,
+					ThinkingEffort: contract.EffortLevel(contract.LevelMedium),
+					Messages:       history,
+					StreamMode:     streamMode,
+				})
+				if err != nil || got != "recovered" {
+					t.Fatalf("%s: got=%q err=%v", model, got, err)
+				}
+			}
+			// wantAttempts checks the requests the last ask added: whether each
+			// carried the binding, in order.
+			checked := 0
+			wantAttempts := func(what string, want ...bool) {
+				t.Helper()
+				added := seen[checked:]
+				checked = len(seen)
+				if len(added) != len(want) {
+					t.Fatalf("%s: %d attempts, want %d", what, len(added), len(want))
+				}
+				for i, r := range added {
+					if bound(r) != want[i] || (r.beta == thinkingBindingBetaVersion) != want[i] {
+						t.Fatalf("%s: attempt %d carried the binding = %v (anthropic-beta %q), want %v", what, i+1, bound(r), r.beta, want[i])
+					}
+					if r.req.Thinking == nil || !hasReplayedThinkingBlocks(r.req.Messages) {
+						t.Fatalf("%s: attempt %d lost its thinking: %+v", what, i+1, r.req.Thinking)
+					}
+				}
+			}
+
+			p := NewProvider("test-key", srv.URL)
+			ask(p, "claude-sonnet-4-6")
+			wantAttempts("the first request to a model", true, false)
+			ask(p, "claude-sonnet-4-6")
+			wantAttempts("the next request to the refused model", false)
+			ask(p, "claude-fable-5-2")
+			wantAttempts("the first request to another model", true, false)
+			ask(p, "claude-fable-5-2")
+			wantAttempts("the next request to the other model", false)
+			ask(p, "claude-sonnet-4-6")
+			wantAttempts("a later request to the first model", false)
+			// The memory is the provider's: another one asks its endpoint afresh.
+			ask(NewProvider("test-key", srv.URL), "claude-sonnet-4-6")
+			wantAttempts("the first request from another provider", true, false)
+		})
+
+		t.Run(mode+"/unrelated_400_is_not_retried", func(t *testing.T) {
+			var calls int
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls++
+				w.WriteHeader(http.StatusBadRequest)
+				w.Write([]byte(unrelatedErr))
+			}))
+			defer srv.Close()
+
+			p := NewProvider("test-key", srv.URL)
+			_, err := complete(p, &contract.CompletionRequest{
+				Model:          "claude-fable-5-2",
+				MaxTokens:      4096,
+				ThinkingEffort: contract.EffortLevel(contract.LevelMedium),
+				Messages:       history,
+				StreamMode:     streamMode,
+			})
+			if err == nil {
+				t.Fatal("expected error")
+			}
+			if calls != 1 {
+				t.Fatalf("calls = %d, want 1", calls)
+			}
+		})
+	}
+
+	t.Run("streaming/mid_stream_error_is_not_retried", func(t *testing.T) {
+		var calls int
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			calls++
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.Write([]byte(
+				"event: message_start\n" +
+					"data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\",\"usage\":{\"input_tokens\":5}}}\n\n" +
+					"event: error\n" +
+					"data: " + prodSignatureErr + "\n\n"))
+		}))
+		defer srv.Close()
+
+		p := NewProvider("test-key", srv.URL)
+		_, err := complete(p, &contract.CompletionRequest{
+			Model:          "claude-fable-5-2",
+			MaxTokens:      4096,
+			ThinkingEffort: contract.EffortOff(),
+			Messages:       history,
+			StreamMode:     contract.Streaming,
+		})
+		if err == nil {
+			t.Fatal("expected stream error")
+		}
+		if calls != 1 {
+			t.Fatalf("calls = %d, want 1 (mid-stream error must not retry)", calls)
+		}
+	})
 }

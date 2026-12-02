@@ -59,13 +59,22 @@ type MessageParam struct {
 	Content []*ContentBlock `json:"content"`
 }
 
+// ThinkingBlockBinding controls how the API handles replayed thinking blocks
+// whose cryptographic signature no longer matches the current prefix (system
+// prompt, tools, or preceding messages). Sending it requires the
+// thinking-binding-controls-2026-08-01 value in the anthropic-beta header.
+type ThinkingBlockBinding struct {
+	PrefixMismatchBehavior string `json:"prefix_mismatch_behavior,omitempty"`
+}
+
 // ThinkingConfig enables extended thinking. Modern models use
 // {type:"adaptive", display:"summarized"}; legacy models use
 // {type:"enabled", budget_tokens:N} with N in [1024, max_tokens).
 type ThinkingConfig struct {
-	Type         string `json:"type"` // "adaptive" or "enabled"
-	Display      string `json:"display,omitempty"`
-	BudgetTokens int64  `json:"budget_tokens,omitempty"`
+	Type         string                `json:"type"` // "adaptive" or "enabled"
+	Display      string                `json:"display,omitempty"`
+	BudgetTokens int64                 `json:"budget_tokens,omitempty"`
+	BlockBinding *ThinkingBlockBinding `json:"block_binding,omitempty"`
 }
 
 const (
@@ -75,6 +84,11 @@ const (
 	// DisplaySummarized keeps thinking text in the response stream; the
 	// default "omitted" returns only signatures.
 	DisplaySummarized = "summarized"
+
+	// PrefixMismatchDropBlock asks Anthropic to drop replayed thinking blocks
+	// whose signature no longer matches the current conversation prefix
+	// instead of rejecting the request with a 400.
+	PrefixMismatchDropBlock = "drop_block"
 )
 
 // Effort is the adaptive-thinking depth passed via output_config.

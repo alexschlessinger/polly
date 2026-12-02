@@ -3,8 +3,11 @@ package anthropic
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
+	"net/http"
 	"strings"
+	"sync"
 
 	"github.com/alexschlessinger/pollytool/llm/internal/contract"
 	"github.com/alexschlessinger/pollytool/llm/streaming"
@@ -123,6 +126,10 @@ func mapEffort(effort contract.ThinkingEffort) Effort {
 // wire Client, and translates responses through the streaming Adapter.
 type Provider struct {
 	client *Client
+	// bindingRefused holds the models for which this endpoint has refused
+	// thinking.block_binding. Their later requests leave the binding out
+	// instead of each failing once before the fallback resends them.
+	bindingRefused sync.Map
 }
 
 // NewProvider uses the public endpoint when baseURL is empty.
@@ -235,6 +242,15 @@ func (p *Provider) BuildRequest(req *contract.CompletionRequest) *MessageRequest
 				Effort: mapEffort(req.ThinkingEffort),
 			}
 		}
+		// Newer Claude models bind replayed thinking blocks to the request
+		// prefix (system prompt, tools, and prior messages). Ask the API to
+		// drop mismatched blocks instead of returning 400 when tools, prompts,
+		// or compacted history change between turns.
+		if params.Thinking != nil && params.Thinking.Type == ThinkingTypeAdaptive && hasReplayedThinkingBlocks(anthropicMessages) {
+			params.Thinking.BlockBinding = &ThinkingBlockBinding{
+				PrefixMismatchBehavior: PrefixMismatchDropBlock,
+			}
+		}
 	}
 
 	// Add system prompt if present
@@ -276,6 +292,9 @@ func (p *Provider) ChatCompletionStream(ctx context.Context, req *contract.Compl
 	adapter := NewAdapter()
 	return contract.RunStream(ctx, req.Timeout, req.Deadline, processor, adapter, func(ctx context.Context, streamCore *streaming.StreamingCore) {
 		params := p.BuildRequest(req)
+		if _, refused := p.bindingRefused.Load(params.Model); refused {
+			params = withoutBlockBinding(params)
+		}
 		isStreaming := req.IsStreaming()
 		slog.Debug("anthropic_completion_started", "model", req.Model, "stream", isStreaming)
 
@@ -289,30 +308,47 @@ func (p *Provider) ChatCompletionStream(ctx context.Context, req *contract.Compl
 
 // processStream handles the main stream processing logic
 func (p *Provider) processStream(ctx context.Context, params *MessageRequest, req *contract.CompletionRequest, streamCore *streaming.StreamingCore) {
-	for event, err := range p.client.CreateMessageStream(ctx, params) {
-		if err != nil {
-			streamCore.EmitError(err)
-			return
-		}
+	for {
+		sawEvent := false
+		var retry *MessageRequest
+		for event, err := range p.client.CreateMessageStream(ctx, params) {
+			if err != nil {
+				if !sawEvent {
+					if next, reason, ok := p.nextThinkingFallback(params, err); ok {
+						slog.Debug("anthropic_thinking_fallback", "model", req.Model, "reason", reason)
+						retry = next
+						break
+					}
+				}
+				streamCore.EmitError(err)
+				return
+			}
+			sawEvent = true
 
-		// Process the event through the adapter
-		if err := streamCore.ProcessChunk(event); err != nil {
-			streamCore.EmitError(err)
-			return
-		}
-
-		// Handle content and reasoning streaming
-		if event.Type == EventContentBlockDelta && event.Delta != nil {
-			// Stream thinking content
-			if thinking := event.Delta.Thinking; thinking != "" {
-				streamCore.EmitReasoning(thinking)
+			// Process the event through the adapter
+			if err := streamCore.ProcessChunk(event); err != nil {
+				streamCore.EmitError(err)
+				return
 			}
 
-			// Stream regular content
-			if text := event.Delta.Text; text != "" {
-				streamCore.EmitContent(text)
+			// Handle content and reasoning streaming
+			if event.Type == EventContentBlockDelta && event.Delta != nil {
+				// Stream thinking content
+				if thinking := event.Delta.Thinking; thinking != "" {
+					streamCore.EmitReasoning(thinking)
+				}
+
+				// Stream regular content
+				if text := event.Delta.Text; text != "" {
+					streamCore.EmitContent(text)
+				}
 			}
 		}
+		if retry != nil {
+			params = retry
+			continue
+		}
+		break
 	}
 
 	// Handle structured output response
@@ -328,8 +364,18 @@ func (p *Provider) processStream(ctx context.Context, params *MessageRequest, re
 // records the reply's state (thinking blocks, tool calls, stop reason,
 // usage); only text and reasoning emission happens here.
 func (p *Provider) processNonStreaming(ctx context.Context, params *MessageRequest, req *contract.CompletionRequest, streamCore *streaming.StreamingCore) {
-	resp, err := p.client.CreateMessage(ctx, params)
-	if err != nil {
+	var resp *Message
+	for {
+		var err error
+		resp, err = p.client.CreateMessage(ctx, params)
+		if err == nil {
+			break
+		}
+		if next, reason, ok := p.nextThinkingFallback(params, err); ok {
+			slog.Debug("anthropic_thinking_fallback", "model", req.Model, "reason", reason)
+			params = next
+			continue
+		}
 		slog.Debug("anthropic_completion_failed", "error", err)
 		streamCore.EmitError(err)
 		return
@@ -354,6 +400,85 @@ func (p *Provider) processNonStreaming(ctx context.Context, params *MessageReque
 	}
 
 	streamCore.Complete()
+}
+
+func isThinkingBlockType(t string) bool {
+	return t == "thinking" || t == "redacted_thinking"
+}
+
+func hasReplayedThinkingBlocks(msgs []MessageParam) bool {
+	for _, m := range msgs {
+		for _, b := range m.Content {
+			if b != nil && isThinkingBlockType(b.Type) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func withoutBlockBinding(params *MessageRequest) *MessageRequest {
+	cp := *params
+	if cp.Thinking != nil {
+		thinking := *cp.Thinking
+		thinking.BlockBinding = nil
+		cp.Thinking = &thinking
+	}
+	return &cp
+}
+
+func stripThinkingBlocks(params *MessageRequest) *MessageRequest {
+	cp := *withoutBlockBinding(params)
+	msgs := make([]MessageParam, 0, len(params.Messages))
+	for _, m := range params.Messages {
+		filtered := make([]*ContentBlock, 0, len(m.Content))
+		for _, b := range m.Content {
+			if b != nil && isThinkingBlockType(b.Type) {
+				continue
+			}
+			filtered = append(filtered, b)
+		}
+		if len(filtered) == 0 {
+			continue
+		}
+		m.Content = filtered
+		msgs = append(msgs, m)
+	}
+	cp.Messages = msgs
+	return &cp
+}
+
+// nextThinkingFallback recovers from 400 invalid_request_error responses caused
+// by stale replayed thinking-block signatures (prefix changed while thinking is
+// off or on a model/proxy without drop_block) or by a server/proxy rejecting
+// thinking.block_binding / thinking-binding-controls-2026-08-01. Each fallback
+// strictly shrinks the request state (clearing BlockBinding, then stripping
+// replayed thinking blocks), bounding retries to at most two attempts. A
+// refused block_binding is remembered for the model on the provider, which
+// serves one endpoint, so its later requests leave the binding out.
+func (p *Provider) nextThinkingFallback(params *MessageRequest, err error) (*MessageRequest, string, bool) {
+	var apiErr *APIError
+	if !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusBadRequest || !strings.EqualFold(apiErr.Type, "invalid_request_error") {
+		return nil, "", false
+	}
+	msg := strings.ToLower(apiErr.Message)
+
+	if hasReplayedThinkingBlocks(params.Messages) &&
+		strings.Contains(msg, "thinking") &&
+		(strings.Contains(msg, "signature") || strings.Contains(msg, "bound to a different conversation")) {
+		return stripThinkingBlocks(params), "thinking_signature_mismatch", true
+	}
+
+	if params.Thinking != nil && params.Thinking.BlockBinding != nil &&
+		(strings.Contains(msg, "block_binding") ||
+			strings.Contains(msg, "prefix_mismatch_behavior") ||
+			strings.Contains(msg, "thinking-binding-controls") ||
+			strings.Contains(msg, "anthropic-beta")) {
+		p.bindingRefused.Store(params.Model, struct{}{})
+		return withoutBlockBinding(params), "unsupported_block_binding", true
+	}
+
+	return nil, "", false
 }
 
 // completeStructuredOutput finishes a structured-output turn. Anthropic has
