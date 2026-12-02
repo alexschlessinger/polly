@@ -8,6 +8,8 @@ import (
 	"errors"
 	"testing"
 	"time"
+
+	"github.com/alexschlessinger/pollytool/messages"
 )
 
 // storedLease reads the lease the database holds on the session id: its
@@ -203,6 +205,59 @@ func TestKeptLeaseGivesWayInItsOwnStore(t *testing.T) {
 	}
 	if exists, err := store.Exists(ctx, "child"); err != nil || exists {
 		t.Fatalf("the deleted session exists = %v, %v", exists, err)
+	}
+}
+
+// The handle that takes a kept lease starts from the history the closed one
+// had decoded, and extends arrays of its own: a read still under way on the
+// closed handle may yet append what it decoded to the ones that handle holds.
+func TestNextHandleExtendsAHistoryOfItsOwn(t *testing.T) {
+	ctx := context.Background()
+	store, _, _ := drivenFamily(t)
+	child, err := store.Acquire(ctx, "child", AcquireOptions{Parent: "parent"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	closed := child.(*sqliteSession)
+	decoded := func() []messages.ChatMessage {
+		closed.coordMu.Lock()
+		defer closed.coordMu.Unlock()
+		return closed.coord.hist.msgs
+	}
+	// Each read appends what it decodes to what the handle holds, which so
+	// comes to have room to spare.
+	for n := 0; cap(decoded()) == len(decoded()); n++ {
+		if n == 16 {
+			t.Fatal("the decoded history never had room to spare")
+		}
+		updateFrom(t, closed, changeRecord("task", "a", `{"n":2}`, "earlier"))
+		historyText(t, closed)
+	}
+	// One message is still to be decoded when the handle closes.
+	updateFrom(t, closed, changeRecord("task", "a", `{"n":3}`, "last"))
+	held := decoded()
+	if err := closed.Close(); err != nil {
+		t.Fatal(err)
+	}
+	next, err := store.Acquire(ctx, "child", AcquireOptions{ExistingOnly: true, ExpectedID: hex.EncodeToString(closed.id)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer next.Close()
+	if taken := next.(*sqliteSession).ownerToken; !bytes.Equal(taken, closed.ownerToken) {
+		t.Fatalf("the next handle holds lease %x, want the kept one %x", taken, closed.ownerToken)
+	}
+	history, err := next.GetHistory(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := len(history); n != len(held)+1 || history[n-1].Content != "last" {
+		t.Fatalf("the next handle read %d messages, want the %d decoded and the last", n, len(held))
+	}
+	for _, message := range held[len(held):cap(held)] {
+		if message.Content != "" {
+			t.Fatalf("the next handle decoded %q into the closed handle's history", message.Content)
+		}
 	}
 }
 

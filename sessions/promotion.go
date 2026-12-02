@@ -113,6 +113,9 @@ func (s *SQLiteStore) promoteLocked(ctx context.Context, path string) (*sql.DB, 
 	if err != nil {
 		return nil, err
 	}
+	if err := s.ensureOpen(); err != nil {
+		return nil, err
+	}
 	destination.cancel(ErrStoreClosed)
 	destination.wg.Wait()
 	destination.closed.Store(true)

@@ -97,6 +97,16 @@ func (l *familyLock) wakeLocked() {
 	}
 }
 
+func (c *coordinationCache) releaseExclusive(root string, entry *familyLock) func() {
+	return func() {
+		c.locksMu.Lock()
+		entry.writer = false
+		entry.wakeLocked()
+		c.dropLockEntryLocked(root, entry)
+		c.locksMu.Unlock()
+	}
+}
+
 // holdFamily waits for exclusive coordination access to the family rooted at
 // root and returns its release function.
 func (c *coordinationCache) holdFamily(ctx context.Context, root string) (func(), error) {
@@ -129,13 +139,7 @@ func (c *coordinationCache) holdFamily(ctx context.Context, root string) (func()
 	entry.waiting--
 	entry.writer = true
 	c.locksMu.Unlock()
-	return func() {
-		c.locksMu.Lock()
-		entry.writer = false
-		entry.wakeLocked()
-		c.dropLockEntryLocked(root, entry)
-		c.locksMu.Unlock()
-	}, nil
+	return c.releaseExclusive(root, entry), nil
 }
 
 // holdFamilyUninterruptible acquires exclusive coordination access to root
@@ -153,13 +157,7 @@ func (c *coordinationCache) holdFamilyUninterruptible(root string) func() {
 	entry.waiting--
 	entry.writer = true
 	c.locksMu.Unlock()
-	return func() {
-		c.locksMu.Lock()
-		entry.writer = false
-		entry.wakeLocked()
-		c.dropLockEntryLocked(root, entry)
-		c.locksMu.Unlock()
-	}
+	return c.releaseExclusive(root, entry)
 }
 
 // holdFamilyShared acquires shared coordination access to root, allowing
@@ -217,15 +215,19 @@ func (c *coordinationCache) peek(parent string) (uint64, bool) {
 	return family.revision, ok
 }
 
-// clearUndriven drops cached families this store does not drive, after
-// recovering another store's update log.
-func (c *coordinationCache) clearUndriven(driven func(root string) bool) {
-	c.mu.Lock()
+func (c *coordinationCache) evictUndrivenLocked(driven func(root string) bool) {
 	for root := range c.families {
 		if !driven(root) {
 			delete(c.families, root)
 		}
 	}
+}
+
+// clearUndriven drops cached families this store does not drive, after
+// recovering another store's update log.
+func (c *coordinationCache) clearUndriven(driven func(root string) bool) {
+	c.mu.Lock()
+	c.evictUndrivenLocked(driven)
 	c.mu.Unlock()
 }
 
@@ -246,13 +248,12 @@ func (c *coordinationCache) records(ctx context.Context, conn *sql.Conn, parent 
 		return nil, 0, err
 	}
 	c.mu.Lock()
-	if driver != c.conn || version != c.version {
-		for root := range c.families {
-			if driver != c.conn || !driven(root) {
-				delete(c.families, root)
-			}
-		}
+	if driver != c.conn {
+		clear(c.families)
 		c.conn, c.version = driver, version
+	} else if version != c.version {
+		c.evictUndrivenLocked(driven)
+		c.version = version
 	}
 	if family, ok := c.families[string(parent)]; ok {
 		c.mu.Unlock()
@@ -269,11 +270,7 @@ func (c *coordinationCache) records(ctx context.Context, conn *sql.Conn, parent 
 		// The families this store drives stay: forgetting one changes its
 		// revision, which its runtime then takes for a change by someone
 		// else. Only when they alone fill the cache does it start over.
-		for root := range c.families {
-			if !driven(root) {
-				delete(c.families, root)
-			}
-		}
+		c.evictUndrivenLocked(driven)
 		if len(c.families) >= maxCachedFamilies {
 			clear(c.families)
 		}

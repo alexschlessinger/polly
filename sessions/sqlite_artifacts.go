@@ -1,6 +1,7 @@
 package sessions
 
 import (
+	"bufio"
 	"context"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -10,6 +11,7 @@ import (
 	"fmt"
 	"hash"
 	"io"
+	"net/http"
 	"os"
 	"strings"
 	"sync"
@@ -233,7 +235,6 @@ func (r *artifactReader) Read(p []byte) (int, error) {
 
 	for len(r.chunk) == r.chunkPos {
 		if r.chunkIndex == r.chunkCount {
-			r.finished = true
 			var storedChunks int64
 			if err := store.look(r.ctx, func(db queryer) error {
 				return db.QueryRowContext(r.ctx, "SELECT count(*) FROM artifact_chunks WHERE digest = ?", r.digest).Scan(&storedChunks)
@@ -246,6 +247,7 @@ func (r *artifactReader) Read(p []byte) (int, error) {
 			if err := checkArtifactTotals(r.readBytes, r.expected, r.hasher.Sum(nil), r.digest); err != nil {
 				return 0, err
 			}
+			r.finished = true
 			return 0, io.EOF
 		}
 		var storedIndex int64
@@ -307,4 +309,107 @@ func artifactDigest(id string) ([]byte, error) {
 
 func equalBytes(left, right []byte) bool {
 	return subtle.ConstantTimeCompare(left, right) == 1
+}
+
+func garbageCollectArtifacts(ctx context.Context, conn *sql.Conn) error {
+	_, err := conn.ExecContext(ctx, `
+		DELETE FROM artifact_blobs
+		WHERE NOT EXISTS (
+			SELECT 1 FROM session_artifacts
+			WHERE session_artifacts.digest = artifact_blobs.digest
+		) AND NOT EXISTS (SELECT 1 FROM swarm_artifacts WHERE swarm_artifacts.digest=artifact_blobs.digest)`)
+	return err
+}
+
+// pinArtifacts publishes state.Pins to the family. A member publishes only
+// artifacts it owns; the parent may also publish a direct child's.
+func (s *sqliteSession) pinArtifacts(ctx context.Context, conn *sql.Conn, parent []byte, state *CoordinationState) error {
+	if len(state.Pins) == 0 {
+		return nil
+	}
+	owner := s.id
+	if state.PinOwner != "" && state.PinOwner != state.ActorID {
+		if state.ActorID != state.ParentID {
+			return errors.New("members may publish only their own artifacts")
+		}
+		var err error
+		owner, err = decodeSessionID(state.PinOwner)
+		if err != nil {
+			return err
+		}
+		if err := requireDirectChild(ctx, conn, owner, parent, "artifact owner"); err != nil {
+			return err
+		}
+	}
+	for _, id := range state.Pins {
+		digest, err := artifactDigest(id)
+		if err != nil {
+			return err
+		}
+		var owns bool
+		if err := conn.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM session_artifacts WHERE session_id=? AND digest=?)`, owner, digest).Scan(&owns); err != nil {
+			return err
+		}
+		if !owns {
+			return errors.New("cannot publish an artifact the caller does not own")
+		}
+		if _, err := conn.ExecContext(ctx, `INSERT OR IGNORE INTO swarm_artifacts VALUES(?,?)`, parent, digest); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// OpenPublishedArtifact grants the caller a private reference only after the
+// family publication pin is checked atomically. Arbitrary private blobs remain
+// inaccessible even if a member guesses their content digest.
+// Metadata uses the stored byte count and a bounded content-type probe; the
+// returned reader starts at byte zero and does not load the entire artifact.
+func (s *sqliteSession) OpenPublishedArtifact(ctx context.Context, id string) (artifacts.Ref, io.ReadCloser, error) {
+	digest, err := artifactDigest(id)
+	if err != nil {
+		return artifacts.Ref{}, nil, err
+	}
+	ref := artifacts.Ref{ID: id}
+	err = s.leased(ctx, true, func(ctx context.Context, conn *sql.Conn) error {
+		err := conn.QueryRowContext(ctx, `SELECT b.byte_count FROM artifact_blobs b
+			JOIN swarm_artifacts a ON a.digest=b.digest
+			WHERE a.digest=? AND a.parent_id=(SELECT coalesce(parent_id,id) FROM sessions WHERE id=?)`, digest, s.id).Scan(&ref.Bytes)
+		if errors.Is(err, sql.ErrNoRows) {
+			return errors.New("artifact is not published in this swarm")
+		}
+		if err != nil {
+			return err
+		}
+		_, err = conn.ExecContext(ctx, `INSERT OR IGNORE INTO session_artifacts(session_id,digest) VALUES(?,?)`, s.id, digest)
+		return err
+	})
+	if err != nil {
+		return artifacts.Ref{}, nil, err
+	}
+	r, err := s.ArtifactStore().Open(ctx, id)
+	if err != nil {
+		return artifacts.Ref{}, nil, err
+	}
+	buffered := bufio.NewReaderSize(r, 512)
+	probe, err := buffered.Peek(512)
+	if err != nil && err != io.EOF {
+		return artifacts.Ref{}, nil, errors.Join(err, r.Close())
+	}
+	ref.MIMEType = http.DetectContentType(probe)
+	switch {
+	case strings.HasPrefix(ref.MIMEType, "text/"):
+		ref.Kind = artifacts.KindText
+	case strings.HasPrefix(ref.MIMEType, "image/"):
+		ref.Kind = artifacts.KindImage
+		ref.ImageToken = "[image " + id + "]"
+	default:
+		ref.Kind = artifacts.KindBinary
+	}
+	return ref, &publishedArtifactReader{Reader: buffered, Closer: r}, nil
+}
+
+type publishedArtifactReader struct {
+	io.Reader
+	io.Closer
 }

@@ -72,13 +72,21 @@ func canonicalizeTitle(md *Metadata) {
 	}
 }
 
-func (s *sqliteSession) SetTitle(ctx context.Context, title string, source TitleSource) (string, error) {
+func validateTitle(title string, source TitleSource) (string, error) {
 	title, err := normalizeTitle(title)
 	if err != nil {
 		return "", err
 	}
 	if !source.valid() {
 		return "", fmt.Errorf("%w: unknown title source", ErrInvalidTitle)
+	}
+	return title, nil
+}
+
+func (s *sqliteSession) SetTitle(ctx context.Context, title string, source TitleSource) (string, error) {
+	title, err := validateTitle(title, source)
+	if err != nil {
+		return "", err
 	}
 	err = s.leased(ctx, true, func(ctx context.Context, conn *sql.Conn) error {
 		_, md, err := loadMetadata(ctx, conn, s.id)

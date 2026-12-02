@@ -73,12 +73,13 @@ func (s *SQLiteStore) keep(session *sqliteSession, kept *keptLease) bool {
 	if s.closed.Load() || root == nil || root.closed.Load() || !root.leaseFresh() {
 		return false
 	}
-	delete(s.open, session)
-	if s.byID[string(session.id)] == session {
-		delete(s.byID, string(session.id))
-	}
+	s.untrackLocked(session)
 	s.kept[string(session.id)] = kept
 	return true
+}
+
+func leaseExpiryFresh(expiry int64) bool {
+	return time.Now().UnixNano() < expiry-int64(leaseStaleAfter/4)
 }
 
 // retake opens a handle on the lease the store keeps on the session with
@@ -94,8 +95,7 @@ func (s *SQLiteStore) retake(name, expectedID string) *sqliteSession {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	kept := s.kept[string(id)]
-	if kept == nil || s.closed.Load() || kept.name == nil || *kept.name != name ||
-		time.Now().UnixNano() >= kept.expiry-int64(leaseStaleAfter/4) {
+	if kept == nil || s.closed.Load() || kept.name == nil || *kept.name != name || !leaseExpiryFresh(kept.expiry) {
 		return nil
 	}
 	delete(s.kept, string(id))
@@ -140,12 +140,10 @@ func (s *SQLiteStore) yieldKeptNamed(ctx context.Context, name string) {
 		return
 	}
 	var id []byte
-	s.dbMu.RLock()
-	err := s.look(ctx, func(db queryer) (err error) {
+	err := s.withLook(ctx, func(db queryer) (err error) {
 		id, err = sessionIDByName(ctx, db, name)
 		return err
 	})
-	s.dbMu.RUnlock()
 	if err == nil {
 		s.yieldKept(ctx, id)
 	}
@@ -237,10 +235,8 @@ func endLease(ctx context.Context, conn *sql.Conn, held lease, pending []pending
 		}
 		return false, err
 	}
-	for i := range pending {
-		if _, err := writePendingSession(ctx, conn, &pending[i].session, false); err != nil {
-			return false, err
-		}
+	if err := writePendingParts(ctx, conn, pending); err != nil {
+		return false, err
 	}
 	if messages > 0 {
 		hasTurn = 1
@@ -259,29 +255,15 @@ func endLease(ctx context.Context, conn *sql.Conn, held lease, pending []pending
 	return false, err
 }
 
-// leaseLoop renews the store's leases once per heartbeat.
-func (s *SQLiteStore) leaseLoop() {
-	defer s.wg.Done()
-	ticker := time.NewTicker(leaseHeartbeatInterval)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-s.ctx.Done():
-			return
-		case <-ticker.C:
-			s.renewLeases()
-		}
-	}
-}
-
 // renewLeases extends every lease the store holds, under a handle or kept,
 // in one transaction, and gives up the kept ones whose time is over or whose
 // family the store no longer drives.
 func (s *SQLiteStore) renewLeases() {
 	now := time.Now()
-	var held []lease
 	var done []lease
 	s.mu.Lock()
+	held := make([]lease, 0, len(s.open)+len(s.kept))
+	// handles[i] is the handle held[i] is under; the kept leases follow.
 	handles := make([]*sqliteSession, 0, len(s.open))
 	for session := range s.open {
 		if !session.closed.Load() {
@@ -321,26 +303,34 @@ func (s *SQLiteStore) renewLeases() {
 		// stale threshold during a legitimate long transaction. Only an
 		// owner-token mismatch proves that this process lost a lease.
 		if err == nil {
-			for i, session := range handles {
-				if owned[i] {
-					session.leaseExpiry.Store(expiresNS)
-				} else {
-					session.cancel(ErrSessionLeaseLost)
-				}
-			}
+			var lost []*sqliteSession
 			s.mu.Lock()
-			for i, one := range held[len(handles):] {
-				kept := s.kept[string(one.id)]
-				if kept == nil || !bytes.Equal(kept.token, one.token) {
-					continue
+			for i, one := range held {
+				key := string(one.id)
+				if session := s.byID[key]; session != nil && bytes.Equal(session.ownerToken, one.token) {
+					if owned[i] {
+						session.leaseExpiry.Store(expiresNS)
+					} else {
+						lost = append(lost, session)
+					}
+				} else if i < len(handles) && !owned[i] {
+					// byID names only the newest handle on a session. One a
+					// newer handle replaced there is still open, and is told
+					// its lease is lost like any other.
+					lost = append(lost, handles[i])
 				}
-				if owned[len(handles)+i] {
-					kept.expiry = expiresNS
-				} else {
-					delete(s.kept, string(one.id))
+				if kept := s.kept[key]; kept != nil && bytes.Equal(kept.token, one.token) {
+					if owned[i] {
+						kept.expiry = expiresNS
+					} else {
+						delete(s.kept, key)
+					}
 				}
 			}
 			s.mu.Unlock()
+			for _, session := range lost {
+				session.cancel(ErrSessionLeaseLost)
+			}
 		}
 	}
 	if len(done) > 0 {

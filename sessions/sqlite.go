@@ -7,9 +7,11 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -86,9 +88,10 @@ type SQLiteStore struct {
 	namedTTL func() time.Duration
 	cleanup  time.Duration
 
-	ctx    context.Context
-	cancel context.CancelCauseFunc
-	wg     sync.WaitGroup
+	ctx       context.Context
+	cancel    context.CancelCauseFunc
+	wg        sync.WaitGroup
+	acquiring sync.WaitGroup
 
 	closed atomic.Bool
 	mu     sync.RWMutex
@@ -142,6 +145,14 @@ type rowQuerier interface {
 
 type execer interface {
 	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}
+
+func execAffected(ctx context.Context, conn execer, query string, args ...any) (int64, error) {
+	result, err := conn.ExecContext(ctx, query, args...)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 // scanSnapshotWhere reads the one session row matching where, a clause over
@@ -240,12 +251,7 @@ func OpenStore(config StoreConfig) (*SQLiteStore, error) {
 		dsnPath = "polly-" + ids.New()
 	}
 	dsn := sqliteDataSource(config.Mode, dsnPath)
-
-	db := sql.OpenDB(&statementConnector{dsn: dsn})
-	db.SetMaxOpenConns(1)
-	db.SetMaxIdleConns(1)
-	db.SetConnMaxLifetime(0)
-	db.SetConnMaxIdleTime(0)
+	db := openSQLitePool(dsn, 1)
 
 	sweep := cleanupInterval
 	if config.CleanupInterval > 0 {
@@ -290,17 +296,11 @@ func OpenStore(config StoreConfig) (*SQLiteStore, error) {
 			return fail(err)
 		}
 		// Opened once the database is in its journal mode and has its schema.
-		store.readers = sql.OpenDB(&statementConnector{dsn: sqliteReaderSource(dsnPath)})
-		store.readers.SetMaxOpenConns(readConnections)
-		store.readers.SetMaxIdleConns(readConnections)
-		store.readers.SetConnMaxLifetime(0)
-		store.readers.SetConnMaxIdleTime(0)
-	}
-	if config.Mode == ModeDisk {
+		store.readers = openSQLitePool(sqliteReaderSource(dsnPath), readConnections)
 		// What a store that is gone left in the update log belongs in the
 		// database before anything reads it. A log that cannot be recovered
 		// now stays for the next store to try.
-		if err := store.recoverLogs(ctx, false); err != nil {
+		if err := store.recoverLogs(ctx); err != nil {
 			slog.Warn("update_log_recovery_failed", "error", err)
 		}
 		store.writer.openLog(dsnPath)
@@ -309,10 +309,18 @@ func OpenStore(config StoreConfig) (*SQLiteStore, error) {
 		store.writer.finish()
 		return fail(fmt.Errorf("expire sessions at startup: %w", err))
 	}
-	store.wg.Add(2)
-	go store.cleanupLoop()
-	go store.leaseLoop()
+	store.startPeriodic(store.cleanup, func() { _ = store.Expire(store.ctx) })
+	store.startPeriodic(leaseHeartbeatInterval, store.renewLeases)
 	return store, nil
+}
+
+func openSQLitePool(dsn string, conns int) *sql.DB {
+	db := sql.OpenDB(&statementConnector{dsn: dsn})
+	db.SetMaxOpenConns(conns)
+	db.SetMaxIdleConns(conns)
+	db.SetConnMaxLifetime(0)
+	db.SetConnMaxIdleTime(0)
+	return db
 }
 
 // prepareDiskStore closes the first-open exposure window without changing the
@@ -487,18 +495,19 @@ func configureJournal(ctx context.Context, conn *sql.Conn, mode StoreMode) error
 	return nil
 }
 
-func (s *SQLiteStore) cleanupLoop() {
-	defer s.wg.Done()
-	ticker := time.NewTicker(s.cleanup)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-s.ctx.Done():
-			return
-		case <-ticker.C:
-			_ = s.Expire(s.ctx)
+func (s *SQLiteStore) startPeriodic(interval time.Duration, fn func()) {
+	s.wg.Go(func() {
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-s.ctx.Done():
+				return
+			case <-ticker.C:
+				fn()
+			}
 		}
-	}
+	})
 }
 
 func (s *SQLiteStore) ensureOpen() error {
@@ -532,13 +541,50 @@ func (s *SQLiteStore) Sync(ctx context.Context) error {
 	}
 	defer conn.Close()
 	// A checkpoint syncs the log before it copies it into the database file,
-	// and the file after. Another process reading the database can keep the
-	// copy from finishing; the log is synced all the same.
+	// and the file after. Another checkpointer holding WAL_CKPT_LOCK makes
+	// PRAGMA wal_checkpoint(FULL) return (busy=1, logged=-1, checkpointed=-1)
+	// without invoking the busy handler; retry until the checkpoint runs. If a
+	// reader holds a snapshot so the copy cannot finish (checkpointed < logged),
+	// SQLite may skip fsyncing the WAL, so fsync the -wal file directly.
 	var busy, logged, checkpointed int64
-	if err := conn.QueryRowContext(ctx, "PRAGMA wal_checkpoint(FULL)").Scan(&busy, &logged, &checkpointed); err != nil {
-		return fmt.Errorf("sync session database: %w", err)
+	for {
+		if err := conn.QueryRowContext(ctx, "PRAGMA wal_checkpoint(FULL)").Scan(&busy, &logged, &checkpointed); err != nil {
+			return fmt.Errorf("sync session database: %w", err)
+		}
+		if busy == 0 || logged >= 0 {
+			break
+		}
+		if err := sleepContext(ctx, 10*time.Millisecond); err != nil {
+			return fmt.Errorf("sync session database: %w", err)
+		}
+	}
+	if busy != 0 && checkpointed < logged {
+		if err := syncWALFile(s.path); err != nil {
+			return fmt.Errorf("sync session database wal: %w", err)
+		}
 	}
 	return nil
+}
+
+func syncWALFile(dbPath string) error {
+	walPath := dbPath + "-wal"
+	f, err := os.OpenFile(walPath, os.O_RDWR, 0)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		// Fallback to read-only open when permissions disallow O_RDWR.
+		f, err = os.Open(walPath)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				return nil
+			}
+			return err
+		}
+	}
+	syncErr := f.Sync()
+	closeErr := f.Close()
+	return errors.Join(syncErr, closeErr)
 }
 
 func (s *SQLiteStore) withWrite(ctx context.Context, fn func(*sql.Conn) error) error {
@@ -598,6 +644,23 @@ func (s *SQLiteStore) look(ctx context.Context, fn func(queryer) error) error {
 	return fn(s.db)
 }
 
+// withLook acquires dbMu for reading and runs fn via look.
+func (s *SQLiteStore) withLook(ctx context.Context, fn func(queryer) error) error {
+	s.dbMu.RLock()
+	defer s.dbMu.RUnlock()
+	return s.look(ctx, fn)
+}
+
+// withOpenLook checks that the store is open under dbMu and runs fn via look.
+func (s *SQLiteStore) withOpenLook(ctx context.Context, fn func(queryer) error) error {
+	s.dbMu.RLock()
+	defer s.dbMu.RUnlock()
+	if err := s.ensureOpen(); err != nil {
+		return err
+	}
+	return s.look(ctx, fn)
+}
+
 // execNow runs one statement on the writing connection in the caller's turn
 // at it, without settling. The caller holds dbMu.
 func (s *SQLiteStore) execNow(ctx context.Context, query string, args ...any) error {
@@ -607,6 +670,15 @@ func (s *SQLiteStore) execNow(ctx context.Context, query string, args ...any) er
 	defer s.leave()
 	_, err := s.db.ExecContext(ctx, query, args...)
 	return err
+}
+
+// execNowTimeout runs one statement under dbMu with a bounded timeout.
+func (s *SQLiteStore) execNowTimeout(ctx context.Context, timeout time.Duration, query string, args ...any) error {
+	s.dbMu.RLock()
+	defer s.dbMu.RUnlock()
+	opCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	return s.execNow(opCtx, query, args...)
 }
 
 // withReadTransaction runs fn in a transaction that only reads and sees the
@@ -701,8 +773,8 @@ const (
 )
 
 func isSQLiteBusy(err error) bool {
-	var sqliteErr *sqlite.Error
-	if !errors.As(err, &sqliteErr) {
+	sqliteErr, ok := errors.AsType[*sqlite.Error](err)
+	if !ok {
 		return false
 	}
 	code := sqliteErr.Code() & 0xff
@@ -717,18 +789,21 @@ func isClosedDatabaseError(err error) bool {
 }
 
 func (s *SQLiteStore) Close() error {
+	s.mu.Lock()
 	if !s.closed.CompareAndSwap(false, true) {
+		s.mu.Unlock()
 		return nil
 	}
+	s.mu.Unlock()
 	s.writer.close()
 	s.cancel(ErrStoreClosed)
 	s.wg.Wait()
+	// Wait for any in-flight Acquire calls to finish tracking or discarding
+	// newly created sessions while s.db is still open.
+	s.acquiring.Wait()
 
 	s.mu.Lock()
-	open := make([]*sqliteSession, 0, len(s.open))
-	for session := range s.open {
-		open = append(open, session)
-	}
+	open := slices.AppendSeq(make([]*sqliteSession, 0, len(s.open)), maps.Keys(s.open))
 	s.mu.Unlock()
 
 	var closeErr error
@@ -742,6 +817,10 @@ func (s *SQLiteStore) Close() error {
 		closeErr = errors.Join(closeErr, err)
 	}
 	cancel()
+	// Wait for any in-flight Promote holding dbMu to observe s.closed (or
+	// finish attaching its update log) before writer.finish() tears down logs.
+	s.dbMu.Lock()
+	s.dbMu.Unlock()
 	s.writer.finish()
 	s.dbMu.Lock()
 	defer s.dbMu.Unlock()
