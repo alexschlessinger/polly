@@ -1133,6 +1133,36 @@ func TestThinkingBlockBindingFallbacks(t *testing.T) {
 	})
 }
 
+// writeThinkingReply answers with a thinking block that carries signature,
+// and the text "ok". transformations is the reply's input_transformations
+// array, and late the one a stream repeats on message_delta; an empty one is
+// left out of the reply.
+func writeThinkingReply(w http.ResponseWriter, stream bool, signature, transformations, late string) {
+	field := func(array string) string {
+		if array == "" {
+			return ""
+		}
+		return `,"input_transformations":` + array
+	}
+	if !stream {
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(`{"id":"msg_1","role":"assistant","content":[{"type":"thinking","thinking":"","signature":"` + signature + `"},{"type":"text","text":"ok"}],"stop_reason":"end_turn","usage":{"input_tokens":5,"output_tokens":2}` + field(transformations) + `}`))
+		return
+	}
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Write([]byte("data: " + strings.Join([]string{
+		`{"type":"message_start","message":{"id":"msg_1","usage":{"input_tokens":5}` + field(transformations) + `}}`,
+		`{"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":"","signature":""}}`,
+		`{"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"` + signature + `"}}`,
+		`{"type":"content_block_stop","index":0}`,
+		`{"type":"content_block_start","index":1,"content_block":{"type":"text","text":""}}`,
+		`{"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"ok"}}`,
+		`{"type":"content_block_stop","index":1}`,
+		`{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":2}` + field(late) + `}`,
+		`{"type":"message_stop"}`,
+	}, "\n\ndata: ") + "\n\n"))
+}
+
 // TestRefusedThinkingStaysOut: a request whose replayed thinking the API
 // refuses is resent without it, and the API checks later thinking against the
 // conversation as that request carried it. The reply records the strip, so
@@ -1148,27 +1178,6 @@ func TestRefusedThinkingStaysOut(t *testing.T) {
 		signatures []string
 		bound      bool
 	}
-	// writeSigned answers with a thinking block the endpoint signed and text.
-	writeSigned := func(w http.ResponseWriter, stream bool, signature string) {
-		if !stream {
-			w.Header().Set("Content-Type", "application/json")
-			w.Write([]byte(`{"id":"msg_1","role":"assistant","content":[{"type":"thinking","thinking":"","signature":"` + signature + `"},{"type":"text","text":"ok"}],"stop_reason":"end_turn","usage":{"input_tokens":5,"output_tokens":2}}`))
-			return
-		}
-		w.Header().Set("Content-Type", "text/event-stream")
-		w.Write([]byte("data: " + strings.Join([]string{
-			`{"type":"message_start","message":{"id":"msg_1","usage":{"input_tokens":5}}}`,
-			`{"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":"","signature":""}}`,
-			`{"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"` + signature + `"}}`,
-			`{"type":"content_block_stop","index":0}`,
-			`{"type":"content_block_start","index":1,"content_block":{"type":"text","text":""}}`,
-			`{"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"ok"}}`,
-			`{"type":"content_block_stop","index":1}`,
-			`{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":2}}`,
-			`{"type":"message_stop"}`,
-		}, "\n\ndata: ") + "\n\n"))
-	}
-
 	for _, stream := range []bool{true, false} {
 		mode, streamMode := "buffered", contract.Buffered
 		if stream {
@@ -1202,7 +1211,7 @@ func TestRefusedThinkingStaysOut(t *testing.T) {
 					w.Write([]byte(body))
 					return
 				}
-				writeSigned(w, stream, "signed-"+strconv.Itoa(len(*attempts)))
+				writeThinkingReply(w, stream, "signed-"+strconv.Itoa(len(*attempts)), "", "")
 			}))
 			t.Cleanup(srv.Close)
 
@@ -1280,6 +1289,321 @@ func TestRefusedThinkingStaysOut(t *testing.T) {
 			}
 			if isReset(first) || isReset(second) {
 				t.Fatalf("a reply was marked %s though its request kept its thinking", thinkingResetKey)
+			}
+		})
+	}
+}
+
+// sentThinking is a thinking block of a request: its signature, or the data
+// of a redacted one, and its place as input_transformations names places.
+type sentThinking struct{ name, path string }
+
+// describeRequest renders a request's messages as "role(blocks)" turns, each
+// thinking block with its name, and lists those blocks in order.
+func describeRequest(req *MessageRequest) (shape string, thinking []sentThinking) {
+	var turns []string
+	for m, msg := range req.Messages {
+		var blocks []string
+		for b, block := range msg.Content {
+			name := block.Signature
+			if block.Type == "redacted_thinking" {
+				name = block.Data
+			}
+			if !isThinkingBlockType(block.Type) {
+				blocks = append(blocks, block.Type)
+				continue
+			}
+			blocks = append(blocks, block.Type+":"+name)
+			thinking = append(thinking, sentThinking{name, "messages." + strconv.Itoa(m) + ".content." + strconv.Itoa(b)})
+		}
+		turns = append(turns, msg.Role+"("+strings.Join(blocks, " ")+")")
+	}
+	return strings.Join(turns, " "), thinking
+}
+
+// dropsEndpoint is a Messages endpoint that reports the thinking it leaves
+// out, as the API does for a request that carries the binding beta. report
+// names the blocks the n-th request loses, by reason, and optionally the
+// ones a stream reports again on message_delta. It returns a provider for
+// the endpoint and the requests it has taken, as describeRequest renders them.
+func dropsEndpoint(t *testing.T, stream bool, report func(n int) (dropped map[string]string, late *map[string]string)) (*Provider, *[]string) {
+	t.Helper()
+	requests := &[]string{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		var req MessageRequest
+		if err := json.Unmarshal(raw, &req); err != nil {
+			t.Errorf("decode request: %v", err)
+		}
+		shape, thinking := describeRequest(&req)
+		*requests = append(*requests, shape)
+		array := func(dropped map[string]string) string {
+			entries := []InputTransformation{}
+			for _, block := range thinking {
+				if reason, ok := dropped[block.name]; ok {
+					entries = append(entries, InputTransformation{Type: TransformationThinkingDropped, Path: block.path, Reason: reason})
+				}
+			}
+			encoded, _ := json.Marshal(entries)
+			return string(encoded)
+		}
+		var transformations, lateTransformations string
+		if r.Header.Get("anthropic-beta") != "" {
+			dropped, late := report(len(*requests))
+			transformations = array(dropped)
+			if late != nil {
+				lateTransformations = array(*late)
+			}
+		}
+		writeThinkingReply(w, stream, "signed-"+strconv.Itoa(len(*requests)), transformations, lateTransformations)
+	}))
+	t.Cleanup(srv.Close)
+	return NewProvider("test-key", srv.URL), requests
+}
+
+// signedThinking is the metadata of a reply that produced signed thinking
+// blocks with these signatures.
+func signedThinking(signatures ...string) map[string]any {
+	blocks := make([]map[string]any, len(signatures))
+	for i, signature := range signatures {
+		blocks[i] = map[string]any{"type": "thinking", "thinking": "", "signature": signature}
+	}
+	return map[string]any{ThinkingBlocksKey: blocks}
+}
+
+// TestDroppedThinkingStaysOut: with drop_block the API leaves a replayed
+// thinking block out of a request when the conversation before it has
+// changed, and lists it in the reply's input_transformations. It does so on
+// every request that carries the block, so the reply records the blocks and
+// later requests omit exactly those. They keep the rest: thinking the change
+// did not reach, thinking left out only because another model produced it,
+// and thinking produced since. The record holds for the system prompt and
+// tools it was made under: a request with others carries the blocks again,
+// since there they may match, and its reply records what the API finds.
+func TestDroppedThinkingStaysOut(t *testing.T) {
+	for _, stream := range []bool{true, false} {
+		mode, streamMode := "buffered", contract.Buffered
+		if stream {
+			mode, streamMode = "streaming", contract.Streaming
+		}
+		t.Run(mode, func(t *testing.T) {
+			p, requests := dropsEndpoint(t, stream, func(int) (map[string]string, *map[string]string) {
+				return map[string]string{
+					"stale-1":    ReasonPrefixBindingMismatch,
+					"stale-data": ReasonPrefixBindingMismatch,
+					"stale-2":    ReasonPrefixBindingMismatch,
+					"elsewhere":  "model_binding_mismatch",
+				}, nil
+			})
+			lookup := signedThinking("stale-1")
+			lookup[ThinkingBlocksKey] = append(lookup[ThinkingBlocksKey].([]map[string]any), map[string]any{"type": "redacted_thinking", "data": "stale-data"})
+			history := []messages.ChatMessage{
+				{Role: messages.MessageRoleUser, Content: "first"},
+				{Role: messages.MessageRoleAssistant, Content: "one", Metadata: signedThinking("kept")},
+				{Role: messages.MessageRoleUser, Content: "second"},
+				{
+					Role:      messages.MessageRoleAssistant,
+					ToolCalls: []messages.ChatMessageToolCall{{ID: "toolu_1", Name: "lookup", Arguments: `{"q":"alpha"}`}},
+					Metadata:  lookup,
+				},
+				{Role: messages.MessageRoleTool, ToolCallID: "toolu_1", ToolName: "lookup", Content: "found alpha"},
+				{Role: messages.MessageRoleAssistant, Content: "two", Metadata: signedThinking("elsewhere")},
+				{Role: messages.MessageRoleUser, Content: "third"},
+				// A turn that holds nothing but thinking goes with it.
+				{Role: messages.MessageRoleAssistant, Metadata: signedThinking("stale-2")},
+				{Role: messages.MessageRoleUser, Content: "fourth"},
+			}
+			// ask sends the history, then stores the reply and the next
+			// user turn as a session would.
+			ask := func() messages.ChatMessage {
+				t.Helper()
+				reply, err := contract.Complete(context.Background(), p, &contract.CompletionRequest{
+					Model:          "claude-fable-5-2",
+					MaxTokens:      4096,
+					ThinkingEffort: contract.EffortLevel(contract.LevelMedium),
+					Messages:       history,
+					StreamMode:     streamMode,
+				})
+				if err != nil || reply.GetContent() != "ok" {
+					t.Fatalf("reply = %+v, err = %v", reply, err)
+				}
+				stored := reloadMessage(t, *reply)
+				history = append(history, stored, messages.ChatMessage{Role: messages.MessageRoleUser, Content: "next"})
+				return stored
+			}
+			first, second := ask(), ask()
+			// The record names blocks, not places: it holds in a view of
+			// the transcript that starts later.
+			history = history[2:]
+			third := ask()
+			// Under another system prompt, as after a change of model, the
+			// blocks are sent again and the API judges them again.
+			history = append([]messages.ChatMessage{{Role: messages.MessageRoleSystem, Content: "another prompt"}}, history...)
+			fourth, fifth := ask(), ask()
+
+			const tail = "assistant(tool_use) user(tool_result) " +
+				"assistant(thinking:elsewhere text) user(text) user(text) " +
+				"assistant(thinking:signed-1 text) user(text) assistant(thinking:signed-2 text) user(text)"
+			want := []string{
+				"user(text) assistant(thinking:kept text) user(text) " +
+					"assistant(thinking:stale-1 redacted_thinking:stale-data tool_use) user(tool_result) " +
+					"assistant(thinking:elsewhere text) user(text) assistant(thinking:stale-2) user(text)",
+				"user(text) assistant(thinking:kept text) user(text) " +
+					"assistant(tool_use) user(tool_result) " +
+					"assistant(thinking:elsewhere text) user(text) user(text) " +
+					"assistant(thinking:signed-1 text) user(text)",
+				"user(text) " + tail,
+				"user(text) " +
+					"assistant(thinking:stale-1 redacted_thinking:stale-data tool_use) user(tool_result) " +
+					"assistant(thinking:elsewhere text) user(text) assistant(thinking:stale-2) user(text) " +
+					"assistant(thinking:signed-1 text) user(text) assistant(thinking:signed-2 text) user(text) " +
+					"assistant(thinking:signed-3 text) user(text)",
+				"user(text) " + tail + " assistant(thinking:signed-3 text) user(text) assistant(thinking:signed-4 text) user(text)",
+			}
+			if len(*requests) != len(want) {
+				t.Fatalf("requests = %d, want %d", len(*requests), len(want))
+			}
+			for i, got := range *requests {
+				if got != want[i] {
+					t.Fatalf("request %d carried\n%s\nwant\n%s", i+1, got, want[i])
+				}
+			}
+
+			blocks := []any{
+				thinkingBlockID(&ContentBlock{Type: "thinking", Signature: "stale-1"}),
+				thinkingBlockID(&ContentBlock{Type: "redacted_thinking", Data: "stale-data"}),
+				thinkingBlockID(&ContentBlock{Type: "thinking", Signature: "stale-2"}),
+			}
+			for _, tc := range []struct {
+				reply  messages.ChatMessage
+				system []*ContentBlock // of the request it answered, when it records blocks
+			}{
+				{reply: first, system: []*ContentBlock{}},
+				{reply: second},
+				{reply: third},
+				{reply: fourth, system: []*ContentBlock{textBlock("another prompt")}},
+				{reply: fifth},
+			} {
+				var record any
+				if tc.system != nil {
+					record = map[string]any{
+						droppedUnderField:  systemAndToolsID(&MessageRequest{System: tc.system}),
+						droppedBlocksField: blocks,
+					}
+				}
+				if got := tc.reply.Metadata[thinkingDroppedKey]; !reflect.DeepEqual(got, record) {
+					t.Fatalf("a reply records %v under %s, want %v", got, thinkingDroppedKey, record)
+				}
+			}
+		})
+	}
+}
+
+// TestLateInputTransformationsReplaceEarlier: a streamed response that
+// changed hands on the server repeats input_transformations on message_delta,
+// and that one counts in place of message_start's.
+func TestLateInputTransformationsReplaceEarlier(t *testing.T) {
+	prefix := func(names ...string) map[string]string {
+		dropped := map[string]string{}
+		for _, name := range names {
+			dropped[name] = ReasonPrefixBindingMismatch
+		}
+		return dropped
+	}
+	for _, tc := range []struct {
+		name string
+		late *map[string]string
+		want string // the thinking the second request replays
+	}{
+		{"no late report", nil, "thinking:two thinking:signed-1"},
+		{"a late report of another block", new(prefix("two")), "thinking:one thinking:signed-1"},
+		{"a late report of nothing", new(prefix()), "thinking:one thinking:two thinking:signed-1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p, requests := dropsEndpoint(t, true, func(n int) (map[string]string, *map[string]string) {
+				if n > 1 {
+					return nil, nil
+				}
+				return prefix("one"), tc.late
+			})
+			history := []messages.ChatMessage{
+				{Role: messages.MessageRoleUser, Content: "first"},
+				{Role: messages.MessageRoleAssistant, Content: "a", Metadata: signedThinking("one")},
+				{Role: messages.MessageRoleUser, Content: "second"},
+				{Role: messages.MessageRoleAssistant, Content: "b", Metadata: signedThinking("two")},
+				{Role: messages.MessageRoleUser, Content: "third"},
+			}
+			for range 2 {
+				reply, err := contract.Complete(context.Background(), p, &contract.CompletionRequest{
+					Model:          "claude-fable-5-2",
+					MaxTokens:      4096,
+					ThinkingEffort: contract.EffortLevel(contract.LevelMedium),
+					Messages:       history,
+					StreamMode:     contract.Streaming,
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				history = append(history, reloadMessage(t, *reply), messages.ChatMessage{Role: messages.MessageRoleUser, Content: "next"})
+			}
+			if len(*requests) != 2 {
+				t.Fatalf("requests = %d, want 2", len(*requests))
+			}
+			var got []string
+			for _, block := range strings.FieldsFunc((*requests)[1], func(r rune) bool { return r == ' ' || r == '(' || r == ')' }) {
+				if strings.HasPrefix(block, "thinking:") {
+					got = append(got, block)
+				}
+			}
+			if strings.Join(got, " ") != tc.want {
+				t.Fatalf("second request replayed %q, want %q", strings.Join(got, " "), tc.want)
+			}
+		})
+	}
+}
+
+// TestDroppedThinkingIDs: only a thinking block left out because the
+// conversation before it changed is recorded, and only when the entry names
+// a thinking block of the request.
+func TestDroppedThinkingIDs(t *testing.T) {
+	sent := []MessageParam{
+		{Role: "user", Content: []*ContentBlock{textBlock("question")}},
+		{Role: "assistant", Content: []*ContentBlock{
+			{Type: "thinking", Thinking: new(""), Signature: "signature"},
+			{Type: "redacted_thinking", Data: "data"},
+			textBlock("answer"),
+		}},
+	}
+	signed := thinkingBlockID(sent[1].Content[0])
+	redacted := thinkingBlockID(sent[1].Content[1])
+	if signed == redacted || len(signed) != 16 {
+		t.Fatalf("block IDs = %q and %q, want two distinct 16-character digests", signed, redacted)
+	}
+	for _, tc := range []struct {
+		name  string
+		entry InputTransformation
+		want  []string
+	}{
+		{"a thinking block", InputTransformation{"thinking_dropped", "messages.1.content.0", "prefix_binding_mismatch"}, []string{signed}},
+		{"a redacted thinking block", InputTransformation{"thinking_dropped", "messages.1.content.1", "prefix_binding_mismatch"}, []string{redacted}},
+		{"another model's block", InputTransformation{"thinking_dropped", "messages.1.content.0", "model_binding_mismatch"}, nil},
+		{"another account's block", InputTransformation{"thinking_dropped", "messages.1.content.0", "organization_binding_mismatch"}, nil},
+		{"a block the model still read", InputTransformation{"thinking_mismatch_allowed", "messages.1.content.0", "prefix_binding_mismatch"}, nil},
+		{"an unknown reason", InputTransformation{"thinking_dropped", "messages.1.content.0", "a_later_check"}, nil},
+		{"an unknown type", InputTransformation{"a_later_transformation", "messages.1.content.0", "prefix_binding_mismatch"}, nil},
+		{"a block that is not thinking", InputTransformation{"thinking_dropped", "messages.1.content.2", "prefix_binding_mismatch"}, nil},
+		{"no such block", InputTransformation{"thinking_dropped", "messages.1.content.3", "prefix_binding_mismatch"}, nil},
+		{"no such message", InputTransformation{"thinking_dropped", "messages.2.content.0", "prefix_binding_mismatch"}, nil},
+		{"a negative place", InputTransformation{"thinking_dropped", "messages.-1.content.0", "prefix_binding_mismatch"}, nil},
+		{"a place that is not a number", InputTransformation{"thinking_dropped", "messages.one.content.0", "prefix_binding_mismatch"}, nil},
+		{"a path into a block", InputTransformation{"thinking_dropped", "messages.1.content.0.thinking", "prefix_binding_mismatch"}, nil},
+		{"a path to a message", InputTransformation{"thinking_dropped", "messages.1", "prefix_binding_mismatch"}, nil},
+		{"a path outside the messages", InputTransformation{"thinking_dropped", "system.1.content.0", "prefix_binding_mismatch"}, nil},
+		{"no path", InputTransformation{"thinking_dropped", "", "prefix_binding_mismatch"}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := droppedThinkingIDs(sent, []InputTransformation{tc.entry}); !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("recorded %v, want %v", got, tc.want)
 			}
 		})
 	}

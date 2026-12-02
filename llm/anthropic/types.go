@@ -218,6 +218,31 @@ func (u *Usage) PromptCacheUsage() (read, write int, reported bool) {
 	return read, write, true
 }
 
+// InputTransformation is one entry of input_transformations, the array in
+// which a response lists what the API did to the request's input before the
+// model read it. The array comes with the thinking-binding-controls beta,
+// which a request that sets thinking.block_binding carries. Path is the
+// block's place in the request as it was sent, "messages.N.content.M". The
+// API adds types and reasons over time, so readers ignore the ones they do
+// not know.
+type InputTransformation struct {
+	Type   string `json:"type"`
+	Path   string `json:"path,omitempty"`
+	Reason string `json:"reason,omitempty"`
+}
+
+const (
+	// TransformationThinkingDropped is the entry type for a replayed
+	// thinking block the API left out of the request.
+	TransformationThinkingDropped = "thinking_dropped"
+
+	// ReasonPrefixBindingMismatch is the reason for a block left out because
+	// the conversation before it is no longer the one it was produced in.
+	// The other reasons are for a block another model or account produced,
+	// which is valid again where it came from.
+	ReasonPrefixBindingMismatch = "prefix_binding_mismatch"
+)
+
 // Message is a complete (non-streaming) response, and the message_start
 // payload in streams.
 type Message struct {
@@ -226,6 +251,9 @@ type Message struct {
 	Content    []*ContentBlock `json:"content,omitempty"`
 	StopReason StopReason      `json:"stop_reason,omitempty"`
 	Usage      *Usage          `json:"usage,omitempty"`
+	// InputTransformations is nil when the response does not carry the
+	// array, which is not the same as carrying it empty.
+	InputTransformations []InputTransformation `json:"input_transformations,omitempty"`
 }
 
 // Stream event types. Unknown types must be ignored by consumers — the API
@@ -261,4 +289,8 @@ type StreamEvent struct {
 	Delta        *StreamDelta  `json:"delta,omitempty"`         // content_block_delta, message_delta
 	Usage        *Usage        `json:"usage,omitempty"`         // message_delta
 	Error        *APIError     `json:"error,omitempty"`         // error
+	// InputTransformations arrives on message_delta only when the response
+	// changed hands on the server after message_start, whose array it
+	// replaces.
+	InputTransformations []InputTransformation `json:"input_transformations,omitempty"`
 }
