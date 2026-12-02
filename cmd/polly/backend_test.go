@@ -484,6 +484,25 @@ func TestBackendTurnReconnectedAfterCancelLeavesALaterTurnAlone(t *testing.T) {
 	}
 }
 
+// rejoinAfter holds the launch's way back to the backend, once its connection
+// has ended, until may is closed.
+func (rig *backendRig) rejoinAfter(may <-chan struct{}) {
+	rig.backend.rejoinFn = func(ctx context.Context, boot control.Bootstrap) (*control.Client, error) {
+		select {
+		case <-may:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+		return control.Rejoin(ctx, boot)
+	}
+}
+
+func (u *recordingTurnUI) said(text string) bool {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return strings.Contains(u.text.String(), text)
+}
+
 func TestBackendTurnCatchesUpAfterItsConnectionEnds(t *testing.T) {
 	var rig *backendRig
 	rig = newBackendRig(t, func(ctx context.Context, tt *controltest.Turn) control.Reply {
@@ -636,20 +655,28 @@ func TestBackendHeadlessTUIRunsATurnAndListsSessions(t *testing.T) {
 
 func TestBackendTurnTellsLinesItMissedWhileAway(t *testing.T) {
 	var rig *backendRig
-	dropped := make(chan struct{})
+	ui := &recordingTurnUI{}
+	kept := make(chan struct{})
 	rig = newBackendRig(t, func(ctx context.Context, tt *controltest.Turn) control.Reply {
 		// The connection is gone before these are told: they are the
 		// store's to read once the launch is back.
 		rig.srv.DropConnections(false)
-		close(dropped)
 		iter := uint32(0)
 		tt.Message(controltest.Assistant("kept while away"), &iter, nil)
 		tt.Commit()
-		time.Sleep(300 * time.Millisecond)
+		close(kept)
+		// The turn goes on until the launch has told what it missed.
+		for deadline := time.Now().Add(10 * time.Second); !ui.said("kept while away") && time.Now().Before(deadline); {
+			time.Sleep(time.Millisecond)
+		}
 		return control.Reply{Stop: control.StopEndTurn}
 	})
+	// The launch is back only once the line is kept. Back sooner, it would
+	// be told the line as it is made, and a line told whole draws no text: a
+	// backend streams a reply's text ahead of its line, which this script
+	// does not.
+	rig.rejoinAfter(kept)
 	state := rig.open(t, "away")
-	ui := &recordingTurnUI{}
 	code, err := runRemoteTurn(context.Background(), rig.config, state, messages.ChatMessage{Role: "user", Content: "go"}, nil, nil, ui)
 	if err != nil || code != 0 {
 		t.Fatalf("turn = %d, %v", code, err)
