@@ -20,6 +20,16 @@ const ThinkingBlocksKey = "anthropic_thinking_blocks"
 // before the latest reply that carries this key.
 const thinkingResetKey = "anthropic_thinking_reset"
 
+// thinkingDroppedKey is the message metadata key under which a reply records
+// the replayed thinking blocks the API left out of its request because the
+// conversation before them had changed: the blocks, and the system prompt and
+// tools the request carried (see droppedBlocksField and droppedUnderField).
+// The API leaves such a block out of every request that carries it after the
+// same change, and checks the thinking it produces meanwhile against the
+// conversation without the block. So a request with that system prompt and
+// those tools omits the blocks that the replies in its transcript record.
+const thinkingDroppedKey = "anthropic_thinking_dropped"
+
 // Adapter handles Anthropic-specific streaming patterns.
 // Anthropic uses event-based streaming with thinking blocks and structured events.
 type Adapter struct {
@@ -175,21 +185,25 @@ func (a *Adapter) handleContentBlockStop() {
 }
 
 // EnrichFinalMessage adds Anthropic-specific metadata to the final message:
-// the reply's thinking blocks, and the record that its request went out
-// without the thinking before it.
+// the reply's thinking blocks, the record that its request went out without
+// the thinking before it, and the record of the thinking blocks the API left
+// out of that request for good.
 func (a *Adapter) EnrichFinalMessage(msg *messages.ChatMessage, state streaming.StreamStateInterface) {
-	_, reset := state.GetMetadata(thinkingResetKey)
-	if len(a.thinkingBlocks) == 0 && !reset {
-		return
-	}
-	if msg.Metadata == nil {
-		msg.Metadata = make(map[string]any)
+	set := func(key string, value any) {
+		if msg.Metadata == nil {
+			msg.Metadata = make(map[string]any)
+		}
+		msg.Metadata[key] = value
 	}
 	if len(a.thinkingBlocks) > 0 {
-		msg.Metadata[ThinkingBlocksKey] = a.thinkingBlocks
+		set(ThinkingBlocksKey, a.thinkingBlocks)
 	}
-	if reset {
-		msg.Metadata[thinkingResetKey] = true
+	if _, reset := state.GetMetadata(thinkingResetKey); reset {
+		set(thinkingResetKey, true)
+	}
+	dropped, _ := state.GetMetadata(thinkingDroppedKey)
+	if record, _ := dropped.(map[string]any); len(record) > 0 {
+		set(thinkingDroppedKey, record)
 	}
 }
 

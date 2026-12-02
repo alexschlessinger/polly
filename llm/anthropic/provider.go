@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -242,15 +243,6 @@ func (p *Provider) BuildRequest(req *contract.CompletionRequest) *MessageRequest
 				Effort: mapEffort(req.ThinkingEffort),
 			}
 		}
-		// Newer Claude models bind replayed thinking blocks to the request
-		// prefix (system prompt, tools, and prior messages). Ask the API to
-		// drop mismatched blocks instead of returning 400 when tools, prompts,
-		// or compacted history change between turns.
-		if params.Thinking != nil && params.Thinking.Type == ThinkingTypeAdaptive && hasReplayedThinkingBlocks(anthropicMessages) {
-			params.Thinking.BlockBinding = &ThinkingBlockBinding{
-				PrefixMismatchBehavior: PrefixMismatchDropBlock,
-			}
-		}
 	}
 
 	// Add system prompt if present
@@ -281,6 +273,22 @@ func (p *Provider) BuildRequest(req *contract.CompletionRequest) *MessageRequest
 		// the model just isn't compelled to call it.
 		if req.ResponseSchema != nil && len(req.Tools) == 0 && !req.ThinkingEffort.IsEnabled() {
 			params.ToolChoice = &ToolChoice{Type: "any"}
+		}
+	}
+
+	// Thinking the API left out of an earlier request like this one, because
+	// the conversation before it had changed, stays out.
+	if dropped := droppedThinking(req.Messages, params); len(dropped) > 0 {
+		params.Messages = withoutThinking(params.Messages, func(block *ContentBlock) bool { return dropped[thinkingBlockID(block)] })
+	}
+
+	// Newer Claude models bind replayed thinking blocks to the request
+	// prefix (system prompt, tools, and prior messages). Ask the API to
+	// drop mismatched blocks instead of returning 400 when tools, prompts,
+	// or compacted history change between turns.
+	if params.Thinking != nil && params.Thinking.Type == ThinkingTypeAdaptive && hasReplayedThinkingBlocks(params.Messages) {
+		params.Thinking.BlockBinding = &ThinkingBlockBinding{
+			PrefixMismatchBehavior: PrefixMismatchDropBlock,
 		}
 	}
 
@@ -329,6 +337,16 @@ func (p *Provider) processStream(ctx context.Context, params *MessageRequest, re
 			if err := streamCore.ProcessChunk(event); err != nil {
 				streamCore.EmitError(err)
 				return
+			}
+
+			// The thinking the API left out of this request is reported as
+			// the message starts, and again as it ends when the response
+			// changed hands on the server in between.
+			switch {
+			case event.Type == EventMessageStart && event.Message != nil:
+				recordThinkingDrops(streamCore.GetState(), params, event.Message.InputTransformations)
+			case event.Type == EventMessageDelta:
+				recordThinkingDrops(streamCore.GetState(), params, event.InputTransformations)
 			}
 
 			// Handle content and reasoning streaming
@@ -385,6 +403,7 @@ func (p *Provider) processNonStreaming(ctx context.Context, params *MessageReque
 		streamCore.EmitError(err)
 		return
 	}
+	recordThinkingDrops(streamCore.GetState(), params, resp.InputTransformations)
 	for _, block := range resp.Content {
 		switch block.Type {
 		case "thinking":
@@ -429,11 +448,18 @@ func withoutBlockBinding(params *MessageRequest) *MessageRequest {
 
 func stripThinkingBlocks(params *MessageRequest) *MessageRequest {
 	cp := *withoutBlockBinding(params)
-	msgs := make([]MessageParam, 0, len(params.Messages))
-	for _, m := range params.Messages {
+	cp.Messages = withoutThinking(params.Messages, func(*ContentBlock) bool { return true })
+	return &cp
+}
+
+// withoutThinking returns msgs less the thinking blocks leaveOut picks, and
+// less the messages that leaves with no content.
+func withoutThinking(msgs []MessageParam, leaveOut func(*ContentBlock) bool) []MessageParam {
+	out := make([]MessageParam, 0, len(msgs))
+	for _, m := range msgs {
 		filtered := make([]*ContentBlock, 0, len(m.Content))
 		for _, b := range m.Content {
-			if b != nil && isThinkingBlockType(b.Type) {
+			if b != nil && isThinkingBlockType(b.Type) && leaveOut(b) {
 				continue
 			}
 			filtered = append(filtered, b)
@@ -442,10 +468,69 @@ func stripThinkingBlocks(params *MessageRequest) *MessageRequest {
 			continue
 		}
 		m.Content = filtered
-		msgs = append(msgs, m)
+		out = append(out, m)
 	}
-	cp.Messages = msgs
-	return &cp
+	return out
+}
+
+// droppedThinkingIDs returns the IDs of the thinking blocks in sent, a
+// request's messages, that entries report the API left out because the
+// conversation before them had changed. Those stay invalid while the change
+// stands, and the API checks the thinking it produces from then on against
+// the conversation without them, so the requests that follow can leave them
+// out. A block left out because another model or account produced it is not
+// among them: it is valid again when the conversation returns there, so it
+// stays in the requests. Entries of a type or reason this does not know, and
+// ones that name no thinking block of sent, are passed over.
+func droppedThinkingIDs(sent []MessageParam, entries []InputTransformation) []string {
+	var ids []string
+	for _, entry := range entries {
+		if entry.Type != TransformationThinkingDropped || entry.Reason != ReasonPrefixBindingMismatch {
+			continue
+		}
+		if block := blockAt(sent, entry.Path); block != nil && isThinkingBlockType(block.Type) {
+			ids = append(ids, thinkingBlockID(block))
+		}
+	}
+	return ids
+}
+
+// recordThinkingDrops notes in state the thinking blocks that a response
+// reports the API left out of params because the conversation before them
+// had changed, which marks the reply with thinkingDroppedKey. A nil entries
+// is a response, or an event of one, that reports nothing; any other
+// replaces what the stream reported before.
+func recordThinkingDrops(state streaming.StreamStateInterface, params *MessageRequest, entries []InputTransformation) {
+	if entries == nil {
+		return
+	}
+	var record map[string]any
+	ids := droppedThinkingIDs(params.Messages, entries)
+	if len(ids) > 0 {
+		record = map[string]any{droppedUnderField: systemAndToolsID(params), droppedBlocksField: ids}
+	}
+	if len(entries) > 0 {
+		slog.Debug("anthropic_input_transformations", "model", params.Model, "entries", len(entries), "recorded", len(ids))
+	}
+	state.SetMetadata(thinkingDroppedKey, record)
+}
+
+// blockAt returns the block of sent that path names in the form
+// "messages.N.content.M", or nil when it names none.
+func blockAt(sent []MessageParam, path string) *ContentBlock {
+	parts := strings.Split(path, ".")
+	if len(parts) != 4 || parts[0] != "messages" || parts[2] != "content" {
+		return nil
+	}
+	message, err := strconv.Atoi(parts[1])
+	if err != nil || message < 0 || message >= len(sent) {
+		return nil
+	}
+	block, err := strconv.Atoi(parts[3])
+	if err != nil || block < 0 || block >= len(sent[message].Content) {
+		return nil
+	}
+	return sent[message].Content[block]
 }
 
 // nextThinkingFallback recovers from 400 invalid_request_error responses caused
