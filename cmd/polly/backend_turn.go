@@ -125,9 +125,19 @@ func runRemoteTurn(ctx context.Context, config *Config, state *conversationState
 		return 1, err
 	}
 	defer follow.close()
-	if session.Pending() || follow.lastRow != nil {
+	counted := session.Pending() || follow.lastRow != nil
+	if !session.Pending() {
+		// The store says how many lines the session holds. The worker's row
+		// of a session at rest is as old as its own last turn of it: another
+		// worker may have kept lines since, and one that never ran the
+		// session tells no row.
+		if info, err := client.Info(ctx, control.InfoReq{ID: id}); err == nil {
+			view.committed, counted = max(view.committed, info.Lines), true
+		}
+	}
+	if counted {
 		// The session is at rest: the turn's lines begin where its own end.
-		// One the backend told no row of has no count to go by.
+		// One neither the worker nor the store counted has no count to go by.
 		began := view.committed
 		follow.began = &began
 	}
@@ -219,6 +229,25 @@ type remoteFollow struct {
 	began *uint64
 }
 
+// turnFrom is where the lines of the turn followed here begin: stopFrom of
+// one followed from elsewhere, began of one asked here, and nil where
+// neither is known.
+func (f *remoteFollow) turnFrom() *uint64 {
+	if f.stopFrom != nil {
+		return f.stopFrom
+	}
+	return f.began
+}
+
+// own reports whether a turn whose lines begin at from may be the one
+// followed here. A turn that has not said where its lines begin, and a
+// follower that was not told where its own turn's do, tell nothing apart:
+// the turn is taken as the one followed.
+func (f *remoteFollow) own(from *uint64) bool {
+	mine := f.turnFrom()
+	return mine == nil || from == nil || *from == *mine
+}
+
 func (f *remoteFollow) currentClient() *control.Client {
 	f.clientMu.Lock()
 	defer f.clientMu.Unlock()
@@ -236,6 +265,9 @@ func (f *remoteFollow) replaceClient(c *control.Client) *control.Client {
 // errDetached is an attach whose follower let go of the turn.
 var errDetached = errors.New("detached; the turn goes on in the backend")
 
+// watch watches the root on the current connection. One that asks for the
+// root's answer (reply) comes after the turn was asked: it ends the turn
+// where the root no longer runs it.
 func (f *remoteFollow) watch(ctx context.Context, reply bool) error {
 	c := f.currentClient()
 	f.sub = c.SubscribeAgents(true, f.id)
@@ -246,22 +278,49 @@ func (f *remoteFollow) watch(ctx context.Context, reply bool) error {
 	}
 	f.lastRow = watched.Row
 	f.view.watched(watched)
+	if reply {
+		f.settle(watched)
+	}
 	return nil
 }
 
+// settle takes what a watch that asked for the root's answer found. The turn
+// followed here was asked before it, so a root that does not run that turn
+// says it is over: by the answer the backend kept of it, or by none where
+// the backend kept none, or where the root runs or rests from another turn,
+// whose answer is not this one's.
+func (f *remoteFollow) settle(w control.Watched) {
+	row := w.Row
+	switch {
+	case row != nil && !f.own(row.From):
+		f.view.over(nil, nil)
+	case row == nil || !row.Running():
+		f.view.over(w.Reply, w.Refused)
+	}
+}
+
 // watchAndCatchUp subscribes with replay enabled and catches up committed
-// history from `from` (or from f.lastRow.From when from is nil).
+// history from `from` (or from f.lastRow.From when from is nil), as far as
+// the lines of a later turn: those are not this turn's to tell.
 func (f *remoteFollow) watchAndCatchUp(ctx context.Context, from *uint64) error {
 	if err := f.watch(ctx, true); err != nil {
 		return err
 	}
+	row := f.lastRow
 	var start uint64
 	if from != nil {
 		start = *from
-	} else if f.lastRow != nil && f.lastRow.From != nil {
-		start = *f.lastRow.From
+	} else if row != nil && row.From != nil {
+		start = *row.From
 	}
-	lines, err := f.currentClient().HistoryFrom(ctx, f.id, start, nil)
+	var upto *uint64
+	if row != nil && !f.own(row.From) && *row.From > *f.turnFrom() {
+		if *row.From <= start {
+			return nil
+		}
+		upto = row.From
+	}
+	lines, err := f.currentClient().HistoryFrom(ctx, f.id, start, upto)
 	if err != nil {
 		return err
 	}
@@ -321,10 +380,7 @@ func (f *remoteFollow) stopTurn(c *control.Client, done <-chan struct{}, from *u
 // again only of a turn that was interrupted here and that the root still
 // runs, named by where its lines begin.
 func (f *remoteFollow) stopAgainFrom() *uint64 {
-	from := f.stopFrom
-	if from == nil {
-		from = f.began
-	}
+	from := f.turnFrom()
 	row := f.lastRow
 	if !f.view.interrupted || from == nil || row == nil || !row.Running() || row.From == nil || *row.From != *from {
 		return nil
@@ -340,8 +396,9 @@ type promptAnswer struct {
 
 // run tells the turn's events until it ends: by the prompt's answer, or, on
 // a connection reached again (or an attach, which asked no prompt), by the
-// root's end event. ctx's end asks the backend to stop the turn, which is
-// then told to its end.
+// root's end event or by a watch that finds the root no longer runs the
+// turn. ctx's end asks the backend to stop the turn, which is then told to
+// its end.
 func (f *remoteFollow) run(ctx context.Context, replies <-chan promptAnswer) (control.Reply, error) {
 	done := ctx.Done()
 	stopDone := make(chan struct{})
@@ -397,8 +454,9 @@ func (f *remoteFollow) run(ctx context.Context, replies <-chan promptAnswer) (co
 			if err := f.rejoin(ctx); err != nil {
 				return control.Reply{}, err
 			}
-			// The old connection's answer is gone with it: the end event is
-			// what ends the turn now.
+			// The old connection's answer is gone with it: what ends the turn
+			// now is its end event, or the watch that reached the backend
+			// again, where the root no longer runs the turn.
 			replies = nil
 			if f.view.ended {
 				return f.view.endAnswer()
@@ -482,6 +540,20 @@ func (f *remoteFollow) drain() {
 		if !ok {
 			return
 		}
-		f.view.event(ev)
+		f.tell(ev)
 	}
+}
+
+// tell tells the view one event. The end of another turn of the root is not
+// this turn's, and neither is its answer: a later turn's says this one was
+// over before that one began, and an earlier one's, told late, says nothing
+// of this one.
+func (f *remoteFollow) tell(ev control.Event) {
+	if ev.Agent == f.id && ev.End != nil && !f.own(ev.End.From) {
+		if *ev.End.From > *f.turnFrom() {
+			f.view.over(nil, nil)
+		}
+		return
+	}
+	f.view.event(ev)
 }

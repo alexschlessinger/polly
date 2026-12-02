@@ -33,7 +33,12 @@ type Session struct {
 	Outputs  map[string][]byte
 	Final    *control.Final
 	// Running is set while a turn holds the session.
-	Running   bool
+	Running bool
+	// RowAt is how many lines the worker's row says a session at rest holds,
+	// where that is fewer than the session does: a worker's row is as old as
+	// its own last turn of the session, and another worker may have kept
+	// lines since. The next turn here brings the row up to date.
+	RowAt     *uint64
 	from      uint64
 	cancel    context.CancelFunc
 	lastReply *control.Reply
@@ -466,12 +471,16 @@ func (c *conn) watchReq(req request) {
 		if sess.Running {
 			state = control.StateRunning
 		}
-		row := control.Row{ID: sess.ID, Parent: sess.ParentID, Label: sess.Label, Model: sess.Model, State: state, At: uint64(len(sess.Lines))}
+		at := uint64(len(sess.Lines))
+		if !sess.Running && sess.RowAt != nil {
+			at = *sess.RowAt
+		}
+		row := control.Row{ID: sess.ID, Parent: sess.ParentID, Label: sess.Label, Model: sess.Model, State: state, At: at}
 		if sess.Running {
 			from := sess.from
 			row.From = &from
 		}
-		out = map[string]any{"row": row, "lines": len(sess.Lines)}
+		out = map[string]any{"row": row, "lines": at}
 		if wantReply && !sess.Running && sess.lastReply != nil {
 			out["reply"] = sess.lastReply
 		}
@@ -591,7 +600,7 @@ func (c *conn) prompt(req request) {
 		return
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	sess.Running, sess.cancel, sess.lastReply = true, cancel, nil
+	sess.Running, sess.cancel, sess.lastReply, sess.RowAt = true, cancel, nil, nil
 	sess.from = uint64(len(sess.Lines))
 	sess.Lines = append(sess.Lines, p.Content)
 	sess.LastUsed = time.Now()

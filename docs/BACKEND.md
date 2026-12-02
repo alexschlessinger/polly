@@ -83,7 +83,10 @@ resumed session runs with the settings of the launch that resumes it.
 
 A turn belongs to the backend, not to the launch that asked for it. If the
 launch quits or loses its connection, the turn keeps running. A launch that
-loses its connection reconnects, catches up from the session and goes on.
+loses its connection reconnects, catches up from the session and goes on. It
+follows only its own turn: if that turn ended while it was away and the
+backend kept no answer of it, the launch says so instead of waiting, and it
+does not follow a turn another launch has started since.
 
 ```bash
 polly --backend exec://polly-zig --attach fix-tests   # follow its running turn

@@ -74,16 +74,20 @@ func (v *remoteTurnView) syncParentAggregate(outEst bool) {
 	v.agg.setParent(in, out, genOut, false, outEst && v.liveOutGuess > 0, turnCost{})
 }
 
-// watched takes what a watch found: the committed count, and, of a root at
-// rest on a watch that asked for its answer, how its turn ended.
+// watched takes the committed count a watch found.
 func (v *remoteTurnView) watched(w control.Watched) {
-	if w.Row == nil {
+	if w.Row != nil {
+		v.committed = max(v.committed, w.Lines, w.Row.At)
+	}
+}
+
+// over ends the turn by the answer the backend kept of it: its reply or its
+// refusal, or neither where none was kept. An answer once told stays.
+func (v *remoteTurnView) over(reply *control.Reply, refused *control.Refusal) {
+	if v.endReply != nil || v.endRefused != nil {
 		return
 	}
-	v.committed = max(v.committed, w.Lines, w.Row.At)
-	if w.Row.State != control.StateRunning && (w.Reply != nil || w.Refused != nil) {
-		v.ended, v.endReply, v.endRefused = true, w.Reply, w.Refused
-	}
+	v.ended, v.endReply, v.endRefused = true, reply, refused
 }
 
 func (v *remoteTurnView) refs() control.OutputRefs {
@@ -118,7 +122,7 @@ func (v *remoteTurnView) event(ev control.Event) {
 		}
 		v.toldSince = 0
 	case ev.End != nil:
-		v.ended, v.endReply, v.endRefused = true, ev.End.Reply, ev.End.Refused
+		v.over(ev.End.Reply, ev.End.Refused)
 	}
 }
 
