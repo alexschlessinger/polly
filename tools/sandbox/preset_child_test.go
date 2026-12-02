@@ -91,3 +91,31 @@ func TestParseChildPresetFailureDoesNotMaterializeGitGuards(t *testing.T) {
 		t.Fatal("accepted relative root")
 	}
 }
+
+func TestParseChildPresetNonWorkspaceDeniesRootWrites(t *testing.T) {
+	root := mustEvalSymlinks(t, t.TempDir())
+	for _, spec := range []string{"base", "net", "readonly"} {
+		cfg, err := ParseChildPresetAtRoot(spec, root)
+		if err != nil {
+			t.Fatalf("ParseChildPresetAtRoot(%q): %v", spec, err)
+		}
+		cfg, err = PrepareConfig(cfg)
+		if err != nil {
+			t.Fatalf("PrepareConfig(%q): %v", spec, err)
+		}
+		if err := WriteAllowed(cfg, filepath.Join(root, "file")); err == nil {
+			t.Fatalf("preset %q allowed writes inside checkout under temp root %s", spec, root)
+		}
+	}
+	cfg, err := ParseChildPresetAtRoot("workspace", root)
+	if err != nil {
+		t.Fatalf("ParseChildPresetAtRoot(workspace): %v", err)
+	}
+	cfg, err = PrepareConfig(cfg)
+	if err != nil {
+		t.Fatalf("PrepareConfig(workspace): %v", err)
+	}
+	if err := WriteAllowed(cfg, filepath.Join(root, "file")); err != nil {
+		t.Fatalf("workspace preset denied root write: %v", err)
+	}
+}

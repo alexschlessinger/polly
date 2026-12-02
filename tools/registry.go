@@ -49,8 +49,8 @@ type ToolRegistry struct {
 	closeDone       chan struct{} // concurrent Close calls await earlier cleanup outside locks
 	nextToolVersion uint64
 	toolVersions    map[string]uint64
-	mcpLoads        map[*mcpLoadState]struct{} // live optimistic reservations
-	retirements     map[chan struct{}]struct{} // detached cleanup still owned by this registry
+	stagedLoads     map[*stagedLoadState]struct{} // live optimistic reservations
+	retirements     map[chan struct{}]struct{}    // detached cleanup still owned by this registry
 
 	// Native tool constructors, installed by WithNativeTools (see
 	// installNativeTools) or RegisterNative. Each is invoked with the
@@ -77,11 +77,9 @@ type ToolRegistry struct {
 	pendingServerTools map[string][]string
 
 	alwaysAllowedTools map[string]bool
-	policyActive       bool
 	allowedPatterns    []string
 	autoAllowedTools   map[string]bool
 
-	pendingPolicyActive    bool
 	pendingAllowedPatterns []string
 	pendingAutoAllowed     map[string]bool
 
@@ -121,9 +119,10 @@ type ToolRegistry struct {
 	// viewAllowed. Both are fixed at Derive and cleared by Close. A parent
 	// never holds its tool lock while locking a derived registry: lookups
 	// may call the parent while holding the derived registry's lock.
-	parent         *ToolRegistry
-	viewAllowed    func(name string) bool
-	denyParentOnly bool
+	parent              *ToolRegistry
+	viewAllowed         func(name string) bool
+	boundPrivateAllowed func(name string) bool // source policy check for private mutations on a bound registry
+	denyParentOnly      bool
 	// inheritedBash caches the per-registry BashTool adapter for an inherited
 	// parent bash tool, keyed by the parent's *BashTool pointer so repeated
 	// lookups return a stable handle while parent replacements still
@@ -362,7 +361,7 @@ func (r *ToolRegistry) noteToolChangeLocked(name string) {
 // noteToolRemovalLocked retains absence identity only while an in-flight load
 // might otherwise mistake it for the absence it originally observed.
 func (r *ToolRegistry) noteToolRemovalLocked(name string) {
-	if len(r.mcpLoads) == 0 {
+	if len(r.stagedLoads) == 0 {
 		delete(r.toolVersions, name)
 		return
 	}
@@ -414,14 +413,51 @@ func (r *ToolRegistry) Remove(namespacedName string) {
 func (r *ToolRegistry) stageSkillAllowance(patterns, autoAllowed []string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.stageSkillAllowanceLocked(patterns, autoAllowed)
+}
 
+func (r *ToolRegistry) stageSkillAllowanceLocked(patterns, autoAllowed []string) {
 	if len(patterns) > 0 {
-		r.pendingPolicyActive = true
 		r.pendingAllowedPatterns = appendUniqueStrings(r.pendingAllowedPatterns, patterns)
 	}
 	for _, name := range autoAllowed {
 		if name != "" {
 			r.pendingAutoAllowed[name] = true
+		}
+	}
+}
+
+func (r *ToolRegistry) parentRegistry() *ToolRegistry {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.parent
+}
+
+// inheritSkillAllowanceFrom copies parent's active and staged skill allowance
+// directly onto r's active policy without flushing unrelated pending changes on r.
+func (r *ToolRegistry) inheritSkillAllowanceFrom(parent *ToolRegistry) {
+	parent.mu.RLock()
+	patterns := appendUniqueStrings(append([]string(nil), parent.allowedPatterns...), parent.pendingAllowedPatterns)
+	autoAllowed := make([]string, 0, len(parent.autoAllowedTools)+len(parent.pendingAutoAllowed))
+	for name := range parent.autoAllowedTools {
+		autoAllowed = append(autoAllowed, name)
+	}
+	for name := range parent.pendingAutoAllowed {
+		autoAllowed = append(autoAllowed, name)
+	}
+	parent.mu.RUnlock()
+
+	if len(patterns) == 0 && len(autoAllowed) == 0 {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if len(patterns) > 0 {
+		r.allowedPatterns = appendUniqueStrings(r.allowedPatterns, patterns)
+	}
+	for _, name := range autoAllowed {
+		if name != "" {
+			r.autoAllowedTools[name] = true
 		}
 	}
 }
@@ -432,7 +468,6 @@ func (r *ToolRegistry) CommitPendingChanges() {
 	empty := len(r.pendingTools) == 0 &&
 		len(r.pendingToolClients) == 0 &&
 		len(r.pendingServerTools) == 0 &&
-		!r.pendingPolicyActive &&
 		len(r.pendingAllowedPatterns) == 0 &&
 		len(r.pendingAutoAllowed) == 0
 	r.mu.RUnlock()
@@ -450,9 +485,6 @@ func (r *ToolRegistry) CommitPendingChanges() {
 	for serverSpec, toolNames := range r.pendingServerTools {
 		r.serverTools[serverSpec] = appendUniqueStrings(r.serverTools[serverSpec], toolNames)
 	}
-	if r.pendingPolicyActive {
-		r.policyActive = true
-	}
 	r.allowedPatterns = appendUniqueStrings(r.allowedPatterns, r.pendingAllowedPatterns)
 	for name := range r.pendingAutoAllowed {
 		r.autoAllowedTools[name] = true
@@ -461,7 +493,6 @@ func (r *ToolRegistry) CommitPendingChanges() {
 	r.pendingTools = make(map[string]Tool)
 	r.pendingToolClients = make(map[string]*MCPClient)
 	r.pendingServerTools = make(map[string][]string)
-	r.pendingPolicyActive = false
 	r.pendingAllowedPatterns = nil
 	r.pendingAutoAllowed = make(map[string]bool)
 }
@@ -549,6 +580,32 @@ func (r *ToolRegistry) LoadToolAuto(pathOrServer string) (LoadResult, error) {
 	return r.LoadToolAutoChecked(context.Background(), pathOrServer, nil)
 }
 
+func (r *ToolRegistry) loadChecked(
+	ctx context.Context,
+	kind string,
+	check func(preview *ToolRegistry) error,
+	prepare func() ([]stagedToolRecord, LoadResult, error),
+) (LoadResult, error) {
+	state := r.snapshotStagedLoad()
+	defer r.releaseStagedLoad(state)
+	records, result, err := prepare()
+	if err != nil {
+		return LoadResult{}, err
+	}
+	if err := ctx.Err(); err != nil {
+		closeStagedToolRecords(records)
+		return LoadResult{}, err
+	}
+	if err := r.checkStagedPreview(records, check); err != nil {
+		closeStagedToolRecords(records)
+		return LoadResult{}, err
+	}
+	if err := r.commitStagedLoad(ctx, state, records, "", kind); err != nil {
+		return LoadResult{}, err
+	}
+	return result, nil
+}
+
 // LoadToolAutoChecked stages a native, shell, or MCP tool (including
 // "path.json#servername" specs) without mutating the registry or retiring any
 // existing MCP clients, invokes check on a derived preview registry carrying
@@ -563,29 +620,19 @@ func (r *ToolRegistry) LoadToolAutoChecked(ctx context.Context, pathOrServer str
 		return LoadResult{}, err
 	}
 	if factory, isNative := r.nativeFactory(pathOrServer); isNative {
-		state := r.snapshotMCPLoad()
-		defer r.releaseMCPLoad(state)
-		tool, err := factory()
-		if err != nil {
-			return LoadResult{}, err
-		}
-		records := []stagedToolRecord{{name: registeredName(tool), tool: tool}}
-		if err := ctx.Err(); err != nil {
-			return LoadResult{}, err
-		}
-		if err := r.checkStagedPreview(records, check); err != nil {
-			return LoadResult{}, err
-		}
-		if err := r.commitStagedLoad(ctx, state, records, "", "tool"); err != nil {
-			return LoadResult{}, err
-		}
-		return LoadResult{
-			Type: "native",
-			Servers: []ServerResult{{
-				Name:      "native",
-				ToolNames: []string{pathOrServer},
-			}},
-		}, nil
+		return r.loadChecked(ctx, "tool", check, func() ([]stagedToolRecord, LoadResult, error) {
+			tool, err := factory()
+			if err != nil {
+				return nil, LoadResult{}, err
+			}
+			return []stagedToolRecord{{name: registeredName(tool), tool: tool}}, LoadResult{
+				Type: "native",
+				Servers: []ServerResult{{
+					Name:      "native",
+					ToolNames: []string{pathOrServer},
+				}},
+			}, nil
+		})
 	}
 
 	filePath, serverName := ParseServerSpec(pathOrServer)
@@ -594,51 +641,26 @@ func (r *ToolRegistry) LoadToolAutoChecked(ctx context.Context, pathOrServer str
 		return LoadResult{}, fmt.Errorf("file not found: %s", pathOrServer)
 	}
 	if err != nil {
-		return LoadResult{}, fmt.Errorf("cannot access %s: %v", pathOrServer, err)
+		return LoadResult{}, fmt.Errorf("cannot access %s: %w", pathOrServer, err)
 	}
 
 	// JSON files (including path.json#server specs) are MCP configs; anything
 	// else must be an executable shell tool.
 	if serverName != "" || strings.HasSuffix(strings.ToLower(filePath), ".json") {
-		state := r.snapshotMCPLoad()
-		defer r.releaseMCPLoad(state)
-		records, result, err := r.prepareMCPServerWithNamespacePrefix(ctx, pathOrServer, "")
-		if err != nil {
-			return LoadResult{}, err
-		}
-		if err := ctx.Err(); err != nil {
-			closeStagedToolRecords(records)
-			return LoadResult{}, err
-		}
-		if err := r.checkStagedPreview(records, check); err != nil {
-			closeStagedToolRecords(records)
-			return LoadResult{}, err
-		}
-		if err := r.commitMCPLoad(ctx, state, records, ""); err != nil {
-			return LoadResult{}, err
-		}
-		return result, nil
+		return r.loadChecked(ctx, "MCP", check, func() ([]stagedToolRecord, LoadResult, error) {
+			return r.prepareMCPServerWithNamespacePrefix(ctx, pathOrServer, "")
+		})
 	}
 	if info.Mode()&0111 == 0 {
 		return LoadResult{}, fmt.Errorf("%s is not executable (for shell tools, run: chmod +x %s)", pathOrServer, pathOrServer)
 	}
-	state := r.snapshotMCPLoad()
-	defer r.releaseMCPLoad(state)
-	record, result, err := r.prepareShellToolWithNamespace(pathOrServer, "")
-	if err != nil {
-		return LoadResult{}, err
-	}
-	records := []stagedToolRecord{record}
-	if err := ctx.Err(); err != nil {
-		return LoadResult{}, err
-	}
-	if err := r.checkStagedPreview(records, check); err != nil {
-		return LoadResult{}, err
-	}
-	if err := r.commitStagedLoad(ctx, state, records, "", "tool"); err != nil {
-		return LoadResult{}, err
-	}
-	return result, nil
+	return r.loadChecked(ctx, "tool", check, func() ([]stagedToolRecord, LoadResult, error) {
+		record, result, err := r.prepareShellToolWithNamespace(pathOrServer, "")
+		if err != nil {
+			return nil, LoadResult{}, err
+		}
+		return []stagedToolRecord{record}, result, nil
+	})
 }
 
 func (r *ToolRegistry) checkStagedPreview(records []stagedToolRecord, check func(preview *ToolRegistry) error) error {
@@ -654,7 +676,6 @@ func (r *ToolRegistry) checkStagedPreview(records []stagedToolRecord, check func
 	// newly staged tools are not subject to it.
 	r.mu.RLock()
 	preview.viewAllowed = r.viewAllowed
-	preview.policyActive = r.policyActive
 	preview.allowedPatterns = slices.Clone(r.allowedPatterns)
 	preview.autoAllowedTools = maps.Clone(r.autoAllowedTools)
 	preview.alwaysAllowedTools = maps.Clone(r.alwaysAllowedTools)
@@ -671,11 +692,7 @@ func (r *ToolRegistry) checkStagedPreview(records []stagedToolRecord, check func
 	}
 	for _, record := range records {
 		if record.tool != nil {
-			tool := record.tool
-			if bt, ok := tool.(*BashTool); ok && bt.siblingLoaded != nil {
-				tool = bt.withSiblingLoaded(preview.hasVisibleTool)
-			}
-			preview.Register(tool)
+			preview.Register(preview.adaptInheritedTool(record.tool))
 		}
 	}
 	return check(preview)
@@ -718,13 +735,12 @@ func (r *ToolRegistry) Close() error {
 	r.builtinTools = make(map[string]bool)
 	r.autoAllowedTools = make(map[string]bool)
 	r.pendingAutoAllowed = make(map[string]bool)
-	r.policyActive = false
-	r.pendingPolicyActive = false
 	r.allowedPatterns = nil
 	r.pendingAllowedPatterns = nil
 	// A closed derived registry serves nothing more; the parent is untouched.
 	r.parent = nil
 	r.viewAllowed = nil
+	r.boundPrivateAllowed = nil
 	r.denyParentOnly = false
 	r.inheritedBash.Store(nil)
 	delete(owner.sandboxDependents, r)

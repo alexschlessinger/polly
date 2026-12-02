@@ -113,7 +113,9 @@ func presetParts(spec string) ([]string, error) {
 // Existing guards retain workspace+git's metadata-write permissions. If an inert
 // guard is missing, the whole metadata tree is protected instead of creating it:
 // inherited grants and later presets may deny those writes, or policy resolution
-// may fail. Trusted parent setup can still materialize guards with ParsePresetAtRoot.
+// may fail. Presets that do not include workspace deny writes to root so a
+// checkout living under host temp cannot inherit temp write access. Trusted
+// parent setup can still materialize guards with ParsePresetAtRoot.
 func ParseChildPresetAtRoot(spec, root string) (Config, error) {
 	if !filepath.IsAbs(root) {
 		return Config{}, fmt.Errorf("sandbox preset root must be absolute")
@@ -208,6 +210,10 @@ func parsePresetWithGitMode(spec, root string, leafMode gitProtectMode) (Config,
 		if len(gitPolicy.repositories) != 0 {
 			cfg.gitPolicies = append(cfg.gitPolicies, gitPolicy)
 		}
+	} else if leafMode == gitProtectExistingLeaves && root != "" {
+		// A child preset without workspace cannot acquire workspace writes
+		// through the implicit host-temp grant when a checkout lives under /tmp.
+		cfg.DenyWritePaths = append(cfg.DenyWritePaths, root)
 	}
 	return cfg, nil
 }

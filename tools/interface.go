@@ -63,6 +63,20 @@ func unwrapOnce(t Tool) Tool {
 	return nil
 }
 
+func lookupTrait[T any](tool Tool) (T, bool) {
+	var zero T
+	for range maxToolUnwrapDepth {
+		if tool == nil {
+			return zero, false
+		}
+		if trait, ok := tool.(T); ok {
+			return trait, true
+		}
+		tool = unwrapOnce(tool)
+	}
+	return zero, false
+}
+
 // UntimedTool is implemented by tools whose calls outlast any per-tool
 // timeout by design, such as one that runs a whole child agent. The agent
 // loop skips its tool timeout for them; the call still ends with the turn's
@@ -74,16 +88,8 @@ type UntimedTool interface {
 
 // Untimed reports whether tool declares itself exempt from per-tool timeouts.
 func Untimed(tool Tool) bool {
-	for range maxToolUnwrapDepth {
-		if tool == nil {
-			return false
-		}
-		if untimed, ok := tool.(UntimedTool); ok {
-			return untimed.Untimed()
-		}
-		tool = unwrapOnce(tool)
-	}
-	return false
+	untimed, ok := lookupTrait[UntimedTool](tool)
+	return ok && untimed.Untimed()
 }
 
 // ExclusiveTool must be the sole call in a model tool batch. The agent checks
@@ -95,31 +101,15 @@ type ExclusiveTool interface {
 
 // ExclusiveBatch reports whether tool requires being the sole call in a batch.
 func ExclusiveBatch(tool Tool) bool {
-	for range maxToolUnwrapDepth {
-		if tool == nil {
-			return false
-		}
-		if exclusive, ok := tool.(ExclusiveTool); ok {
-			return exclusive.ExclusiveBatch()
-		}
-		tool = unwrapOnce(tool)
-	}
-	return false
+	exclusive, ok := lookupTrait[ExclusiveTool](tool)
+	return ok && exclusive.ExclusiveBatch()
 }
 
 // Coordinates reports whether tool declares trusted orchestration behavior at
 // the execution gate.
 func Coordinates(tool Tool) bool {
-	for range maxToolUnwrapDepth {
-		if tool == nil {
-			return false
-		}
-		if coordinator, ok := tool.(CoordinationTool); ok {
-			return coordinator.Coordinates()
-		}
-		tool = unwrapOnce(tool)
-	}
-	return false
+	coordinator, ok := lookupTrait[CoordinationTool](tool)
+	return ok && coordinator.Coordinates()
 }
 
 // ParentOnlyTool is implemented by tools bound to the parent session, UI, or
@@ -134,16 +124,8 @@ type ParentOnlyTool interface {
 // ParentOnly reports whether tool declares itself restricted to the parent
 // session and excluded from derived child registries using DenyParentOnly.
 func ParentOnly(tool Tool) bool {
-	for range maxToolUnwrapDepth {
-		if tool == nil {
-			return false
-		}
-		if p, ok := tool.(ParentOnlyTool); ok {
-			return p.IsParentOnly()
-		}
-		tool = unwrapOnce(tool)
-	}
-	return false
+	p, ok := lookupTrait[ParentOnlyTool](tool)
+	return ok && p.IsParentOnly()
 }
 
 // ReadOnlyTool is implemented by a tool whose calls only read: they change no
@@ -158,16 +140,8 @@ type ReadOnlyTool interface {
 
 // ReadsOnly reports whether tool declares that its calls only read.
 func ReadsOnly(tool Tool) bool {
-	for range maxToolUnwrapDepth {
-		if tool == nil {
-			return false
-		}
-		if reader, ok := tool.(ReadOnlyTool); ok {
-			return reader.ReadsOnly()
-		}
-		tool = unwrapOnce(tool)
-	}
-	return false
+	reader, ok := lookupTrait[ReadOnlyTool](tool)
+	return ok && reader.ReadsOnly()
 }
 
 // RecallTool is a tool whose result is reproducible on demand: calling it
@@ -183,17 +157,12 @@ type RecallTool interface {
 // RecallStub returns the stub a tool's elided result is replaced with, and
 // whether the tool is a recall tool at all.
 func RecallStub(tool Tool) (string, bool) {
-	for range maxToolUnwrapDepth {
-		if tool == nil {
-			return "", false
-		}
-		if recall, ok := tool.(RecallTool); ok {
-			if stub := recall.RecallStub(); stub != "" {
-				return stub, true
-			}
-			return "", false
-		}
-		tool = unwrapOnce(tool)
+	recall, ok := lookupTrait[RecallTool](tool)
+	if !ok {
+		return "", false
+	}
+	if stub := recall.RecallStub(); stub != "" {
+		return stub, true
 	}
 	return "", false
 }
@@ -235,18 +204,13 @@ func unwrapTool(t Tool) Tool {
 // SandboxDetails reports sandbox capability, active state, opt-out state, and
 // the effective config when the tool recorded it at sandbox construction time.
 func SandboxDetails(t Tool) SandboxInfo {
-	for range maxToolUnwrapDepth {
-		if t == nil {
-			return SandboxInfo{}
-		}
-		if dt, ok := t.(sandboxDetailsTool); ok {
-			info := dt.SandboxDetails()
-			info.Config = copySandboxConfig(info.Config)
-			return info
-		}
-		t = unwrapOnce(t)
+	dt, ok := lookupTrait[sandboxDetailsTool](t)
+	if !ok {
+		return SandboxInfo{}
 	}
-	return SandboxInfo{}
+	info := dt.SandboxDetails()
+	info.Config = copySandboxConfig(info.Config)
+	return info
 }
 
 // SandboxState reports whether t supports sandboxing and whether it is active.

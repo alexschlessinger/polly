@@ -117,9 +117,7 @@ func (r *SkillRuntime) Derive(registry *ToolRegistry) (*SkillRuntime, error) {
 	if r == nil || registry == nil {
 		return nil, ErrSkillRuntimeUnavailable
 	}
-	registry.mu.RLock()
-	parent := registry.parent
-	registry.mu.RUnlock()
+	parent := registry.parentRegistry()
 	if parent != r.registry {
 		return nil, fmt.Errorf("skill runtime requires a registry derived from its parent")
 	}
@@ -127,40 +125,21 @@ func (r *SkillRuntime) Derive(registry *ToolRegistry) (*SkillRuntime, error) {
 	if err != nil {
 		return nil, err
 	}
-	if child.activateTool != nil {
+	if child.activateTool != nil && r.activateTool != nil {
 		inherited := make(map[string][]string)
 		withheld := make(map[string][]string)
-		for _, name := range r.ActivatedSkills() {
-			loaded := r.activateTool.toolsLoadedBy(name)
+		for name, loaded := range r.activateTool.snapshotSkillTools() {
 			if hidden := registry.hiddenByView(loaded); len(hidden) > 0 {
 				withheld[name] = hidden
 				continue
 			}
 			inherited[name] = loaded
 		}
-		child.activateTool.mu.Lock()
-		for name, loaded := range inherited {
-			child.activateTool.skillTools[name] = loaded
-		}
-		for name, hidden := range withheld {
-			child.activateTool.unavailable[name] = hidden
-		}
-		child.activateTool.mu.Unlock()
+		child.activateTool.seedDerived(inherited, withheld)
 	}
 	// This policy must also govern tools the child loads itself. A parallel
 	// activation may have staged policy not yet committed by the parent.
-	parent.mu.RLock()
-	patterns := appendUniqueStrings(append([]string(nil), parent.allowedPatterns...), parent.pendingAllowedPatterns)
-	autoAllowed := make([]string, 0, len(parent.autoAllowedTools)+len(parent.pendingAutoAllowed))
-	for name := range parent.autoAllowedTools {
-		autoAllowed = append(autoAllowed, name)
-	}
-	for name := range parent.pendingAutoAllowed {
-		autoAllowed = append(autoAllowed, name)
-	}
-	parent.mu.RUnlock()
-	registry.stageSkillAllowance(patterns, autoAllowed)
-	registry.CommitPendingChanges()
+	registry.inheritSkillAllowanceFrom(parent)
 	return child, nil
 }
 

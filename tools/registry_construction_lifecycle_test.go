@@ -194,8 +194,8 @@ func TestMCPLoadAbsentNameMutation(t *testing.T) {
 			if _, exists := r.Get("srv__probe"); exists || deleted.Load() != before+1 {
 				t.Fatalf("stale tool resurrected=%t; candidate shutdowns=%d", exists, deleted.Load()-before)
 			}
-			if len(r.mcpLoads) != 0 || len(r.toolVersions) != len(r.tools) {
-				t.Fatalf("completed reservations or tombstones retained: loads=%d versions=%d tools=%d", len(r.mcpLoads), len(r.toolVersions), len(r.tools))
+			if len(r.stagedLoads) != 0 || len(r.toolVersions) != len(r.tools) {
+				t.Fatalf("completed reservations or tombstones retained: loads=%d versions=%d tools=%d", len(r.stagedLoads), len(r.toolVersions), len(r.tools))
 			}
 		})
 	}
@@ -204,22 +204,22 @@ func TestMCPLoadAbsentNameMutation(t *testing.T) {
 func TestMCPLoadReservationPrunesObsoleteAbsence(t *testing.T) {
 	r := NewToolRegistry(nil)
 	defer r.Close()
-	old := r.snapshotMCPLoad()
+	old := r.snapshotStagedLoad()
 	r.Remove("absent")
-	newer := r.snapshotMCPLoad()
-	r.releaseMCPLoad(old)
-	if len(r.toolVersions) != 0 || len(r.mcpLoads) != 1 {
+	newer := r.snapshotStagedLoad()
+	r.releaseStagedLoad(old)
+	if len(r.toolVersions) != 0 || len(r.stagedLoads) != 1 {
 		t.Fatalf("old tombstone retained solely for a newer reservation: %v", r.toolVersions)
 	}
 	if err := r.commitMCPLoad(context.Background(), newer, []stagedToolRecord{{name: "absent", tool: &testTool{name: "absent"}}}, ""); err != nil {
 		t.Fatal(err)
 	}
-	r.releaseMCPLoad(newer)
+	r.releaseStagedLoad(newer)
 	r.Remove("absent")
 	for i := range 100 {
 		r.Remove(fmt.Sprintf("absent-%d", i))
 	}
-	if len(r.toolVersions) != 0 || len(r.mcpLoads) != 0 {
+	if len(r.toolVersions) != 0 || len(r.stagedLoads) != 0 {
 		t.Fatal("idle registry retained mutation history")
 	}
 	// Preparation failures (including pre-cancellation) must release their
@@ -235,7 +235,7 @@ func TestMCPLoadReservationPrunesObsoleteAbsence(t *testing.T) {
 	if err := r.LoadMCPServerWithFilter("missing", nil); err == nil {
 		t.Fatal("filtered load unexpectedly succeeded")
 	}
-	if len(r.mcpLoads) != 0 {
+	if len(r.stagedLoads) != 0 {
 		t.Fatal("failed preparation leaked reservations")
 	}
 }

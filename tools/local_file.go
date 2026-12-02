@@ -88,30 +88,26 @@ func readBoundedRegular(f *os.File, info os.FileInfo, maxBytes int64) (data []by
 	if info.Size() > maxBytes {
 		return nil, true, nil
 	}
-	data, err = io.ReadAll(io.LimitReader(f, maxBytes+1))
-	if err != nil {
-		return nil, false, err
-	}
-	return data, int64(len(data)) > maxBytes, nil
-}
-
-// checkPathPolicy enforces the registry's base sandbox policy, via allowed,
-// on every route of an in-process file access. Inactive sandboxing leaves
-// access unrestricted, just like wrapped commands.
-func checkPathPolicy(registry *ToolRegistry, allowed func(sandbox.Config, string) error, routes []string) error {
-	cfg, active, err := registry.SandboxReadPolicy()
-	if err != nil {
-		return fmt.Errorf("resolve sandbox policy: %w", err)
-	}
-	if !active {
-		return nil
-	}
-	for _, route := range routes {
-		if err := allowed(cfg, route); err != nil {
-			return err
+	limit := maxBytes + 1
+	capSize := min(max(info.Size()+1, 512), limit)
+	data = make([]byte, 0, capSize)
+	for int64(len(data)) < limit {
+		if len(data) == cap(data) {
+			nextCap := min(int64(cap(data))*2, limit)
+			grown := make([]byte, len(data), nextCap)
+			copy(grown, data)
+			data = grown
+		}
+		n, readErr := f.Read(data[len(data):cap(data)])
+		data = data[:len(data)+n]
+		if readErr == io.EOF {
+			break
+		}
+		if readErr != nil {
+			return nil, false, readErr
 		}
 	}
-	return nil
+	return data, int64(len(data)) > maxBytes, nil
 }
 
 // checkReadPolicy enforces the registry's base sandbox read policy on every
@@ -123,12 +119,6 @@ func checkReadPolicy(registry *ToolRegistry, routes ...string) error {
 		return err
 	}
 	return readRoutesAllowed(policy, routes...)
-}
-
-// compileReadPolicy returns the registry's compiled base read policy, or nil
-// when sandboxing is inactive and every read is allowed.
-func compileReadPolicy(registry *ToolRegistry) (*sandbox.ReadPolicy, error) {
-	return registry.compiledReadPolicy()
 }
 
 // readRoutesAllowed enforces a compiled read policy on every route of an
@@ -146,9 +136,22 @@ func readRoutesAllowed(policy *sandbox.ReadPolicy, routes ...string) error {
 }
 
 // checkWritePolicy enforces the registry's base sandbox write policy on every
-// route of an in-process write.
+// route of an in-process write. Inactive sandboxing leaves access unrestricted,
+// just like wrapped commands.
 func checkWritePolicy(registry *ToolRegistry, routes ...string) error {
-	return checkPathPolicy(registry, sandbox.WriteAllowed, routes)
+	cfg, active, err := registry.SandboxReadPolicy()
+	if err != nil {
+		return fmt.Errorf("resolve sandbox policy: %w", err)
+	}
+	if !active {
+		return nil
+	}
+	for _, route := range routes {
+		if err := sandbox.WriteAllowed(cfg, route); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // openLocalRegular opens the resolved route of a local file with flag and

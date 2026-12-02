@@ -50,7 +50,7 @@ func (r *ToolRegistry) ContextFilePaths(ctx context.Context, root string) ([]str
 	}
 	routes, resolved := localRoutes(root)
 	// One compiled policy serves the whole walk.
-	policy, err := compileReadPolicy(r)
+	policy, err := r.compiledReadPolicy()
 	if err != nil {
 		return nil, err
 	}
@@ -108,11 +108,13 @@ func (r *ToolRegistry) ContextFilePaths(ctx context.Context, root string) ([]str
 		}
 		if entry.IsDir() {
 			rules := inherited
-			data, err := readIgnoreRules(policy, filepath.Join(abs, ".gitignore"))
-			if err == nil {
-				rules = append(append([]gitignore.GitIgnore(nil), inherited...), gitignore.New(bytes.NewReader(data), abs, nil))
-			} else if !errors.Is(err, fs.ErrNotExist) {
-				return fmt.Errorf("read ignore rules: %w", err)
+			if _, statErr := tree.Lstat(path.Join(rel, ".gitignore")); !errors.Is(statErr, fs.ErrNotExist) {
+				data, err := readIgnoreRules(policy, filepath.Join(abs, ".gitignore"))
+				if err == nil {
+					rules = append(append([]gitignore.GitIgnore(nil), inherited...), gitignore.New(bytes.NewReader(data), abs, nil))
+				} else if !errors.Is(err, fs.ErrNotExist) {
+					return fmt.Errorf("read ignore rules: %w", err)
+				}
 			}
 			scopes[rel] = rules
 			return nil

@@ -280,27 +280,15 @@ func TestNativeToolSchemasAreCachedSingletons(t *testing.T) {
 
 func rexToolForSchemaTest(t *testing.T, name string, sandboxed bool) Tool {
 	t.Helper()
+	spec := rexToolSpecByName(name)
+	if spec == nil {
+		t.Fatalf("unknown rex tool %q", name)
+	}
 	base := rexToolBase{name: name}
 	if sandboxed {
 		base.sandbox = &mockSandbox{}
 	}
-	switch name {
-	case "rex_inspect":
-		return &rexInspectTool{rexToolBase: base}
-	case "rex_layout":
-		return &rexLayoutTool{rexToolBase: base}
-	case "rex_terminal":
-		return &rexTerminalTool{rexToolBase: base}
-	case "rex_lua":
-		return &rexLuaTool{rexToolBase: base}
-	case "rex_api":
-		return &rexAPITool{rexToolBase: base}
-	case "rex_client":
-		return &rexClientTool{rexToolBase: base}
-	default:
-		t.Fatalf("unknown rex tool %q", name)
-		return nil
-	}
+	return &rexTool{rexToolBase: base, spec: spec}
 }
 
 func benchmarkBoundRegistry(b *testing.B, denyCount int) (*ToolRegistry, string) {

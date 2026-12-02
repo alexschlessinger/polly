@@ -226,16 +226,21 @@ func (r *ToolRegistry) sandboxPolicyOwner() *ToolRegistry {
 // currentSandboxPolicy returns the prepared base and the layers of the
 // registry holding this registry's policy.
 func (r *ToolRegistry) currentSandboxPolicy() (sandboxPolicy, error) {
+	policy, _, err := r.currentSandboxPolicyWithRevision()
+	return policy, err
+}
+
+func (r *ToolRegistry) currentSandboxPolicyWithRevision() (sandboxPolicy, uint64, error) {
 	owner := r.sandboxPolicyOwner()
 	owner.sandboxConfigMu.Lock()
 	defer owner.sandboxConfigMu.Unlock()
 	owner.trackSandboxDependentLocked(r)
 	base, err := owner.preparedBaseLocked()
 	if err != nil {
-		return sandboxPolicy{}, fmt.Errorf("prepare base sandbox config: %w", err)
+		return sandboxPolicy{}, 0, fmt.Errorf("prepare base sandbox config: %w", err)
 	}
 	// Changes replace the layer slice and never write into it.
-	return sandboxPolicy{base: base, layers: owner.sandboxLayers}, nil
+	return sandboxPolicy{base: base, layers: owner.sandboxLayers}, owner.sandboxPolicyRevision.Load(), nil
 }
 
 // trackSandboxDependentLocked includes dependent's own tools in changes to
@@ -259,18 +264,8 @@ func (r *ToolRegistry) trackSandboxDependentLocked(dependent *ToolRegistry) {
 // policy. active is false when no sandbox factory is configured, in which
 // case in-process access is unrestricted just like wrapped commands.
 func (r *ToolRegistry) SandboxReadPolicy() (cfg sandbox.Config, active bool, err error) {
-	if r.executionPolicy != nil {
-		return *r.executionPolicy, true, nil
-	}
-	if r.sandboxFactory == nil {
-		return sandbox.Config{}, false, nil
-	}
-	policy, err := r.currentSandboxPolicy()
-	if err != nil {
-		return sandbox.Config{}, true, err
-	}
-	cfg, err = policy.processConfig()
-	return cfg, true, err
+	cfg, _, active, err = r.sandboxReadPolicyWithRevision()
+	return cfg, active, err
 }
 
 // BaseSandboxPolicy is SandboxReadPolicy without the sandbox layers: the
@@ -315,17 +310,10 @@ func (r *ToolRegistry) sandboxReadPolicyWithRevision() (cfg sandbox.Config, rev 
 	if r.sandboxFactory == nil {
 		return sandbox.Config{}, 0, false, nil
 	}
-	owner := r.sandboxPolicyOwner()
-	owner.sandboxConfigMu.Lock()
-	owner.trackSandboxDependentLocked(r)
-	base, err := owner.preparedBaseLocked()
+	policy, rev, err := r.currentSandboxPolicyWithRevision()
 	if err != nil {
-		owner.sandboxConfigMu.Unlock()
-		return sandbox.Config{}, 0, true, fmt.Errorf("prepare base sandbox config: %w", err)
+		return sandbox.Config{}, 0, true, err
 	}
-	policy := sandboxPolicy{base: base, layers: owner.sandboxLayers}
-	rev = owner.sandboxPolicyRevision.Load()
-	owner.sandboxConfigMu.Unlock()
 	cfg, err = policy.processConfig()
 	return cfg, rev, true, err
 }

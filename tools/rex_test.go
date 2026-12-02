@@ -91,14 +91,19 @@ func TestRexToolsOptInAndSandboxFailClosed(t *testing.T) {
 	}
 }
 
+func newTestRexTool(name string, base rexToolBase) *rexTool {
+	base.name = name
+	return &rexTool{rexToolBase: base, spec: rexToolSpecByName(name)}
+}
+
 func TestRexToolsExecuteWithFakeRunner(t *testing.T) {
 	runner := &fakeRexToolRunner{}
-	inspect := &rexInspectTool{rexToolBase: rexToolBase{name: "rex_inspect", runner: runner}}
-	layout := &rexLayoutTool{rexToolBase: rexToolBase{name: "rex_layout", runner: runner}}
-	term := &rexTerminalTool{rexToolBase: rexToolBase{name: "rex_terminal", runner: runner}}
-	luaTool := &rexLuaTool{rexToolBase: rexToolBase{name: "rex_lua", runner: runner}}
-	apiTool := &rexAPITool{rexToolBase: rexToolBase{name: "rex_api", runner: runner}}
-	clientTool := &rexClientTool{rexToolBase: rexToolBase{name: "rex_client", runner: runner}}
+	inspect := newTestRexTool("rex_inspect", rexToolBase{runner: runner})
+	layout := newTestRexTool("rex_layout", rexToolBase{runner: runner})
+	term := newTestRexTool("rex_terminal", rexToolBase{runner: runner})
+	luaTool := newTestRexTool("rex_lua", rexToolBase{runner: runner})
+	apiTool := newTestRexTool("rex_api", rexToolBase{runner: runner})
+	clientTool := newTestRexTool("rex_client", rexToolBase{runner: runner})
 
 	// 1. rex_inspect version
 	runner.fn = func(_ context.Context, _ rex.CommandSpec) (rex.CommandResult, error) {
@@ -434,10 +439,9 @@ func TestRexToolsDirectAPIAndSandboxPolicyEnforcement(t *testing.T) {
 	}
 
 	// 1. Unsandboxed tool succeeds via direct API with empty PATH.
-	unsandboxed := &rexInspectTool{rexToolBase: rexToolBase{
-		name:   "rex_inspect",
+	unsandboxed := newTestRexTool("rex_inspect", rexToolBase{
 		dialFn: mockDial,
-	}}
+	})
 	out, err := unsandboxed.ExecuteOutput(context.Background(), map[string]any{"action": "version"})
 	if err != nil {
 		t.Fatalf("unsandboxed direct API version: %v", err)
@@ -452,12 +456,11 @@ func TestRexToolsDirectAPIAndSandboxPolicyEnforcement(t *testing.T) {
 	if err != nil {
 		t.Fatalf("PrepareConfig denied: %v", err)
 	}
-	deniedTool := &rexInspectTool{rexToolBase: rexToolBase{
-		name:       "rex_inspect",
+	deniedTool := newTestRexTool("rex_inspect", rexToolBase{
 		sandbox:    &mockSandbox{},
 		sandboxCfg: &deniedCfg,
 		dialFn:     mockDial,
-	}}
+	})
 	_, err = deniedTool.ExecuteOutput(context.Background(), map[string]any{"action": "version"})
 	var toolErr *ToolError
 	if !errors.As(err, &toolErr) || toolErr.Code != "sandbox_denied" {
@@ -475,12 +478,11 @@ func TestRexToolsDirectAPIAndSandboxPolicyEnforcement(t *testing.T) {
 	if err != nil {
 		t.Fatalf("PrepareConfig granted: %v", err)
 	}
-	grantedTool := &rexInspectTool{rexToolBase: rexToolBase{
-		name:       "rex_inspect",
+	grantedTool := newTestRexTool("rex_inspect", rexToolBase{
 		sandbox:    &mockSandbox{},
 		sandboxCfg: &grantedCfg,
 		dialFn:     mockDial,
-	}}
+	})
 	out, err = grantedTool.ExecuteOutput(context.Background(), map[string]any{"action": "version"})
 	if err != nil {
 		t.Fatalf("sandboxed with socket grant version: %v", err)
@@ -507,12 +509,11 @@ func TestRexToolsDirectAPIAndSandboxPolicyEnforcement(t *testing.T) {
 	if err != nil {
 		t.Fatalf("PrepareConfig net: %v", err)
 	}
-	netTool := &rexInspectTool{rexToolBase: rexToolBase{
-		name:       "rex_inspect",
+	netTool := newTestRexTool("rex_inspect", rexToolBase{
 		sandbox:    &mockSandbox{},
 		sandboxCfg: &netCfg,
 		dialFn:     mockDial,
-	}}
+	})
 	out, err = netTool.ExecuteOutput(context.Background(), map[string]any{
 		"action": "version",
 		"server": "ws://127.0.0.1:7297",
@@ -541,16 +542,16 @@ func TestRexToolsDirectAPIAndSandboxPolicyEnforcement(t *testing.T) {
 		t.Fatalf("SetSandboxLayer(add): %v", err)
 	}
 	loadedTool, _ := reg.Get("rex_inspect")
-	loadedTool.(*rexInspectTool).dialFn = mockDial
-	if _, err := loadedTool.(*rexInspectTool).ExecuteOutput(context.Background(), map[string]any{"action": "version"}); err != nil {
+	loadedTool.(*rexTool).dialFn = mockDial
+	if _, err := loadedTool.(*rexTool).ExecuteOutput(context.Background(), map[string]any{"action": "version"}); err != nil {
 		t.Fatalf("version with layer grant: %v", err)
 	}
 	if _, err := reg.SetSandboxLayer("rex-grant", nil); err != nil {
 		t.Fatalf("SetSandboxLayer(revoke): %v", err)
 	}
 	revokedTool, _ := reg.Get("rex_inspect")
-	revokedTool.(*rexInspectTool).dialFn = mockDial
-	_, err = revokedTool.(*rexInspectTool).ExecuteOutput(context.Background(), map[string]any{"action": "version"})
+	revokedTool.(*rexTool).dialFn = mockDial
+	_, err = revokedTool.(*rexTool).ExecuteOutput(context.Background(), map[string]any{"action": "version"})
 	if !errors.As(err, &toolErr) || toolErr.Code != "sandbox_denied" {
 		t.Fatalf("version after layer revoke err = %v, want sandbox_denied", err)
 	}

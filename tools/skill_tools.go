@@ -13,7 +13,8 @@ import (
 	"github.com/alexschlessinger/pollytool/skills"
 )
 
-// SkillActivateTool loads a skill's instructions and registers any executable scripts.
+// SkillActivateTool loads a skill's instructions, lists any bundled scripts,
+// and stages bundled MCP servers.
 type SkillActivateTool struct {
 	NativeTool
 	catalog  *skills.Catalog
@@ -177,50 +178,13 @@ func (t *SkillActivateTool) activate(ctx context.Context, name string) (string, 
 	var loadedMCPServers []string
 	allowedPatterns := parseAllowedToolPatterns(skill.AllowedTools)
 	if !alreadyActivated {
-		loadState := t.registry.snapshotMCPLoad()
-		defer t.registry.releaseMCPLoad(loadState)
+		loadState := t.registry.snapshotStagedLoad()
+		defer t.registry.releaseStagedLoad(loadState)
 
 		var records []stagedToolRecord
-
-		mcpFiles, err := skill.ListFiles("mcp")
+		records, loadedTools, loadedMCPServers, err = t.loadSkillMCPServers(ctx, skill)
 		if err != nil {
 			return "", err
-		}
-		for _, rel := range mcpFiles {
-			if strings.ToLower(filepath.Ext(rel)) != ".json" {
-				continue
-			}
-			configPath, err := skill.ResolvePath(rel)
-			if err != nil {
-				closeStagedToolRecords(records)
-				return "", err
-			}
-			absConfig, err := filepath.Abs(configPath)
-			if err != nil {
-				closeStagedToolRecords(records)
-				return "", err
-			}
-			routes, resolvedConfig := localRoutes(absConfig)
-			if err := t.checkMCPConfigRead(routes...); err != nil {
-				closeStagedToolRecords(records)
-				return "", fmt.Errorf("load skill MCP config %s: %w", rel, err)
-			}
-			configs, err := loadMCPConfigRegular(resolvedConfig)
-			if err != nil {
-				closeStagedToolRecords(records)
-				return "", fmt.Errorf("load skill MCP config %s: %w", rel, err)
-			}
-
-			prepared, result, err := t.registry.prepareMCPServerConfigWithNamespacePrefix(ctx, resolvedConfig, "", configs, skill.Name)
-			if err != nil {
-				closeStagedToolRecords(records)
-				return "", fmt.Errorf("load skill MCP config %s: %w", rel, err)
-			}
-			records = append(records, prepared...)
-			for _, server := range result.Servers {
-				loadedMCPServers = append(loadedMCPServers, server.Name)
-				loadedTools = append(loadedTools, server.ToolNames...)
-			}
 		}
 
 		if err := t.registry.stagePreparedToolsChecked(ctx, loadState, records, allowedPatterns, loadedTools); err != nil {
@@ -322,11 +286,82 @@ func (t *SkillActivateTool) ActivatedSkills() []string {
 	return skills
 }
 
+func (t *SkillActivateTool) loadSkillMCPServers(ctx context.Context, skill *skills.Skill) ([]stagedToolRecord, []string, []string, error) {
+	var records []stagedToolRecord
+	committed := false
+	defer func() {
+		if !committed {
+			closeStagedToolRecords(records)
+		}
+	}()
+	mcpFiles, err := skill.ListFiles("mcp")
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	var loadedTools, loadedMCPServers []string
+	for _, rel := range mcpFiles {
+		if strings.ToLower(filepath.Ext(rel)) != ".json" {
+			continue
+		}
+		configPath, err := skill.ResolvePath(rel)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		absConfig, err := filepath.Abs(configPath)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		routes, resolvedConfig := localRoutes(absConfig)
+		if err := t.checkMCPConfigRead(routes...); err != nil {
+			return nil, nil, nil, fmt.Errorf("load skill MCP config %s: %w", rel, err)
+		}
+		configs, err := loadMCPConfigRegular(resolvedConfig)
+		if err != nil {
+			return nil, nil, nil, fmt.Errorf("load skill MCP config %s: %w", rel, err)
+		}
+
+		prepared, result, err := t.registry.prepareMCPServerConfigWithNamespacePrefix(ctx, resolvedConfig, "", configs, skill.Name)
+		if err != nil {
+			return nil, nil, nil, fmt.Errorf("load skill MCP config %s: %w", rel, err)
+		}
+		records = append(records, prepared...)
+		for _, server := range result.Servers {
+			loadedMCPServers = append(loadedMCPServers, server.Name)
+			loadedTools = append(loadedTools, server.ToolNames...)
+		}
+	}
+	committed = true
+	return records, loadedTools, loadedMCPServers, nil
+}
+
 // toolsLoadedBy returns the tools the named skill's activation loaded here.
 func (t *SkillActivateTool) toolsLoadedBy(skill string) []string {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	return append([]string(nil), t.skillTools[skill]...)
+}
+
+// snapshotSkillTools returns a copy of all activated skills and their loaded tools.
+func (t *SkillActivateTool) snapshotSkillTools() map[string][]string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	snapshot := make(map[string][]string, len(t.skillTools))
+	for name, loaded := range t.skillTools {
+		snapshot[name] = append([]string(nil), loaded...)
+	}
+	return snapshot
+}
+
+// seedDerived initializes a derived activate tool's inherited and withheld skill sets.
+func (t *SkillActivateTool) seedDerived(inherited, withheld map[string][]string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for name, loaded := range inherited {
+		t.skillTools[name] = loaded
+	}
+	for name, hidden := range withheld {
+		t.unavailable[name] = hidden
+	}
 }
 
 // withoutStrings returns names without the entries in drop, keeping order.

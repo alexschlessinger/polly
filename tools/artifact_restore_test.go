@@ -258,6 +258,68 @@ func TestRestoreArtifactRegistrationFollowsSourceSkillPolicies(t *testing.T) {
 	}
 }
 
+func TestPrivateMutationRegistrationGeneralizesAcrossNamesOnBoundRegistries(t *testing.T) {
+	source := NewToolRegistry(nil, WithNativeTools(), WithUnsafeNoSandbox())
+	defer source.Close()
+
+	// Unfiltered bound registry: arbitrary RegisterPrivateMutation tool works
+	// both on a derived child and directly on the bound registry, while
+	// ordinary unregistered tools stay filtered out by visible.
+	binding, err := NativeOpenTools(source)(context.Background(), ToolScope{Root: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer binding.Close()
+
+	binding.Registry.Register(&Func{Name: "unlisted_ordinary"})
+	if _, ok := binding.Registry.Get("unlisted_ordinary"); ok {
+		t.Fatal("ordinary tool registered on bound registry bypassed visible filter")
+	}
+
+	private := binding.Registry.Derive()
+	defer private.Close()
+	private.RegisterPrivateMutation(&Func{Name: "custom_mutation"})
+	if _, ok := private.Get("custom_mutation"); !ok {
+		t.Fatal("custom private mutation hidden on derived child of bound registry")
+	}
+	source.stageSkillAllowance([]string{"read_*"}, nil)
+	source.CommitPendingChanges()
+	if _, ok := private.Get("custom_mutation"); ok {
+		t.Fatal("source skill policy did not restrict custom private mutation")
+	}
+	source.stageSkillAllowance([]string{"custom_mutation"}, nil)
+	source.CommitPendingChanges()
+	if _, ok := private.Get("custom_mutation"); !ok {
+		t.Fatal("source skill allowance did not reach custom private mutation")
+	}
+
+	binding.Registry.RegisterPrivateMutation(&Func{Name: "direct_mutation"})
+	if _, ok := binding.Registry.Get("direct_mutation"); ok {
+		t.Fatal("source skill policy did not restrict direct private mutation on bound registry")
+	}
+	source.stageSkillAllowance([]string{"direct_mutation"}, nil)
+	source.CommitPendingChanges()
+	if _, ok := binding.Registry.Get("direct_mutation"); !ok {
+		t.Fatal("direct private mutation on bound registry blocked despite source allowance")
+	}
+
+	// Explicit AllowedTools on ToolScope still gates private mutations.
+	restricted, err := NativeOpenTools(source)(context.Background(), ToolScope{
+		Root:         t.TempDir(),
+		AllowedTools: []string{"read_*"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer restricted.Close()
+	restrictedChild := restricted.Registry.Derive()
+	defer restrictedChild.Close()
+	restrictedChild.RegisterPrivateMutation(&Func{Name: "custom_mutation"})
+	if _, ok := restrictedChild.Get("custom_mutation"); ok {
+		t.Fatal("explicit ToolScope.AllowedTools did not block custom private mutation")
+	}
+}
+
 func TestRestoreArtifactRequiresExistingParent(t *testing.T) {
 	dir := t.TempDir()
 	ref := artifacts.RefForBlob(artifacts.Blob{Data: []byte("artifact")})

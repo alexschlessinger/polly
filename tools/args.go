@@ -1,5 +1,27 @@
 package tools
 
+import (
+	"encoding/json"
+	"errors"
+)
+
+var errNotNumeric = errors.New("not a number")
+
+func asFloat64(v any) (float64, error) {
+	switch n := v.(type) {
+	case float64:
+		return n, nil
+	case int:
+		return float64(n), nil
+	case int64:
+		return float64(n), nil
+	case json.Number:
+		return n.Float64()
+	default:
+		return 0, errNotNumeric
+	}
+}
+
 // Args wraps map[string]any with typed accessors for tool arguments.
 // JSON unmarshals numbers as float64, so direct type assertions on int
 // will panic. Use Args helpers instead.
@@ -30,16 +52,10 @@ func (a Args) Int(key string, defaultValue int) int {
 
 // Float returns the float64 value for key. Returns defaultValue if missing or wrong type.
 func (a Args) Float(key string, defaultValue float64) float64 {
-	switch v := a[key].(type) {
-	case float64:
-		return v
-	case int:
-		return float64(v)
-	case int64:
-		return float64(v)
-	default:
-		return defaultValue
+	if f, err := asFloat64(a[key]); err == nil {
+		return f
 	}
+	return defaultValue
 }
 
 // Bool returns the boolean value for key, or false if missing or wrong type.

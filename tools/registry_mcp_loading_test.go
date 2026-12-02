@@ -9,8 +9,10 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/alexschlessinger/pollytool/tools/sandbox"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -356,5 +358,171 @@ func TestNativeMCPBindingPreservesNamespaceOwnershipAndOutput(t *testing.T) {
 			t.Fatal("binding closed wrong owner")
 		}
 		previous = client
+	}
+}
+
+func TestLoadMCPServerStartsMultipleServersConcurrently(t *testing.T) {
+	newBarrierServers := func(toolA, toolB string) (string, string) {
+		arrived := make(chan struct{}, 2)
+		release := make(chan struct{})
+		var releaseOnce sync.Once
+		makeServer := func(toolName string) string {
+			srv := mcp.NewServer(&mcp.Implementation{Name: toolName, Version: "1.0.0"}, nil)
+			srv.AddTool(&mcp.Tool{
+				Name:        toolName,
+				Description: toolName,
+				InputSchema: map[string]any{"type": "object"},
+			}, func(context.Context, *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+				return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: toolName}}}, nil
+			})
+			handler := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return srv }, nil)
+			var firstHit atomic.Bool
+			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if firstHit.CompareAndSwap(false, true) {
+					arrived <- struct{}{}
+					select {
+					case <-release:
+					case <-r.Context().Done():
+						return
+					}
+				}
+				handler.ServeHTTP(w, r)
+			}))
+			t.Cleanup(func() {
+				releaseOnce.Do(func() { close(release) })
+				ts.CloseClientConnections()
+				ts.Close()
+			})
+			return ts.URL
+		}
+		go func() {
+			<-arrived
+			<-arrived
+			releaseOnce.Do(func() { close(release) })
+		}()
+		return makeServer(toolA), makeServer(toolB)
+	}
+
+	urlA, urlB := newBarrierServers("ping", "pong")
+	cfg := MCPServersConfig{MCPServers: map[string]MCPConfig{
+		"alpha": {Transport: "streamable", URL: urlA},
+		"beta":  {Transport: "streamable", URL: urlB},
+	}}
+	data, err := json.Marshal(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "multi.json")
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	r := NewToolRegistry(nil)
+	defer r.Close()
+	result, err := r.LoadMCPServerContext(ctx, path)
+	if err != nil {
+		t.Fatalf("concurrent multi-server load failed: %v", err)
+	}
+	if len(result.Servers) != 2 || result.Servers[0].Name != "alpha" || result.Servers[1].Name != "beta" {
+		t.Fatalf("servers = %+v; want sorted [alpha beta]", result.Servers)
+	}
+	if _, ok := r.Get("alpha__ping"); !ok {
+		t.Fatal("missing alpha__ping")
+	}
+	if _, ok := r.Get("beta__pong"); !ok {
+		t.Fatal("missing beta__pong")
+	}
+
+	// LoadRegistry also prepares independent MCP servers concurrently.
+	url1, url2 := newBarrierServers("t1", "t2")
+	cfg2 := MCPServersConfig{MCPServers: map[string]MCPConfig{
+		"one": {Transport: "streamable", URL: url1},
+		"two": {Transport: "streamable", URL: url2},
+	}}
+	data2, err := json.Marshal(cfg2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path2 := filepath.Join(t.TempDir(), "restore.json")
+	if err := os.WriteFile(path2, data2, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	restored, err := LoadRegistry([]ToolLoaderInfo{
+		{Name: "one__t1", Type: "mcp", Source: path2 + "#one"},
+		{Name: "two__t2", Type: "mcp", Source: path2 + "#two"},
+	})
+	if err != nil {
+		t.Fatalf("LoadRegistry concurrent restore failed: %v", err)
+	}
+	defer restored.Close()
+	if _, ok := restored.Get("one__t1"); !ok {
+		t.Fatal("missing restored one__t1")
+	}
+	if _, ok := restored.Get("two__t2"); !ok {
+		t.Fatal("missing restored two__t2")
+	}
+}
+
+func TestLoadMCPServerConcurrentFailureReportsCauseAndClosesPeers(t *testing.T) {
+	goodServer := mcp.NewServer(&mcp.Implementation{Name: "good", Version: "1"}, nil)
+	goodServer.AddTool(&mcp.Tool{Name: "probe", InputSchema: map[string]any{"type": "object"}}, func(context.Context, *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		return &mcp.CallToolResult{}, nil
+	})
+	var closedOK atomic.Int32
+	goodListed := make(chan struct{})
+	var listedOnce sync.Once
+	goodHandler := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return goodServer }, nil)
+	goodTS := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodDelete {
+			closedOK.Add(1)
+		}
+		goodHandler.ServeHTTP(w, r)
+		// Streamable MCP setup issues initialize, notifications/initialized, and tools/list.
+		if r.Method == http.MethodPost && r.Header.Get("Mcp-Session-Id") != "" {
+			listedOnce.Do(func() { close(goodListed) })
+		}
+	}))
+	t.Cleanup(func() {
+		goodTS.CloseClientConnections()
+		goodTS.Close()
+	})
+
+	badTS := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-goodListed:
+		case <-time.After(2 * time.Second):
+		case <-r.Context().Done():
+			return
+		}
+		http.Error(w, "boom", http.StatusInternalServerError)
+	}))
+	defer badTS.Close()
+
+	cfg := MCPServersConfig{MCPServers: map[string]MCPConfig{
+		"good": {Transport: "streamable", URL: goodTS.URL},
+		"bad":  {Transport: "streamable", URL: badTS.URL},
+	}}
+	data, err := json.Marshal(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "partial-fail.json")
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	r := NewToolRegistry(nil)
+	defer r.Close()
+	_, err = r.LoadMCPServer(path)
+	if err == nil || !strings.Contains(err.Error(), "server bad:") {
+		t.Fatalf("err = %v; want error naming failing server bad", err)
+	}
+	if r.Count() != 0 {
+		t.Fatalf("partial tools registered on failure: %d", r.Count())
+	}
+	if closedOK.Load() == 0 {
+		t.Fatal("peer server session was not closed after sibling failure")
 	}
 }
