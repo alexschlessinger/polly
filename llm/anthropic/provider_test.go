@@ -752,6 +752,25 @@ func TestThinkingBlockBindingFallbacks(t *testing.T) {
 			},
 		},
 		{
+			// Signed tool call turn: stripping thinking blocks must keep the
+			// tool_use call intact alongside its matching tool_result.
+			Role: messages.MessageRoleAssistant,
+			ToolCalls: []messages.ChatMessageToolCall{
+				{ID: "toolu_1", Name: "lookup", Arguments: `{"q":"alpha"}`},
+			},
+			Metadata: map[string]any{
+				ThinkingBlocksKey: []map[string]any{
+					{"type": "thinking", "thinking": "plan lookup", "signature": "stale-sig-tool"},
+				},
+			},
+		},
+		{
+			Role:       messages.MessageRoleTool,
+			ToolCallID: "toolu_1",
+			ToolName:   "lookup",
+			Content:    "found alpha",
+		},
+		{
 			// Assistant turn with only a thinking block: stripping must omit it
 			// rather than sending empty content: [].
 			Role: messages.MessageRoleAssistant,
@@ -762,6 +781,35 @@ func TestThinkingBlockBindingFallbacks(t *testing.T) {
 			},
 		},
 		{Role: messages.MessageRoleUser, Content: "second"},
+	}
+
+	assertStrippedHistory := func(t *testing.T, msgs []MessageParam) {
+		t.Helper()
+		if hasReplayedThinkingBlocks(msgs) {
+			t.Fatalf("still had thinking blocks: %+v", msgs)
+		}
+		// Thinking-only assistant message was omitted; 5 messages remain:
+		// user("first"), assistant("answer"), assistant(tool_use), user(tool_result), user("second").
+		if len(msgs) != 5 {
+			t.Fatalf("message count = %d, want 5: %+v", len(msgs), msgs)
+		}
+		if len(msgs[1].Content) != 1 || msgs[1].Content[0].Type != "text" || msgs[1].Content[0].Text != "answer" {
+			t.Errorf("assistant text turn = %+v, want [text:answer]", msgs[1].Content)
+		}
+		if len(msgs[2].Content) != 1 {
+			t.Fatalf("tool_use turn blocks = %+v, want 1 block", msgs[2].Content)
+		}
+		call := msgs[2].Content[0]
+		if call.Type != "tool_use" || call.ID != "toolu_1" || call.Name != "lookup" || string(call.Input) != `{"q":"alpha"}` {
+			t.Errorf("tool_use block = %+v, want toolu_1 lookup {\"q\":\"alpha\"}", call)
+		}
+		if len(msgs[3].Content) != 1 {
+			t.Fatalf("tool_result turn blocks = %+v, want 1 block", msgs[3].Content)
+		}
+		res := msgs[3].Content[0]
+		if res.Type != "tool_result" || res.ToolUseID != "toolu_1" || len(res.Content) != 1 || res.Content[0].Text != "found alpha" {
+			t.Errorf("tool_result block = %+v, want toolu_1 'found alpha'", res)
+		}
 	}
 
 	writeOK := func(w http.ResponseWriter, stream bool) {
@@ -875,16 +923,7 @@ func TestThinkingBlockBindingFallbacks(t *testing.T) {
 			if !hasReplayedThinkingBlocks(seen[0].req.Messages) {
 				t.Errorf("attempt 1 should include replayed thinking blocks")
 			}
-			if hasReplayedThinkingBlocks(seen[1].req.Messages) {
-				t.Errorf("attempt 2 still had thinking blocks: %+v", seen[1].req.Messages)
-			}
-			// Thinking-only assistant message was omitted; 3 messages remain: user, assistant("answer"), user.
-			if len(seen[1].req.Messages) != 3 {
-				t.Fatalf("attempt 2 message count = %d, want 3", len(seen[1].req.Messages))
-			}
-			if gotText := seen[1].req.Messages[1].Content[0].Text; gotText != "answer" {
-				t.Errorf("attempt 2 assistant text = %q, want %q", gotText, "answer")
-			}
+			assertStrippedHistory(t, seen[1].req.Messages)
 		})
 
 		t.Run(mode+"/unsupported_block_binding_drops_binding_and_keeps_thinking", func(t *testing.T) {
@@ -962,9 +1001,10 @@ func TestThinkingBlockBindingFallbacks(t *testing.T) {
 			if len(seen) != 3 {
 				t.Fatalf("attempts = %d, want 3", len(seen))
 			}
-			if seen[2].beta != "" || hasReplayedThinkingBlocks(seen[2].req.Messages) {
-				t.Errorf("attempt 3 should have no beta header and no thinking blocks")
+			if seen[2].beta != "" {
+				t.Errorf("attempt 3 beta = %q, want empty", seen[2].beta)
 			}
+			assertStrippedHistory(t, seen[2].req.Messages)
 		})
 
 		t.Run(mode+"/unrelated_400_is_not_retried", func(t *testing.T) {
