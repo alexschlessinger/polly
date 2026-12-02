@@ -7,12 +7,12 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"reflect"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/alexschlessinger/pollytool/messages"
+	"github.com/alexschlessinger/pollytool/sessions/internal/updatelog"
 )
 
 // holdCheckpoints keeps checkpoints from running on their own for the rest of
@@ -50,7 +50,7 @@ func crashStore(t *testing.T, store *SQLiteStore) {
 	store.cancel(ErrStoreClosed)
 	store.wg.Wait()
 	if log != nil {
-		if err := log.close(false); err != nil {
+		if err := log.Close(false); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -60,19 +60,19 @@ func crashStore(t *testing.T, store *SQLiteStore) {
 }
 
 // readOwnLog reads what the store has written to its part of the log.
-func readOwnLog(t *testing.T, store *SQLiteStore, path string) []loggedUpdate {
+func readOwnLog(t *testing.T, store *SQLiteStore, path string) []updatelog.Entry {
 	t.Helper()
-	files, err := filepath.Glob(filepath.Join(logDir(path), store.writer.owner()+"-*.log"))
+	files, err := filepath.Glob(filepath.Join(updatelog.Dir(path), store.writer.owner()+"-*.log"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	var updates []loggedUpdate
+	var updates []updatelog.Entry
 	for _, file := range files {
 		data, err := os.ReadFile(file)
 		if err != nil {
 			t.Fatal(err)
 		}
-		_, read, err := readLogFile(data)
+		_, read, err := updatelog.ReadFile(data)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -114,7 +114,7 @@ func storedMessages(t *testing.T, store *SQLiteStore) int {
 
 func logFiles(t *testing.T, path string) []string {
 	t.Helper()
-	entries, err := os.ReadDir(logDir(path))
+	entries, err := os.ReadDir(updatelog.Dir(path))
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		t.Fatal(err)
 	}
@@ -123,91 +123,6 @@ func logFiles(t *testing.T, path string) []string {
 		names = append(names, entry.Name())
 	}
 	return names
-}
-
-func testLogUpdate(n byte) queuedUpdate {
-	id := func(b byte) []byte { return append(make([]byte, 15), b) }
-	update := queuedUpdate{
-		parent: id(1), parentToken: id(2), session: id(3), sessionToken: id(4),
-		sequence: int64(n), nowNS: 1700000000000000000 + int64(n),
-		appended:   [][]byte{[]byte(`{"role":"user","content":"a"}`), []byte(`{}`)},
-		transcript: &TranscriptIdentity{Execution: "e", Generation: 2, Sequence: int64(n) + 2},
-		changes: map[string]map[string]json.RawMessage{
-			"task": {"kept": json.RawMessage(`{"n":1}`), "gone": nil},
-			"mail": {"m": json.RawMessage(`[]`)},
-		},
-	}
-	// Every other update carries an outcome, and every third no transcript.
-	if n%2 == 0 {
-		update.outcome = ReportPaused
-	}
-	if n%3 == 0 {
-		update.transcript = nil
-	}
-	return update
-}
-
-// A log file gives back the updates appended to it, with the place each was
-// accepted at, and a file cut short or damaged gives back the updates of the
-// frames before the damage.
-func TestUpdateLogReadsWhatWasAppendedUpToDamage(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "polly.db")
-	log, err := openUpdateLog(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var want []loggedUpdate
-	var ends []int64
-	place := uint64(1)
-	for _, batch := range []int{1, 3, 2} {
-		var encoded []byte
-		first := place
-		for range batch {
-			update := testLogUpdate(byte(place))
-			if encoded, err = appendLogUpdate(encoded, &update); err != nil {
-				t.Fatal(err)
-			}
-			want = append(want, loggedUpdate{place, update})
-			place++
-		}
-		if err := log.append(first, place-1, encoded); err != nil {
-			t.Fatal(err)
-		}
-		ends = append(ends, log.size)
-	}
-	file := log.files[0].path
-	if err := log.close(false); err != nil {
-		t.Fatal(err)
-	}
-	whole, err := os.ReadFile(file)
-	if err != nil {
-		t.Fatal(err)
-	}
-	flipped := append([]byte(nil), whole...)
-	flipped[ends[0]+20] ^= 1
-	for name, tc := range map[string]struct {
-		data []byte
-		want int
-	}{
-		"whole":               {whole, 6},
-		"cut inside a frame":  {whole[:ends[1]+9], 4},
-		"cut inside a header": {whole[:ends[0]+3], 1},
-		"zeros after":         {append(append([]byte(nil), whole...), make([]byte, 4096)...), 6},
-		"garbage after":       {append(append([]byte(nil), whole...), []byte("not a frame at all")...), 6},
-		"a bit flipped":       {flipped, 1},
-		"header only":         {whole[:logHeaderBytes], 0},
-	} {
-		owner, got, err := readLogFile(tc.data)
-		if err != nil || !reflect.DeepEqual(owner, log.owner) {
-			t.Fatalf("%s: owner %x, %v", name, owner, err)
-		}
-		if len(got) != tc.want || tc.want > 0 && !reflect.DeepEqual(got, want[:tc.want]) {
-			t.Fatalf("%s: read %d updates, want the first %d:\n%+v", name, len(got), tc.want, got)
-		}
-	}
-	if _, _, err := readLogFile(whole[:10]); err == nil {
-		t.Fatal("a file without a header was read as a log")
-	}
 }
 
 // A store that dies leaves in its log the updates no checkpoint wrote. The

@@ -3,12 +3,13 @@ package sessions
 import (
 	"bytes"
 	"context"
-	"encoding/hex"
 	"encoding/json"
 	"log/slog"
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/alexschlessinger/pollytool/sessions/internal/updatelog"
 )
 
 // checkpointDelay is how long an accepted update may wait before the store
@@ -235,7 +236,7 @@ type coordinationWriter struct {
 	started                   bool
 	logDone, applyDone        chan struct{}
 	// log is this handle's part of the update log; a memory store has none.
-	log     *updateLog
+	log     *updatelog.Log
 	logging atomic.Bool
 }
 
@@ -251,7 +252,7 @@ func newCoordinationWriter(store *SQLiteStore) *coordinationWriter {
 // store cannot keep an update it has not written, so it stops answering
 // updates from memory.
 func (w *coordinationWriter) openLog(path string) {
-	log, err := openUpdateLog(path)
+	log, err := updatelog.Open(path)
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if err != nil {
@@ -266,7 +267,7 @@ func (w *coordinationWriter) openLog(path string) {
 
 // attachLog binds an already-opened update log to the writer, for memory-to-disk
 // promotion where open errors must fail before handles swap.
-func (w *coordinationWriter) attachLog(log *updateLog) {
+func (w *coordinationWriter) attachLog(log *updatelog.Log) {
 	w.mu.Lock()
 	w.log = log
 	w.logging.Store(log != nil)
@@ -280,7 +281,7 @@ func (w *coordinationWriter) owner() string {
 	if w.log == nil {
 		return ""
 	}
-	return hex.EncodeToString(w.log.owner)
+	return w.log.OwnerHex()
 }
 
 // healthy reports whether the writer can still take updates.
@@ -301,7 +302,7 @@ func wake(signal chan struct{}) {
 func (w *coordinationWriter) accept(ctx context.Context, update *queuedUpdate) (place uint64, kept bool, err error) {
 	var encoded []byte
 	if w.logging.Load() {
-		if encoded, err = appendLogUpdate(nil, update); err != nil {
+		if encoded, err = encodeLogUpdate(nil, update); err != nil {
 			return 0, false, err
 		}
 	}
@@ -335,7 +336,7 @@ func (w *coordinationWriter) accept(ctx context.Context, update *queuedUpdate) (
 	}
 	if w.log != nil && encoded == nil {
 		// The store was promoted to disk while this update was on its way.
-		if encoded, err = appendLogUpdate(nil, update); err != nil {
+		if encoded, err = encodeLogUpdate(nil, update); err != nil {
 			w.mu.Unlock()
 			return 0, false, err
 		}
@@ -706,10 +707,10 @@ func (w *coordinationWriter) finish() {
 		return
 	}
 	if clean {
-		err := w.store.execNowTimeout(context.Background(), 2*time.Second, `DELETE FROM update_log_marks WHERE owner = ?`, log.owner)
+		err := w.store.execNowTimeout(context.Background(), 2*time.Second, `DELETE FROM update_log_marks WHERE owner = ?`, log.Owner())
 		clean = err == nil
 	}
-	_ = log.close(clean)
+	_ = log.Close(clean)
 }
 
 // lose notes that the lease token on the session id was taken while updates
