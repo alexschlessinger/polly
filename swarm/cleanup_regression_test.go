@@ -224,6 +224,31 @@ func TestSettleWaitsDuringActiveWorkflowBetweenStepsAndMidLaunch(t *testing.T) {
 		}
 	})
 
+	t.Run("launching step beside a parked one", func(t *testing.T) {
+		t.Parallel()
+		x := seedState()
+		x.s.Workflows["wf"] = &workflow.Report{
+			ID:     "wf",
+			Run:    "run",
+			Status: "running",
+			Steps: []workflow.Step{
+				{Operation: workflow.Operation{ID: "wf/0", Kind: "agent"}, Status: "running"},
+				{Operation: workflow.Operation{ID: "wf/1", Kind: "agent"}, Status: "running"},
+			},
+		}
+		// wf/0's member is parked awaiting the parent. wf/1 has not committed
+		// its execution yet, and the parked one is not its own.
+		x.exec("e0", "a", "waiting", "wf").Request.CallID = "wf/0"
+		if !workRunning(x.s) {
+			t.Fatal("workRunning returned false while a step launches beside a parked one")
+		}
+		// Once every running step has its own parked execution, nothing moves.
+		x.exec("e1", "b", "waiting", "wf").Request.CallID = "wf/1"
+		if workRunning(x.s) {
+			t.Fatal("workRunning returned true with every running step parked")
+		}
+	})
+
 	t.Run("mid-launch active invocation before edit commits", func(t *testing.T) {
 		t.Parallel()
 		enteredEdit := make(chan struct{})

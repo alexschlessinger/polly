@@ -89,9 +89,14 @@ func isWorkflowAgentStep(kind string) bool {
 	return kind == "agent" || kind == "followup"
 }
 
+// workflowHasWaitingExecution reports a parked execution of the workflow that
+// no step claims by call ID: the one a running agent step without an
+// execution of its own may be waiting on. An execution launched for another
+// step carries that step's call ID, and says nothing of a step that is still
+// launching.
 func workflowHasWaitingExecution(s *State, workflowID string) bool {
 	for _, e := range s.Executions {
-		if e.Workflow == workflowID && e.Status == "waiting" {
+		if e.Workflow == workflowID && e.Status == "waiting" && e.Request.CallID == "" {
 			return true
 		}
 	}
