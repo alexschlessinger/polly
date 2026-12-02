@@ -339,6 +339,12 @@ func projectSelectedImages(history []messages.ChatMessage, selection imageSelect
 	return history, hydrated, owned, nil
 }
 
+// containsFilenameMention reports whether text mentions name as a standalone
+// filename rather than as a substring of another filename (such as
+// "new_chart.png" or "chart.png.bak"). '_', '-', and '.' stay in the identifier
+// set on purpose (so Markdown "_chart.png_" is deliberately not matched); a
+// trailing run of periods is treated as punctuation when followed by a
+// non-identifier byte, and an ellipsis ("...") always ends the mention.
 func containsFilenameMention(text, name string) bool {
 	if name == "" {
 		return false
@@ -354,8 +360,11 @@ func containsFilenameMention(text, name string) bool {
 		start := offset + idx
 		end := start + len(name)
 		leftOK := start == 0 || !isIdent(text[start-1])
-		rightOK := end == len(text) || !isIdent(text[end]) ||
-			(text[end] == '.' && (end+1 == len(text) || !isIdent(text[end+1])))
+		k := end
+		for k < len(text) && text[k] == '.' {
+			k++
+		}
+		rightOK := k == len(text) || !isIdent(text[k]) || k-end >= 3
 		if leftOK && rightOK {
 			return true
 		}

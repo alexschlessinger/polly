@@ -288,6 +288,33 @@ func TestSelectProjectedImagesAllowsDisambiguatedFilenameAndChecksBoundaries(t *
 	}
 }
 
+func TestContainsFilenameMentionBoundaries(t *testing.T) {
+	for _, tc := range []struct {
+		text string
+		want bool
+	}{
+		{"check chart.png", true},
+		{"check chart.png.", true},
+		{"what's wrong in chart.png...", true},
+		{"what's wrong in chart.png...)", true},
+		{"chart.png...and why", true},
+		{"check chart.png.. ", true},
+		{"check `chart.png` and *chart.png*", true},
+		{"see dir/chart.png", true},
+		{"ignore new_chart.png, check chart.png...", true},
+		{"check chart.png.bak", false},
+		{"check chart.png..bak", false},
+		{"check new_chart.png", false},
+		{"check old-chart.png", false},
+		{"check chart.png_v2", false},
+		{"check _chart.png_", false}, // deliberately unmatched: '_' stays an identifier byte
+	} {
+		if got := containsFilenameMention(tc.text, "chart.png"); got != tc.want {
+			t.Errorf("containsFilenameMention(%q, %q) = %v, want %v", tc.text, "chart.png", got, tc.want)
+		}
+	}
+}
+
 func TestBoundMessageDoesNotDuplicateMiddleOnManyTinyParts(t *testing.T) {
 	store := newTestArtifactStore()
 	parts := make([]messages.ContentPart, 200)
