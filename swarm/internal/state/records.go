@@ -465,3 +465,18 @@ func (x setIndex[K]) remove(key K, id string) {
 		delete(x, key)
 	}
 }
+
+// ValidSnapshot reports whether snapshot is a complete captured Git snapshot
+// matching id.
+func ValidSnapshot(snapshot *worktree.Snapshot, id string) bool {
+	return snapshot != nil && id != "" && snapshot.ID == id && snapshot.Tree != "" && snapshot.Commit != "" && snapshot.Source != ""
+}
+
+// SnapshotCommit returns the commit hash of snapshot id in s, or "" if absent
+// or incomplete.
+func SnapshotCommit(s *State, id string) string {
+	if snapshot := s.Snapshots[id]; ValidSnapshot(snapshot, id) {
+		return snapshot.Commit
+	}
+	return ""
+}

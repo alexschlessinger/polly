@@ -466,7 +466,7 @@ func (r *Runtime) inspectPublications(ctx context.Context, a tools.Args) (any, e
 		if selected == "" && !strings.Contains(strings.ToLower(p.Text), query) && strings.ToLower(p.ID) != query && strings.ToLower(p.Key) != query {
 			continue
 		}
-		items = append(items, presentPublicationWith(s, p, confs.confirmations(s, p)))
+		items = append(items, presentPublicationWith(s, p, confs.Confirmations(s, p)))
 	}
 	return pageInspection(items, a)
 }

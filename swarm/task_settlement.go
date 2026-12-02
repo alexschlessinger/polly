@@ -36,7 +36,7 @@ func taskSnapshots(s *State, task *Task) (base, submitted *worktree.Snapshot) {
 }
 
 func validTaskSnapshot(snapshot *worktree.Snapshot, id string) bool {
-	return snapshot != nil && id != "" && snapshot.ID == id && snapshot.Tree != "" && snapshot.Commit != "" && snapshot.Source != ""
+	return swarmstate.ValidSnapshot(snapshot, id)
 }
 
 func unchangedTask(s *State, task *Task) bool {

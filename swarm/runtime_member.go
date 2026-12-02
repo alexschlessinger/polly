@@ -487,10 +487,9 @@ func (r *Runtime) executeMemberSlice(ctx context.Context, i *invocation, s *Stat
 		if structured == nil || e.Completion.Task != m.Task || task == nil || task.Owner != m.ID || task.Execution != e.ID || task.Status != "running" {
 			return AgentResult{}, errors.New("saved typed completion task ownership changed")
 		}
-		if err := structured.validator.Validate(e.Completion.Value); err != nil {
+		if err := structured.acceptSaved(e.Completion); err != nil {
 			return AgentResult{}, fmt.Errorf("saved completion: %w", err)
 		}
-		structured.accepted = e.Completion
 	} else {
 		response, runErr = a.Run(ctx, &req, cb)
 	}
@@ -536,10 +535,11 @@ func (r *Runtime) executeMemberSlice(ctx context.Context, i *invocation, s *Stat
 		}
 	}
 	if runErr == nil && structured != nil {
-		if structured.accepted == nil {
+		accepted := structured.accepted()
+		if accepted == nil {
 			return result, errors.New("missing validated completion")
 		}
-		result.Value = structured.accepted.Value
+		result.Value = accepted.Value
 	}
 	// Outputs are sealed before the result exists: the files are artifacts of
 	// the member's session and pinned to the family before anything can
