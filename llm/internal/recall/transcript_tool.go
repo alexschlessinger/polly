@@ -1,4 +1,4 @@
-package llm
+package recall
 
 import (
 	"context"
@@ -12,32 +12,37 @@ import (
 	"github.com/alexschlessinger/pollytool/tools"
 )
 
-// readTranscriptTool pages and searches the run's durable conversation record
+// ReadTranscriptTool pages and searches the run's durable conversation record
 // — the history the caller supplied plus everything generated so far — so
 // content compaction left out of requests stays reachable. Its results are
 // recall results: reproducible on demand, so compaction clears them to a stub.
-type readTranscriptTool struct {
+type ReadTranscriptTool struct {
 	tools.NativeTool
-	open func(context.Context) *transcriptReader
+	open func(context.Context) *TranscriptReader
 }
 
-func (t *readTranscriptTool) GetName() string { return BuiltinReadTranscript }
-func (t *readTranscriptTool) ReadsOnly() bool { return true }
-func (t *readTranscriptTool) RecallStub() string {
+// NewReadTranscriptTool constructs a read_transcript tool backed by open.
+func NewReadTranscriptTool(open func(context.Context) *TranscriptReader) *ReadTranscriptTool {
+	return &ReadTranscriptTool{open: open}
+}
+
+func (t *ReadTranscriptTool) GetName() string { return ReadTranscript }
+func (t *ReadTranscriptTool) ReadsOnly() bool { return true }
+func (t *ReadTranscriptTool) RecallStub() string {
 	return "[read_transcript result elided to save space; the call above shows its arguments. Call read_transcript again to re-read.]"
 }
 
 var readTranscriptSchema = schema.Tool(
-	BuiltinReadTranscript,
+	ReadTranscript,
 	"Page or search the durable conversation transcript as numbered lines or raw byte windows, including the conversation compaction summarized and the full content of cleared tool results.",
 	pageReadSchemaParams("transcripts", nil),
 )
 
-func (t *readTranscriptTool) GetSchema() *schema.ToolSchema {
+func (t *ReadTranscriptTool) GetSchema() *schema.ToolSchema {
 	return readTranscriptSchema
 }
 
-func (t *readTranscriptTool) Execute(ctx context.Context, raw map[string]any) (string, error) {
+func (t *ReadTranscriptTool) Execute(ctx context.Context, raw map[string]any) (string, error) {
 	page, err := parsePageReadArgs(raw)
 	if err != nil {
 		return "", err
@@ -45,7 +50,7 @@ func (t *readTranscriptTool) Execute(ctx context.Context, raw map[string]any) (s
 	r := t.open(ctx)
 	defer r.Close()
 	if page.hasByteOffset {
-		size, err := r.size()
+		size, err := r.Size()
 		if err != nil {
 			return "", err
 		}
@@ -61,22 +66,28 @@ func (t *readTranscriptTool) Execute(ctx context.Context, raw map[string]any) (s
 	return tools.CapPageText(ctx, text), nil
 }
 
-// transcriptReader borrows the authoritative history until Close. It retains
+// TranscriptReader borrows the authoritative history until Close. It retains
 // only the current message's fragments, never a rendered transcript or a copied
 // message slice. The pager owns its bounded line/window buffers. Searches and
 // deep offsets can still traverse history; byte pages also count its size.
-type transcriptReader struct {
+type TranscriptReader struct {
 	ctx     context.Context
 	cursor  transcriptCursor
 	pending []string // the current message's fragments not yet read
 	release func()
 }
 
-func newTranscriptReader(ctx context.Context, history []messages.ChatMessage, recall recallStubs) *transcriptReader {
-	return &transcriptReader{ctx: ctx, cursor: transcriptCursor{history: history, recall: recall}}
+// NewTranscriptReader returns a streaming reader over history; release (when non-nil)
+// is called once on Close.
+func NewTranscriptReader(ctx context.Context, history []messages.ChatMessage, recallStubs map[string]string, release func()) *TranscriptReader {
+	return &TranscriptReader{
+		ctx:     ctx,
+		cursor:  transcriptCursor{history: history, recall: recallStubs},
+		release: release,
+	}
 }
 
-func (r *transcriptReader) Read(p []byte) (int, error) {
+func (r *TranscriptReader) Read(p []byte) (int, error) {
 	if err := r.ctx.Err(); err != nil {
 		return 0, err
 	}
@@ -99,17 +110,17 @@ func (r *transcriptReader) Read(p []byte) (int, error) {
 	return n, nil
 }
 
-func (r *transcriptReader) Close() {
+func (r *TranscriptReader) Close() {
 	if r.release != nil {
 		r.release()
 		r.release = nil
 	}
 }
 
-// size counts the view's canonical bytes, wherever the reader is. It
+// Size counts the view's canonical bytes, wherever the reader is. It
 // deliberately has no retained index to invalidate on replacement, withdrawal
 // or changes to registered recall tools.
-func (r *transcriptReader) size() (int64, error) {
+func (r *TranscriptReader) Size() (int64, error) {
 	var size int64
 	count := transcriptCursor{history: r.cursor.history, recall: r.cursor.recall, counting: true}
 	for fragments := count.next(); fragments != nil; fragments = count.next() {
@@ -125,7 +136,7 @@ func (r *transcriptReader) size() (int64, error) {
 
 // transcriptCursor walks the durable transcript's canonical text form one
 // message at a time. It is the only definition of that form: the reader, the
-// byte count and renderTranscript all take its fragments, which reference
+// byte count and RenderTranscript all take its fragments, which reference
 // message content instead of joining or copying it.
 //
 // Message indexes count non-internal messages only and the transcript is
@@ -135,7 +146,7 @@ func (r *transcriptReader) size() (int64, error) {
 // later ones.
 type transcriptCursor struct {
 	history []messages.ChatMessage
-	recall  recallStubs
+	recall  map[string]string
 	pos     int      // the next message in history
 	index   int      // the last rendered message's number
 	buf     []string // fragment storage, reused for each message
@@ -158,7 +169,7 @@ func (c *transcriptCursor) next() []string {
 			f = append(f, " ", msg.ToolName)
 		}
 		f = append(f, " ===\n")
-		if _, isRecall := c.recall.stub(msg.ToolName); msg.Role == messages.MessageRoleTool && isRecall {
+		if _, isRecall := c.recall[msg.ToolName]; msg.Role == messages.MessageRoleTool && isRecall {
 			f = append(f, "[", msg.ToolName, " result not rendered; reproducible by calling it again]\n")
 		} else {
 			text := len(f)
@@ -217,10 +228,10 @@ func appendModelText(dst []string, msg *messages.ChatMessage) []string {
 	return dst
 }
 
-// renderTranscript is the canonical text form in one string.
-func renderTranscript(history []messages.ChatMessage, recall recallStubs) string {
+// RenderTranscript renders history's canonical transcript text form in one string.
+func RenderTranscript(history []messages.ChatMessage, recallStubs map[string]string) string {
 	var b strings.Builder
-	cursor := transcriptCursor{history: history, recall: recall}
+	cursor := transcriptCursor{history: history, recall: recallStubs}
 	for fragments := cursor.next(); fragments != nil; fragments = cursor.next() {
 		for _, fragment := range fragments {
 			b.WriteString(fragment)

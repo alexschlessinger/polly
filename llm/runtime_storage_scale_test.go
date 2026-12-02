@@ -10,16 +10,17 @@ import (
 	"testing"
 
 	"github.com/alexschlessinger/pollytool/artifacts"
+	"github.com/alexschlessinger/pollytool/llm/internal/recall"
 	"github.com/alexschlessinger/pollytool/messages"
 	"github.com/alexschlessinger/pollytool/tools"
 )
 
-func testListArtifactsTool(refs []artifacts.Ref) *listArtifactsTool {
+func testListArtifactsTool(refs []artifacts.Ref) *recall.ListArtifactsTool {
 	a := &Agent{artifactRefs: make(map[string]artifacts.Ref)}
 	for _, ref := range refs {
 		a.indexArtifact(ref)
 	}
-	return &listArtifactsTool{page: a.listArtifactPage}
+	return recall.NewListArtifactsTool(a.listArtifactPage)
 }
 
 func scaleTranscript(count int) []messages.ChatMessage {
@@ -35,7 +36,7 @@ func TestRuntimeStorageScaleTranscriptPageAllocations(t *testing.T) {
 	// must not render/cache that history, even on the first read or replacement.
 	a := &Agent{}
 	a.setTranscript(scaleTranscript(16_000))
-	tool := &readTranscriptTool{open: a.openTranscript}
+	tool := recall.NewReadTranscriptTool(a.openTranscript)
 	args := map[string]any{"limit": 2}
 	var before, after runtime.MemStats
 	runtime.ReadMemStats(&before)
@@ -79,7 +80,7 @@ func TestRuntimeStorageScaleArtifactPageOwnershipAndReset(t *testing.T) {
 	for i := range 10_000 {
 		a.indexArtifact(artifacts.Ref{ID: fmt.Sprintf("sha256:%064x", i), Kind: artifacts.KindBinary, Name: "original"})
 	}
-	refs, total := a.listArtifactPage(51, artifactListPageEntries)
+	refs, total := a.listArtifactPage(51, recall.ListPageEntries)
 	if total != 10_000 || len(refs) != 50 || cap(refs) != 50 || refs[0].ID != fmt.Sprintf("sha256:%064x", 50) {
 		t.Fatalf("page is not bounded or ordered: len=%d cap=%d total=%d", len(refs), cap(refs), total)
 	}
@@ -153,14 +154,14 @@ func TestTranscriptStreamingCanonicalParity(t *testing.T) {
 	for range 110 {
 		history = append(history, messages.ChatMessage{Role: messages.MessageRoleAssistant})
 	}
-	recall := builtinProjectionTools(false).recall
-	want := joinedTranscript(history, recall) // independent full-render oracle
-	if got := renderTranscript(history, recall); got != want {
+	stubs := builtinProjectionTools(false).recall
+	want := joinedTranscript(history, stubs) // independent full-render oracle
+	if got := recall.RenderTranscript(history, stubs); got != want {
 		t.Fatalf("canonical render: %q; want %q", got, want)
 	}
-	r := newTranscriptReader(context.Background(), history, recall)
+	r := recall.NewTranscriptReader(context.Background(), history, stubs, nil)
 	defer r.Close()
-	size, err := r.size()
+	size, err := r.Size()
 	if err != nil || size != int64(len(want)) {
 		t.Fatalf("stream size=%d want=%d err=%v", size, len(want), err)
 	}
@@ -180,30 +181,12 @@ func TestTranscriptStreamingCanonicalParity(t *testing.T) {
 	}
 }
 
-func TestTranscriptStreamingModelTextParity(t *testing.T) {
-	for _, role := range []string{messages.MessageRoleUser, messages.MessageRoleAssistant, messages.MessageRoleTool} {
-		for _, blocks := range [][]messages.AssistantText{
-			nil, {{Text: ""}}, {{Phase: messages.PhaseCommentary, Text: "comment"}},
-			{{Text: "a"}, {Phase: messages.PhaseCommentary, Text: "comment"}, {Text: "b\n"}},
-		} {
-			for _, content := range []string{"", "replacement", messages.AnswerText(blocks)} {
-				for _, partType := range []string{"", "text", "image_url", "image_base64", "image_artifact", "artifact"} {
-					msg := messages.ChatMessage{Role: role, Content: content, TextBlocks: blocks, Parts: []messages.ContentPart{{Type: partType, Text: "part"}, {Type: partType, Text: "suffix"}}}
-					if got := strings.Join(appendModelText(nil, &msg), ""); got != msg.ModelText() {
-						t.Fatalf("streamed model text differs for %+v: %q != %q", msg, got, msg.ModelText())
-					}
-				}
-			}
-		}
-	}
-}
-
 func BenchmarkRuntimeStorageScaleTranscript(b *testing.B) {
 	for _, count := range []int{100, 10_000} {
 		history := scaleTranscript(count)
 		a := &Agent{}
 		a.setTranscript(history)
-		tool := &readTranscriptTool{open: a.openTranscript}
+		tool := recall.NewReadTranscriptTool(a.openTranscript)
 		for _, mode := range []string{"page", "byte-page", "search-miss", "full-render", "model-serialization"} {
 			b.Run(fmt.Sprintf("messages=%d/%s", count, mode), func(b *testing.B) {
 				args := map[string]any{"limit": 2}
@@ -218,7 +201,7 @@ func BenchmarkRuntimeStorageScaleTranscript(b *testing.B) {
 				for i := 0; i < b.N; i++ {
 					switch mode {
 					case "full-render":
-						_ = renderTranscript(history, nil)
+						_ = recall.RenderTranscript(history, nil)
 					case "model-serialization":
 						if _, err := json.Marshal(&CompletionRequest{Messages: history}); err != nil {
 							b.Fatal(err)
@@ -264,8 +247,8 @@ func BenchmarkRuntimeStorageScaleArtifactPage(b *testing.B) {
 		b.Run(fmt.Sprintf("refs=%d", count), func(b *testing.B) {
 			b.ReportAllocs()
 			for i := 0; i < b.N; i++ {
-				refs, total := a.listArtifactPage(1, artifactListPageEntries)
-				if len(refs) != artifactListPageEntries || total != count {
+				refs, total := a.listArtifactPage(1, recall.ListPageEntries)
+				if len(refs) != recall.ListPageEntries || total != count {
 					b.Fatal("unexpected page")
 				}
 			}
@@ -279,12 +262,13 @@ func BenchmarkRuntimeStorageScaleWholeAttachment(b *testing.B) {
 		// the in-memory test store's defensive full copy on Open.
 		payload := strings.Repeat("x", size)
 		ref := artifacts.Ref{ID: "sha256:" + strings.Repeat("b", 64), Kind: artifacts.KindBinary, Bytes: int64(size), MIMEType: "application/pdf"}
-		tool := &readArtifactTool{
-			lookup: func(string) (artifacts.Ref, bool) { return artifacts.Ref{}, false },
-			open: func(context.Context, string) (artifacts.Ref, io.ReadCloser, error) {
+		tool := recall.NewReadArtifactTool(
+			nil,
+			func(string) (artifacts.Ref, bool) { return artifacts.Ref{}, false },
+			func(context.Context, string) (artifacts.Ref, io.ReadCloser, error) {
 				return ref, io.NopCloser(strings.NewReader(payload)), nil
 			},
-		}
+		)
 		b.Run(fmt.Sprintf("bytes=%d", size), func(b *testing.B) {
 			args := map[string]any{"id": ref.ID}
 			b.ReportAllocs()

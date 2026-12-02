@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/alexschlessinger/pollytool/artifacts"
+	"github.com/alexschlessinger/pollytool/llm/internal/imgproj"
 	"github.com/alexschlessinger/pollytool/messages"
 )
 
@@ -22,7 +23,7 @@ func TestCompactionCalibratesOnlyPreparedProjectedInput(t *testing.T) {
 						n := 0
 						for _, msg := range req.Messages {
 							n += EstimateMessageTokens(msg)
-							if slices.ContainsFunc(msg.Parts, isImagePart) {
+							if slices.ContainsFunc(msg.Parts, imgproj.IsImagePart) {
 								t.Error("the measured request contains an unselected image")
 							}
 						}

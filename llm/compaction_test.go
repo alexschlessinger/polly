@@ -91,7 +91,7 @@ func TestContextViewReplacesSummarizedConversation(t *testing.T) {
 		t.Fatalf("view roles = %s", got)
 	}
 	summary := view[1]
-	if isRealUser(summary) || !strings.Contains(messageText(summary), "the user asked for something old") || !strings.Contains(messageText(summary), "read_transcript") {
+	if isRealUser(summary) || !strings.Contains(summary.ModelText(), "the user asked for something old") || !strings.Contains(summary.ModelText(), "read_transcript") {
 		t.Fatalf("summary message = %+v", summary)
 	}
 	if summary.Content != "" || len(summary.Parts) != 2 || summary.Parts[0].Type != "text" || summary.Parts[1].Artifact.ID != image.ID {

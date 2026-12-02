@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/alexschlessinger/pollytool/llm/internal/imgproj"
 	"github.com/alexschlessinger/pollytool/messages"
 )
 
@@ -40,7 +41,7 @@ func projectedCompactionView(req *CompletionRequest, history []messages.ChatMess
 	if noImages {
 		for i, msg := range view {
 			for _, part := range msg.Parts {
-				if isImagePart(part) {
+				if imgproj.IsImagePart(part) {
 					label := omittedImageText(part)
 					charge(i, compactionImage{label: label}, estimatedStringTokens(label))
 				}
@@ -60,11 +61,11 @@ func projectedCompactionView(req *CompletionRequest, history []messages.ChatMess
 		view = prepared.Messages
 	}
 	if !noImages {
-		selection, err := selectProjectedImages(view)
+		selection, err := imgproj.Select(view)
 		if err != nil {
 			return compactionView{}, err
 		}
-		view, _, _, err = projectSelectedImages(view, selection, owned, func(part messages.ContentPart) (messages.ContentPart, error) {
+		view, _, _, err = imgproj.ProjectSelected(view, selection, owned, func(part messages.ContentPart) (messages.ContentPart, error) {
 			// Image estimation is flat: artifact bytes are unnecessary. Keep
 			// the reference so its identity remains comparable after relocation.
 			if part.Artifact != nil {
@@ -78,7 +79,7 @@ func projectedCompactionView(req *CompletionRequest, history []messages.ChatMess
 		imageTokens = make([]int, len(view))
 		for i, msg := range view {
 			for _, part := range msg.Parts {
-				if !isImagePart(part) {
+				if !imgproj.IsImagePart(part) {
 					continue
 				}
 				key := compactionImage{url: part.ImageURL, data: part.ImageData}

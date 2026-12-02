@@ -9,6 +9,8 @@ import (
 
 	"github.com/alexschlessinger/pollytool/artifacts"
 	"github.com/alexschlessinger/pollytool/internal/ids"
+	"github.com/alexschlessinger/pollytool/llm/internal/imgproj"
+	"github.com/alexschlessinger/pollytool/llm/internal/recall"
 	"github.com/alexschlessinger/pollytool/messages"
 	"github.com/alexschlessinger/pollytool/tools"
 )
@@ -61,14 +63,14 @@ func NewAgent(client LLM, registry *tools.ToolRegistry, config AgentConfig) *Age
 		}
 	}
 	if config.ArtifactStore != nil {
-		reader := &readArtifactTool{store: config.ArtifactStore, lookup: agent.lookupArtifact, open: config.OpenArtifact}
+		reader := recall.NewReadArtifactTool(config.ArtifactStore, agent.lookupArtifact, config.OpenArtifact)
 		install(reader)
-		install(&listArtifactsTool{page: agent.listArtifactPage})
+		install(recall.NewListArtifactsTool(agent.listArtifactPage))
 		if config.installsBuiltin(BuiltinRestoreArtifact) {
-			registry.RegisterPrivateMutation(&restoreArtifactTool{registry: registry, reader: reader})
+			registry.RegisterPrivateMutation(recall.NewRestoreArtifactTool(registry, reader))
 		}
 	}
-	install(&readTranscriptTool{open: agent.openTranscript})
+	install(recall.NewReadTranscriptTool(agent.openTranscript))
 	return agent
 }
 
@@ -151,11 +153,9 @@ func (a *Agent) appendTranscript(history ...messages.ChatMessage) {
 // openTranscript holds a stable view until Close, without copying the message
 // slice or rendering retained content. Concurrent readers may share the view;
 // append, withdrawal and replacement wait until each bounded read finishes.
-func (a *Agent) openTranscript(ctx context.Context) *transcriptReader {
+func (a *Agent) openTranscript(ctx context.Context) *recall.TranscriptReader {
 	a.transcriptMu.RLock()
-	r := newTranscriptReader(ctx, a.transcript, a.projectionTools().recall)
-	r.release = a.transcriptMu.RUnlock
-	return r
+	return recall.NewTranscriptReader(ctx, a.transcript, a.projectionTools().recall, a.transcriptMu.RUnlock)
 }
 
 // SetCompactionModel sets the model that summarizes the conversation for
@@ -176,7 +176,7 @@ func (a *Agent) SetToolTimeout(d time.Duration) {
 // Requests never carry it; Run passes it to projection explicitly.
 type runState struct {
 	shape  *requestShapeCache
-	images *imageCache
+	images *imgproj.Cache
 	// notes are the cleared notes the run's requests carry.
 	notes map[clearedKey]string
 }
@@ -242,7 +242,7 @@ func (a *Agent) newRun(req *CompletionRequest, cb *AgentCallbacks) *agentRun {
 	loopReq.Replay = &ReplayCache{}
 	return &agentRun{
 		agent: a, cb: cb, loopReq: loopReq, msgs: msgs, maxIterations: a.config.MaxIterations,
-		state: &runState{shape: newRequestShapeCache(msgs), images: &imageCache{}, notes: map[clearedKey]string{}},
+		state: &runState{shape: newRequestShapeCache(msgs), images: &imgproj.Cache{}, notes: map[clearedKey]string{}},
 	}
 }
 

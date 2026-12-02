@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/alexschlessinger/pollytool/artifacts"
+	"github.com/alexschlessinger/pollytool/llm/internal/imgproj"
 	"github.com/alexschlessinger/pollytool/messages"
 )
 
@@ -54,7 +55,7 @@ func TestCompactionAccountingMatchesRequestProjection(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			state := &runState{images: &imageCache{omit: omitsImages(*caps)}}
+			state := &runState{images: &imgproj.Cache{Omit: omitsImages(*caps)}}
 			actual, stats, err := projectCompletionRequest(context.Background(), prepared, store, state)
 			if err != nil {
 				t.Fatal(err)

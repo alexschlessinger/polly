@@ -1,4 +1,6 @@
-package llm
+// Package imgproj selects, projects, and hydrates image content parts for one
+// provider request without mutating durable conversation history.
+package imgproj
 
 import (
 	"context"
@@ -16,7 +18,8 @@ import (
 )
 
 const (
-	maxHydratedArtifact = 64 << 20
+	// MaxHydratedArtifact caps the byte size of a single hydrated artifact.
+	MaxHydratedArtifact = 64 << 20
 
 	// Aggregate caps on the images one projected request may carry: the
 	// portable request shape messages enforces on model-visible history.
@@ -24,25 +27,27 @@ const (
 	maxProjectedEncodedImageBytes = messages.MaxEncodedImageHistoryBytes
 )
 
-var stableImageTokenPattern = regexp.MustCompile(`\[image (?:#[0-9]+|sha256:[0-9a-f]{64})\]`)
+// StableImageTokenPattern matches polly's stable image reference tokens.
+var StableImageTokenPattern = regexp.MustCompile(`\[image (?:#[0-9]+|sha256:[0-9a-f]{64})\]`)
 
-// ValidateImageProjection runs the deterministic image-selection phase of the
-// provider projection over the given history without reading any artifact
-// bytes. It reports the errors a subsequent Agent.Run would hit regardless of
-// store state — unresolvable or ambiguous image references and the aggregate
-// request caps — so callers can reject a prompt before durably persisting it.
-func ValidateImageProjection(history []messages.ChatMessage) error {
-	_, err := selectProjectedImages(messages.ModelVisible(history))
+// Selection describes which image parts in a visible history were selected for
+// the current request.
+type Selection struct {
+	LatestUser int
+	HasImages  bool
+	Selected   map[[2]int]bool
+}
+
+// Validate runs the deterministic image-selection phase over model-visible
+// history without reading any artifact bytes.
+func Validate(history []messages.ChatMessage) error {
+	_, err := Select(messages.ModelVisible(history))
 	return err
 }
 
-type imageSelection struct {
-	latestUser int
-	hasImages  bool
-	selected   map[[2]int]bool
-}
-
-func selectProjectedImages(history []messages.ChatMessage) (imageSelection, error) {
+// Select chooses which image parts in visible history belong on the outgoing
+// request, enforcing ambiguity and portable aggregate caps.
+func Select(history []messages.ChatMessage) (Selection, error) {
 	latestUser := lastIndex(history, isRealUser)
 	hasAnyImages := false
 	for i := range history {
@@ -50,7 +55,7 @@ func selectProjectedImages(history []messages.ChatMessage) (imageSelection, erro
 			continue
 		}
 		for _, part := range history[i].Parts {
-			if isImagePart(part) {
+			if IsImagePart(part) {
 				hasAnyImages = true
 				break
 			}
@@ -63,12 +68,12 @@ func selectProjectedImages(history []messages.ChatMessage) (imageSelection, erro
 		if latestUser >= 0 {
 			latestText := messageText(history[latestUser])
 			if strings.Contains(latestText, "[image ") {
-				if token := stableImageTokenPattern.FindString(latestText); token != "" {
-					return imageSelection{}, fmt.Errorf("image reference %q is not available in this session", token)
+				if token := StableImageTokenPattern.FindString(latestText); token != "" {
+					return Selection{}, fmt.Errorf("image reference %q is not available in this session", token)
 				}
 			}
 		}
-		return imageSelection{latestUser: latestUser}, nil
+		return Selection{LatestUser: latestUser}, nil
 	}
 	latestText := ""
 	if latestUser >= 0 {
@@ -92,7 +97,7 @@ func selectProjectedImages(history []messages.ChatMessage) (imageSelection, erro
 	directNames := make(map[string]bool)
 	for i, msg := range history {
 		for j, part := range msg.Parts {
-			if !isImagePart(part) {
+			if !IsImagePart(part) {
 				continue
 			}
 			c := candidate{
@@ -168,17 +173,17 @@ func selectProjectedImages(history []messages.ChatMessage) (imageSelection, erro
 	}
 
 	seenStableTokens := make(map[string]bool)
-	for _, token := range stableImageTokenPattern.FindAllString(latestText, -1) {
+	for _, token := range StableImageTokenPattern.FindAllString(latestText, -1) {
 		if seenStableTokens[token] {
 			continue
 		}
 		seenStableTokens[token] = true
 		indexes := byReference[token]
 		if len(indexes) == 0 {
-			return imageSelection{}, fmt.Errorf("image reference %q is not available in this session", token)
+			return Selection{}, fmt.Errorf("image reference %q is not available in this session", token)
 		}
 		if err := selectUnique(indexes, "image reference", token, true); err != nil {
-			return imageSelection{}, err
+			return Selection{}, err
 		}
 	}
 	for _, reference := range slices.Sorted(maps.Keys(byReference)) {
@@ -186,7 +191,7 @@ func selectProjectedImages(history []messages.ChatMessage) (imageSelection, erro
 			continue
 		}
 		if err := selectUnique(byReference[reference], "image reference", reference, true); err != nil {
-			return imageSelection{}, err
+			return Selection{}, err
 		}
 	}
 	for _, id := range slices.Sorted(maps.Keys(byID)) {
@@ -194,7 +199,7 @@ func selectProjectedImages(history []messages.ChatMessage) (imageSelection, erro
 			continue
 		}
 		if err := selectUnique(byID[id], "image artifact ID", id, true); err != nil {
-			return imageSelection{}, err
+			return Selection{}, err
 		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(byName)) {
@@ -202,7 +207,7 @@ func selectProjectedImages(history []messages.ChatMessage) (imageSelection, erro
 			continue
 		}
 		if err := selectUnique(byName[name], "image filename", name, false); err != nil {
-			return imageSelection{}, err
+			return Selection{}, err
 		}
 	}
 
@@ -248,33 +253,34 @@ func selectProjectedImages(history []messages.ChatMessage) (imageSelection, erro
 		}
 	}
 	if totalImages > maxProjectedRequestImages {
-		return imageSelection{}, fmt.Errorf("prompt selects %d images for the request; portable maximum is %d", totalImages, maxProjectedRequestImages)
+		return Selection{}, fmt.Errorf("prompt selects %d images for the request; portable maximum is %d", totalImages, maxProjectedRequestImages)
 	}
 	if totalEncoded > maxProjectedEncodedImageBytes {
-		return imageSelection{}, fmt.Errorf("selected images would send about %d encoded bytes; portable limit is %d MiB", totalEncoded, maxProjectedEncodedImageBytes>>20)
+		return Selection{}, fmt.Errorf("selected images would send about %d encoded bytes; portable limit is %d MiB", totalEncoded, maxProjectedEncodedImageBytes>>20)
 	}
-	return imageSelection{latestUser: latestUser, hasImages: true, selected: selected}, nil
+	return Selection{LatestUser: latestUser, HasImages: true, Selected: selected}, nil
 }
 
-func projectImages(ctx context.Context, history []messages.ChatMessage, store artifacts.Store, cache *imageCache, owned bool) ([]messages.ChatMessage, int, bool, error) {
-	if cache.omit {
+// Project selects and hydrates images for one request using cache.
+func Project(ctx context.Context, history []messages.ChatMessage, store artifacts.Store, cache *Cache, owned bool) ([]messages.ChatMessage, int, bool, error) {
+	if cache.Omit {
 		return history, 0, owned, nil
 	}
-	selection, err := selectProjectedImages(history)
+	selection, err := Select(history)
 	if err != nil {
 		return nil, 0, owned, err
 	}
-	cache.retainSelectedImages(history, selection.selected)
-	return projectSelectedImages(history, selection, owned, func(part messages.ContentPart) (messages.ContentPart, error) {
-		return cache.hydrateImage(ctx, part, store)
+	cache.RetainSelected(history, selection.Selected)
+	return ProjectSelected(history, selection, owned, func(part messages.ContentPart) (messages.ContentPart, error) {
+		return cache.Hydrate(ctx, part, store)
 	})
 }
 
-// projectSelectedImages applies selection and relocates images to the current
+// ProjectSelected applies selection and relocates images to the current
 // exchange. hydrate supplies either provider bytes or an accounting placeholder;
 // both paths retain exactly the same messages, parts and explanatory labels.
-func projectSelectedImages(history []messages.ChatMessage, selection imageSelection, owned bool, hydrate func(messages.ContentPart) (messages.ContentPart, error)) ([]messages.ChatMessage, int, bool, error) {
-	if !selection.hasImages {
+func ProjectSelected(history []messages.ChatMessage, selection Selection, owned bool, hydrate func(messages.ContentPart) (messages.ContentPart, error)) ([]messages.ChatMessage, int, bool, error) {
+	if !selection.HasImages {
 		return history, 0, owned, nil
 	}
 	ensureOwned := func() {
@@ -283,18 +289,18 @@ func projectSelectedImages(history []messages.ChatMessage, selection imageSelect
 			owned = true
 		}
 	}
-	latestUser, selected := selection.latestUser, selection.selected
+	latestUser, selected := selection.LatestUser, selection.Selected
 	var referenced []messages.ContentPart
 	var currentToolImages []messages.ContentPart
 	hydrated := 0
 	for i := range history {
-		if !slices.ContainsFunc(history[i].Parts, isImagePart) {
+		if !slices.ContainsFunc(history[i].Parts, IsImagePart) {
 			continue
 		}
 		parts := make([]messages.ContentPart, 0, len(history[i].Parts))
 		selectedCurrentImage := false
 		for j, part := range history[i].Parts {
-			if !isImagePart(part) {
+			if !IsImagePart(part) {
 				parts = append(parts, part)
 				continue
 			}
@@ -319,13 +325,13 @@ func projectSelectedImages(history []messages.ChatMessage, selection imageSelect
 		ensureOwned()
 		history[i].Parts = parts
 		if i == latestUser && selectedCurrentImage {
-			promoteMessageContentToTextPart(&history[i])
+			promoteContentToTextPart(&history[i])
 		}
 	}
 
 	if latestUser >= 0 && len(referenced) > 0 {
 		ensureOwned()
-		promoteMessageContentToTextPart(&history[latestUser])
+		promoteContentToTextPart(&history[latestUser])
 		parts := history[latestUser].Parts
 		history[latestUser].Parts = append(parts[:len(parts):len(parts)], referenced...)
 	}
@@ -334,9 +340,141 @@ func projectSelectedImages(history []messages.ChatMessage, selection imageSelect
 		parts := make([]messages.ContentPart, 0, len(currentToolImages)+1)
 		parts = append(parts, messages.ContentPart{Type: "text", Text: "Images returned by the preceding tool call(s):"})
 		parts = append(parts, currentToolImages...)
-		history = append(history, syntheticUserMessage("", parts...))
+		history = append(history, messages.ChatMessage{
+			Role:     messages.MessageRoleUser,
+			Parts:    parts,
+			Metadata: map[string]any{messages.MetadataKeyAgentSynthetic: true},
+		})
 	}
 	return history, hydrated, owned, nil
+}
+
+// IsImagePart reports whether part represents an image (inline or artifact).
+func IsImagePart(part messages.ContentPart) bool {
+	return part.Type == "image_base64" || part.Type == "image_url" || part.Type == "image_artifact" ||
+		(part.Artifact != nil && part.Artifact.Kind == artifacts.KindImage)
+}
+
+// Cache belongs to one Run: the encoded bytes of the stored images its
+// requests hydrate, which are immutable, so every request after the first
+// that selects an image sends it without reading the store again.
+type Cache struct {
+	Omit   bool // capability preparation already replaced media with text
+	images map[string]cachedImage
+	bytes  int
+}
+
+type cachedImage struct {
+	bytes   int64
+	encoded string
+}
+
+// RetainSelected drops cached images that are no longer selected for the current request.
+func (c *Cache) RetainSelected(history []messages.ChatMessage, selected map[[2]int]bool) {
+	if len(c.images) == 0 {
+		return
+	}
+	ids := make(map[string]bool, len(selected))
+	for index := range selected {
+		if ref := history[index[0]].Parts[index[1]].Artifact; ref != nil {
+			ids[ref.ID] = true
+		}
+	}
+	for id, image := range c.images {
+		if !ids[id] {
+			delete(c.images, id)
+			c.bytes -= len(image.encoded)
+		}
+	}
+}
+
+// Hydrate returns a provider-ready image ContentPart for part, caching base64
+// encodings of immutable image artifacts.
+func (c *Cache) Hydrate(ctx context.Context, part messages.ContentPart, store artifacts.Store) (messages.ContentPart, error) {
+	if part.Type == "image_base64" || part.Type == "image_url" {
+		return part, nil
+	}
+	if part.Artifact == nil || part.Artifact.Kind != artifacts.KindImage {
+		return messages.ContentPart{}, fmt.Errorf("invalid image artifact reference")
+	}
+	ref := part.Artifact
+	if store == nil {
+		return messages.ContentPart{}, fmt.Errorf("image artifact %s cannot be read without a store", ref.ID)
+	}
+	cached, ok := c.images[ref.ID]
+	if ok && cached.bytes != ref.Bytes {
+		return messages.ContentPart{}, fmt.Errorf("read image artifact %s: stored size does not match transcript reference", ref.ID)
+	}
+	if !ok {
+		data, err := ReadArtifactBytes(ctx, store, ref.ID, ref.Bytes)
+		if err != nil {
+			return messages.ContentPart{}, fmt.Errorf("read image artifact %s: %w", ref.ID, err)
+		}
+		cached = cachedImage{bytes: ref.Bytes, encoded: base64.StdEncoding.EncodeToString(data)}
+		// The selection pass releases unselected images first. This fallback
+		// also bounds direct uses of Hydrate outside that pass.
+		if c.bytes+len(cached.encoded) > maxProjectedEncodedImageBytes {
+			c.images, c.bytes = nil, 0
+		}
+		if len(cached.encoded) <= maxProjectedEncodedImageBytes {
+			if c.images == nil {
+				c.images = make(map[string]cachedImage)
+			}
+			c.images[ref.ID] = cached
+			c.bytes += len(cached.encoded)
+		}
+	}
+	return messages.ContentPart{Type: "image_base64", ImageData: cached.encoded, MimeType: ref.MIMEType, FileName: ref.Name}, nil
+}
+
+// ReadArtifactBytes reads an artifact from store and validates its exact byte length.
+func ReadArtifactBytes(ctx context.Context, store artifacts.Store, id string, expected int64) ([]byte, error) {
+	if err := validateArtifactSize(expected); err != nil {
+		return nil, err
+	}
+	r, err := store.Open(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	data, readErr := ReadArtifactData(r, expected)
+	closeErr := r.Close()
+	if readErr != nil || closeErr != nil {
+		return nil, errors.Join(readErr, closeErr)
+	}
+	return data, nil
+}
+
+// ReadArtifactData reads exactly expected bytes from r within MaxHydratedArtifact.
+func ReadArtifactData(r io.Reader, expected int64) ([]byte, error) {
+	if err := validateArtifactSize(expected); err != nil {
+		return nil, err
+	}
+	data := make([]byte, expected)
+	if _, err := io.ReadFull(r, data); err != nil {
+		if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+			return nil, fmt.Errorf("stored size does not match transcript reference")
+		}
+		return nil, err
+	}
+	var extra [1]byte
+	n, err := r.Read(extra[:])
+	if n > 0 {
+		return nil, fmt.Errorf("stored size does not match transcript reference")
+	}
+	if err != nil && !errors.Is(err, io.EOF) {
+		return nil, err
+	}
+	return data, nil
+}
+
+func validateArtifactSize(expected int64) error {
+	if expected < 0 {
+		return fmt.Errorf("invalid artifact size")
+	}
+	if expected > MaxHydratedArtifact {
+		return fmt.Errorf("artifact is too large to hydrate (%d bytes)", expected)
+	}
+	return nil
 }
 
 // containsFilenameMention reports whether text mentions name as a standalone
@@ -403,124 +541,29 @@ func imageCandidatePriority(message int, direct bool, latestUser int) int {
 	return 1
 }
 
-func isImagePart(part messages.ContentPart) bool {
-	return part.Type == "image_base64" || part.Type == "image_url" || part.Type == "image_artifact" ||
-		(part.Artifact != nil && part.Artifact.Kind == artifacts.KindImage)
+func lastIndex(history []messages.ChatMessage, pred func(messages.ChatMessage) bool) int {
+	for i := len(history) - 1; i >= 0; i-- {
+		if pred(history[i]) {
+			return i
+		}
+	}
+	return -1
 }
 
-// imageCache belongs to one Run: the encoded bytes of the stored images its
-// requests hydrate, which are immutable, so every request after the first
-// that selects an image sends it without reading the store again.
-type imageCache struct {
-	omit   bool // capability preparation already replaced media with text
-	images map[string]cachedProjectionImage
-	bytes  int
+func isAssistant(msg messages.ChatMessage) bool { return msg.Role == messages.MessageRoleAssistant }
+
+func isRealUser(msg messages.ChatMessage) bool {
+	if msg.Role != messages.MessageRoleUser {
+		return false
+	}
+	synthetic, _ := msg.Metadata[messages.MetadataKeyAgentSynthetic].(bool)
+	return !synthetic
 }
 
-type cachedProjectionImage struct {
-	bytes   int64
-	encoded string
-}
-
-func (c *imageCache) retainSelectedImages(history []messages.ChatMessage, selected map[[2]int]bool) {
-	if len(c.images) == 0 {
+func promoteContentToTextPart(msg *messages.ChatMessage) {
+	if msg == nil || msg.Content == "" {
 		return
 	}
-	ids := make(map[string]bool, len(selected))
-	for index := range selected {
-		if ref := history[index[0]].Parts[index[1]].Artifact; ref != nil {
-			ids[ref.ID] = true
-		}
-	}
-	for id, image := range c.images {
-		if !ids[id] {
-			delete(c.images, id)
-			c.bytes -= len(image.encoded)
-		}
-	}
-}
-
-func (c *imageCache) hydrateImage(ctx context.Context, part messages.ContentPart, store artifacts.Store) (messages.ContentPart, error) {
-	if part.Type == "image_base64" || part.Type == "image_url" {
-		return part, nil
-	}
-	if part.Artifact == nil || part.Artifact.Kind != artifacts.KindImage {
-		return messages.ContentPart{}, fmt.Errorf("invalid image artifact reference")
-	}
-	ref := part.Artifact
-	if store == nil {
-		return messages.ContentPart{}, fmt.Errorf("image artifact %s cannot be read without a store", ref.ID)
-	}
-	cached, ok := c.images[ref.ID]
-	if ok && cached.bytes != ref.Bytes {
-		return messages.ContentPart{}, fmt.Errorf("read image artifact %s: stored size does not match transcript reference", ref.ID)
-	}
-	if !ok {
-		data, err := readArtifactBytes(ctx, store, ref.ID, ref.Bytes)
-		if err != nil {
-			return messages.ContentPart{}, fmt.Errorf("read image artifact %s: %w", ref.ID, err)
-		}
-		cached = cachedProjectionImage{bytes: ref.Bytes, encoded: base64.StdEncoding.EncodeToString(data)}
-		// The selection pass releases unselected images first. This fallback
-		// also bounds direct uses of hydrateImage outside that pass.
-		if c.bytes+len(cached.encoded) > maxProjectedEncodedImageBytes {
-			c.images, c.bytes = nil, 0
-		}
-		if len(cached.encoded) <= maxProjectedEncodedImageBytes {
-			if c.images == nil {
-				c.images = make(map[string]cachedProjectionImage)
-			}
-			c.images[ref.ID] = cached
-			c.bytes += len(cached.encoded)
-		}
-	}
-	return messages.ContentPart{Type: "image_base64", ImageData: cached.encoded, MimeType: ref.MIMEType, FileName: ref.Name}, nil
-}
-
-func validateArtifactSize(expected int64) error {
-	if expected < 0 {
-		return fmt.Errorf("invalid artifact size")
-	}
-	if expected > maxHydratedArtifact {
-		return fmt.Errorf("artifact is too large to hydrate (%d bytes)", expected)
-	}
-	return nil
-}
-
-func readArtifactBytes(ctx context.Context, store artifacts.Store, id string, expected int64) ([]byte, error) {
-	if err := validateArtifactSize(expected); err != nil {
-		return nil, err
-	}
-	r, err := store.Open(ctx, id)
-	if err != nil {
-		return nil, err
-	}
-	data, readErr := readArtifactData(r, expected)
-	closeErr := r.Close()
-	if readErr != nil || closeErr != nil {
-		return nil, errors.Join(readErr, closeErr)
-	}
-	return data, nil
-}
-
-func readArtifactData(r io.Reader, expected int64) ([]byte, error) {
-	if err := validateArtifactSize(expected); err != nil {
-		return nil, err
-	}
-	data := make([]byte, expected)
-	if _, err := io.ReadFull(r, data); err != nil {
-		if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
-			return nil, fmt.Errorf("stored size does not match transcript reference")
-		}
-		return nil, err
-	}
-	var extra [1]byte
-	n, err := r.Read(extra[:])
-	if n > 0 {
-		return nil, fmt.Errorf("stored size does not match transcript reference")
-	}
-	if err != nil && !errors.Is(err, io.EOF) {
-		return nil, err
-	}
-	return data, nil
+	msg.Parts = append([]messages.ContentPart{{Type: "text", Text: msg.Content}}, msg.Parts...)
+	msg.Content = ""
 }

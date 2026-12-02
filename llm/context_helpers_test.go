@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/alexschlessinger/pollytool/artifacts"
+	"github.com/alexschlessinger/pollytool/llm/internal/recall"
 	"github.com/alexschlessinger/pollytool/messages"
 	"github.com/alexschlessinger/pollytool/tools"
 )
@@ -19,7 +20,7 @@ func projectMessages(ctx context.Context, history []messages.ChatMessage, store 
 func builtinProjectionTools(transcriptReadable bool) projectionTools {
 	return projectionTools{
 		transcriptReadable: transcriptReadable,
-		recall:             recallStubsFor([]tools.Tool{&readArtifactTool{}, &listArtifactsTool{}, &readTranscriptTool{}}),
+		recall:             recallStubsFor([]tools.Tool{&recall.ReadArtifactTool{}, &recall.ListArtifactsTool{}, &recall.ReadTranscriptTool{}}),
 	}
 }
 

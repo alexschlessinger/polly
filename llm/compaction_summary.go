@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/alexschlessinger/pollytool/llm/internal/recall"
 	"github.com/alexschlessinger/pollytool/messages"
 )
 
@@ -295,12 +296,12 @@ func (a *Agent) summarize(ctx context.Context, req *CompletionRequest, model str
 	// so they stay whole: cleared, a summary covering them would send it to
 	// fetch the same things again. For the same reason recall results are
 	// rendered whole, not elided as read_transcript shows them.
-	full := renderTranscript(history, nil)
+	full := recall.RenderTranscript(history, nil)
 	read := slices.Clone(history)
 	for i := range lastIndex(read, isAssistant) {
 		read[i] = clearedMessage(read[i], p)
 	}
-	cleared := renderTranscript(read, nil)
+	cleared := recall.RenderTranscript(read, nil)
 	limit := a.summaryLimit(ctx, req, model, target)
 	var cuts []int
 	if limit > 0 {

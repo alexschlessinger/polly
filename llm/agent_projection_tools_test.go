@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/alexschlessinger/pollytool/llm/internal/recall"
 	"github.com/alexschlessinger/pollytool/messages"
 	"github.com/alexschlessinger/pollytool/tools"
 )
@@ -50,7 +51,7 @@ func TestAgentProjectionTracksTranscriptTool(t *testing.T) {
 			if tc.disable {
 				// Even an explicitly registered reader must not be advertised
 				// when the caller has disabled tool use for this agent.
-				agent.ToolRegistry().Register(&readTranscriptTool{})
+				agent.ToolRegistry().Register(&recall.ReadTranscriptTool{})
 			}
 			if tc.remove {
 				agent.ToolRegistry().Remove("read_transcript")

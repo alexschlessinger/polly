@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/alexschlessinger/pollytool/artifacts"
+	"github.com/alexschlessinger/pollytool/llm/internal/recall"
 	"github.com/alexschlessinger/pollytool/messages"
 )
 
@@ -21,7 +22,7 @@ func artifactBirthPreview(ref artifacts.Ref, data []byte) string {
 
 func TestProjectKeepsBoundedReadArtifactResultInline(t *testing.T) {
 	store := newTestArtifactStore()
-	content := strings.Repeat("x", artifactReadMaxBytes)
+	content := strings.Repeat("x", recall.ReadMaxBytes)
 	history := []messages.ChatMessage{
 		{Role: messages.MessageRoleUser, Content: "read it"},
 		{Role: messages.MessageRoleAssistant, ToolCalls: []messages.ChatMessageToolCall{{ID: "read", Name: "read_artifact", Arguments: `{}`}}},
@@ -282,7 +283,7 @@ func projectedText(history []messages.ChatMessage) string {
 func TestValidateImageProjectionEnforcesAggregateImageCaps(t *testing.T) {
 	t.Run("request image count", func(t *testing.T) {
 		parts := []messages.ContentPart{{Type: "text", Text: "compare everything"}}
-		for i := 0; i <= maxProjectedRequestImages; i++ {
+		for i := 0; i <= messages.MaxPortableRequestImages; i++ {
 			ref := artifacts.Ref{ID: fmt.Sprintf("img-%03d", i), Kind: artifacts.KindImage, MIMEType: "image/png", Bytes: 10}
 			parts = append(parts, messages.ContentPart{Type: "image_artifact", Artifact: &ref})
 		}

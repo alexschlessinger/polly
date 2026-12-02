@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/alexschlessinger/pollytool/artifacts"
+	"github.com/alexschlessinger/pollytool/llm/internal/imgproj"
 	"github.com/alexschlessinger/pollytool/messages"
 	"github.com/alexschlessinger/pollytool/tools"
 )
@@ -60,7 +61,7 @@ func TestCapabilityProjectionPreservesHistoryAndIsIdempotent(t *testing.T) {
 	}
 	// Agent.Run tells projection that media was already replaced; the text
 	// references left behind must not be resolved as images.
-	projected, stats, err := projectCompletionRequest(context.Background(), again, nil, &runState{images: &imageCache{omit: omitsImages(caps)}})
+	projected, stats, err := projectCompletionRequest(context.Background(), again, nil, &runState{images: &imgproj.Cache{Omit: omitsImages(caps)}})
 	if err != nil || stats.HydratedImages != 0 || len(projected) == 0 {
 		t.Fatalf("text reference projection: %+v %v", stats, err)
 	}
@@ -247,7 +248,7 @@ func TestTextOnlyToolContinuationRetainsOriginalMedia(t *testing.T) {
 	for _, batch := range model.requests {
 		for _, msg := range batch {
 			for _, part := range msg.Parts {
-				if isImagePart(part) || part.ImageURL != "" || part.ImageData != "" {
+				if imgproj.IsImagePart(part) || part.ImageURL != "" || part.ImageData != "" {
 					t.Fatal("tool media reached text-only provider")
 				}
 			}
@@ -256,7 +257,7 @@ func TestTextOnlyToolContinuationRetainsOriginalMedia(t *testing.T) {
 	found := false
 	for _, msg := range result.AllMessages {
 		for _, part := range msg.Parts {
-			if isImagePart(part) {
+			if imgproj.IsImagePart(part) {
 				found = true
 			}
 		}

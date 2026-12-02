@@ -8,6 +8,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/alexschlessinger/pollytool/artifacts"
+	"github.com/alexschlessinger/pollytool/llm/internal/imgproj"
 	"github.com/alexschlessinger/pollytool/messages"
 	"github.com/alexschlessinger/pollytool/tools"
 )
@@ -118,8 +119,17 @@ func projectCompletionRequest(ctx context.Context, req *CompletionRequest, store
 	return projectCompletionRequestOwned(ctx, req, store, state, false)
 }
 
+// ValidateImageProjection runs the deterministic image-selection phase of the
+// provider projection over the given history without reading any artifact
+// bytes. It reports the errors a subsequent Agent.Run would hit regardless of
+// store state — unresolvable or ambiguous image references and the aggregate
+// request caps — so callers can reject a prompt before durably persisting it.
+func ValidateImageProjection(history []messages.ChatMessage) error {
+	return imgproj.Validate(history)
+}
+
 func projectCompletionRequestOwned(ctx context.Context, req *CompletionRequest, store artifacts.Store, state *runState, owned bool) ([]messages.ChatMessage, ProjectionStats, error) {
-	images := &imageCache{}
+	images := &imgproj.Cache{}
 	var shape *requestShapeCache
 	if state != nil {
 		images, shape = state.images, state.shape
@@ -136,7 +146,7 @@ func projectCompletionRequestOwned(ctx context.Context, req *CompletionRequest, 
 	// Own the message slice on first mutation; transformations copy nested
 	// slices only when changing them. Durable strings and untouched containers
 	// are shared. Image selection reports what ValidateImageProjection would.
-	projected, hydrated, owned, err := projectImages(ctx, visible, store, images, owned)
+	projected, hydrated, owned, err := imgproj.Project(ctx, visible, store, images, owned)
 	if err != nil {
 		return nil, ProjectionStats{}, err
 	}

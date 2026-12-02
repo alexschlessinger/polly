@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/alexschlessinger/pollytool/artifacts"
+	"github.com/alexschlessinger/pollytool/llm/internal/recall"
 	"github.com/alexschlessinger/pollytool/messages"
 	"github.com/alexschlessinger/pollytool/tools"
 )
@@ -144,10 +145,10 @@ func (c AgentConfig) inlineToolResultTokens() int {
 
 // Names of the private built-ins NewAgent installs; see AgentConfig.Builtins.
 const (
-	BuiltinListArtifacts   = "list_artifacts"
-	BuiltinReadArtifact    = "read_artifact"
-	BuiltinReadTranscript  = "read_transcript"
-	BuiltinRestoreArtifact = "restore_artifact"
+	BuiltinListArtifacts   = recall.ListArtifacts
+	BuiltinReadArtifact    = recall.ReadArtifact
+	BuiltinReadTranscript  = recall.ReadTranscript
+	BuiltinRestoreArtifact = recall.RestoreArtifact
 )
 
 // BuiltinToolNames is the catalog of tools NewAgent can register privately
