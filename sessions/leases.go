@@ -263,8 +263,11 @@ func (s *SQLiteStore) renewLeases() {
 	var done []lease
 	s.mu.Lock()
 	held := make([]lease, 0, len(s.open)+len(s.kept))
+	// handles[i] is the handle held[i] is under; the kept leases follow.
+	handles := make([]*sqliteSession, 0, len(s.open))
 	for session := range s.open {
 		if !session.closed.Load() {
+			handles = append(handles, session)
 			held = append(held, lease{id: session.id, token: session.ownerToken})
 		}
 	}
@@ -310,6 +313,11 @@ func (s *SQLiteStore) renewLeases() {
 					} else {
 						lost = append(lost, session)
 					}
+				} else if i < len(handles) && !owned[i] {
+					// byID names only the newest handle on a session. One a
+					// newer handle replaced there is still open, and is told
+					// its lease is lost like any other.
+					lost = append(lost, handles[i])
 				}
 				if kept := s.kept[key]; kept != nil && bytes.Equal(kept.token, one.token) {
 					if owned[i] {
