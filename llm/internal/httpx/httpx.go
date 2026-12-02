@@ -31,7 +31,9 @@ const DefaultMaxRetries = 2
 // retry loop budget. Otherwise it uses the official SDKs' legacy policy:
 // transport errors and 408/409/429/5xx responses are retried up to MaxRetries
 // times with exponential backoff (0.5s doubling, 8s cap), honoring Retry-After
-// and Retry-After-Ms hints. Typed errors may rule out retrying a transient status.
+// and Retry-After-Ms hints up to maxLegacyRetryAfter and returning the error
+// when a server hint exceeds that cap instead of retrying early. Typed errors
+// may rule out retrying a transient status.
 type Retrier struct {
 	Client     *http.Client
 	MaxRetries int
@@ -63,7 +65,7 @@ func (r Retrier) Do(ctx context.Context, newRequest func() (*http.Request, error
 		if attempt >= r.MaxRetries {
 			return err
 		}
-		return sleepBeforeRetry(ctx, resp, attempt)
+		return sleepBeforeRetry(ctx, err, resp, attempt)
 	}
 	for attempt := 0; ; attempt++ {
 		if ctx.Err() != nil {
@@ -326,34 +328,54 @@ func durationHint(raw string, unit time.Duration) time.Duration {
 	return n * unit
 }
 
-// maxLegacyRetryAfter caps Retry-After waits when no shared retry.Budget is in
-// context so a huge or saturated header cannot stall a caller indefinitely.
-const maxLegacyRetryAfter = 30 * time.Second
+// maxLegacyRetryAfter bounds Retry-After waits when no shared retry.Budget is
+// in context, matching retry.DefaultPolicy().MaxElapsed so a huge or saturated
+// header cannot stall a caller indefinitely. Hints above this cap fail fast
+// with the response error rather than retrying early inside the server's window.
+const maxLegacyRetryAfter = 5 * time.Minute
 
 // sleepBeforeRetry retains the legacy policy when no shared budget is present.
-func sleepBeforeRetry(ctx context.Context, resp *http.Response, attempt int) error {
+func sleepBeforeRetry(ctx context.Context, err error, resp *http.Response, attempt int) error {
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
+	now := time.Now()
 	delay := 500 * time.Millisecond * time.Duration(1<<min(max(attempt, 0), 4))
-	if hint := retryAfter(resp, time.Now()); hint >= 0 {
-		delay = min(hint, maxLegacyRetryAfter)
+	if hint := retryAfter(resp, now); hint >= 0 {
+		if hint > maxLegacyRetryAfter {
+			return err
+		}
+		delay = hint
 	}
 	observer := retry.Observer(ctx)
+	event := retry.RetryEvent{
+		Waiting:     true,
+		Err:         err,
+		RetryCount:  attempt + 1,
+		Delay:       delay,
+		NextRetryAt: now.Add(delay),
+		Source:      "http",
+	}
 	if observer != nil {
-		observer(retry.RetryEvent{RetryCount: attempt + 1, Delay: delay, Waiting: true, Source: "http"})
+		observer(event)
 	}
 	timer := time.NewTimer(delay)
 	defer timer.Stop()
-	var err error
+	var waitErr error
 	select {
 	case <-ctx.Done():
-		err = ctx.Err()
+		waitErr = ctx.Err()
 	case <-timer.C:
-		err = ctx.Err()
+		waitErr = ctx.Err()
 	}
 	if observer != nil {
-		observer(retry.RetryEvent{RetryCount: attempt + 1, Delay: delay, Waiting: false, Source: "http", WaitError: context.Cause(ctx), Canceled: err != nil})
+		event.Waiting = false
+		event.WaitError = waitErr
+		if ctx.Err() != nil {
+			event.Canceled = true
+			event.WaitError = context.Cause(ctx)
+		}
+		observer(event)
 	}
-	return err
+	return waitErr
 }

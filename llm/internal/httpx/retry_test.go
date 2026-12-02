@@ -95,7 +95,7 @@ func TestRetrierCancellationReturnsContextError(t *testing.T) {
 					if transportFailure {
 						return nil, io.ErrUnexpectedEOF
 					}
-					return retryResponse(503, "3600000"), nil
+					return retryResponse(503, "60000"), nil
 				})}}
 				done := make(chan error, 1)
 				go func() { _, err := r.Do(ctx, retryRequest(ctx)); done <- err }()
