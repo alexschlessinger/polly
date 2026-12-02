@@ -60,6 +60,13 @@ func commandFixtureProcess(t *testing.T, path string) *os.Process {
 	return p
 }
 
+// commandFixtureReaped reports whether a direct child has been reaped by Wait.
+// Unlike commandFixtureAlive, it stays false while the child is still a zombie,
+// because Signal(0) succeeds on an unreaped zombie until Wait reaps it.
+func commandFixtureReaped(p *os.Process) bool {
+	return p.Signal(syscall.Signal(0)) != nil
+}
+
 func commandFixtureAlive(p *os.Process) bool {
 	if p.Signal(syscall.Signal(0)) != nil {
 		return false
@@ -253,11 +260,13 @@ func TestFiniteCommandCancelDuringPostExitDrain(t *testing.T) {
 	}()
 	parent := commandFixtureProcess(t, parentFile)
 	child := commandFixtureProcess(t, childFile)
-	waitCommandFixture(t, func() bool { return !commandFixtureAlive(parent) })
+	// Wait until cmd.Wait has reaped the foreground shell, not merely until it
+	// becomes a zombie on Linux; post-exit drain begins once Wait reaps it.
+	waitCommandFixture(t, func() bool { return commandFixtureReaped(parent) })
 	cancel()
 	got := receiveFiniteTool(t, done)
 	if !errors.Is(got.err, context.Canceled) || !strings.Contains(got.text, "stdout-prefix") || !commandFixtureAlive(child) {
-		t.Fatalf("post-exit cancellation changed background lifetime: %+v", got)
+		t.Fatalf("post-exit cancellation changed background lifetime: text=%q err=%v childAlive=%v", got.text, got.err, commandFixtureAlive(child))
 	}
 }
 
