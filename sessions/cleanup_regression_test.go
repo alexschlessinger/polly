@@ -162,7 +162,7 @@ func TestPendingTailAndIdentityFilterByOwnerTokenAndLostTenure(t *testing.T) {
 	if start, tail, _ := w.pendingTail(id, tok2); start != 0 || len(tail) != 0 {
 		t.Fatalf("pendingTail leaked other tenure: start=%d tail=%d", start, len(tail))
 	}
-	if ident, used, out := w.pendingIdentity(id, tok2); ident != nil || used != 0 || out != "" {
+	if ident, used, out, _ := w.pendingIdentity(id, tok2); ident != nil || used != 0 || out != "" {
 		t.Fatalf("pendingIdentity leaked other tenure: %+v %d %q", ident, used, out)
 	}
 
@@ -170,7 +170,7 @@ func TestPendingTailAndIdentityFilterByOwnerTokenAndLostTenure(t *testing.T) {
 	if start, tail, _ := w.pendingTail(id, tok1); start != 0 || len(tail) != 1 {
 		t.Fatalf("pendingTail missed live tenure: start=%d tail=%d", start, len(tail))
 	}
-	if ident, used, out := w.pendingIdentity(id, tok1); ident == nil || ident.Execution != "e1" || used != 1234 || out != ReportFinished {
+	if ident, used, out, _ := w.pendingIdentity(id, tok1); ident == nil || ident.Execution != "e1" || used != 1234 || out != ReportFinished {
 		t.Fatalf("pendingIdentity missed live tenure: %+v %d %q", ident, used, out)
 	}
 
@@ -179,7 +179,7 @@ func TestPendingTailAndIdentityFilterByOwnerTokenAndLostTenure(t *testing.T) {
 	if start, tail, _ := w.pendingTail(id, tok1); start != 0 || len(tail) != 0 {
 		t.Fatalf("pendingTail leaked lost tenure: start=%d tail=%d", start, len(tail))
 	}
-	if ident, used, out := w.pendingIdentity(id, tok1); ident != nil || used != 0 || out != "" {
+	if ident, used, out, _ := w.pendingIdentity(id, tok1); ident != nil || used != 0 || out != "" {
 		t.Fatalf("pendingIdentity leaked lost tenure: %+v %d %q", ident, used, out)
 	}
 }
@@ -230,6 +230,104 @@ func TestGetHistoryDoesNotStaleCacheAcrossClear(t *testing.T) {
 	h2, err := sess.GetHistory(ctx)
 	if err != nil || len(h2) != 2 || h2[0].Content != "new-0" || h2[1].Content != "new-1" {
 		t.Fatalf("post-clear history poisoned: %+v, err=%v", h2, err)
+	}
+}
+
+// holdReaders takes every connection the store reads through, so that a read
+// which does not need the writing connection waits where it asks for one.
+// release gives them back.
+func holdReaders(t *testing.T, store *SQLiteStore) (release func()) {
+	t.Helper()
+	held := make([]*sql.Conn, 0, readConnections)
+	release = func() {
+		for _, conn := range held {
+			_ = conn.Close()
+		}
+		held = nil
+	}
+	t.Cleanup(release)
+	for range readConnections {
+		conn, err := store.readers.Conn(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		held = append(held, conn)
+	}
+	return release
+}
+
+// A session's metadata is its row with what is pending for the session laid
+// over it, and the two are read one after the other. A Clear or Reset that
+// comes in between writes what was pending and starts the transcript over:
+// the identity read as pending binds the transcript that is gone, and is not
+// laid over the row of the new one.
+func TestGetMetadataLeavesOutAnIdentityPendingBeforeTheTranscriptStartedOver(t *testing.T) {
+	ctx := context.Background()
+	bound := func(execution string, texts ...string) func(*CoordinationState) error {
+		return func(state *CoordinationState) error {
+			for _, text := range texts {
+				state.Append = append(state.Append, userMessage(text))
+			}
+			state.Transcript = &TranscriptIdentity{Execution: execution, Generation: 1}
+			return nil
+		}
+	}
+	for name, startOver := range map[string]func(session Session, was *Metadata) (want *TranscriptIdentity, err error){
+		"clear": func(session Session, _ *Metadata) (*TranscriptIdentity, error) {
+			return nil, session.Clear(ctx)
+		},
+		"reset": func(session Session, was *Metadata) (*TranscriptIdentity, error) {
+			return nil, session.Reset(ctx, was)
+		},
+		// The new transcript is bound in its row, at a sequence the old
+		// one's identity is past.
+		"clear and bind again": func(session Session, _ *Metadata) (*TranscriptIdentity, error) {
+			if err := session.Clear(ctx); err != nil {
+				return nil, err
+			}
+			err := session.(CoordinationSession).UpdateCoordination(ctx, bound("new", "new one"))
+			return &TranscriptIdentity{Execution: "new", Generation: 1, Sequence: 1}, err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			store, _, parent := drivenFamily(t)
+			updateFrom(t, parent.(CoordinationSession), bound("old", "old one", "old two"))
+			was, err := parent.GetMetadata(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if id := was.Transcript; id == nil || id.Execution != "old" || id.Sequence != 2 || storedMessages(t, store) != 0 {
+				t.Fatalf("identity before the transcript started over = %+v, with %d messages stored", id, storedMessages(t, store))
+			}
+			// With no connection to read its row through, GetMetadata stops
+			// between its two reads.
+			release := holdReaders(t, store)
+			waiting := store.readers.Stats().WaitCount
+			type result struct {
+				metadata *Metadata
+				err      error
+			}
+			read := make(chan result, 1)
+			go func() {
+				metadata, err := parent.GetMetadata(ctx)
+				read <- result{metadata, err}
+			}()
+			eventually(t, "GetMetadata never came to read the session's row", func() bool {
+				return store.readers.Stats().WaitCount > waiting
+			})
+			want, err := startOver(parent, was)
+			if err != nil {
+				t.Fatal(err)
+			}
+			release()
+			got := <-read
+			if got.err != nil {
+				t.Fatal(got.err)
+			}
+			if id := got.metadata.Transcript; (id == nil) != (want == nil) || id != nil && *id != *want {
+				t.Fatalf("identity read across the transcript starting over = %+v, want %+v", id, want)
+			}
+		})
 	}
 }
 

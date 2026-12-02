@@ -511,12 +511,29 @@ func (s *sqliteSession) Rename(ctx context.Context, newName string) error {
 }
 
 func (s *sqliteSession) GetMetadata(ctx context.Context) (*Metadata, error) {
-	// Read first, as in GetHistory: a checkpoint in between moves what is
-	// pending into the row.
-	identity, usedNS, outcome := s.store.writer.pendingIdentity(s.id, s.ownerToken)
-	snap, err := s.readSnapshot(ctx)
-	if err != nil {
-		return nil, err
+	var (
+		snap     sessionSnapshot
+		identity *TranscriptIdentity
+		usedNS   int64
+		outcome  ReportStatus
+	)
+	for range maxResetAttempts {
+		// Read first, as in GetHistory: a checkpoint in between moves what is
+		// pending into the row.
+		var resetBefore uint64
+		var err error
+		identity, usedNS, outcome, resetBefore = s.store.writer.pendingIdentity(s.id, s.ownerToken)
+		if snap, err = s.readSnapshot(ctx); err != nil {
+			return nil, err
+		}
+		if s.store.writer.resetGen(s.id) == resetBefore {
+			break
+		}
+		// A Clear or Reset in between wrote what was pending and started the
+		// transcript over, so what was read as pending is of the transcript
+		// that is gone. Both are read again; when every attempt meets a
+		// reset, the row last read is the answer by itself.
+		identity, usedNS, outcome = nil, 0, ""
 	}
 	metadata, err := metadataFromSnapshot(snap)
 	if err != nil {
