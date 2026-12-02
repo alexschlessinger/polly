@@ -90,8 +90,12 @@ func PresentPublication(s *State, p *Publication) *PublicationView {
 	if p == nil {
 		return nil
 	}
+	return presentPublicationWith(s, p, publicationConfirmations(s, p.ID))
+}
+
+func presentPublicationWith(s *State, p *Publication, confirmations []string) *PublicationView {
 	return &PublicationView{ID: p.ID, Author: p.Author, Run: p.Run, Kind: publicationKind(p), Text: p.Text,
-		Key: p.Key, Value: p.Value, Scope: publicationScope(p), DuplicateOf: p.DuplicateOf, Confirmations: publicationConfirmations(s, p.ID),
+		Key: p.Key, Value: p.Value, Scope: publicationScope(p), DuplicateOf: p.DuplicateOf, Confirmations: confirmations,
 		Sources: p.Sources, Supersedes: p.Supersedes, Commit: snapshotCommit(s, p.Snapshot),
 		Artifacts: p.Artifacts, ReadBy: publicationReaders(s, p), Posted: p.Posted}
 }

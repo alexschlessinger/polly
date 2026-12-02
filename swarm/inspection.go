@@ -176,9 +176,10 @@ func (r *Runtime) inspectAgents(ctx context.Context, actor string, a tools.Args)
 	if err != nil {
 		return nil, err
 	}
-	var parentState any = r.ParentState(s)
+	ps := r.ParentState(s)
+	var parentState any = ps
 	if !details {
-		parentState = summarizeAgentState(r.ParentState(s))
+		parentState = summarizeAgentState(ps)
 	}
 	return struct {
 		inspectionPage
@@ -213,6 +214,7 @@ func (r *Runtime) inspectWorkflow(ctx context.Context, a tools.Args) (any, error
 			counts[step.Status]++
 		}
 		agents := []any{}
+		var taskByExec map[string]string
 		for _, id := range sortedInspectionIDs(s.Executions) {
 			e := s.Executions[id]
 			if ExecutionWorkflow(s, e) == w.ID {
@@ -221,12 +223,15 @@ func (r *Runtime) inspectWorkflow(ctx context.Context, a tools.Args) (any, error
 					task = e.Result.Task
 				}
 				if task == "" {
-					for _, t := range s.Tasks {
-						if t.Execution == e.ID {
-							task = t.ID
-							break
+					if taskByExec == nil {
+						taskByExec = make(map[string]string, len(s.Tasks))
+						for _, t := range s.Tasks {
+							if t.Execution != "" {
+								taskByExec[t.Execution] = t.ID
+							}
 						}
 					}
+					task = taskByExec[e.ID]
 				}
 				agents = append(agents, map[string]any{"session": e.Member, "execution": e.ID, "task": task, "status": e.Status, "error": clipInspection(e.Error, 512)})
 			}
@@ -240,7 +245,7 @@ func (r *Runtime) inspectWorkflow(ctx context.Context, a tools.Args) (any, error
 			failure = map[string]any{"code": w.Error.Code, "message": clipInspection(w.Error.Message, 512)}
 		}
 		summary := map[string]any{"id": w.ID, "name": clipInspection(w.Name, 512), "run": w.Run, "status": w.Status, "acknowledged": w.Acknowledged, "steps": len(w.Steps), "stepCounts": counts, "agents": page, "error": failure, "deferred": DeferredCount(s, w.ID), "started": w.Started, "finished": w.Finished, "read": "Use section=steps to list step IDs; section=step with step=<id> to inspect one. Sections source, input and output are also available; pointer selects a JSON Pointer within the selected value."}
-		if next := workflowNext(s, w); next != "" {
+		if next := workflowNext(w); next != "" {
 			summary["next"] = next
 		}
 		value = summary
@@ -328,7 +333,7 @@ func selectInspection(value any, pointer string) (any, error) {
 }
 
 // workflowNext tells the parent what the report asks of it now.
-func workflowNext(s *State, w *workflow.Report) string {
+func workflowNext(w *workflow.Report) string {
 	switch {
 	case w.Status == "running":
 		return "Running: continue your own work if you have any; results reach you at each step. Park with wait_agent when you have nothing else to do; do not poll. It wakes you once when the workflow finishes or when mail addresses you."
@@ -339,4 +344,196 @@ func workflowNext(s *State, w *workflow.Report) string {
 	default:
 		return "Terminal " + w.Status + ": inspect steps and agents, then either recover its work or report the failure and swarm_control({action: \"acknowledge_workflow\", id: \"" + w.ID + "\", defer: true, note: \"...\"}) to retain unresolved work for later. Deferral does not accept, apply, or cancel work."
 	}
+}
+
+// Model inspection summarizes the existing presentation; Go and UI consumers
+// retain AgentPresentation and its full execution and task provenance.
+type agentStateSummary struct {
+	Lifecycle  Lifecycle  `json:"lifecycle"`
+	TaskStatus string     `json:"taskStatus,omitempty"`
+	Attention  bool       `json:"attention"`
+	Deferred   bool       `json:"deferred"`
+	Detail     string     `json:"detail,omitempty"`
+	RetryPause RetryPause `json:"retryPause,omitzero"`
+}
+
+func summarizeAgentState(p AgentPresentation) agentStateSummary {
+	detail := p.Detail
+	if detail == p.TaskStatus {
+		detail = ""
+	}
+	pause := p.RetryPause
+	pause.Reason = clipInspection(pause.Reason, 512)
+	return agentStateSummary{Lifecycle: p.Lifecycle, TaskStatus: p.TaskStatus,
+		Attention: p.Attention, Deferred: p.Deferred, Detail: clipInspection(detail, 512), RetryPause: pause}
+}
+
+func (r *Runtime) registerReader(registry *tools.ToolRegistry, actor string) {
+	views := []string{"status", "tasks", "messages", "publications"}
+	desc := "Requests awaiting your reply, teammates still working, and your remaining iteration allowance."
+	sections := "status: decisions or working; tasks: summary (default), details (provenance and captured commits) or result"
+	selection := "Select a task ID, addressed message ID or publication ID; worker names and member IDs are not task IDs"
+	pointer := "JSON Pointer within selected task content"
+	workflowDesc := ""
+	params := schema.Params{}
+	if actor == r.ID {
+		views = append(views, "workflows")
+		desc = "What needs your decision and what is still working; counts are totals and next names the first action."
+		sections += "; workflows: summary (default), steps, step, source, input or output"
+		selection += "; required for workflow inspection"
+		pointer = "JSON Pointer within selected task or workflow content"
+		workflowDesc = " Parents can also inspect workflows by id."
+		params["step"] = schema.S("Stable workflow step ID for section=step")
+	}
+	params["view"] = schema.Enum("View to read (default status)", views...)
+	params["id"] = schema.S(selection)
+	params["section"] = schema.S(sections)
+	params["pointer"] = schema.S(pointer)
+	params["query"] = schema.S("publications: literal, case-insensitive text query, exact fact key, or publication ID")
+	params["kind"] = schema.Enum("publications: keep only host facts or only findings", PublicationKindHost, PublicationKindFinding)
+	desc += " Select view for tasks, messages or publications." + workflowDesc + " Use id and section for saved evidence. Use list_agents to inspect workers. Messages are restricted to your inbox. Page lists using next as offset. Large selections attach full content for read_artifact. Reading never acknowledges delivery, accepts work or changes task state."
+	registerCoordinationTool(registry, "swarm_read", desc, inspectionParams(params), nil, func(ctx context.Context, a tools.Args) (any, error) {
+		return r.inspect(ctx, actor, a)
+	})
+}
+
+func (r *Runtime) inspect(ctx context.Context, actor string, a tools.Args) (any, error) {
+	switch a.String("view") {
+	case "", "status":
+		return r.status(ctx, actor, a)
+	case "tasks":
+		return r.inspectTasks(ctx, a)
+	case "messages":
+		return r.inspectMessages(ctx, actor, a)
+	case "publications":
+		return r.inspectPublications(ctx, a)
+	case "workflows":
+		// Schema visibility alone is not an authority boundary.
+		if actor != r.ID {
+			return nil, errors.New("workflow inspection requires parent authority")
+		}
+		if a.String("id") == "" {
+			return nil, errors.New("workflow inspection requires an id")
+		}
+		return r.inspectWorkflow(ctx, a)
+	default:
+		return nil, errors.New("unknown swarm view")
+	}
+}
+
+func (r *Runtime) inspectMessages(ctx context.Context, actor string, a tools.Args) (any, error) {
+	s, err := r.read(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if id := a.String("id"); id != "" {
+		m := s.Messages[id]
+		if m == nil || m.To != actor {
+			return nil, errors.New("unknown addressed message")
+		}
+		return m, nil
+	}
+	items := []any{}
+	for _, m := range inbox(s, actor, false) {
+		copy := *m
+		copy.Text = clipInspection(copy.Text, 512)
+		items = append(items, copy)
+	}
+	return pageInspection(items, a)
+}
+
+func (r *Runtime) inspectPublications(ctx context.Context, a tools.Args) (any, error) {
+	s, err := r.read(ctx)
+	if err != nil {
+		return nil, err
+	}
+	items := []any{}
+	if len(s.Publications) == 0 {
+		return pageInspection(items, a)
+	}
+	confs := newPublicationConfirmationIndex(s)
+	// A digest admitted as a peer message names the publication by ID; the
+	// ID selects it exactly, as a query or as the selection argument.
+	selected, query := a.String("id"), strings.ToLower(a.String("query"))
+	for _, id := range sortedInspectionIDs(s.Publications) {
+		p := s.Publications[id]
+		if selected != "" && p.ID != selected {
+			continue
+		}
+		if kind := a.String("kind"); kind != "" && publicationKind(p) != kind {
+			continue
+		}
+		if selected == "" && !strings.Contains(strings.ToLower(p.Text), query) && strings.ToLower(p.ID) != query && strings.ToLower(p.Key) != query {
+			continue
+		}
+		items = append(items, presentPublicationWith(s, p, confs.confirmations(s, p)))
+	}
+	return pageInspection(items, a)
+}
+
+// statusSummary is the swarm_read result:
+// totals, the actor's budget, the first thing to do, and the first page of
+// each list with the offset that continues it. Counts and next never read a
+// truncated page.
+type statusSummary struct {
+	Counts            Counts         `json:"counts"`
+	Budget            *Budget        `json:"budget,omitempty"`
+	Next              string         `json:"next"`
+	NeedsDecision     []DecisionItem `json:"needs_decision"`
+	NeedsDecisionNext int            `json:"needsDecisionNext,omitempty"`
+	Working           []WorkingItem  `json:"working"`
+	WorkingNext       int            `json:"workingNext,omitempty"`
+}
+
+// Room for the summary's two first pages, leaving the envelope, counts and
+// next well inside the inspection budget.
+const (
+	statusDecisionsRoom = 9 << 10
+	statusWorkingRoom   = 4 << 10
+)
+
+// status answers swarm_read for actor: the summary, or one paged list when
+// section names it.
+func (r *Runtime) status(ctx context.Context, actor string, a tools.Args) (any, error) {
+	s, err := r.read(ctx)
+	if err != nil {
+		return nil, err
+	}
+	p := Present(s, actor, r.ID)
+	switch a.String("section") {
+	case "":
+		return summarize(p)
+	case "decisions":
+		return pageInspection(anyItems(p.Decisions), a)
+	case "working":
+		return pageInspection(anyItems(p.Working), a)
+	}
+	return nil, errors.New("status section must be decisions or working")
+}
+
+func summarize(p Presentation) (statusSummary, error) {
+	decisions, err := pageItems(anyItems(p.Decisions), 1, 50, statusDecisionsRoom)
+	if err != nil {
+		return statusSummary{}, err
+	}
+	working, err := pageItems(anyItems(p.Working), 1, 50, statusWorkingRoom)
+	if err != nil {
+		return statusSummary{}, err
+	}
+	out := statusSummary{Counts: p.Counts, Budget: p.Budget, Next: p.Next, NeedsDecision: []DecisionItem{}, NeedsDecisionNext: decisions.Next, Working: []WorkingItem{}, WorkingNext: working.Next}
+	for _, item := range decisions.Items {
+		out.NeedsDecision = append(out.NeedsDecision, item.(DecisionItem))
+	}
+	for _, item := range working.Items {
+		out.Working = append(out.Working, item.(WorkingItem))
+	}
+	return out, nil
+}
+
+func anyItems[T any](items []T) []any {
+	out := make([]any, 0, len(items))
+	for _, item := range items {
+		out = append(out, item)
+	}
+	return out
 }

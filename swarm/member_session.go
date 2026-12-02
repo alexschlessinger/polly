@@ -61,25 +61,6 @@ func (r *Runtime) createMemberSession(ctx context.Context, name string, options 
 	return coordinated, nil
 }
 
-// dropUnrecordedMember deletes the session of a member whose spawn failed
-// before a record named it. The family keeps a member's session until its
-// root is removed, and nothing else would remove this one. An edit that
-// failed only in waiting to be written has recorded the member, whose
-// session then stays.
-func (r *Runtime) dropUnrecordedMember(ctx context.Context, id, name string) {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-	defer cancel()
-	recorded := false
-	if err := r.look(ctx, func(s *State) { recorded = s.Members[id] != nil }); err != nil {
-		// Whether a record names the member is unknown, so its session stays.
-		slog.Warn("member_session_retained", "session", name, "error", err)
-		return
-	}
-	if !recorded {
-		r.deleteMemberSession(ctx, name)
-	}
-}
-
 // deleteMemberSession deletes the session of a member that will never run.
 // What it cannot delete stays with the family until its root is removed.
 func (r *Runtime) deleteMemberSession(ctx context.Context, name string) {

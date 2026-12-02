@@ -125,7 +125,7 @@ func presentation(f *coordinationFacts, parent string) Presentation {
 	decisions, taskWork, repaired := c.items()
 	p.Decisions = append(p.Decisions, decisions...)
 	for _, w := range f.failed {
-		p.Decisions = append(p.Decisions, DecisionItem{Kind: KindWorkflow, ID: w.ID, Label: "workflow " + w.ID, Why: w.Status, Action: workflowNext(s, w)})
+		p.Decisions = append(p.Decisions, DecisionItem{Kind: KindWorkflow, ID: w.ID, Label: "workflow " + w.ID, Why: w.Status, Action: workflowNext(w)})
 	}
 	p.Working = append(p.Working, workflowWork(s)...)
 	for _, w := range f.outputs {
@@ -137,6 +137,7 @@ func presentation(f *coordinationFacts, parent string) Presentation {
 	if f.run != nil {
 		p.Budget = &Budget{Unit: "starts", Used: f.run.Starts, Limit: f.run.Limit, Exhausted: f.run.Starts >= f.run.Limit}
 	}
+	delivering := deliveryCount(f)
 	switch {
 	case len(p.Decisions) > 0:
 		p.Next = p.Decisions[0].Label + ": " + p.Decisions[0].Action
@@ -152,8 +153,8 @@ func presentation(f *coordinationFacts, parent string) Presentation {
 				p.Next = "candidates ready: integrate them in one call: " + integrateTasksAction(refs) + " or request changes with swarm_review"
 			}
 		}
-	case deliveryCount(f) > 0:
-		p.Next = deliveryNext(deliveryCount(f))
+	case delivering > 0:
+		p.Next = deliveryNext(delivering)
 	case len(p.Working) > 0:
 		p.Next = "Continue work you already have — results reach you automatically at each step. Park with wait_agent when you have nothing else to do; inspect decisions with swarm_read."
 	case len(s.Runs) > 0:
@@ -171,8 +172,14 @@ func memberPresentation(f *coordinationFacts) Presentation {
 		p.Decisions = append(p.Decisions, DecisionItem{Kind: KindMail, ID: m.ID, Label: "request " + m.ID + " from " + m.From, Why: clipInspection(m.Text, presentationLabelBytes), Action: fmt.Sprintf("send_message {target: %q, message: <reply>}", m.From), Member: m.From, State: memberDisplay(s, m.From)})
 	}
 	p.Working = memberWork(f, f.actor, true)
-	c := newClassifier(f)
-	_, _, repaired := c.items()
+	repaired := 0
+	if len(f.applies) == 0 {
+		for _, tf := range f.tasks {
+			if tf.controlled == "" && tf.unchanged {
+				repaired++
+			}
+		}
+	}
 	p.Counts = counts(f, len(p.Decisions), len(p.Working), repaired)
 	if m := s.Members[f.actor]; m != nil {
 		if e := s.Executions[m.Execution]; e != nil {
@@ -209,34 +216,42 @@ func memberLabel(m *Member) string {
 
 // workflowWork lists running workflows, folding the agents they own.
 func workflowWork(s *State) []WorkingItem {
+	type workflowAgents struct{ total, waiting int }
+	var counts map[string]workflowAgents
 	var out []WorkingItem
 	for _, id := range sortedInspectionIDs(s.Workflows) {
 		w := s.Workflows[id]
 		if w.Status != "running" {
 			continue
 		}
-		agents, waiting := 0, 0
-		for _, e := range s.Executions {
-			if ExecutionWorkflow(s, e) != w.ID {
-				continue
-			}
-			switch e.Status {
-			case "queued", "running":
-				agents++
-			case "waiting":
-				agents++
-				waiting++
+		if counts == nil {
+			counts = map[string]workflowAgents{}
+			for _, e := range s.Executions {
+				if e.Status != "queued" && e.Status != "running" && e.Status != "waiting" {
+					continue
+				}
+				wf := ExecutionWorkflow(s, e)
+				if wf == "" {
+					continue
+				}
+				c := counts[wf]
+				c.total++
+				if e.Status == "waiting" {
+					c.waiting++
+				}
+				counts[wf] = c
 			}
 		}
+		c := counts[w.ID]
 		state := "running"
-		if agents > 0 && waiting == agents && !workflowStepRunning(w) {
+		if c.total > 0 && c.waiting == c.total && !workflowStepRunning(w) {
 			state = "parked"
 		}
 		label := clipInspection(w.Name, presentationLabelBytes)
 		if label == "" {
 			label = w.ID
 		}
-		out = append(out, WorkingItem{Kind: KindWorkflow, ID: w.ID, Label: label, State: state, Agents: agents})
+		out = append(out, WorkingItem{Kind: KindWorkflow, ID: w.ID, Label: label, State: state, Agents: c.total})
 	}
 	return out
 }
@@ -245,7 +260,7 @@ func workflowWork(s *State) []WorkingItem {
 // the same host work Settle's gate waits for.
 func workflowStepRunning(w *workflow.Report) bool {
 	for _, step := range w.Steps {
-		if step.Status == "running" && step.Kind != "agent" {
+		if step.Status == "running" && !isWorkflowAgentStep(step.Kind) {
 			return true
 		}
 	}

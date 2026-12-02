@@ -56,6 +56,7 @@ func (q *EditQueue[T]) Take(n int) []TakenEdit[T] {
 	for i := range n {
 		taken[i] = TakenEdit[T]{Item: q.waiting[i].item, done: q.waiting[i].turn}
 	}
+	clear(q.waiting[:n])
 	if q.waiting = q.waiting[n:]; len(q.waiting) == 0 {
 		q.waiting = nil
 	}
@@ -72,6 +73,7 @@ func (q *EditQueue[T]) Pass() {
 		return
 	}
 	heir := q.waiting[0]
+	q.waiting[0] = queuedEdit[T]{}
 	if q.waiting = q.waiting[1:]; len(q.waiting) == 0 {
 		q.waiting = nil
 	}

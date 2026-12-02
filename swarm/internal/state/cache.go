@@ -5,8 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
-	"strconv"
-	"strings"
 	"sync"
 
 	"github.com/alexschlessinger/pollytool/sessions"
@@ -143,8 +141,13 @@ func CacheAdvance(c *Cache, known, committed uint64, work *State, changed map[st
 		fail()
 		return
 	}
+	var priorWorkflows map[string]any
+	if work.editing != nil {
+		priorWorkflows = work.editing.prior["workflow"]
+	}
 	work.editing = nil
 	if committed == known {
+		restorePriorWorkflows(work, priorWorkflows, nil)
 		c.state = work
 		c.check(site)
 		return
@@ -158,8 +161,12 @@ func CacheAdvance(c *Cache, known, committed uint64, work *State, changed map[st
 			}
 		}
 	}
-	for _, kind := range recordKinds {
-		for id, data := range changed[kind.kind] {
+	for name, group := range changed {
+		kind, ok := kindsByName[name]
+		if !ok {
+			continue
+		}
+		for id, data := range group {
 			if err := kind.adopt(work, id, data); err != nil {
 				fail()
 				return
@@ -177,18 +184,51 @@ func CacheAdvance(c *Cache, known, committed uint64, work *State, changed map[st
 		}
 	}
 	if len(changed["workflow"]) > 0 || len(changed["workflow_step"]) > 0 {
-		if err := c.advanceWorkflows(work, changed); err != nil {
+		if err := c.advanceWorkflows(work, changed, priorWorkflows); err != nil {
 			fail()
 			return
 		}
+	} else {
+		restorePriorWorkflows(work, priorWorkflows, nil)
 	}
 	c.revision, c.state, c.lent = committed, work, nil
 	c.check(site)
 }
 
+func priorWorkflowOf(c *Cache, priorWorkflows map[string]any, id string) *workflow.Report {
+	if priorWorkflows != nil {
+		if old, ok := priorWorkflows[id]; ok {
+			if prev, ok := old.(*workflow.Report); ok {
+				return prev
+			}
+			return nil
+		}
+	}
+	return c.state.Workflows[id]
+}
+
+// restorePriorWorkflows restores any workflow entry that an edit overwrote in
+// place with caller-owned data when neither its header nor its steps produced
+// a persisted change.
+func restorePriorWorkflows(work *State, priorWorkflows map[string]any, skip map[string]struct{}) {
+	if len(priorWorkflows) == 0 || work.Workflows == nil {
+		return
+	}
+	for id, old := range priorWorkflows {
+		if _, handled := skip[id]; handled {
+			continue
+		}
+		if prev, ok := old.(*workflow.Report); ok && prev != nil {
+			work.Workflows[id] = prev
+		} else {
+			delete(work.Workflows, id)
+		}
+	}
+}
+
 // advanceWorkflows decodes only the workflow headers and step keys touched by
 // changed, preserving all untouched workflows and unchanged steps.
-func (c *Cache) advanceWorkflows(work *State, changed map[string]map[string]json.RawMessage) error {
+func (c *Cache) advanceWorkflows(work *State, changed map[string]map[string]json.RawMessage, priorWorkflows map[string]any) error {
 	type stepUpdate struct {
 		index int
 		data  json.RawMessage
@@ -199,10 +239,9 @@ func (c *Cache) advanceWorkflows(work *State, changed map[string]map[string]json
 		affected[id] = struct{}{}
 	}
 	for key, data := range changed["workflow_step"] {
-		id, num, ok := strings.Cut(key, "/")
-		index, err := strconv.Atoi(num)
-		if !ok || err != nil || index < 0 {
-			return fmt.Errorf("read swarm workflow_step: unexpected record %q", key)
+		id, index, err := parseWorkflowStepKey(key)
+		if err != nil {
+			return err
 		}
 		affected[id] = struct{}{}
 		stepUpdates[id] = append(stepUpdates[id], stepUpdate{index: index, data: data})
@@ -217,12 +256,13 @@ func (c *Cache) advanceWorkflows(work *State, changed map[string]map[string]json
 			delete(workflows, id)
 			continue
 		}
+		prev := priorWorkflowOf(c, priorWorkflows, id)
 		var prevSteps []workflow.Step
-		if prev := c.state.Workflows[id]; prev != nil {
+		if prev != nil {
 			prevSteps = prev.Steps
 		}
 		var report *workflow.Report
-		if _, headerChanged := changed["workflow"][id]; headerChanged || c.state.Workflows[id] == nil {
+		if _, headerChanged := changed["workflow"][id]; headerChanged || prev == nil {
 			report = &workflow.Report{}
 			if err := json.Unmarshal(headerRaw, report); err != nil {
 				return fmt.Errorf("read swarm workflow: %w", err)
@@ -231,7 +271,7 @@ func (c *Cache) advanceWorkflows(work *State, changed map[string]map[string]json
 				return fmt.Errorf("read swarm workflow %s: embedded steps: %w", id, ErrUnsupportedFormat)
 			}
 		} else {
-			copied := *c.state.Workflows[id]
+			copied := *prev
 			report = &copied
 		}
 		updates := stepUpdates[id]
@@ -274,6 +314,7 @@ func (c *Cache) advanceWorkflows(work *State, changed map[string]map[string]json
 		}
 		workflows[id] = report
 	}
+	restorePriorWorkflows(work, priorWorkflows, affected)
 	return nil
 }
 

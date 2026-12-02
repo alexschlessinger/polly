@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -531,6 +532,19 @@ func (r *Runtime) event(kind, member, text string) {
 		r.config.OnEvent(Event{kind, member, text})
 	}
 }
+
+// trackOperation registers an in-flight operation in r.wg under launchMu so
+// Close waits for it to finish. Returns context.Canceled once closing begins.
+func (r *Runtime) trackOperation() (func(), error) {
+	r.launchMu.Lock()
+	if r.closing || r.ctx.Err() != nil {
+		r.launchMu.Unlock()
+		return nil, context.Canceled
+	}
+	r.wg.Add(1)
+	r.launchMu.Unlock()
+	return r.wg.Done, nil
+}
 func (r *Runtime) Close() error {
 	r.launchMu.Lock()
 	r.closing = true
@@ -559,4 +573,67 @@ func (r *Runtime) Close() error {
 	r.mu.Unlock()
 	tools.KillProcessGroups(leftover)
 	return nil
+}
+
+type runtimeDefaults struct {
+	request      llm.CompletionRequest
+	agent        llm.AgentConfig
+	instructions func() string
+}
+
+// UpdateDefaults refreshes the parent's settings for subsequent provider calls.
+// Member identity, model, tools, files, and a logical execution's iteration cap
+// remain fixed. The caller must not mutate shared request data afterward.
+func (r *Runtime) UpdateDefaults(request llm.CompletionRequest, agent llm.AgentConfig, instructions func() string) {
+	if agent.MaxIterations <= 0 {
+		agent.MaxIterations = 1024
+	}
+	request.Messages, request.Tools, request.Skills = nil, nil, nil
+	request.ResponseSchema = nil
+	request.CacheSessionID, request.PromptCacheKey = "", ""
+	if request.Temperature != nil {
+		value := *request.Temperature
+		request.Temperature = &value
+	}
+	r.defaultsMu.Lock()
+	r.defaults = &runtimeDefaults{request, agent, instructions}
+	r.defaultsMu.Unlock()
+}
+
+func (r *Runtime) currentDefaults() runtimeDefaults {
+	r.defaultsMu.RLock()
+	defer r.defaultsMu.RUnlock()
+	if r.defaults != nil {
+		return *r.defaults
+	}
+	return runtimeDefaults{r.config.Request, r.config.Agent, r.config.Instructions}
+}
+
+// ErrCallbackOwnership means host callbacks conflict with the runtime's sole
+// ownership of durable input admission, checkpoints, or tool intent journals.
+// Direct llm.Agent.Run callers may supply all three hooks themselves.
+var ErrCallbackOwnership = errors.New("swarm owns execution persistence callbacks")
+
+// copyHostCallbacks snapshots the host's hooks before runtime binding. The
+// persistence hooks cannot be composed: each must have one owner for the input
+// receipts, generated prefix, and in-flight tool intent to commit together.
+func copyHostCallbacks(host *llm.AgentCallbacks) (llm.AgentCallbacks, error) {
+	if host == nil {
+		return llm.AgentCallbacks{}, nil
+	}
+	cb := *host
+	var conflicts []string
+	if cb.AdmitInput != nil {
+		conflicts = append(conflicts, "AdmitInput")
+	}
+	if cb.Checkpoint != nil {
+		conflicts = append(conflicts, "Checkpoint")
+	}
+	if cb.JournalToolBatch != nil {
+		conflicts = append(conflicts, "JournalToolBatch")
+	}
+	if len(conflicts) != 0 {
+		return llm.AgentCallbacks{}, fmt.Errorf("%w: %s", ErrCallbackOwnership, strings.Join(conflicts, ", "))
+	}
+	return cb, nil
 }

@@ -6,9 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"sort"
 	"strings"
 
+	"github.com/alexschlessinger/pollytool/schema"
+	"github.com/alexschlessinger/pollytool/tools"
 	"github.com/alexschlessinger/pollytool/workflow"
 )
 
@@ -42,11 +43,10 @@ func (r *Runtime) Integrate(ctx context.Context, req IntegrateRequest) (*Integra
 			return nil, fail("invalid_args", "drift belongs to task preparation; omit it when naming a candidate")
 		}
 	} else {
-		if req.Drift == "" {
-			req.Drift = "paths"
-		}
-		if req.Drift != "paths" && req.Drift != "tree" {
-			return nil, fail("invalid_args", "drift must be paths or tree")
+		var err error
+		req.Drift, err = normalizeDrift(req.Drift)
+		if err != nil {
+			return nil, err
 		}
 		seen := map[string]bool{}
 		for _, ref := range req.Tasks {
@@ -106,14 +106,14 @@ func integrationWriteGuard(s *State) error {
 	// Stable selection also makes the repair guidance agree across retries.
 	var uncertain []string
 	for id, receipt := range s.Applies {
-		if receipt.Status == "applying" || receipt.Status == "recovery_required" {
+		if uncertainApply(receipt) {
 			uncertain = append(uncertain, id)
 		}
 	}
 	if len(uncertain) == 0 {
 		return nil
 	}
-	sort.Strings(uncertain)
+	slices.Sort(uncertain)
 	id := uncertain[0]
 	return fail("recovery_required", fmt.Sprintf("integration %s has an unconfirmed outcome; use workflow_run with polly.integration.reconcile(%q) to observe its outcome first", id, id))
 }
@@ -279,20 +279,23 @@ func candidateUnchanged(c *IntegrationCandidate) []string {
 // A valid candidate can remain inspectable without being outstanding work.
 // Immutable proofs, rather than status alone, permit forgetting a no-op.
 func completedUnchangedCandidate(s *State, c *IntegrationCandidate) bool {
-	if validCandidate(s, c) != nil || c.Status != "ready" || len(c.Pending) != 0 || len(c.Conflicts) != 0 || c.Parent.Tree == "" || c.Parent.Tree != c.Merged.Tree {
+	return validCandidate(s, c) == nil && completedUnchangedValidCandidate(s, c)
+}
+
+func completedUnchangedValidCandidate(s *State, c *IntegrationCandidate) bool {
+	if c.Status != "ready" || len(c.Pending) != 0 || len(c.Conflicts) != 0 || c.Parent.Tree == "" || c.Parent.Tree != c.Merged.Tree || len(c.Inputs)+len(c.Repairs) == 0 {
 		return false
 	}
-	refs := candidateReferences(c)
-	if len(refs) == 0 {
-		return false
-	}
-	for _, ref := range refs {
-		t := s.Tasks[ref.Task]
-		if t == nil || t.Revision != ref.Revision || t.Status != "done" || !acceptedTaskRevision(t) || !unchangedTask(s, t) {
-			return false
+	unchangedInputs := func(inputs []IntegrationInput) bool {
+		for _, input := range inputs {
+			t := s.Tasks[input.Task]
+			if t == nil || t.Revision != input.Revision || t.Status != "done" || !acceptedTaskRevision(t) || !unchangedTask(s, t) {
+				return false
+			}
 		}
+		return true
 	}
-	return true
+	return unchangedInputs(c.Inputs) && unchangedInputs(c.Repairs)
 }
 
 func integrationHalt(c *IntegrationCandidate) *workflow.Error {
@@ -306,7 +309,7 @@ func integrationHalt(c *IntegrationCandidate) *workflow.Error {
 			}
 		}
 	}
-	sort.Strings(paths)
+	slices.Sort(paths)
 	message := fmt.Sprintf("integration %s halted: conflicts in %s (inspect through workflow_run with polly.integration.read(%q)); resolve them with an editing repair task from commit %s using workflow_run and polly.agent({label: \"Resolve conflicts\", commit: %q, task: <repair brief>}), then polly.integration.revise(%q, {task, revision}) in that workflow, or request changes on a task with swarm_review", c.ID, clipInspection(strings.Join(paths, ", "), presentationLabelBytes), c.ID, c.Merged.Commit, c.Merged.Commit, c.ID)
 	return &workflow.Error{Code: "conflicts", Message: message, Result: c}
 }
@@ -319,4 +322,61 @@ func integrateTasksAction(refs []TaskReference) string {
 func integrateCandidateAction(id string) string {
 	data, _ := json.Marshal(IntegrateRequest{Candidate: id})
 	return "swarm_integrate(" + string(data) + fmt.Sprintf("); if the parent changed, first refresh through workflow_run with polly.integration.refresh(%q)", id)
+}
+
+type integrationRequest struct {
+	Op     string          `json:"op"`
+	ID     string          `json:"id,omitempty"`
+	Tasks  []TaskReference `json:"tasks,omitempty"`
+	Repair TaskReference   `json:"repair,omitempty"`
+	Drift  string          `json:"drift,omitempty"`
+}
+
+// integrationOperation is reached only through the trusted parent workflow
+// host. Identity is never part of the script contract.
+func (r *Runtime) integrationOperation(ctx context.Context, args map[string]any) (any, error) {
+	var request integrationRequest
+	if err := strictRequest(args, &request); err != nil {
+		return nil, err
+	}
+	switch request.Op {
+	case "prepare":
+		return r.PrepareIntegration(ctx, request.Tasks, request.Drift)
+	case "read":
+		return r.ReadIntegration(ctx, request.ID)
+	case "revise":
+		return r.ReviseIntegration(ctx, request.ID, request.Repair)
+	case "refresh":
+		return r.RefreshIntegration(ctx, request.ID)
+	case "accept":
+		return r.AcceptIntegration(ctx, request.ID)
+	case "apply":
+		return r.ApplyIntegration(ctx, request.ID)
+	case "reconcile":
+		return r.ReconcileApply(ctx, request.ID)
+	default:
+		return nil, fail("invalid_args", "unknown integration operation")
+	}
+}
+
+func (r *Runtime) integrateOperation(ctx context.Context, args map[string]any) (any, error) {
+	var request IntegrateRequest
+	if err := strictRequest(args, &request); err != nil {
+		return nil, err
+	}
+	return r.Integrate(ctx, request)
+}
+
+func (r *Runtime) registerIntegrationTool(registry *tools.ToolRegistry) {
+	reference := map[string]any{"type": "object", "properties": schema.Params{"task": schema.S("Task ID"), "revision": schema.Int("Expected revision")}, "required": []string{"task", "revision"}, "additionalProperties": false}
+	registry.Register(&tools.Func{Name: "swarm_integrate", Coordinator: true, LongRunning: true, ParentOnly: true,
+		Desc:   "Accept and integrate exact editing task revisions in one call. Name tasks to prepare and apply them, or a ready candidate to finish a repair or refresh. Unchanged tasks finish without an apply. Conflicts retain one candidate with repair guidance. Research completes on delivery or explicit review. Drift belongs only to tasks: paths (default) or tree.",
+		Params: schema.Params{"tasks": schema.Array("Exact task revisions to integrate together", reference), "candidate": schema.S("Existing candidate ID; omit tasks and drift"), "drift": schema.S("paths (default) or tree; only with tasks")},
+		Run: func(ctx context.Context, a tools.Args) (string, error) {
+			v, err := r.integrateOperation(ctx, a)
+			v, err = r.publicResult(ctx, v, err)
+			return tools.Result(v), err
+		},
+	})
+	registry.MarkAlwaysAllowed("swarm_integrate")
 }
