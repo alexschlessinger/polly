@@ -6,6 +6,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 
 	"github.com/alexschlessinger/pollytool/messages"
 	"github.com/alexschlessinger/pollytool/worktree"
@@ -33,41 +34,51 @@ func TestCoalescerLateArrivalIsolatesAndBatchMemoizes(t *testing.T) {
 	dir := t.TempDir()
 	var c Coalescer
 	var calls atomic.Int32
-	started := make(chan struct{}, 2)
-	release := make(chan struct{})
 
-	fn := func(ctx context.Context, src string) (worktree.Snapshot, error) {
-		n := calls.Add(1)
-		if n == 1 {
-			started <- struct{}{}
-			<-release
+	// In the bubble the late caller waiting on the flight under way is a state
+	// the test can wait for: released any sooner, the two captures may simply
+	// run one after the other and prove nothing.
+	synctest.Test(t, func(t *testing.T) {
+		started := make(chan struct{}, 1)
+		release := make(chan struct{})
+		fn := func(ctx context.Context, src string) (worktree.Snapshot, error) {
+			n := calls.Add(1)
+			if n == 1 {
+				started <- struct{}{}
+				<-release
+			}
+			return worktree.Snapshot{ID: "snap", Tree: string(rune('a' + n - 1))}, nil
 		}
-		return worktree.Snapshot{ID: "snap", Tree: string(rune('a' + n - 1))}, nil
-	}
 
-	var wg sync.WaitGroup
-	var first, late worktree.Snapshot
-	var firstErr, lateErr error
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		first, firstErr = c.Capture(context.Background(), context.Background(), 0, dir, fn)
-	}()
-	<-started
-	// A caller arriving after flight 1 started must wait it out and start a fresh flight.
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		late, lateErr = c.Capture(context.Background(), context.Background(), 0, dir, fn)
-	}()
-	close(release)
-	wg.Wait()
-	if firstErr != nil || lateErr != nil {
-		t.Fatalf("unexpected errors: %v, %v", firstErr, lateErr)
-	}
-	if calls.Load() != 2 || first.Tree == late.Tree {
-		t.Fatalf("late arrival reused in-flight capture: calls=%d first=%+v late=%+v", calls.Load(), first, late)
-	}
+		var wg sync.WaitGroup
+		var first, late worktree.Snapshot
+		var firstErr, lateErr error
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			first, firstErr = c.Capture(context.Background(), context.Background(), 0, dir, fn)
+		}()
+		<-started
+		// A caller arriving after flight 1 started must wait it out and start a fresh flight.
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			late, lateErr = c.Capture(context.Background(), context.Background(), 0, dir, fn)
+		}()
+		synctest.Wait() // flight 1 is held open and the late caller waits on it
+		whileWaiting := calls.Load()
+		close(release)
+		wg.Wait()
+		if firstErr != nil || lateErr != nil {
+			t.Fatalf("unexpected errors: %v, %v", firstErr, lateErr)
+		}
+		if whileWaiting != 1 {
+			t.Fatalf("late arrival did not wait out the flight under way: %d captures ran beside it", whileWaiting)
+		}
+		if calls.Load() != 2 || first.Tree == late.Tree {
+			t.Fatalf("late arrival reused in-flight capture: calls=%d first=%+v late=%+v", calls.Load(), first, late)
+		}
+	})
 
 	// Within one Batch and same gen, multiple calls share one capture.
 	batchCtx := WithBatch(context.Background(), NewBatch())
