@@ -59,6 +59,45 @@ func (r *Runtime) startSerialized(ctx context.Context, controller string, req Ag
 // of launches share one edit-queue turn and one update-log flush while still
 // excluding parent read-then-edit operations (Cleanup, Forget, Review, Task
 // mutations).
+func (r *Runtime) validateStartRequest(req *AgentRequest) (runtimeDefaults, error) {
+	if strings.TrimSpace(req.Task) == "" {
+		return runtimeDefaults{}, errors.New("agent task is required")
+	}
+	if req.Sandbox != "" {
+		if err := tools.ValidateAgentSandboxPreset(req.Sandbox); err != nil {
+			return runtimeDefaults{}, fmt.Errorf("sandbox: %w", err)
+		}
+	}
+	if req.Session == "" {
+		var err error
+		req.Label, err = subagent.NormalizeLabel(req.Label)
+		if err != nil {
+			return runtimeDefaults{}, err
+		}
+		if _, err := requirementFor(req.Review, req.ReadOnly); err != nil {
+			return runtimeDefaults{}, err
+		}
+	}
+	defaults := r.currentDefaults()
+	if req.MaxIterations <= 0 {
+		req.MaxIterations = defaults.agent.MaxIterations
+	}
+	return defaults, nil
+}
+
+func (r *Runtime) newInvocation(ctx context.Context, memberID string, generation int) (context.Context, *invocation) {
+	runCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	stop := context.AfterFunc(r.ctx, cancel)
+	return runCtx, &invocation{
+		generation: generation,
+		id:         ids.New(),
+		member:     memberID,
+		done:       make(chan struct{}),
+		poke:       make(chan struct{}, 1),
+		cancel:     func() { stop(); cancel() },
+	}
+}
+
 func (r *Runtime) startNewConcurrent(ctx context.Context, controller string, req AgentRequest) (*invocation, error) {
 	if r.ctx.Err() != nil {
 		return nil, context.Canceled
@@ -66,25 +105,9 @@ func (r *Runtime) startNewConcurrent(ctx context.Context, controller string, req
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
-	if strings.TrimSpace(req.Task) == "" {
-		return nil, errors.New("agent task is required")
-	}
-	if req.Sandbox != "" {
-		if err := tools.ValidateAgentSandboxPreset(req.Sandbox); err != nil {
-			return nil, fmt.Errorf("sandbox: %w", err)
-		}
-	}
-	var err error
-	req.Label, err = subagent.NormalizeLabel(req.Label)
+	defaults, err := r.validateStartRequest(&req)
 	if err != nil {
 		return nil, err
-	}
-	if _, err := requirementFor(req.Review, req.ReadOnly); err != nil {
-		return nil, err
-	}
-	defaults := r.currentDefaults()
-	if req.MaxIterations <= 0 {
-		req.MaxIterations = defaults.agent.MaxIterations
 	}
 	swarmstate.SetSandboxPresets(&req, sandboxPresets(nil, r.config.AgentSandbox))
 
@@ -146,9 +169,7 @@ func (r *Runtime) startNewConcurrent(ctx context.Context, controller string, req
 	}
 
 	for {
-		runCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
-		stop := context.AfterFunc(r.ctx, cancel)
-		i := &invocation{generation: 1, id: ids.New(), member: m.ID, done: make(chan struct{}), poke: make(chan struct{}, 1), cancel: func() { stop(); cancel() }}
+		runCtx, i := r.newInvocation(ctx, m.ID, 1)
 		r.mu.Lock()
 		if r.closed || r.ctx.Err() != nil {
 			r.mu.Unlock()
@@ -232,6 +253,7 @@ func (r *Runtime) startNewConcurrent(ctx context.Context, controller string, req
 		r.mu.Lock()
 		delete(r.active, m.ID)
 		r.mu.Unlock()
+		r.changed()
 		r.wg.Done()
 
 		if errors.Is(err, errSharedCheckoutGone) {
@@ -434,27 +456,9 @@ func (r *Runtime) startLocked(ctx context.Context, controller string, req AgentR
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
-	if strings.TrimSpace(req.Task) == "" {
-		return nil, errors.New("agent task is required")
-	}
-	if req.Sandbox != "" {
-		if err := tools.ValidateAgentSandboxPreset(req.Sandbox); err != nil {
-			return nil, fmt.Errorf("sandbox: %w", err)
-		}
-	}
-	if req.Session == "" {
-		var err error
-		req.Label, err = subagent.NormalizeLabel(req.Label)
-		if err != nil {
-			return nil, err
-		}
-		if _, err := requirementFor(req.Review, req.ReadOnly); err != nil {
-			return nil, err
-		}
-	}
-	defaults := r.currentDefaults()
-	if req.MaxIterations <= 0 {
-		req.MaxIterations = defaults.agent.MaxIterations
+	defaults, err := r.validateStartRequest(&req)
+	if err != nil {
+		return nil, err
 	}
 	if err := r.prepare(ctx); err != nil {
 		return nil, err
@@ -475,14 +479,14 @@ func (r *Runtime) startLocked(ctx context.Context, controller string, req AgentR
 				r.mu.Lock()
 				existing := r.active[e.Member]
 				r.mu.Unlock()
-				if existing != nil {
+				if existing != nil && existing.id == e.ID {
 					return existing, nil
 				}
 				paused := e.Status == "paused" && e.RetryPause != nil && prior.Members[e.Member] != nil && prior.Members[e.Member].Control != MemberControlStopped
 				if e.Status != "completed" && e.Status != "failed" && !paused {
 					return nil, fail("execution_paused", "this call already started member "+e.Member+"; resume it explicitly")
 				}
-				i := &invocation{id: e.ID, member: e.Member, done: make(chan struct{}), poke: make(chan struct{}, 1)}
+				i := &invocation{id: e.ID, member: e.Member, done: make(chan struct{}), poke: make(chan struct{}, 1), cancel: func() {}}
 				if e.Result != nil {
 					i.result = *e.Result
 				}
@@ -581,7 +585,7 @@ func (r *Runtime) startLocked(ctx context.Context, controller string, req AgentR
 			return nil, deliveryPendingError()
 		}
 		var unlock func()
-		observed, fresh, unlock, err = r.ensureWorkspace(ctx, s, m, task, req)
+		observed, fresh, unlock, err = r.ensureWorkspace(ctx, s, m, task)
 		if unlock != nil {
 			defer unlock()
 		}
@@ -632,12 +636,9 @@ func (r *Runtime) startLocked(ctx context.Context, controller string, req AgentR
 		}
 		return nil, fail("session_busy", "session already has an active invocation")
 	}
-	runCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
-	stop := context.AfterFunc(r.ctx, cancel)
-	i := &invocation{generation: 1, id: ids.New(), member: m.ID, done: make(chan struct{}), poke: make(chan struct{}, 1), cancel: func() { stop(); cancel() }}
+	runCtx, i := r.newInvocation(ctx, m.ID, 1)
 	r.active[m.ID] = i
 	r.mu.Unlock()
-	var err error
 	for {
 		r.parentTools.Lock()
 		err = r.edit(ctx, func(s *State) error {
@@ -859,6 +860,7 @@ func (r *Runtime) startLocked(ctx context.Context, controller string, req AgentR
 		r.mu.Lock()
 		delete(r.active, m.ID)
 		r.mu.Unlock()
+		r.changed()
 		if prep != nil {
 			err = r.cleanupFailedNewMember(ctx, prep, m.ID, newSessionName, i.id, err)
 		}

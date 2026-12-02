@@ -19,17 +19,20 @@ type ApplyRecord = swarmstate.ApplyRecord
 
 const applyOutcomeTimeout = 10 * time.Second
 
+// uncertainApply reports an apply receipt whose filesystem outcome has not yet
+// been confirmed as applied or not_applied.
+func uncertainApply(a *ApplyRecord) bool {
+	return a != nil && (a.Status == "applying" || a.Status == "recovery_required")
+}
+
 // withApplyLock includes queued calls in shutdown accounting, but never holds
 // launchMu while waiting. The lock order is gate, task mutations, runtime Git.
 func (r *Runtime) withApplyLock(ctx context.Context, work func(context.Context) error) error {
-	r.launchMu.Lock()
-	if r.closing || r.ctx.Err() != nil {
-		r.launchMu.Unlock()
-		return context.Canceled
+	done, err := r.trackOperation()
+	if err != nil {
+		return err
 	}
-	r.wg.Add(1)
-	r.launchMu.Unlock()
-	defer r.wg.Done()
+	defer done()
 	ctx, cancel := context.WithCancel(ctx)
 	stop := context.AfterFunc(r.ctx, cancel)
 	defer func() { stop(); cancel() }()
@@ -230,7 +233,7 @@ func (r *Runtime) recoverApplies(ctx context.Context) error {
 		return err
 	}
 	for _, prior := range s.Applies {
-		if prior.Status != "applying" && prior.Status != "recovery_required" {
+		if !uncertainApply(prior) {
 			continue
 		}
 		if err := r.reconcileRecord(ctx, *prior); err != nil {

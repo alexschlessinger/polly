@@ -55,6 +55,9 @@ type structuredResultState struct {
 	candidate       *StructuredCompletion
 	accepted        *StructuredCompletion
 	acceptedText    string
+	validatedCallID string
+	validatedArgs   string
+	validatedValue  any
 }
 
 func newStructuredResult(e *Execution, task string, toolEnabled bool) (*structuredResultState, error) {
@@ -90,34 +93,43 @@ func rebaseCompletionRefs(node map[string]any) {
 			node[key] = "#/properties/value" + strings.TrimPrefix(ref, "#")
 		}
 	}
-	eachSubschema(node, rebaseCompletionRefs)
+	eachSubschema(node, func(child map[string]any) bool {
+		rebaseCompletionRefs(child)
+		return true
+	})
 }
 
 // eachSubschema visits every schema nested directly in node: the values of
 // the keyword maps and the schema-valued keywords, in a fixed order, never
-// literal JSON in const, default or examples.
-func eachSubschema(node map[string]any, visit func(map[string]any)) {
-	child := func(value any) {
+// literal JSON in const, default or examples. Returning false stops traversal.
+func eachSubschema(node map[string]any, visit func(map[string]any) bool) bool {
+	child := func(value any) bool {
 		if m, ok := value.(map[string]any); ok {
-			visit(m)
+			return visit(m)
 		}
+		return true
 	}
 	for _, key := range []string{"properties", "patternProperties", "$defs", "definitions", "dependentSchemas", "dependencies"} {
 		if children, ok := node[key].(map[string]any); ok {
 			for _, name := range slices.Sorted(maps.Keys(children)) {
-				child(children[name])
+				if !child(children[name]) {
+					return false
+				}
 			}
 		}
 	}
 	for _, key := range []string{"items", "prefixItems", "allOf", "anyOf", "oneOf", "additionalItems", "additionalProperties", "unevaluatedItems", "unevaluatedProperties", "contains", "propertyNames", "not", "if", "then", "else", "contentSchema"} {
 		if children, ok := node[key].([]any); ok {
 			for _, c := range children {
-				child(c)
+				if !child(c) {
+					return false
+				}
 			}
-		} else {
-			child(node[key])
+		} else if !child(node[key]) {
+			return false
 		}
 	}
+	return true
 }
 
 func (s *structuredResultState) decode(text string, wrapped bool) (any, error) {
@@ -192,8 +204,10 @@ func (s *structuredResultState) keyHint(msg string) string {
 		}
 		list = list[len(quoted):]
 		name, _ := strconv.Unquote(quoted)
-		if want := schemaPropertyLike(s.toolValueSchema, name); want != "" && want != name && !slices.Contains(wanted, strconv.Quote(want)) {
-			wanted = append(wanted, strconv.Quote(want))
+		if want := schemaPropertyLike(s.toolValueSchema, name); want != "" && want != name {
+			if q := strconv.Quote(want); !slices.Contains(wanted, q) {
+				wanted = append(wanted, q)
+			}
 		}
 	}
 	if len(wanted) == 0 {
@@ -218,10 +232,9 @@ func schemaPropertyLike(node map[string]any, name string) string {
 		}
 	}
 	found := ""
-	eachSubschema(node, func(child map[string]any) {
-		if found == "" {
-			found = schemaPropertyLike(child, name)
-		}
+	eachSubschema(node, func(child map[string]any) bool {
+		found = schemaPropertyLike(child, name)
+		return found == ""
 	})
 	return found
 }
@@ -311,9 +324,13 @@ func (s *structuredResultState) register(registry *tools.ToolRegistry) {
 			if !ok {
 				return "", errors.New("completion requires its active execution")
 			}
-			if _, err := s.decode(call.Arguments, true); err != nil {
+			value, err := s.decode(call.Arguments, true)
+			if err != nil {
 				return "", fmt.Errorf("invalid completion value: %w", err)
 			}
+			s.mu.Lock()
+			s.validatedCallID, s.validatedArgs, s.validatedValue = call.ID, call.Arguments, value
+			s.mu.Unlock()
 			return "Validated completion received; the runtime will deliver it or submit it for review according to the task requirement.", nil
 		},
 	})
@@ -373,6 +390,7 @@ func (s *structuredResultState) bind(cb *llm.AgentCallbacks) {
 	cb.OnIterationUsage = func(iteration, input, output int) {
 		s.mu.Lock()
 		s.candidate, s.accepted = nil, nil
+		s.validatedCallID, s.validatedArgs, s.validatedValue = "", "", nil
 		s.lastError = "missing typed completion; finish with " + completionToolName
 		s.mu.Unlock()
 		if usage != nil {
@@ -383,7 +401,15 @@ func (s *structuredResultState) bind(cb *llm.AgentCallbacks) {
 	cb.OnToolResult = func(call messages.ChatMessageToolCall, receipt messages.ChatMessage) {
 		if call.Name == completionToolName {
 			if success, known := receipt.ToolSucceeded(); known && success {
-				value, err := s.decode(call.Arguments, true)
+				s.mu.Lock()
+				cached := s.validatedCallID == call.ID && s.validatedArgs == call.Arguments && (s.validatedCallID != "" || s.validatedArgs != "")
+				value := s.validatedValue
+				s.validatedCallID, s.validatedArgs, s.validatedValue = "", "", nil
+				s.mu.Unlock()
+				var err error
+				if !cached {
+					value, err = s.decode(call.Arguments, true)
+				}
 				s.mu.Lock()
 				if err == nil {
 					s.candidate = &StructuredCompletion{Task: s.task, CallID: call.ID, Value: value}

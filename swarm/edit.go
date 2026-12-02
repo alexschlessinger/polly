@@ -33,11 +33,13 @@ func ownFollowup(s *State, id string) *FollowupCall    { return swarmstate.OwnFo
 func ownParent(s *State, id string) *ParentRecord      { return swarmstate.OwnParent(s, id) }
 func ownPublication(s *State, id string) *Publication  { return swarmstate.OwnPublication(s, id) }
 func ownWorkflow(s *State, id string) *workflow.Report { return swarmstate.OwnWorkflow(s, id) }
+func ownWorkflowHeader(s *State, id string) *workflow.Report {
+	return swarmstate.OwnWorkflowHeader(s, id)
+}
 func noteWorkflowSteps(s *State, id string, indices []int) {
 	swarmstate.NoteWorkflowSteps(s, id, indices)
 }
-func workflowStepKey(id string, index int) string { return swarmstate.WorkflowStepKey(id, index) }
-func editSite() string                            { return swarmstate.EditSite() }
+func editSite() string { return swarmstate.EditSite() }
 
 // edit is update for a callback that takes every record it changes through
 // its own* helper, and so pays for those records, not for the family. Adding

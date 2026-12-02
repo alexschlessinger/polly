@@ -569,10 +569,6 @@ func isReadOnlyContextScratchWithSuffix(suffix string, c *ExecutionContext) bool
 	return filepath.Base(c.Scratch) == "ro-"+c.ID+suffix
 }
 
-func isReadOnlyContextScratch(dir string, c *ExecutionContext) bool {
-	return isReadOnlyContextScratchWithSuffix(runtimeScratchSuffix(dir), c)
-}
-
 // readOnlyCheckoutScratch claims a unique private scratch directory for a
 // read-only context sharing a Git snapshot checkout. No fixed slot cap applies.
 func (r *Runtime) readOnlyCheckoutScratch(root, id string) (string, error) {
@@ -648,7 +644,7 @@ func (r *Runtime) pruneLiveScratch(live map[string]bool) {
 	}
 	scratch.Sweep()
 	root := scratch.Root()
-	suffix := strings.TrimPrefix(filepath.Base(scratch.DirFor(filepath.Join(dir, "x"))), "x")
+	suffix := runtimeScratchSuffix(dir)
 	if entries, err := os.ReadDir(root); err == nil {
 		seen := map[string]bool{}
 		for _, entry := range entries {
@@ -697,50 +693,11 @@ func (r *Runtime) pruneLiveScratch(live map[string]bool) {
 }
 
 func (r *Runtime) lockCheckout(id string) func() {
-	r.mu.Lock()
-	if r.checkoutLocks == nil {
-		r.checkoutLocks = map[string]*contextLock{}
-	}
-	entry := r.checkoutLocks[id]
-	if entry == nil {
-		entry = &contextLock{}
-		r.checkoutLocks[id] = entry
-	}
-	entry.users++
-	r.mu.Unlock()
-	entry.mu.Lock()
-	return func() {
-		entry.mu.Unlock()
-		r.releaseCheckoutLock(id, entry)
-	}
-}
-
-func (r *Runtime) releaseCheckoutLock(id string, entry *contextLock) {
-	r.mu.Lock()
-	entry.users--
-	if entry.users == 0 && r.checkoutLocks[id] == entry {
-		delete(r.checkoutLocks, id)
-	}
-	r.mu.Unlock()
+	return r.lockKeyed(&r.checkoutLocks, id)
 }
 
 func (r *Runtime) lockContext(id string) func() {
-	r.mu.Lock()
-	if r.contextLocks == nil {
-		r.contextLocks = map[string]*contextLock{}
-	}
-	entry := r.contextLocks[id]
-	if entry == nil {
-		entry = &contextLock{}
-		r.contextLocks[id] = entry
-	}
-	entry.users++
-	r.mu.Unlock()
-	entry.mu.Lock()
-	return func() {
-		entry.mu.Unlock()
-		r.releaseContextLock(id, entry)
-	}
+	return r.lockKeyed(&r.contextLocks, id)
 }
 
 // unbindContext closes every running workflow's tool binding for a context.

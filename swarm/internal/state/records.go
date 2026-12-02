@@ -427,15 +427,15 @@ type State struct {
 	editing *editBase
 	// mailTo names each member's mail, on the state a Runtime's edits keep
 	// current; any other state finds mail by looking at all of it.
-	mailTo mailIndex
+	mailTo setIndex[string]
 	// rootUse counts the contexts on each root, kept the same way.
 	rootUse map[string]int
 	// mailOn names the mail about each task, kept the same way.
-	mailOn mailIndex
+	mailOn setIndex[string]
 	// execCallID maps (run, callID) to execution IDs for O(1) spawn replay checks.
-	execCallID map[callIDKey]map[string]struct{}
+	execCallID setIndex[callIDKey]
 	// roCheckouts maps shared read-only checkout IDs to active context IDs holding them.
-	roCheckouts map[string]map[string]struct{}
+	roCheckouts setIndex[string]
 	// lazy is set on a state a reader keeps, which never changes: it builds
 	// mailOn for itself the first time it is asked.
 	lazy *lazyIndex
@@ -447,20 +447,20 @@ type callIDKey struct {
 
 type lazyIndex struct {
 	once   sync.Once
-	mailOn mailIndex
+	mailOn setIndex[string]
 }
 
-// mailIndex names mail IDs by one of a mail's fields: its recipient or its task.
-type mailIndex map[string]map[string]struct{}
+// setIndex maps keys to sets of record IDs, cleaning up empty inner sets.
+type setIndex[K comparable] map[K]map[string]struct{}
 
-func (x mailIndex) add(key, id string) {
+func (x setIndex[K]) add(key K, id string) {
 	if x[key] == nil {
 		x[key] = map[string]struct{}{}
 	}
 	x[key][id] = struct{}{}
 }
 
-func (x mailIndex) remove(key, id string) {
+func (x setIndex[K]) remove(key K, id string) {
 	if delete(x[key], id); len(x[key]) == 0 {
 		delete(x, key)
 	}

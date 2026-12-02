@@ -68,6 +68,16 @@ func candidateReferences(c *IntegrationCandidate) []TaskReference {
 	}
 	return refs
 }
+func validCandidateInputs(s *State, c *IntegrationCandidate, inputs []IntegrationInput) error {
+	for _, input := range inputs {
+		t := s.Tasks[input.Task]
+		if t == nil || t.Run != c.Run || t.Revision != input.Revision || t.Snapshot != input.Submitted.ID || !integrationTask(s, t) {
+			return fail("stale_task", "candidate no longer names current submitted task revisions")
+		}
+	}
+	return nil
+}
+
 func validCandidate(s *State, c *IntegrationCandidate) error {
 	if c == nil {
 		return fail("unknown_candidate", "unknown integration candidate; legacy previews require fresh preparation")
@@ -81,28 +91,68 @@ func validCandidate(s *State, c *IntegrationCandidate) error {
 	if receipt := s.Applies[c.ID]; receipt != nil && receipt.Status != "not_applied" {
 		return fail("recovery_required", "reconcile the existing apply before changing this candidate")
 	}
-	for _, input := range slices.Concat(c.Inputs, c.Repairs) {
-		t := s.Tasks[input.Task]
-		if t == nil || t.Run != c.Run || t.Revision != input.Revision || t.Snapshot != input.Submitted.ID || !integrationTask(s, t) {
-			return fail("stale_task", "candidate no longer names current submitted task revisions")
+	if err := validCandidateInputs(s, c, c.Inputs); err != nil {
+		return err
+	}
+	return validCandidateInputs(s, c, c.Repairs)
+}
+
+func candidateNewer(a, b *IntegrationCandidate) bool {
+	return b == nil || a.Created.After(b.Created) || a.Created.Equal(b.Created) && a.ID > b.ID
+}
+
+// currentCandidates maps each task ID to its newest usable, outstanding
+// integration candidate in a single pass over s.Integrations.
+func currentCandidates(s *State) map[string]*IntegrationCandidate {
+	if len(s.Integrations) == 0 {
+		return nil
+	}
+	var newest map[string]*IntegrationCandidate
+	record := func(c *IntegrationCandidate, inputs []IntegrationInput) {
+		for _, input := range inputs {
+			if candidateNewer(c, newest[input.Task]) {
+				if newest == nil {
+					newest = map[string]*IntegrationCandidate{}
+				}
+				newest[input.Task] = c
+			}
 		}
 	}
-	return nil
+	for _, c := range s.Integrations {
+		if c.Status != "ready" && c.Status != "conflicted" || validCandidate(s, c) != nil || completedUnchangedValidCandidate(s, c) {
+			continue
+		}
+		record(c, c.Inputs)
+		record(c, c.Repairs)
+	}
+	return newest
 }
 
 // currentCandidate is the newest usable, outstanding decision for a task.
 // The persisted supersession links and this projection share the same validity
 // checks, so stale submissions and completed no-ops cannot demand attention.
 func currentCandidate(s *State, task *Task) *IntegrationCandidate {
+	if len(s.Integrations) == 0 {
+		return nil
+	}
 	var newest *IntegrationCandidate
+	contains := func(inputs []IntegrationInput) bool {
+		for _, input := range inputs {
+			if input.Task == task.ID {
+				return true
+			}
+		}
+		return false
+	}
 	for _, c := range s.Integrations {
-		if c.Status != "ready" && c.Status != "conflicted" || validCandidate(s, c) != nil || completedUnchangedCandidate(s, c) {
+		if c.Status != "ready" && c.Status != "conflicted" || !contains(c.Inputs) && !contains(c.Repairs) {
 			continue
 		}
-		for _, ref := range candidateReferences(c) {
-			if ref.Task == task.ID && (newest == nil || c.Created.After(newest.Created) || c.Created.Equal(newest.Created) && c.ID > newest.ID) {
-				newest = c
-			}
+		if validCandidate(s, c) != nil || completedUnchangedValidCandidate(s, c) {
+			continue
+		}
+		if candidateNewer(c, newest) {
+			newest = c
 		}
 	}
 	return newest
@@ -192,16 +242,34 @@ func (r *Runtime) prepareCandidateLocked(ctx context.Context, inputs []Integrati
 	return c, nil
 }
 
-// PrepareIntegration combines submissions in order using each task's own base.
-func (r *Runtime) PrepareIntegration(ctx context.Context, refs []TaskReference, drift string) (*IntegrationCandidate, error) {
+func normalizeDrift(drift string) (string, error) {
 	if drift == "" {
-		drift = "paths"
+		return "paths", nil
 	}
 	if drift != "paths" && drift != "tree" {
-		return nil, fail("invalid_args", "drift must be paths or tree")
+		return "", fail("invalid_args", "drift must be paths or tree")
+	}
+	return drift, nil
+}
+
+func deriveCandidate(old *IntegrationCandidate) IntegrationCandidate {
+	c := *old
+	c.ID = ids.New()
+	c.Predecessor = old.ID
+	c.Accepted = false
+	c.Created = time.Now().UTC()
+	c.Receipt = nil
+	return c
+}
+
+// PrepareIntegration combines submissions in order using each task's own base.
+func (r *Runtime) PrepareIntegration(ctx context.Context, refs []TaskReference, drift string) (*IntegrationCandidate, error) {
+	drift, err := normalizeDrift(drift)
+	if err != nil {
+		return nil, err
 	}
 	var result *IntegrationCandidate
-	err := r.withApplyLock(ctx, func(ctx context.Context) error {
+	err = r.withApplyLock(ctx, func(ctx context.Context) error {
 		s, err := r.read(ctx)
 		if err != nil {
 			return err
@@ -263,12 +331,7 @@ func (r *Runtime) ReviseIntegration(ctx context.Context, id string, repair TaskR
 				return fail("invalid_repair", "repair requires a distinct task")
 			}
 		}
-		c := *old
-		c.ID = ids.New()
-		c.Predecessor = old.ID
-		c.Accepted = false
-		c.Created = time.Now().UTC()
-		c.Receipt = nil
+		c := deriveCandidate(old)
 		c.Repairs = append(slices.Clone(old.Repairs), inputs[0])
 		c.Pending = slices.Clone(old.Pending)
 		c.Merged = inputs[0].Submitted
@@ -330,12 +393,7 @@ func (r *Runtime) refreshCandidateLocked(ctx context.Context, old *IntegrationCa
 	if err = r.pinSnapshot(ctx, merged.Snapshot); err != nil {
 		return nil, err
 	}
-	c := *old
-	c.ID = ids.New()
-	c.Predecessor = old.ID
-	c.Accepted = false
-	c.Created = time.Now().UTC()
-	c.Receipt = nil
+	c := deriveCandidate(old)
 	c.Parent, c.Merged, c.Conflicts = parent, merged.Snapshot, merged.Conflicts
 	if err = r.finishCandidate(ctx, &c); err != nil {
 		return nil, err
@@ -380,7 +438,7 @@ func (r *Runtime) ApplyIntegration(ctx context.Context, id string) (*ApplyRecord
 		if c == nil {
 			return fail("unknown_candidate", "prepare a candidate with task revision provenance first")
 		}
-		if c.Successor != "" {
+		if c.Successor != "" || c.Status == "superseded" {
 			return fail("superseded", "candidate was superseded by "+c.Successor)
 		}
 		if receipt := s.Applies[id]; receipt != nil && receipt.Status == "applied" {

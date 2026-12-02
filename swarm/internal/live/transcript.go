@@ -1,9 +1,9 @@
 package live
 
 import (
+	"cmp"
 	"errors"
 	"slices"
-	"sort"
 	"strings"
 	"sync"
 	"unicode/utf8"
@@ -19,6 +19,7 @@ const (
 	MaxMessageBytes       = 32 << 10
 	MaxMessageItems       = 64
 	MaxSettledTranscripts = 16
+	maxPayloadBytes       = 8 << 10
 )
 
 // Transcript is a bounded, display-only tail, never model history or replay
@@ -180,7 +181,7 @@ func (t *TranscriptTracker) Bind(cb *llm.AgentCallbacks, sessionID, execution st
 			start(id)
 		}
 	}
-	text := func(chunk string, apply func(*messages.ChatMessage, string)) {
+	text := func(chunk string, apply func(*messages.ChatMessage, string) bool) {
 		if chunk == "" {
 			return
 		}
@@ -191,11 +192,18 @@ func (t *TranscriptTracker) Bind(cb *llm.AgentCallbacks, sessionID, execution st
 			// Bound before concatenation, so a huge provider chunk cannot create
 			// an unbounded retained string (or retain its backing allocation).
 			remaining := max(0, MaxMessageBytes-t.provisionalBytes)
+			if remaining == 0 {
+				t.snapshot.Truncated = true
+				return
+			}
 			if len(chunk) > remaining {
 				chunk = utf8Prefix(chunk, remaining)
 				t.snapshot.Truncated = true
 			}
-			apply(t.provisional, chunk)
+			if !apply(t.provisional, chunk) {
+				t.snapshot.Truncated = true
+				return
+			}
 			msg, size, truncated := BoundedMessage(*t.provisional)
 			t.provisional, t.provisionalBytes = &msg, size
 			t.snapshot.Truncated = t.snapshot.Truncated || truncated
@@ -203,13 +211,19 @@ func (t *TranscriptTracker) Bind(cb *llm.AgentCallbacks, sessionID, execution st
 	}
 	content := cb.OnContent
 	cb.OnContent = func(chunk string) {
-		text(chunk, func(m *messages.ChatMessage, chunk string) {
+		text(chunk, func(m *messages.ChatMessage, chunk string) bool {
+			n := len(m.TextBlocks)
+			sameFinal := n != 0 && m.TextBlocks[n-1].Phase == messages.PhaseFinalAnswer
+			if len(m.Content) >= maxPayloadBytes && sameFinal && len(m.TextBlocks[n-1].Text) >= maxPayloadBytes {
+				return false
+			}
 			m.Content += chunk
-			if n := len(m.TextBlocks); n != 0 && m.TextBlocks[n-1].Phase == messages.PhaseFinalAnswer {
+			if sameFinal {
 				m.TextBlocks[n-1].Text += chunk
 			} else {
 				m.TextBlocks = append(m.TextBlocks, messages.AssistantText{Phase: messages.PhaseFinalAnswer, Text: chunk})
 			}
+			return true
 		})
 		if content != nil {
 			content(chunk)
@@ -217,19 +231,32 @@ func (t *TranscriptTracker) Bind(cb *llm.AgentCallbacks, sessionID, execution st
 	}
 	reasoning := cb.OnReasoning
 	cb.OnReasoning = func(chunk string) {
-		text(chunk, func(m *messages.ChatMessage, chunk string) { m.Reasoning += chunk })
+		text(chunk, func(m *messages.ChatMessage, chunk string) bool {
+			if len(m.Reasoning) >= maxPayloadBytes {
+				return false
+			}
+			m.Reasoning += chunk
+			return true
+		})
 		if reasoning != nil {
 			reasoning(chunk)
 		}
 	}
 	commentary := cb.OnCommentary
 	cb.OnCommentary = func(block messages.AssistantText, start bool) {
-		text(block.Text, func(m *messages.ChatMessage, chunk string) {
+		text(block.Text, func(m *messages.ChatMessage, chunk string) bool {
 			if n := len(m.TextBlocks); !start && n != 0 && m.TextBlocks[n-1].ID == block.ID && m.TextBlocks[n-1].Phase == messages.PhaseCommentary {
+				if len(m.TextBlocks[n-1].Text) >= maxPayloadBytes {
+					return false
+				}
 				m.TextBlocks[n-1].Text += chunk
 			} else {
+				if len(m.TextBlocks) >= MaxMessageItems {
+					return false
+				}
 				m.TextBlocks = append(m.TextBlocks, messages.AssistantText{ID: block.ID, Phase: messages.PhaseCommentary, Text: chunk})
 			}
+			return true
 		})
 		if commentary != nil {
 			commentary(block, start)
@@ -354,6 +381,16 @@ func (t *TranscriptTracker) put(index int, input messages.ChatMessage) {
 }
 
 func (t *TranscriptTracker) order() {
+	ordered := true
+	for i, entry := range t.entries {
+		if entry.index < 0 || (i > 0 && t.entries[i-1].index > entry.index) {
+			ordered = false
+			break
+		}
+	}
+	if ordered {
+		return
+	}
 	// Immediate parallel results use declaration order until their canonical
 	// generated indices arrive. Provider IDs can repeat or be absent even in
 	// one batch; only legacy calls without a host identity use provider IDs.
@@ -384,18 +421,17 @@ func (t *TranscriptTracker) order() {
 		}
 		return count // unmatched results remain in arrival order after known calls
 	}
-	sort.SliceStable(t.entries, func(i, j int) bool {
-		a, b := t.entries[i], t.entries[j]
+	slices.SortStableFunc(t.entries, func(a, b transcriptEntry) int {
 		if a.index >= 0 && b.index >= 0 {
-			return a.index < b.index
+			return cmp.Compare(a.index, b.index)
 		}
 		if a.index >= 0 {
-			return true
+			return -1
 		}
 		if b.index >= 0 {
-			return false
+			return 1
 		}
-		return rank(a.message) < rank(b.message)
+		return cmp.Compare(rank(a.message), rank(b.message))
 	})
 }
 
@@ -445,7 +481,7 @@ func BoundedMessage(input messages.ChatMessage) (messages.ChatMessage, int, bool
 		left -= len(s)
 		return strings.Clone(s)
 	}
-	take := func(s string) string { return takeLimit(s, 8<<10) }
+	take := func(s string) string { return takeLimit(s, maxPayloadBytes) }
 	identity := func(s string) string { return takeLimit(s, 256) }
 	msg := messages.ChatMessage{Metadata: map[string]any{messages.MetadataKeyDisplayID: identity(input.DisplayID())}}
 	msg.Role, msg.ToolCallID, msg.ToolName, msg.StopReason = identity(input.Role), identity(input.ToolCallID), identity(input.ToolName), messages.StopReason(identity(string(input.StopReason)))

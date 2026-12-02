@@ -8,6 +8,7 @@ import (
 	"runtime"
 	"strings"
 
+	"github.com/alexschlessinger/pollytool/sessions"
 	"github.com/alexschlessinger/pollytool/workflow"
 	"github.com/alexschlessinger/pollytool/worktree"
 )
@@ -174,13 +175,18 @@ type recordKind struct {
 	touched func(work *State, raw, out map[string]map[string]json.RawMessage, id string) error
 	// adopt replaces work's record with a decode of data, or drops it.
 	adopt func(work *State, id string, data json.RawMessage) error
+	// decode unmarshals all records of this kind from raw into target, reusing
+	// unchanged entries from previous when raw bytes match was.
+	decode func(raw *sessions.CoordinationState, target *State, was map[string]map[string]json.RawMessage, previous *State) error
+	// encode marshals all records of this kind from s into raw.
+	encode func(raw *sessions.CoordinationState, s *State) error
 }
 
-func kindOf[T any](kind string, table func(*State) map[string]*T) recordKind {
+func kindOf[T any](kind string, table func(*State) *map[string]*T) recordKind {
 	return recordKind{
 		kind: kind,
 		touched: func(work *State, raw, out map[string]map[string]json.RawMessage, id string) error {
-			value, ok := table(work)[id]
+			value, ok := (*table(work))[id]
 			if !ok {
 				if _, stored := raw[kind][id]; stored {
 					setChange(out, kind, id, nil)
@@ -190,16 +196,27 @@ func kindOf[T any](kind string, table func(*State) map[string]*T) recordKind {
 			return encodeChange(raw, out, kind, id, value)
 		},
 		adopt: func(work *State, id string, data json.RawMessage) error {
+			m := *table(work)
 			if data == nil {
-				delete(table(work), id)
+				delete(m, id)
 				return nil
 			}
 			value := new(T)
 			if err := json.Unmarshal(data, value); err != nil {
 				return fmt.Errorf("read swarm %s: %w", kind, err)
 			}
-			table(work)[id] = value
+			m[id] = value
 			return nil
+		},
+		decode: func(raw *sessions.CoordinationState, target *State, was map[string]map[string]json.RawMessage, previous *State) error {
+			var prev map[string]*T
+			if previous != nil {
+				prev = *table(previous)
+			}
+			return decodeRecords(raw, kind, table(target), was, prev)
+		},
+		encode: func(raw *sessions.CoordinationState, s *State) error {
+			return encodeRecords(raw, kind, *table(s))
 		},
 	}
 }
@@ -223,20 +240,20 @@ func encodeChange(raw, out map[string]map[string]json.RawMessage, kind, id strin
 }
 
 var recordKinds = []recordKind{
-	kindOf("followup", func(s *State) map[string]*FollowupCall { return s.Followups }),
-	kindOf("integration", func(s *State) map[string]*IntegrationCandidate { return s.Integrations }),
-	kindOf("apply", func(s *State) map[string]*ApplyRecord { return s.Applies }),
-	kindOf("parent_turn", func(s *State) map[string]*ParentTurn { return s.ParentTurns }),
-	kindOf("parent", func(s *State) map[string]*ParentRecord { return s.Parents }),
-	kindOf("run", func(s *State) map[string]*Run { return s.Runs }),
-	kindOf("member", func(s *State) map[string]*Member { return s.Members }),
-	kindOf("task", func(s *State) map[string]*Task { return s.Tasks }),
-	kindOf("mail", func(s *State) map[string]*Mail { return s.Messages }),
-	kindOf("publication", func(s *State) map[string]*Publication { return s.Publications }),
-	kindOf("execution", func(s *State) map[string]*Execution { return s.Executions }),
-	kindOf("context", func(s *State) map[string]*ExecutionContext { return s.Contexts }),
-	kindOf("snapshot", func(s *State) map[string]*worktree.Snapshot { return s.Snapshots }),
-	kindOf("preview", func(s *State) map[string]*worktree.Preview { return s.Previews }),
+	kindOf("followup", func(s *State) *map[string]*FollowupCall { return &s.Followups }),
+	kindOf("integration", func(s *State) *map[string]*IntegrationCandidate { return &s.Integrations }),
+	kindOf("apply", func(s *State) *map[string]*ApplyRecord { return &s.Applies }),
+	kindOf("parent_turn", func(s *State) *map[string]*ParentTurn { return &s.ParentTurns }),
+	kindOf("parent", func(s *State) *map[string]*ParentRecord { return &s.Parents }),
+	kindOf("run", func(s *State) *map[string]*Run { return &s.Runs }),
+	kindOf("member", func(s *State) *map[string]*Member { return &s.Members }),
+	kindOf("task", func(s *State) *map[string]*Task { return &s.Tasks }),
+	kindOf("mail", func(s *State) *map[string]*Mail { return &s.Messages }),
+	kindOf("publication", func(s *State) *map[string]*Publication { return &s.Publications }),
+	kindOf("execution", func(s *State) *map[string]*Execution { return &s.Executions }),
+	kindOf("context", func(s *State) *map[string]*ExecutionContext { return &s.Contexts }),
+	kindOf("snapshot", func(s *State) *map[string]*worktree.Snapshot { return &s.Snapshots }),
+	kindOf("preview", func(s *State) *map[string]*worktree.Preview { return &s.Previews }),
 }
 
 var kindsByName = func() map[string]recordKind {
@@ -310,6 +327,20 @@ func OwnWorkflow(s *State, id string) *workflow.Report {
 	}
 	Put(s, "workflow", &s.Workflows, id, mine)
 	return mine
+}
+
+// OwnWorkflowHeader shallow-copies only the report header and marks no steps
+// changed, avoiding full step re-serialization for header-only mutations such
+// as setting Acknowledged. Callers must not mutate the returned report's Steps.
+func OwnWorkflowHeader(s *State, id string) *workflow.Report {
+	value := s.Workflows[id]
+	if value == nil || s.editing == nil || s.editing.has("workflow", id) {
+		return value
+	}
+	mine := *value
+	Put(s, "workflow", &s.Workflows, id, &mine)
+	NoteWorkflowSteps(s, id, []int{})
+	return &mine
 }
 
 // workflowChanges adds to out what an edit did to one report, which is stored

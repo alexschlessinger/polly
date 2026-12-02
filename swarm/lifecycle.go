@@ -3,6 +3,8 @@ package swarm
 import (
 	"context"
 	"fmt"
+	"slices"
+	"strings"
 
 	"github.com/alexschlessinger/pollytool/messages"
 	"github.com/alexschlessinger/pollytool/sessions"
@@ -186,4 +188,45 @@ func MemberState(s *State, m *Member) AgentPresentation {
 	}
 	p.Display = DisplayLabel(p.Lifecycle, p.Detail, p.Deferred)
 	return p
+}
+
+// compactRoster is the roster a member's first prompt carries: counts, then
+// the members working right now. Finished members are counted, not listed;
+// swarm_read shows agent history and status on demand.
+func compactRoster(s *State) string {
+	// Every member is counted from its own record and execution; only the
+	// listed ones, the first by id, get the full presentation.
+	const listed = 32
+	working, idle, paused := 0, 0, 0
+	var first []string
+	for id, m := range s.Members {
+		switch lifecycle, _ := memberLifecycle(m, s.Executions[m.Execution]); lifecycle {
+		case LifecycleActive, LifecycleWaiting:
+			working++
+			if at, _ := slices.BinarySearch(first, id); at < listed {
+				if first = slices.Insert(first, at, id); len(first) > listed {
+					first = first[:listed]
+				}
+			}
+		case LifecyclePaused:
+			paused++
+		default:
+			idle++
+		}
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "Roster at assignment start (use list_agents to refresh): %d members: %d working, %d idle, %d paused.\n", working+idle+paused, working, idle, paused)
+	if working == 0 {
+		b.WriteString("Working now: none.\n")
+		return b.String()
+	}
+	b.WriteString("Working now:\n")
+	for _, id := range first {
+		m := s.Members[id]
+		fmt.Fprintf(&b, "%s · %s · %s · task %s\n", agentName(m), m.Label, MemberState(s, m).Display, m.Task)
+	}
+	if working > len(first) {
+		fmt.Fprintf(&b, "%d additional working members available through list_agents.\n", working-len(first))
+	}
+	return b.String()
 }

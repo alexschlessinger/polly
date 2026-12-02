@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"sync"
 
+	swarmstate "github.com/alexschlessinger/pollytool/swarm/internal/state"
 	"github.com/alexschlessinger/pollytool/workflow"
 )
 
@@ -48,7 +49,7 @@ func memberHolds(s *State) map[string]string {
 		}
 	}
 	for _, a := range s.Applies {
-		if a.Status != "applying" && a.Status != "recovery_required" {
+		if !uncertainApply(a) {
 			continue
 		}
 		for _, ref := range a.Tasks {
@@ -113,15 +114,15 @@ type contextLock struct {
 	users int
 }
 
-func (r *Runtime) tryLockContext(id string) (func(), bool) {
+func (r *Runtime) tryLockKeyed(table *map[string]*contextLock, id string) (func(), bool) {
 	r.mu.Lock()
-	if r.contextLocks == nil {
-		r.contextLocks = map[string]*contextLock{}
+	if *table == nil {
+		*table = map[string]*contextLock{}
 	}
-	entry := r.contextLocks[id]
+	entry := (*table)[id]
 	if entry == nil {
 		entry = &contextLock{}
-		r.contextLocks[id] = entry
+		(*table)[id] = entry
 	}
 	if !entry.mu.TryLock() {
 		r.mu.Unlock()
@@ -131,17 +132,40 @@ func (r *Runtime) tryLockContext(id string) (func(), bool) {
 	r.mu.Unlock()
 	return func() {
 		entry.mu.Unlock()
-		r.releaseContextLock(id, entry)
+		r.releaseKeyedLock(table, id, entry)
 	}, true
 }
 
-func (r *Runtime) releaseContextLock(id string, entry *contextLock) {
+func (r *Runtime) lockKeyed(table *map[string]*contextLock, id string) func() {
+	r.mu.Lock()
+	if *table == nil {
+		*table = map[string]*contextLock{}
+	}
+	entry := (*table)[id]
+	if entry == nil {
+		entry = &contextLock{}
+		(*table)[id] = entry
+	}
+	entry.users++
+	r.mu.Unlock()
+	entry.mu.Lock()
+	return func() {
+		entry.mu.Unlock()
+		r.releaseKeyedLock(table, id, entry)
+	}
+}
+
+func (r *Runtime) releaseKeyedLock(table *map[string]*contextLock, id string, entry *contextLock) {
 	r.mu.Lock()
 	entry.users--
-	if entry.users == 0 && r.contextLocks[id] == entry {
-		delete(r.contextLocks, id)
+	if entry.users == 0 && (*table)[id] == entry {
+		delete(*table, id)
 	}
 	r.mu.Unlock()
+}
+
+func (r *Runtime) tryLockContext(id string) (func(), bool) {
+	return r.tryLockKeyed(&r.contextLocks, id)
 }
 
 func (r *Runtime) releaseSignal(id string) <-chan struct{} {
@@ -238,14 +262,11 @@ func releasedWorkspace(s *State, id string) bool {
 func (r *Runtime) releaseWorkspace(ctx context.Context, id string) (any, error) {
 	// Like the automatic worker, explicit release must finish its durable
 	// removal receipt before Close allows the parent lease to be closed.
-	r.launchMu.Lock()
-	if r.closing {
-		r.launchMu.Unlock()
-		return nil, context.Canceled
+	done, err := r.trackOperation()
+	if err != nil {
+		return nil, err
 	}
-	r.wg.Add(1)
-	r.launchMu.Unlock()
-	defer r.wg.Done()
+	defer done()
 	unlock, err := r.lockMaintenance(ctx)
 	if err != nil {
 		return nil, err
@@ -369,7 +390,7 @@ func (r *Runtime) releaseWorkspacesLocked(ctx context.Context, only string) (int
 		}
 		return 0, errors.Join(errs...)
 	}
-	removed, err := r.finishRelease(ctx, marked, trees)
+	removed, err := r.finishRelease(marked, trees)
 	if err != nil {
 		remaining, readErr := r.read(ctx)
 		errs = append(errs, err, readErr)
@@ -416,4 +437,121 @@ func (r *Runtime) releaseFailure(ctx context.Context, c *ExecutionContext, err e
 		return errors.Join(err, saveErr)
 	}
 	return err
+}
+
+// ensureWorkspace resolves provenance before looking at the current workspace.
+// The caller holds launchMu; context access is tried, never awaited under it.
+func (r *Runtime) ensureWorkspace(ctx context.Context, s *State, m *Member, task *Task) (observed string, fresh *ExecutionContext, unlock func(), err error) {
+	observed = m.Context
+	if task != nil {
+		if err = validateRequirement(task, m.ReadOnly); err != nil {
+			return
+		}
+	}
+	snapshot, source := continuationSource(s, m, task)
+	if err = r.validateWorkspaceSource(ctx, s, snapshot, source); err != nil {
+		return
+	}
+	c := s.Contexts[observed]
+	if c != nil && c.Release == WorkspaceRetained {
+		err = fail("workspace_retained", "member's workspace was retained: "+c.Reason)
+		return
+	}
+	if c == nil || c.Release == WorkspaceReleasing {
+		presets := m.SandboxPresets
+		if c != nil {
+			presets = sandboxPresets(presets, c.SandboxPresets...)
+		}
+		presets = sandboxPresets(presets, r.config.AgentSandbox)
+		restoreReq := AgentRequest{ReadOnly: m.ReadOnly, Snapshot: snapshot, Source: source}
+		swarmstate.SetSandboxPresets(&restoreReq, presets)
+		fresh, err = r.makeContextFromSource(ctx, m.ID, restoreReq, snapshot == "")
+		if err != nil {
+			return
+		}
+		c = fresh
+	}
+	var ok bool
+	unlock, ok = r.tryLockContext(c.ID)
+	if !ok {
+		err = fail("context_busy", "workspace is being used or released; retry")
+		return
+	}
+	linked := task != nil && (task.Follows != "" && task.Status == "pending" || task.Status == "done" || deliveringTask(s, task))
+	checkClean := linked && !m.ReadOnly && fresh == nil && c.Checkout != nil
+	dirtyMsg := fmt.Sprintf("member's workspace contains edits beyond commit %s; release the workspace and retry", snapshotCommit(s, snapshot))
+	err = r.verifyWorkspaceBaseline(ctx, s, c, snapshot, source, checkClean, dirtyMsg)
+	return
+}
+
+func (r *Runtime) verifyWorkspaceBaseline(ctx context.Context, s *State, c *ExecutionContext, snapshot, source string, checkClean bool, dirtyMsg string) error {
+	actual, root := workspaceSource(c)
+	if !sameBaseline(s, actual, snapshot) || root != source {
+		return workspaceMismatch(s, c, snapshot, source)
+	}
+	if !checkClean {
+		return nil
+	}
+	manager, err := r.manager(ctx)
+	if err != nil {
+		return err
+	}
+	current, err := manager.Capture(ctx, c.Root)
+	if err != nil {
+		return err
+	}
+	if current.Tree != s.Snapshots[snapshot].Tree {
+		return fail("workspace_mismatch", dirtyMsg)
+	}
+	return nil
+}
+
+// rollbackWorkspace leaves a durable cleanup obligation. The coalesced worker
+// obtains global locks only after the launch wrapper has returned and unlocked.
+func (r *Runtime) rollbackWorkspace(c *ExecutionContext) {
+	r.rollbackWorkspaceWithScratch(c, "")
+}
+
+// A refresh may have adopted its parked scratch before its launch failed.
+// Restore the hold only after proving the new workspace was not assigned:
+// an error confirming a committed launch must leave that workspace intact.
+func (r *Runtime) rollbackWorkspaceWithScratch(c *ExecutionContext, followup string) {
+	if c == nil {
+		return
+	}
+	err := r.edit(context.WithoutCancel(r.ctx), func(s *State) error {
+		current := ownContext(s, c.ID)
+		if current == nil {
+			return nil
+		}
+		if m := s.Members[current.Owner]; m != nil && m.Context == current.ID && m.Execution != "" {
+			return nil
+		}
+		if f := ownFollowup(s, followup); f != nil && f.HeldScratch != "" {
+			held, _ := r.parkScratch(followup, current)
+			if held == "" {
+				// A failed restoration must not delete the only remaining copy.
+				current.Release = WorkspaceRetained
+				current.Reason = "refresh scratch could not be parked again after launch failed"
+				return nil
+			}
+			f.HeldScratch = held
+		}
+		current.Release = WorkspaceReleasing
+		return nil
+	})
+	if err != nil {
+		r.event("release_incomplete", c.Owner, err.Error())
+		return
+	}
+	r.scheduleRelease()
+}
+
+func workspaceBrief(c *ExecutionContext) string {
+	snapshot, source := workspaceSource(c)
+	from := "observing the same live root " + source
+	if snapshot != "" {
+		from = "from commit " + c.Checkout.Base.Commit
+	}
+	return "Your workspace was recreated at " + c.Root + " " + from + "; scratch is " + c.Scratch + ". Use these current paths.\n\n"
 }

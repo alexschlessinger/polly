@@ -1,6 +1,7 @@
 package swarm
 
 import (
+	swarmstate "github.com/alexschlessinger/pollytool/swarm/internal/state"
 	"github.com/alexschlessinger/pollytool/workflow"
 )
 
@@ -84,20 +85,54 @@ func activeRun(s *State) *Run {
 	return run
 }
 
-// workRunning is Settle's gate. Agent host calls can be parked awaiting the
-// parent; other host operations and startup still have work to settle.
-func workRunning(s *State) bool {
-	for _, w := range s.Workflows {
-		if w.Status != "running" {
-			continue
-		}
-		if len(w.Steps) == 0 {
+func isWorkflowAgentStep(kind string) bool {
+	return kind == "agent" || kind == "followup"
+}
+
+func workflowHasWaitingExecution(s *State, workflowID string) bool {
+	for _, e := range s.Executions {
+		if e.Workflow == workflowID && e.Status == "waiting" {
 			return true
 		}
-		for _, step := range w.Steps {
-			if step.Status == "running" && step.Kind != "agent" && step.Kind != "followup" {
+	}
+	return false
+}
+
+// workflowRunning reports whether a running workflow still has host/JS or
+// non-parked agent work moving forward.
+func workflowRunning(s *State, w *workflow.Report) bool {
+	if w.Status != "running" {
+		return false
+	}
+	hasRunningStep := false
+	for _, step := range w.Steps {
+		if step.Status != "running" {
+			continue
+		}
+		hasRunningStep = true
+		if !isWorkflowAgentStep(step.Kind) {
+			return true
+		}
+		if e := swarmstate.ExecutionByCallID(s, w.Run, step.ID); e != nil {
+			if e.Status != "waiting" {
 				return true
 			}
+			continue
+		}
+		if !workflowHasWaitingExecution(s, w.ID) {
+			return true
+		}
+	}
+	return !hasRunningStep
+}
+
+// workRunning is Settle's gate. Agent host calls can be parked awaiting the
+// parent; other host operations, JS execution between steps, and startup still
+// have work to settle.
+func workRunning(s *State) bool {
+	for _, w := range s.Workflows {
+		if workflowRunning(s, w) {
+			return true
 		}
 	}
 	for _, e := range s.Executions {
@@ -111,7 +146,7 @@ func workRunning(s *State) bool {
 func deriveFacts(s *State, actor string) *coordinationFacts {
 	f := &coordinationFacts{s: s, actor: actor, run: activeRun(s), running: workRunning(s)}
 	for _, id := range sortedInspectionIDs(s.Applies) {
-		if a := s.Applies[id]; a.Status == "applying" || a.Status == "recovery_required" {
+		if a := s.Applies[id]; uncertainApply(a) {
 			f.applies = append(f.applies, a)
 		}
 	}
@@ -149,14 +184,19 @@ func deriveFacts(s *State, actor string) *coordinationFacts {
 			break
 		}
 	}
-	for _, task := range unsettledTasks(s, run) {
-		f.tasks = append(f.tasks, taskFactOf(s, task))
+	tasks := unsettledTasks(s, run)
+	var candidates map[string]*IntegrationCandidate
+	if len(tasks) > 0 {
+		candidates = currentCandidates(s)
+	}
+	for _, task := range tasks {
+		f.tasks = append(f.tasks, taskFactOf(s, task, candidates[task.ID]))
 	}
 	return f
 }
 
-func taskFactOf(s *State, task *Task) taskFact {
-	tf := taskFact{task: task, candidate: currentCandidate(s, task), delivering: deliveringTask(s, task) && resultNotice(s, task) != nil && !TaskDeferred(s, task), owner: s.Members[task.Owner], execution: s.Executions[task.Execution]}
+func taskFactOf(s *State, task *Task, candidate *IntegrationCandidate) taskFact {
+	tf := taskFact{task: task, candidate: candidate, delivering: deliveringTask(s, task) && resultNotice(s, task) != nil && !TaskDeferred(s, task), owner: s.Members[task.Owner], execution: s.Executions[task.Execution]}
 	tf.assigned = tf.owner != nil && tf.execution != nil && task.Execution != "" && tf.owner.Task == task.ID && tf.owner.Execution == task.Execution
 	if tf.assigned {
 		switch tf.execution.Status {

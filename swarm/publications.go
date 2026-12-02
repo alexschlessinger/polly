@@ -4,12 +4,16 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
-	"sort"
 	"strings"
 	"time"
 
+	"github.com/alexschlessinger/pollytool/artifacts"
+	"github.com/alexschlessinger/pollytool/internal/ids"
+	"github.com/alexschlessinger/pollytool/sessions"
 	swarmstate "github.com/alexschlessinger/pollytool/swarm/internal/state"
+	"github.com/alexschlessinger/pollytool/tools"
 )
 
 // Publication kinds retain their original default scopes: findings are local
@@ -53,24 +57,27 @@ func publicationPreamble(parent bool) string {
 // records a historical coalescing decision, not another author's right to
 // withdraw this record when correcting their own claim.
 func activePublications(s *State) []*Publication {
-	superseded := map[string]bool{}
+	if len(s.Publications) == 0 {
+		return nil
+	}
+	var superseded map[string]bool
 	for _, p := range s.Publications {
 		if p.Supersedes != "" {
+			if superseded == nil {
+				superseded = map[string]bool{}
+			}
 			superseded[p.Supersedes] = true
 		}
 	}
-	var out []*Publication
+	out := make([]*Publication, 0, len(s.Publications)-len(superseded))
 	for _, p := range s.Publications {
 		if superseded[p.ID] {
 			continue
 		}
 		out = append(out, p)
 	}
-	sort.Slice(out, func(i, j int) bool {
-		if out[i].Posted.Equal(out[j].Posted) {
-			return out[i].ID < out[j].ID
-		}
-		return out[i].Posted.Before(out[j].Posted)
+	slices.SortFunc(out, func(a, b *Publication) int {
+		return comparePosted(a.Posted, b.Posted, a.ID, b.ID)
 	})
 	return out
 }
@@ -83,12 +90,21 @@ func currentPublications(s *State) []*Publication {
 }
 
 func coalescePublications(s *State, active []*Publication) []*Publication {
-	var out []*Publication
+	if len(active) == 0 {
+		return nil
+	}
+	out := make([]*Publication, 0, len(active))
+	var seen map[pubFactKey]bool
 	for _, p := range active {
-		if p.Key != "" && slices.ContainsFunc(out, func(other *Publication) bool {
-			return samePublicationFact(s, p, other)
-		}) {
-			continue
+		if p.Key != "" {
+			if seen == nil {
+				seen = make(map[pubFactKey]bool, len(active))
+			}
+			k := publicationFactKey(s, p)
+			if seen[k] {
+				continue
+			}
+			seen[k] = true
 		}
 		out = append(out, p)
 	}
@@ -159,6 +175,9 @@ func advancePublicationMark(s *State, reader string, p *Publication) error {
 // Promoted confirmations use exact receipts: their posting time may have been
 // passed while they were coalesced, without ever being admitted themselves.
 func pendingPublications(s *State, reader, run string) []*Publication {
+	if len(s.Publications) == 0 {
+		return nil
+	}
 	mark := publicationMark(s, reader)
 	active := activePublications(s)
 	representatives := map[string]bool{}
@@ -204,7 +223,7 @@ func publicationReaders(s *State, p *Publication) []string {
 	// actual admissions count, never a cursor that passed it while coalesced.
 	if p.DuplicateOf != "" {
 		readers := append([]string{}, p.AdmittedTo...)
-		sort.Strings(readers)
+		slices.Sort(readers)
 		return readers
 	}
 	host := publicationScope(p) == PublicationScopeMachine
@@ -219,7 +238,7 @@ func publicationReaders(s *State, p *Publication) []string {
 			readers = append(readers, id)
 		}
 	}
-	sort.Strings(readers)
+	slices.Sort(readers)
 	return readers
 }
 
@@ -294,11 +313,297 @@ func (r *Runtime) publicationsOperation(ctx context.Context, controller, kind st
 		run = w.Run
 	}
 	items := []any{}
-	for _, p := range visiblePublications(s, run, kind == PublicationKindHost) {
+	visible := visiblePublications(s, run, kind == PublicationKindHost)
+	if len(visible) == 0 {
+		return items, nil
+	}
+	confs := newPublicationConfirmationIndex(s)
+	for _, p := range visible {
 		if kind == PublicationKindFinding && publicationKind(p) != PublicationKindFinding {
 			continue
 		}
-		items = append(items, PresentPublication(s, p))
+		items = append(items, presentPublicationWith(s, p, confs.confirmations(s, p)))
 	}
 	return items, nil
+}
+
+const (
+	PublicationScopeRun       = "run"
+	PublicationScopeMachine   = "machine"
+	PublicationScopeWorkspace = "workspace"
+	PublicationScopeSnapshot  = "snapshot"
+)
+
+var publicationKeyPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9._/-]{0,127}$`)
+
+// Old records retain their original audience. Explicit local scopes also reach
+// the parent, with provenance, but never become facts for a later run's workers.
+func publicationScope(p *Publication) string {
+	if p.Scope != "" {
+		return p.Scope
+	}
+	if publicationKind(p) == PublicationKindHost {
+		return PublicationScopeMachine
+	}
+	return PublicationScopeRun
+}
+
+func preparePublicationScope(s *State, actor string, p *Publication) error {
+	if p.Key != "" && !publicationKeyPattern.MatchString(p.Key) {
+		return fail("invalid_args", "key must be 1-128 lowercase letters, digits, dots, underscores, slashes or hyphens, starting with a letter or digit")
+	}
+	if p.Value != "" && (p.Key == "" || len(p.Value) > 256) {
+		return fail("invalid_args", "value requires a fact key and must be at most 256 bytes; use a short canonical claim and put evidence in text")
+	}
+	switch publicationScope(p) {
+	case PublicationScopeMachine:
+		if publicationKind(p) != PublicationKindHost {
+			return fail("invalid_args", "machine scope requires kind:host; use workspace or snapshot for local setup observations")
+		}
+	case PublicationScopeRun, PublicationScopeWorkspace, PublicationScopeSnapshot:
+		if publicationKind(p) == PublicationKindHost {
+			return fail("invalid_args", "kind:host is machine-wide; use kind:finding for run, workspace or snapshot scope")
+		}
+	default:
+		return fail("invalid_args", "scope must be run, machine, workspace or snapshot")
+	}
+	if publicationScope(p) == PublicationScopeSnapshot && p.Snapshot == "" {
+		if m := s.Members[actor]; m != nil {
+			if e := s.Executions[m.Execution]; e != nil {
+				p.Snapshot = e.Base
+			}
+		}
+		if p.Snapshot == "" {
+			return fail("invalid_args", "snapshot scope requires a captured baseline; supply commit or use workspace scope for a live workspace observation")
+		}
+	}
+	if publicationScope(p) == PublicationScopeSnapshot && !validTaskSnapshot(s.Snapshots[p.Snapshot], p.Snapshot) {
+		return unavailableWorkspace()
+	}
+	return nil
+}
+
+type pubFactKey struct {
+	key, scope, value, text, run, commit string
+}
+
+func publicationFactKey(s *State, p *Publication) pubFactKey {
+	scope := publicationScope(p)
+	k := pubFactKey{
+		key:    p.Key,
+		scope:  scope,
+		value:  p.Value,
+		commit: snapshotCommit(s, p.Snapshot),
+	}
+	if p.Value == "" {
+		k.text = strings.TrimSpace(p.Text)
+	}
+	if scope != PublicationScopeMachine {
+		k.run = p.Run
+	}
+	return k
+}
+
+// A canonical value lets independent reports phrase their evidence differently.
+// Different values remain visible, not last-writer-wins. Without a value, only
+// exact text confirmations coalesce; no semantic equivalence is inferred.
+func samePublicationFact(s *State, a, b *Publication) bool {
+	return publicationFactKey(s, a) == publicationFactKey(s, b)
+}
+
+type publicationConfirmationIndex struct {
+	active map[string]bool
+	byFact map[pubFactKey][]string
+}
+
+func newPublicationConfirmationIndex(s *State) publicationConfirmationIndex {
+	active := activePublications(s)
+	idx := publicationConfirmationIndex{
+		active: make(map[string]bool, len(active)),
+		byFact: make(map[pubFactKey][]string),
+	}
+	for _, p := range active {
+		idx.active[p.ID] = true
+		if p.Key != "" {
+			k := publicationFactKey(s, p)
+			idx.byFact[k] = append(idx.byFact[k], p.ID)
+		}
+	}
+	for k := range idx.byFact {
+		slices.Sort(idx.byFact[k])
+	}
+	return idx
+}
+
+func (idx publicationConfirmationIndex) confirmations(s *State, p *Publication) []string {
+	if p == nil || p.Key == "" || !idx.active[p.ID] {
+		return nil
+	}
+	all := idx.byFact[publicationFactKey(s, p)]
+	if len(all) <= 1 {
+		return nil
+	}
+	ids := make([]string, 0, len(all)-1)
+	for _, id := range all {
+		if id != p.ID {
+			ids = append(ids, id)
+		}
+	}
+	return ids
+}
+
+// Confirmations describe current support, not historical DuplicateOf links.
+// A correction withdraws only its predecessor, including when that predecessor
+// was a confirmation. Siblings of a promoted representative remain discoverable.
+func publicationConfirmations(s *State, id string) []string {
+	p := s.Publications[id]
+	if p == nil || p.Key == "" {
+		return nil
+	}
+	var ids []string
+	active := false
+	key := publicationFactKey(s, p)
+	for _, other := range activePublications(s) {
+		if other.ID == id {
+			active = true
+		} else if other.Key != "" && publicationFactKey(s, other) == key {
+			ids = append(ids, other.ID)
+		}
+	}
+	if !active {
+		return nil
+	}
+	slices.Sort(ids)
+	return ids
+}
+
+const (
+	publicationMaxFiles       = 16
+	publicationFileBytes      = 16 << 20
+	publicationTotalFileBytes = 64 << 20
+)
+
+// capturePublicationFiles stores selected files privately in the caller's
+// session. Publish pins all refs with the publication in one transaction; a
+// failed capture or publication never makes a partial handoff visible.
+func capturePublicationFiles(ctx context.Context, registry *tools.ToolRegistry, store artifacts.Store, args tools.Args) ([]artifacts.Ref, error) {
+	refs := []artifacts.Ref{}
+	raw, present := args["files"]
+	if !present {
+		return refs, nil
+	}
+	var paths []string
+	switch value := raw.(type) {
+	case []string:
+		paths = value
+	case []any:
+		for _, item := range value {
+			path, ok := item.(string)
+			if !ok {
+				return nil, tools.NewToolError("files must be an array of file paths", "invalid_args")
+			}
+			paths = append(paths, path)
+		}
+	default:
+		return nil, tools.NewToolError("files must be an array of file paths", "invalid_args")
+	}
+	if len(paths) > publicationMaxFiles {
+		return nil, tools.NewToolError(fmt.Sprintf("files accepts at most %d paths", publicationMaxFiles), "invalid_args")
+	}
+	for _, path := range paths {
+		if strings.TrimSpace(path) == "" {
+			return nil, tools.NewToolError("files paths must not be blank", "invalid_args")
+		}
+	}
+	if len(paths) > 0 && store == nil {
+		return nil, tools.NewToolError("file capture requires an artifact store", "artifact_store_unavailable")
+	}
+	remaining := int64(publicationTotalFileBytes)
+	for _, path := range paths {
+		blob, err := tools.ReadArtifactFile(ctx, registry, path, min(int64(publicationFileBytes), remaining))
+		if err != nil {
+			return nil, err
+		}
+		ref, err := store.Put(ctx, blob)
+		if err != nil {
+			return nil, fmt.Errorf("store captured file %q: %w", path, err)
+		}
+		remaining -= int64(len(blob.Data))
+		refs = append(refs, ref)
+	}
+	return refs, nil
+}
+
+func (r *Runtime) Publish(ctx context.Context, actor string, p Publication) (*Publication, error) {
+	var result *Publication
+	if err := r.prepare(ctx); err != nil {
+		return nil, err
+	}
+	err := r.editOn(ctx, r.parent, func(raw *sessions.CoordinationState, s *State) error {
+		if err := member(s, r.ID, actor); err != nil {
+			return err
+		}
+		switch p.Kind {
+		case "", PublicationKindFinding, PublicationKindHost:
+		default:
+			return fail("invalid_args", "kind must be finding or host")
+		}
+		if p.Supersedes != "" {
+			old := s.Publications[p.Supersedes]
+			if old == nil || old.Author != actor {
+				return errors.New("only the author may supersede a publication")
+			}
+			// A correction keeps its predecessor's readers unless it says otherwise.
+			if p.Kind == "" {
+				p.Kind = old.Kind
+			}
+			if p.Scope == "" {
+				p.Scope = old.Scope
+			}
+			if p.Key == "" {
+				p.Key = old.Key
+			}
+			if p.Snapshot == "" && publicationScope(old) == PublicationScopeSnapshot {
+				p.Snapshot = old.Snapshot
+			}
+		}
+		if p.Kind == PublicationKindFinding {
+			p.Kind = ""
+		}
+		if p.Snapshot != "" && s.Snapshots[p.Snapshot] == nil {
+			return unavailableWorkspace()
+		}
+		p.ID = ids.New()
+		p.Author = actor
+		p.Run = r.currentRun(s).ID
+		// A resumed member may still belong to an earlier run.
+		if m := s.Members[actor]; m != nil && memberRun(s, m) != "" {
+			p.Run = memberRun(s, m)
+		}
+		if err := preparePublicationScope(s, actor, &p); err != nil {
+			return err
+		}
+		p.Posted = time.Now().UTC()
+		p.DuplicateOf = ""
+		p.AdmittedTo = nil
+		if p.Key != "" && p.Supersedes == "" {
+			for _, old := range currentPublications(s) {
+				if samePublicationFact(s, old, &p) {
+					p.DuplicateOf = old.ID
+					break
+				}
+			}
+		}
+		put(s, "publication", &s.Publications, p.ID, &p)
+		result = &p
+		raw.PinOwner = actor
+		for _, ref := range p.Artifacts {
+			raw.Pins = append(raw.Pins, ref.ID)
+		}
+		return nil
+	})
+	if err == nil {
+		r.changed()
+	}
+	return result, err
 }

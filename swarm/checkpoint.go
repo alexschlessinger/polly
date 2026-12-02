@@ -35,6 +35,10 @@ func extractAdmissions(appended []messages.ChatMessage) (admitted map[string]boo
 	return admitted, published
 }
 
+func executionCheckpointFenced(e *Execution, actor string, generation int) bool {
+	return e == nil || e.Member != actor || e.Generation != generation || e.Status == "paused" || e.Status == "completed" || e.Status == "failed"
+}
+
 // fastRequestCheckpoint commits a steady-state member checkpoint.Request that
 // has no admitted mail/publications and no durable coordination-record changes.
 // It checks execution fencing under r.editing.RLock() and appends directly to
@@ -57,7 +61,7 @@ func (r *Runtime) fastRequestCheckpoint(
 		return 0, false, err
 	}
 	e := s.Executions[execution]
-	if e == nil || e.Member != actor || e.Generation != generation || e.Status == "paused" || e.Status == "completed" || e.Status == "failed" {
+	if executionCheckpointFenced(e, actor, generation) {
 		r.editing.RUnlock()
 		return 0, false, errors.New("execution checkpoint was fenced")
 	}
@@ -257,7 +261,7 @@ func (r *Runtime) bindCheckpointFor(session sessions.CoordinationSession, inv *i
 				actor = raw.ActorID
 				if execution != "" {
 					e := s.Executions[execution]
-					if e == nil || e.Member != raw.ActorID || e.Generation != generation || e.Status == "paused" || e.Status == "completed" || e.Status == "failed" {
+					if executionCheckpointFenced(e, raw.ActorID, generation) {
 						return errors.New("execution checkpoint was fenced")
 					}
 					if e.InputSaved {

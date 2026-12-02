@@ -5,8 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"reflect"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -14,41 +15,11 @@ import (
 	"github.com/alexschlessinger/pollytool/workflow"
 )
 
-func indexMail(s *State) mailIndex {
-	index := mailIndex{}
-	for id, mail := range s.Messages {
-		index.add(mail.To, id)
-	}
-	return index
-}
-
-func indexTaskMail(s *State) mailIndex {
-	index := mailIndex{}
+func indexTaskMail(s *State) setIndex[string] {
+	index := setIndex[string]{}
 	for id, mail := range s.Messages {
 		if mail.Task != "" {
 			index.add(mail.Task, id)
-		}
-	}
-	return index
-}
-
-func indexRoots(s *State) map[string]int {
-	index := map[string]int{}
-	for _, c := range s.Contexts {
-		index[c.Root]++
-	}
-	return index
-}
-
-func indexExecCallIDs(s *State) map[callIDKey]map[string]struct{} {
-	index := map[callIDKey]map[string]struct{}{}
-	for id, e := range s.Executions {
-		if e != nil && e.Run != "" && e.Request.CallID != "" {
-			key := callIDKey{run: e.Run, callID: e.Request.CallID}
-			if index[key] == nil {
-				index[key] = map[string]struct{}{}
-			}
-			index[key][id] = struct{}{}
 		}
 	}
 	return index
@@ -58,24 +29,31 @@ func isIndexedROCheckout(c *ExecutionContext) bool {
 	return c != nil && c.ReadOnly && !c.Disposable && c.Release == "" && c.Checkout != nil && c.Checkout.ID != "" && c.Checkout.Path != ""
 }
 
-func indexROCheckouts(s *State) map[string]map[string]struct{} {
-	index := map[string]map[string]struct{}{}
-	for id, c := range s.Contexts {
-		if !isIndexedROCheckout(c) {
-			continue
-		}
-		if index[c.Checkout.ID] == nil {
-			index[c.Checkout.ID] = map[string]struct{}{}
-		}
-		index[c.Checkout.ID][id] = struct{}{}
-	}
-	return index
-}
-
 // Index builds the indexes a Runtime's edits then keep current.
 func Index(s *State) {
-	s.mailTo, s.rootUse, s.mailOn = indexMail(s), indexRoots(s), indexTaskMail(s)
-	s.execCallID, s.roCheckouts = indexExecCallIDs(s), indexROCheckouts(s)
+	mailTo, mailOn := setIndex[string]{}, setIndex[string]{}
+	for id, mail := range s.Messages {
+		mailTo.add(mail.To, id)
+		if mail.Task != "" {
+			mailOn.add(mail.Task, id)
+		}
+	}
+	rootUse, roCheckouts := map[string]int{}, setIndex[string]{}
+	for id, c := range s.Contexts {
+		rootUse[c.Root]++
+		if isIndexedROCheckout(c) {
+			roCheckouts.add(c.Checkout.ID, id)
+		}
+	}
+	execCallID := setIndex[callIDKey]{}
+	for id, e := range s.Executions {
+		if e != nil && e.Run != "" && e.Request.CallID != "" {
+			execCallID.add(callIDKey{run: e.Run, callID: e.Request.CallID}, id)
+		}
+	}
+	s.mailTo, s.mailOn = mailTo, mailOn
+	s.rootUse, s.roCheckouts = rootUse, roCheckouts
+	s.execCallID = execCallID
 }
 
 // WithLazyIndex attaches a lazy task-mail index to a read-only state.
@@ -112,7 +90,7 @@ func MailAbout(s *State, task string) []*Mail {
 // mailWhere returns the mail whose task, or else recipient, is want. With no
 // index it looks at all mail. An index is as the edit in progress found it,
 // so the mail that edit touched is looked at directly.
-func mailWhere(s *State, index mailIndex, want string, byTask bool) []*Mail {
+func mailWhere(s *State, index setIndex[string], want string, byTask bool) []*Mail {
 	matches := func(mail *Mail) bool {
 		if byTask {
 			return mail.Task == want
@@ -159,36 +137,22 @@ func Reindex(s *State) {
 				delete(s.rootUse, old.Root)
 			}
 			if isIndexedROCheckout(old) && s.roCheckouts != nil {
-				delete(s.roCheckouts[old.Checkout.ID], id)
-				if len(s.roCheckouts[old.Checkout.ID]) == 0 {
-					delete(s.roCheckouts, old.Checkout.ID)
-				}
+				s.roCheckouts.remove(old.Checkout.ID, id)
 			}
 		}
 		if c := s.Contexts[id]; c != nil {
 			s.rootUse[c.Root]++
 			if isIndexedROCheckout(c) && s.roCheckouts != nil {
-				if s.roCheckouts[c.Checkout.ID] == nil {
-					s.roCheckouts[c.Checkout.ID] = map[string]struct{}{}
-				}
-				s.roCheckouts[c.Checkout.ID][id] = struct{}{}
+				s.roCheckouts.add(c.Checkout.ID, id)
 			}
 		}
 	}
 	for id, was := range s.editing.prior["execution"] {
 		if old, _ := was.(*Execution); old != nil && old.Run != "" && old.Request.CallID != "" && s.execCallID != nil {
-			key := callIDKey{run: old.Run, callID: old.Request.CallID}
-			delete(s.execCallID[key], id)
-			if len(s.execCallID[key]) == 0 {
-				delete(s.execCallID, key)
-			}
+			s.execCallID.remove(callIDKey{run: old.Run, callID: old.Request.CallID}, id)
 		}
 		if e := s.Executions[id]; e != nil && e.Run != "" && e.Request.CallID != "" && s.execCallID != nil {
-			key := callIDKey{run: e.Run, callID: e.Request.CallID}
-			if s.execCallID[key] == nil {
-				s.execCallID[key] = map[string]struct{}{}
-			}
-			s.execCallID[key][id] = struct{}{}
+			s.execCallID.add(callIDKey{run: e.Run, callID: e.Request.CallID}, id)
 		}
 	}
 	for id, was := range s.editing.prior["mail"] {
@@ -363,31 +327,46 @@ func DecodeFrom(raw *sessions.CoordinationState, was map[string]map[string]json.
 	s.Format = format
 	// Keep each domain in separately keyed records. All affected records and
 	// transcript receipts commit in the same SQLite transaction.
-	steps := map[string]*workflow.Step{}
-	if err := errors.Join(
-		decodeRecords(raw, "followup", &s.Followups, was, previous.Followups),
-		decodeRecords(raw, "integration", &s.Integrations, was, previous.Integrations),
-		decodeRecords(raw, "apply", &s.Applies, was, previous.Applies),
-		decodeRecords(raw, "parent_turn", &s.ParentTurns, was, previous.ParentTurns),
-		decodeRecords(raw, "parent", &s.Parents, was, previous.Parents),
-		decodeRecords(raw, "run", &s.Runs, was, previous.Runs),
-		decodeRecords(raw, "member", &s.Members, was, previous.Members),
-		decodeRecords(raw, "task", &s.Tasks, was, previous.Tasks),
-		decodeRecords(raw, "mail", &s.Messages, was, previous.Messages),
-		decodeRecords(raw, "publication", &s.Publications, was, previous.Publications),
-		decodeRecords(raw, "execution", &s.Executions, was, previous.Executions),
-		decodeRecords(raw, "context", &s.Contexts, was, previous.Contexts),
-		decodeRecords(raw, "snapshot", &s.Snapshots, was, previous.Snapshots),
-		decodeRecords(raw, "preview", &s.Previews, was, previous.Previews),
-		decodeRecords(raw, "workflow", &s.Workflows, nil, nil),
-		decodeRecords(raw, "workflow_step", &steps, nil, nil),
-	); err != nil {
-		return nil, err
+	var errs []error
+	for _, kind := range recordKinds {
+		if err := kind.decode(raw, s, was, previous); err != nil {
+			errs = append(errs, err)
+		}
 	}
-	if err := attachWorkflowSteps(s.Workflows, steps); err != nil {
+	if was != nil && previous.Workflows != nil &&
+		sameRecordGroup(was["workflow"], raw.Records["workflow"]) &&
+		sameRecordGroup(was["workflow_step"], raw.Records["workflow_step"]) {
+		s.Workflows = maps.Clone(previous.Workflows)
+	} else {
+		steps := map[string]*workflow.Step{}
+		if err := decodeRecords(raw, "workflow", &s.Workflows, nil, nil); err != nil {
+			errs = append(errs, err)
+		}
+		if err := decodeRecords(raw, "workflow_step", &steps, nil, nil); err != nil {
+			errs = append(errs, err)
+		}
+		if len(errs) == 0 {
+			if err := attachWorkflowSteps(s.Workflows, steps); err != nil {
+				return nil, err
+			}
+		}
+	}
+	if err := errors.Join(errs...); err != nil {
 		return nil, err
 	}
 	return s, nil
+}
+
+func sameRecordGroup(a, b map[string]json.RawMessage) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for id, value := range a {
+		if other, ok := b[id]; !ok || !bytes.Equal(other, value) {
+			return false
+		}
+	}
+	return true
 }
 
 // decodeRecords unmarshals one kind's records straight into their typed map.
@@ -397,8 +376,9 @@ func DecodeFrom(raw *sessions.CoordinationState, was map[string]map[string]json.
 func decodeRecords[T any](raw *sessions.CoordinationState, kind string, target *map[string]T, was map[string]map[string]json.RawMessage, previous map[string]T) error {
 	records := raw.Records[kind]
 	out := make(map[string]T, len(records))
+	prevRaw := was[kind]
 	for id, data := range records {
-		if old, ok := was[kind][id]; ok && bytes.Equal(old, data) {
+		if old, ok := prevRaw[id]; ok && bytes.Equal(old, data) {
 			if value, ok := previous[id]; ok {
 				out[id] = value
 				continue
@@ -432,24 +412,19 @@ func Encode(raw *sessions.CoordinationState, s *State) error {
 	// A workflow's steps are records of their own, so each checkpoint of a
 	// long run rewrites one step instead of the whole report.
 	reports, steps := detachWorkflowSteps(s.Workflows)
-	if err := errors.Join(
-		encodeRecords(raw, "followup", s.Followups),
-		encodeRecords(raw, "integration", s.Integrations),
-		encodeRecords(raw, "apply", s.Applies),
-		encodeRecords(raw, "parent_turn", s.ParentTurns),
-		encodeRecords(raw, "parent", s.Parents),
-		encodeRecords(raw, "run", s.Runs),
-		encodeRecords(raw, "member", s.Members),
-		encodeRecords(raw, "task", s.Tasks),
-		encodeRecords(raw, "mail", s.Messages),
-		encodeRecords(raw, "publication", s.Publications),
-		encodeRecords(raw, "execution", s.Executions),
-		encodeRecords(raw, "context", s.Contexts),
-		encodeRecords(raw, "snapshot", s.Snapshots),
-		encodeRecords(raw, "preview", s.Previews),
-		encodeRecords(raw, "workflow", reports),
-		encodeRecords(raw, "workflow_step", steps),
-	); err != nil {
+	var errs []error
+	for _, kind := range recordKinds {
+		if err := kind.encode(raw, s); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if err := encodeRecords(raw, "workflow", reports); err != nil {
+		errs = append(errs, err)
+	}
+	if err := encodeRecords(raw, "workflow_step", steps); err != nil {
+		errs = append(errs, err)
+	}
+	if err := errors.Join(errs...); err != nil {
 		return err
 	}
 	format := map[string]json.RawMessage{}
@@ -465,7 +440,16 @@ func Encode(raw *sessions.CoordinationState, s *State) error {
 }
 
 // WorkflowStepKey is the record ID of a report's step.
-func WorkflowStepKey(id string, index int) string { return fmt.Sprintf("%s/%d", id, index) }
+func WorkflowStepKey(id string, index int) string { return id + "/" + strconv.Itoa(index) }
+
+func parseWorkflowStepKey(key string) (id string, index int, err error) {
+	id, number, ok := strings.Cut(key, "/")
+	index, convErr := strconv.Atoi(number)
+	if !ok || convErr != nil || index < 0 {
+		return "", 0, fmt.Errorf("read swarm workflow_step: unexpected record %q", key)
+	}
+	return id, index, nil
+}
 
 // Step records are keyed "<report>/<index>". A report that still carries
 // embedded steps predates the split and is unsupported.
@@ -486,9 +470,8 @@ func detachWorkflowSteps(reports map[string]*workflow.Report) (map[string]*workf
 func attachWorkflowSteps(reports map[string]*workflow.Report, steps map[string]*workflow.Step) error {
 	indexed := map[string]map[int]workflow.Step{}
 	for key, step := range steps {
-		id, number, ok := strings.Cut(key, "/")
-		index, err := strconv.Atoi(number)
-		if !ok || err != nil || index < 0 || reports[id] == nil {
+		id, index, err := parseWorkflowStepKey(key)
+		if err != nil || reports[id] == nil {
 			return fmt.Errorf("read swarm workflow_step: unexpected record %q", key)
 		}
 		if indexed[id] == nil {
@@ -551,9 +534,9 @@ func DifferingRecords(a, b *State) string {
 			}
 		}
 	}
-	sort.Strings(out)
+	slices.Sort(out)
 	if len(out) == 0 {
-		return "none; the index of mail by recipient is out of date"
+		return "none; an in-memory state index is out of date"
 	}
 	return strings.Join(out, ", ")
 }
