@@ -501,6 +501,141 @@ func TestPromoteAfterCloseDoesNotLeakUpdateLogLock(t *testing.T) {
 	}
 }
 
+// A promotion copies the memory store's sessions into the disk database in
+// one transaction. A store that closes while the copy is under way is not
+// promoted, and the copy goes with the transaction: committed, it would leave
+// on disk sessions that no handle follows there, under leases nobody renews.
+func TestPromoteOfAStoreClosedMeanwhileLeavesNothingOnDisk(t *testing.T) {
+	// No heartbeat comes to wait for the connection the test holds.
+	overrideLeaseTiming(t, time.Hour, leaseStaleAfter)
+	ctx := context.Background()
+	store, _ := openTestStore(t, ModeMemory, nil, 0)
+	session := acquireNamed(t, store, "in-memory")
+	if err := session.AddMessage(ctx, userMessage("one")); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "polly.db")
+
+	// With the memory database's one connection taken, the promotion stops
+	// inside its transaction, at the first table it reads to copy.
+	conn, err := store.db.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	waiting := store.db.Stats().WaitCount
+	promoted := make(chan error, 1)
+	go func() { promoted <- store.Promote(ctx, path) }()
+	eventually(t, "the promotion never came to copy the sessions", func() bool {
+		return store.db.Stats().WaitCount > waiting
+	})
+	closed := make(chan error, 1)
+	go func() { closed <- store.Close() }()
+	eventually(t, "the store never began to close", store.closed.Load)
+	if err := conn.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-promoted; !errors.Is(err, ErrStoreClosed) {
+		t.Fatalf("Promote of a store closed meanwhile = %v, want ErrStoreClosed", err)
+	}
+	if err := <-closed; err != nil {
+		t.Fatal(err)
+	}
+
+	disk, err := OpenStore(StoreConfig{Mode: ModeDisk, Path: path})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer disk.Close()
+	names, err := disk.List(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var leases int
+	if err := disk.db.QueryRow("SELECT count(*) FROM session_leases").Scan(&leases); err != nil {
+		t.Fatal(err)
+	}
+	if len(names) != 0 || leases != 0 {
+		t.Fatalf("a promotion that was refused left sessions %q and %d leases on disk", names, leases)
+	}
+	if files := logFiles(t, path); len(files) != 1 || files[0] != disk.writer.owner()+".lock" {
+		t.Fatalf("a promotion that was refused left %v in the update log", files)
+	}
+}
+
+// Wherever in a promotion the store closes, the promotion lands whole or not
+// at all. One the store was closed in time for is refused and leaves nothing
+// on disk. One that had committed stands, and Close then closes the disk
+// store it made: the sessions are there with what they held, and no lease is.
+func TestPromoteRacingCloseLandsWholeOrNotAtAll(t *testing.T) {
+	ctx := context.Background()
+	// A family in memory: its root open, a member that appended a message
+	// and whose lease the store keeps.
+	family := func() *SQLiteStore {
+		store, _ := openTestStore(t, ModeMemory, nil, 0)
+		parent := acquireNamed(t, store, "parent")
+		if err := parent.(CoordinationSession).UpdateCoordination(ctx, setRecord("task", "a", `{"n":1}`)); err != nil {
+			t.Fatal(err)
+		}
+		memberSlice(t, store, nil, "one")
+		return store
+	}
+	// How long a promotion takes here, to spread the closes over it.
+	alone := family()
+	start := time.Now()
+	if err := alone.Promote(ctx, filepath.Join(t.TempDir(), "polly.db")); err != nil {
+		t.Fatal(err)
+	}
+	took := time.Since(start)
+
+	const rounds = 24
+	landed, refused := 0, 0
+	for round := range rounds {
+		store := family()
+		path := filepath.Join(t.TempDir(), "polly.db")
+		promoted := make(chan error, 1)
+		go func() { promoted <- store.Promote(ctx, path) }()
+		time.Sleep(took * time.Duration(round) / (rounds / 2))
+		if err := store.Close(); err != nil {
+			t.Fatalf("round %d: Close = %v", round, err)
+		}
+		err := <-promoted
+
+		disk, openErr := OpenStore(StoreConfig{Mode: ModeDisk, Path: path})
+		if openErr != nil {
+			t.Fatal(openErr)
+		}
+		names, listErr := disk.List(ctx)
+		if listErr != nil {
+			t.Fatal(listErr)
+		}
+		var leases int
+		if err := disk.db.QueryRow("SELECT count(*) FROM session_leases").Scan(&leases); err != nil {
+			t.Fatal(err)
+		}
+		holds := fmt.Sprintf("sessions %q, %d messages, task %q, %d leases, log %v",
+			names, storedMessages(t, disk), storedRecord(t, disk, "task", "a"), leases, logFiles(t, path))
+		ownLock := disk.writer.owner() + ".lock"
+		if err := disk.Close(); err != nil {
+			t.Fatal(err)
+		}
+		want := fmt.Sprintf("sessions %q, %d messages, task %q, %d leases, log %v", []string(nil), 0, "", 0, []string{ownLock})
+		switch {
+		case err == nil:
+			landed++
+			want = fmt.Sprintf("sessions %q, %d messages, task %q, %d leases, log %v", []string{"child", "parent"}, 1, `{"n":2}`, 0, []string{ownLock})
+		case errors.Is(err, ErrStoreClosed):
+			refused++
+		default:
+			t.Fatalf("round %d: Promote = %v", round, err)
+		}
+		if holds != want {
+			t.Fatalf("round %d: Promote = %v, and the disk holds %s, want %s", round, err, holds, want)
+		}
+	}
+	t.Logf("%d promotions landed and %d were refused", landed, refused)
+}
+
 func TestGetHistoryNeverReturnsEmptyWhenClearsOverlap(t *testing.T) {
 	store, err := OpenStore(StoreConfig{Mode: ModeMemory})
 	if err != nil {
