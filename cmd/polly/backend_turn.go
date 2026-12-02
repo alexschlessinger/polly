@@ -125,6 +125,12 @@ func runRemoteTurn(ctx context.Context, config *Config, state *conversationState
 		return 1, err
 	}
 	defer follow.close()
+	if session.Pending() || follow.lastRow != nil {
+		// The session is at rest: the turn's lines begin where its own end.
+		// One the backend told no row of has no count to go by.
+		began := view.committed
+		follow.began = &began
+	}
 
 	replies := make(chan promptAnswer, 1)
 	go func() {
@@ -206,6 +212,11 @@ type remoteFollow struct {
 	// stopFrom names the turn a stop is for, by where its lines begin: a
 	// turn followed from elsewhere, which never stops a later one.
 	stopFrom *uint64
+	// began is where the lines of a turn asked here begin: what the session
+	// had committed when the prompt was asked, or nil where the backend did
+	// not say. Its first stop names no turn, since the turn may not have
+	// begun; one asked again on a connection reached again names it by this.
+	began *uint64
 }
 
 func (f *remoteFollow) currentClient() *control.Client {
@@ -273,19 +284,21 @@ func (f *remoteFollow) close() {
 	}
 }
 
-// stopTurn asks the backend to stop the root's turn, again until it says
-// the turn ran, the prompt is answered, or the stop itself fails.
-func (f *remoteFollow) stopTurn(done <-chan struct{}) {
+// stopTurn asks the backend on c to stop the root's turn, again until it
+// says the turn ran, the prompt is answered, or c ends. from names the turn
+// by where its lines begin; nil is whatever turn the root runs, so the stop
+// stays on the connection it began on: one reached again may find a later
+// turn there.
+func (f *remoteFollow) stopTurn(c *control.Client, done <-chan struct{}, from *uint64) {
+	if c == nil {
+		return
+	}
 	pause := 200 * time.Microsecond
 	for {
-		c := f.currentClient()
-		if c == nil {
-			return
-		}
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		stopped, err := c.Stop(ctx, control.StopReq{Agent: f.id, From: f.stopFrom})
+		stopped, err := c.Stop(ctx, control.StopReq{Agent: f.id, From: from})
 		cancel()
-		if err != nil || stopped.Running || f.stopFrom != nil {
+		if err != nil || stopped.Running || from != nil {
 			// A stop that names its turn is said once: running false means
 			// that turn is over.
 			return
@@ -293,10 +306,30 @@ func (f *remoteFollow) stopTurn(done <-chan struct{}) {
 		select {
 		case <-done:
 			return
+		case <-c.Done():
+			return
 		case <-time.After(pause):
 		}
 		pause = min(pause*2, 10*time.Millisecond)
 	}
+}
+
+// stopAgainFrom names the turn a stop is asked of again once the connection
+// was reached again, or nil where none is. The stop asked on the old
+// connection may have ended with it, but by now the session may rest or run
+// a later turn, which is not this follower's to stop: the stop is asked
+// again only of a turn that was interrupted here and that the root still
+// runs, named by where its lines begin.
+func (f *remoteFollow) stopAgainFrom() *uint64 {
+	from := f.stopFrom
+	if from == nil {
+		from = f.began
+	}
+	row := f.lastRow
+	if !f.view.interrupted || from == nil || row == nil || !row.Running() || row.From == nil || *row.From != *from {
+		return nil
+	}
+	return from
 }
 
 // promptAnswer is how a prompt was answered.
@@ -370,8 +403,8 @@ func (f *remoteFollow) run(ctx context.Context, replies <-chan promptAnswer) (co
 			if f.view.ended {
 				return f.view.endAnswer()
 			}
-			if f.view.interrupted {
-				go f.stopTurn(stopDone)
+			if from := f.stopAgainFrom(); from != nil {
+				go f.stopTurn(f.currentClient(), stopDone, from)
 			}
 		case <-done:
 			if f.detach {
@@ -379,7 +412,7 @@ func (f *remoteFollow) run(ctx context.Context, replies <-chan promptAnswer) (co
 			}
 			done = nil
 			f.view.interrupted = true
-			go f.stopTurn(stopDone)
+			go f.stopTurn(client, stopDone, f.stopFrom)
 		}
 	}
 }

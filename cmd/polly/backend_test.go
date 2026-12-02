@@ -7,8 +7,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -253,6 +255,232 @@ func TestBackendTurnStoppedElsewhereExits130(t *testing.T) {
 	code, err := runRemoteTurn(context.Background(), rig.config, state, messages.ChatMessage{Role: "user", Content: "go"}, nil, nil, &recordingTurnUI{})
 	if code != 130 || !errors.Is(err, errStoppedElsewhere) {
 		t.Fatalf("turn = %d, %v", code, err)
+	}
+}
+
+// promptElsewhere asks a turn of session id as another launch would, on a
+// connection of its own.
+func (rig *backendRig) promptElsewhere(t *testing.T, id control.ID, text string) <-chan promptAnswer {
+	t.Helper()
+	other, err := newRemoteBackend(rig.config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { other.Close() })
+	worker, err := other.workerFor(context.Background(), rig.config.Launch.Model)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client, err := worker.conn(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	content, err := json.Marshal(map[string]string{"role": "user", "content": text})
+	if err != nil {
+		t.Fatal(err)
+	}
+	answer := make(chan promptAnswer, 1)
+	go func() {
+		reply, err := client.Prompt(context.Background(), control.Prompt{
+			Cwd:     worker.boot.Start.Setup.Dir,
+			Model:   rig.config.Launch.Model,
+			Session: control.Session{ID: id},
+			Content: content,
+		})
+		answer <- promptAnswer{reply, err}
+	}()
+	return answer
+}
+
+func (u *recordingTurnUI) noticed(text string) bool {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return slices.ContainsFunc(u.notices, func(n string) bool { return strings.Contains(n, text) })
+}
+
+// A stop is asked again on a connection reached again only of the turn that
+// was interrupted here, and only while the root still runs it.
+func TestRemoteFollowStopsAgainOnlyItsOwnRunningTurn(t *testing.T) {
+	at := func(n uint64) *uint64 { return &n }
+	running := func(from *uint64) *control.Row { return &control.Row{State: control.StateRunning, From: from} }
+	for _, tc := range []struct {
+		name            string
+		interrupted     bool
+		stopFrom, began *uint64
+		row             *control.Row
+		want            *uint64
+	}{
+		{name: "its own turn still runs", interrupted: true, began: at(4), row: running(at(4)), want: at(4)},
+		{name: "a turn followed from elsewhere still runs", interrupted: true, stopFrom: at(7), row: running(at(7)), want: at(7)},
+		{name: "not interrupted", began: at(4), row: running(at(4))},
+		{name: "a later turn runs", interrupted: true, began: at(4), row: running(at(9))},
+		{name: "a later turn runs where one was followed", interrupted: true, stopFrom: at(7), row: running(at(9))},
+		{name: "the session rests", interrupted: true, began: at(4), row: &control.Row{State: control.StateIdle}},
+		{name: "the running turn has not said where it begins", interrupted: true, began: at(4), row: running(nil)},
+		{name: "no row", interrupted: true, began: at(4)},
+		{name: "where the turn began is not known", interrupted: true, row: running(at(4))},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := &remoteFollow{view: &remoteTurnView{interrupted: tc.interrupted}, stopFrom: tc.stopFrom, began: tc.began, lastRow: tc.row}
+			got := f.stopAgainFrom()
+			if (got == nil) != (tc.want == nil) || (got != nil && *got != *tc.want) {
+				t.Fatalf("stopAgainFrom() = %v, want %v", deref(got), deref(tc.want))
+			}
+		})
+	}
+}
+
+func deref(n *uint64) any {
+	if n == nil {
+		return nil
+	}
+	return *n
+}
+
+// A turn cancelled here whose connection ends before the backend is done
+// with it is stopped again once the launch is back, named by where its
+// lines begin.
+func TestBackendTurnStopsItsOwnTurnAgainByNameAfterReconnecting(t *testing.T) {
+	var rig *backendRig
+	started := make(chan struct{})
+	rig = newBackendRig(t, func(ctx context.Context, tt *controltest.Turn) control.Reply {
+		close(started)
+		<-ctx.Done()
+		// The connection ends as the stop is taken, and the turn is still
+		// going when the launch reaches the backend again.
+		rig.srv.DropConnections(false)
+		for deadline := time.Now().Add(10 * time.Second); len(rig.srv.Stops()) < 2 && time.Now().Before(deadline); {
+			time.Sleep(time.Millisecond)
+		}
+		return control.Reply{Stop: control.StopCancelled}
+	})
+	rig.srv.Add(&controltest.Session{
+		Name:  "restop",
+		Model: "openai/test-model",
+		Lines: []json.RawMessage{json.RawMessage(`{"role":"user","content":"before"}`), json.RawMessage(`{"role":"assistant","content":"done before"}`)},
+	})
+	state := rig.open(t, "restop")
+	ctx, cancel := context.WithCancelCause(context.Background())
+	errInterrupt := errors.New("interrupted by the user")
+	go func() {
+		<-started
+		cancel(errInterrupt)
+	}()
+	ui := &recordingTurnUI{}
+	code, err := runRemoteTurn(ctx, rig.config, state, messages.ChatMessage{Role: "user", Content: "go"}, nil, nil, ui)
+	if code != 130 || !errors.Is(err, errInterrupt) {
+		t.Fatalf("turn = %d, %v (notices %v)", code, err, ui.notices)
+	}
+	stops := rig.srv.Stops()
+	if len(stops) != 2 || stops[0].From != nil || stops[1].From == nil || *stops[1].From != 2 {
+		t.Fatalf("stops = %+v, want one naming no turn, then one naming the turn that began at line 2", stops)
+	}
+}
+
+// A turn cancelled here whose connection ends before its end is heard is
+// over by the time the launch is back: whatever turn the session runs next
+// is not the launch's to stop.
+func TestBackendTurnReconnectedAfterCancelLeavesALaterTurnAlone(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		// laterFirst has the later turn running before the launch is back;
+		// otherwise the launch finds the session at rest with no answer
+		// kept, and the later turn begins after.
+		laterFirst bool
+	}{
+		{name: "a later turn already runs", laterFirst: true},
+		{name: "the session rests and its answer was not kept"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var rig *backendRig
+			var turns atomic.Int32
+			firstRunning := make(chan struct{})
+			dropped := make(chan struct{})
+			laterRunning := make(chan struct{})
+			releaseLater := make(chan struct{})
+			mayRejoin := make(chan struct{})
+			rig = newBackendRig(t, func(ctx context.Context, tt *controltest.Turn) control.Reply {
+				if turns.Add(1) == 1 {
+					close(firstRunning)
+					<-ctx.Done()
+					// The connection ends before the launch hears that its
+					// turn stopped.
+					rig.srv.DropConnections(false)
+					close(dropped)
+					return control.Reply{Stop: control.StopCancelled}
+				}
+				close(laterRunning)
+				select {
+				case <-ctx.Done():
+					return control.Reply{Stop: control.StopCancelled}
+				case <-releaseLater:
+					return control.Reply{Stop: control.StopEndTurn}
+				}
+			})
+			rig.backend.rejoinFn = func(ctx context.Context, boot control.Bootstrap) (*control.Client, error) {
+				select {
+				case <-mayRejoin:
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				}
+				return control.Rejoin(ctx, boot)
+			}
+			state := rig.open(t, "handed-on")
+			id := state.remote.session.ID()
+			ctx, cancel := context.WithCancelCause(context.Background())
+			ui := &recordingTurnUI{}
+			returned := make(chan struct{})
+			go func() {
+				defer close(returned)
+				_, _ = runRemoteTurn(ctx, rig.config, state, messages.ChatMessage{Role: "user", Content: "go"}, nil, nil, ui)
+			}()
+			<-firstRunning
+			cancel(errors.New("interrupted by the user"))
+			<-dropped
+			controltest.Wait(t, "the cancelled turn to end", func() bool { return !rig.srv.Running(id) })
+
+			var later <-chan promptAnswer
+			if tc.laterFirst {
+				later = rig.promptElsewhere(t, id, "and then")
+				<-laterRunning
+			} else {
+				// A backend that kept no answer of the turn: the session is
+				// as it was left, at rest.
+				kept := rig.srv.Get(id)
+				rig.srv.Add(&controltest.Session{ID: id, Name: kept.Name, Model: kept.Model, Lines: kept.Lines})
+			}
+			close(mayRejoin)
+			controltest.Wait(t, "the launch to reach the backend again", func() bool { return ui.noticed("reconnected") })
+			if !tc.laterFirst {
+				later = rig.promptElsewhere(t, id, "and then")
+				<-laterRunning
+			}
+
+			// The launch's one stop was for its own turn. Any it asked again
+			// would reach the later turn within a few milliseconds.
+			for deadline := time.Now().Add(250 * time.Millisecond); time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
+				if stops := rig.srv.Stops(); len(stops) != 1 {
+					t.Fatalf("stops = %+v, want only the one asked of the launch's own turn", stops)
+				}
+			}
+			close(releaseLater)
+			select {
+			case a := <-later:
+				if a.err != nil || a.reply.Stop != control.StopEndTurn {
+					t.Fatalf("the later turn = %+v, %v, want it to end on its own", a.reply, a.err)
+				}
+			case <-time.After(10 * time.Second):
+				t.Fatal("the later turn never ended")
+			}
+			if stops := rig.srv.Stops(); len(stops) != 1 || stops[0].From != nil {
+				t.Fatalf("stops = %+v, want only the one asked of the launch's own turn", stops)
+			}
+			select {
+			case <-returned:
+			case <-time.After(10 * time.Second):
+				t.Fatal("the launch never returned")
+			}
+		})
 	}
 }
 
