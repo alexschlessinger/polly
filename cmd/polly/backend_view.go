@@ -20,6 +20,7 @@ import (
 // the one goroutine that follows the turn.
 type remoteTurnView struct {
 	state            *conversationState
+	settings         Settings
 	ui               TurnUI
 	agg              *turnfmt.Aggregate
 	settled, schema  bool
@@ -33,6 +34,7 @@ type remoteTurnView struct {
 	calls            map[string]messages.ChatMessageToolCall
 	ends             map[string]remoteToolEnd
 	started          map[string]bool
+	startedOrder     []string
 	peakIn, totalOut int
 	totalIn          int
 	liveOutGuess     int
@@ -59,8 +61,11 @@ func newRemoteTurnView(state *conversationState, ui TurnUI, settled, schema bool
 	agg := turnfmt.NewAggregate()
 	setTurnAggregate(ui, agg)
 	v := &remoteTurnView{state: state, ui: ui, agg: agg, settled: settled, schema: schema, seen: map[string]uint64{}, calls: map[string]messages.ChatMessageToolCall{}, ends: map[string]remoteToolEnd{}, started: map[string]bool{}, children: newRemoteChildren()}
-	if state != nil && state.remote != nil {
-		v.root = state.remote.session.ID()
+	if state != nil {
+		v.settings = state.settings.clone()
+		if state.remote != nil {
+			v.root = state.remote.session.ID()
+		}
 	}
 	return v
 }
@@ -195,6 +200,10 @@ func (v *remoteTurnView) message(raw json.RawMessage, usage *control.LineUsage) 
 		v.ui.AppendWarning("a transcript line could not be read: " + err.Error())
 		return
 	}
+	v.applyMessage(msg, usage)
+}
+
+func (v *remoteTurnView) applyMessage(msg messages.ChatMessage, usage *control.LineUsage) {
 	switch msg.Role {
 	case messages.MessageRoleAssistant:
 		v.ui.ThinkingEnded()
@@ -231,10 +240,10 @@ func (v *remoteTurnView) message(raw json.RawMessage, usage *control.LineUsage) 
 }
 
 func (v *remoteTurnView) budget() turnfmt.BudgetDetails {
-	if b := v.state.currentBudget(&v.state.settings); b != nil {
+	if b := v.state.currentBudget(&v.settings); b != nil {
 		return *b
 	}
-	return turnfmt.BudgetDetails{Input: v.state.settings.MaxHistoryTokens}
+	return turnfmt.BudgetDetails{Input: v.settings.MaxHistoryTokens}
 }
 
 func (v *remoteTurnView) callOf(id, name string) messages.ChatMessageToolCall {
@@ -242,6 +251,18 @@ func (v *remoteTurnView) callOf(id, name string) messages.ChatMessageToolCall {
 		return call
 	}
 	return messages.ChatMessageToolCall{ID: id, Name: name, Arguments: "{}"}
+}
+
+func (v *remoteTurnView) startToolCall(call messages.ChatMessageToolCall) {
+	v.calls[call.ID] = call
+	if !v.started[call.ID] {
+		v.started[call.ID] = true
+		v.startedOrder = append(v.startedOrder, call.ID)
+	}
+	v.toolCalls++
+	v.lastTool = call.Name
+	v.ui.AppendToolStart([]messages.ChatMessageToolCall{call})
+	v.children.spawned(call)
 }
 
 func (v *remoteTurnView) tool(t control.ToolEvent) {
@@ -252,12 +273,7 @@ func (v *remoteTurnView) tool(t control.ToolEvent) {
 		if call.DisplayID == "" {
 			call.DisplayID = t.Display
 		}
-		v.calls[t.ID] = call
-		v.started[t.ID] = true
-		v.toolCalls++
-		v.lastTool = t.Name
-		v.ui.AppendToolStart([]messages.ChatMessageToolCall{call})
-		v.children.spawned(call)
+		v.startToolCall(call)
 	case "end":
 		v.ends[t.ID] = remoteToolEnd{took: time.Duration(t.Ns), failed: t.Failed}
 	}
@@ -354,11 +370,10 @@ func (v *remoteTurnView) catchUp(from uint64, lines []json.RawMessage) {
 			for _, call := range msg.ToolCalls {
 				v.calls[call.ID] = call
 				if !v.started[call.ID] {
-					v.started[call.ID] = true
-					v.ui.AppendToolStart([]messages.ChatMessageToolCall{call})
+					v.startToolCall(call)
 				}
 			}
-			v.message(raw, nil)
+			v.applyMessage(msg, nil)
 		case messages.MessageRoleTool:
 			v.toolResult(msg)
 		}
@@ -381,11 +396,28 @@ func (v *remoteTurnView) endAnswer() (control.Reply, error) {
 // finish settles the turn's UI from how the turn ended, and returns the exit
 // code its outcome maps to.
 func (v *remoteTurnView) finish(ctx context.Context, config *Config, schema *llm.Schema, reply control.Reply, complete func(messages.StopReason, error), model string, started time.Time) (int, error) {
-	for id := range v.started {
+	for _, id := range v.startedOrder {
+		if !v.started[id] {
+			continue
+		}
 		end := v.ends[id]
-		v.ui.AppendToolEnd(v.callOf(id, ""), "", end.took, nil)
+		var toolErr error
+		switch {
+		case end.failed:
+			toolErr = errors.New("the tool failed")
+		case reply.Stop == control.StopCancelled:
+			if v.interrupted && context.Cause(ctx) != nil {
+				toolErr = context.Cause(ctx)
+			} else {
+				toolErr = context.Canceled
+			}
+		case reply.Stop != control.StopEndTurn && reply.Stop != control.StopContentFilter && reply.Stop != control.StopMaxTokens && reply.Stop != control.StopMaxIterations:
+			toolErr = errors.New(firstLine(reply.Failure, "the tool did not finish"))
+		}
+		v.ui.AppendToolEnd(v.callOf(id, ""), "", end.took, toolErr)
 	}
 	v.started = map[string]bool{}
+	v.startedOrder = nil
 	in := v.peakIn
 	if in == 0 {
 		in = int(reply.Usage.InputTokens)
@@ -405,7 +437,7 @@ func (v *remoteTurnView) finish(ctx context.Context, config *Config, schema *llm
 		if reply.Context.Size > 0 {
 			budget.Input = int(reply.Context.Size)
 		}
-		v.state.recordBudget(&v.state.settings, budget)
+		v.state.recordBudget(&v.settings, budget)
 		v.ui.RecordContextUsage(int(reply.Context.Used), false, budget)
 	}
 	reason := messages.StopReasonEndTurn
@@ -417,7 +449,7 @@ func (v *remoteTurnView) finish(ctx context.Context, config *Config, schema *llm
 		reason = messages.StopReasonContentFilter
 	case control.StopMaxTokens:
 		reason, code = messages.StopReasonMaxTokens, 2
-		v.ui.AppendWarning("response truncated " + truncationCause(0, v.state.settings.MaxTokens))
+		v.ui.AppendWarning("response truncated " + truncationCause(0, v.settings.MaxTokens))
 	case control.StopMaxIterations:
 		reason, code = messages.StopReasonMaxIterations, 3
 		err = fmt.Errorf("%w (%d model calls)", llm.ErrMaxIterations, reply.ModelCalls)
