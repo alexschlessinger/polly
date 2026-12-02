@@ -24,9 +24,11 @@ type ContentBlock struct {
 
 	// Thinking and Signature carry "thinking" blocks. The signature is an
 	// opaque token that must be replayed with its thinking text verbatim, or
-	// the API rejects the conversation on later turns.
-	Thinking  string `json:"thinking,omitempty"`
-	Signature string `json:"signature,omitempty"`
+	// the API rejects the conversation on later turns. The text is a pointer
+	// because the API returns signed blocks whose text is empty and refuses
+	// one sent back without the field: nil omits it, "" keeps it.
+	Thinking  *string `json:"thinking,omitempty"`
+	Signature string  `json:"signature,omitempty"`
 
 	// Data carries "redacted_thinking" blocks: an opaque encrypted payload
 	// that must be replayed unchanged during tool loops.
@@ -43,6 +45,15 @@ type ContentBlock struct {
 	ToolUseID string          `json:"tool_use_id,omitempty"`
 	Content   []*ContentBlock `json:"content,omitempty"`
 	IsError   *bool           `json:"is_error,omitempty"`
+}
+
+// ThinkingText returns the text of a "thinking" block, which is empty for a
+// block the API returned without any.
+func (b *ContentBlock) ThinkingText() string {
+	if b.Thinking == nil {
+		return ""
+	}
+	return *b.Thinking
 }
 
 // ImageSource is the inline payload of an "image" block.

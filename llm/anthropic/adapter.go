@@ -12,6 +12,14 @@ import (
 // the client can replay them on later requests.
 const ThinkingBlocksKey = "anthropic_thinking_blocks"
 
+// thinkingResetKey is the message metadata key that marks a reply to a
+// request the API took only once it was resent without its replayed thinking
+// blocks, having refused one of them. The API checks the thinking produced
+// from then on against the conversation as that request carried it, so the
+// blocks left out stay out: requests replay no thinking from the messages
+// before the latest reply that carries this key.
+const thinkingResetKey = "anthropic_thinking_reset"
+
 // Adapter handles Anthropic-specific streaming patterns.
 // Anthropic uses event-based streaming with thinking blocks and structured events.
 type Adapter struct {
@@ -49,7 +57,7 @@ func (a *Adapter) processMessage(msg *Message, state streaming.StreamStateInterf
 	for _, block := range msg.Content {
 		switch block.Type {
 		case "thinking":
-			a.addThinkingBlock(block.Thinking, block.Signature)
+			a.addThinkingBlock(block.ThinkingText(), block.Signature)
 		case "redacted_thinking":
 			// Preserve verbatim; must be replayed unchanged in tool loops
 			a.addRedactedThinkingBlock(block.Data)
@@ -166,14 +174,22 @@ func (a *Adapter) handleContentBlockStop() {
 	a.currentBlockType = ""
 }
 
-// EnrichFinalMessage adds Anthropic-specific metadata to the final message
+// EnrichFinalMessage adds Anthropic-specific metadata to the final message:
+// the reply's thinking blocks, and the record that its request went out
+// without the thinking before it.
 func (a *Adapter) EnrichFinalMessage(msg *messages.ChatMessage, state streaming.StreamStateInterface) {
-	// Add thinking blocks to metadata
+	_, reset := state.GetMetadata(thinkingResetKey)
+	if len(a.thinkingBlocks) == 0 && !reset {
+		return
+	}
+	if msg.Metadata == nil {
+		msg.Metadata = make(map[string]any)
+	}
 	if len(a.thinkingBlocks) > 0 {
-		if msg.Metadata == nil {
-			msg.Metadata = make(map[string]any)
-		}
 		msg.Metadata[ThinkingBlocksKey] = a.thinkingBlocks
+	}
+	if reset {
+		msg.Metadata[thinkingResetKey] = true
 	}
 }
 
