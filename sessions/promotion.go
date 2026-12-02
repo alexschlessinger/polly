@@ -96,6 +96,12 @@ func (s *SQLiteStore) promoteLocked(ctx context.Context, path string) (*sql.DB, 
 		// process's live owners before releasing the source operation gate.
 		s.mu.Lock()
 		defer s.mu.Unlock()
+		// The store may have closed meanwhile, and is then not promoted. The
+		// copy goes with this transaction: committed, it would leave on disk
+		// sessions no handle follows there, under leases nobody renews.
+		if err := s.ensureOpen(); err != nil {
+			return err
+		}
 		now, expiry := leaseWindow()
 		for session := range s.open {
 			if _, err := extendLease(ctx, conn, session.id, session.ownerToken, now.UnixNano(), expiry); err != nil {
@@ -115,9 +121,8 @@ func (s *SQLiteStore) promoteLocked(ctx context.Context, path string) (*sql.DB, 
 	if err != nil {
 		return nil, err
 	}
-	if err := s.ensureOpen(); err != nil {
-		return nil, err
-	}
+	// Committed, the promotion stands. A Close that began since waits for
+	// dbMu, and then closes the disk store this has become.
 	destination.cancel(ErrStoreClosed)
 	destination.wg.Wait()
 	destination.closed.Store(true)

@@ -60,6 +60,121 @@ func TestSyncSucceedsWithActiveWALReader(t *testing.T) {
 	_, _ = readConn.ExecContext(ctx, "COMMIT")
 }
 
+// While another connection has the write-ahead log's checkpoint lock, a
+// checkpoint of Sync's own is refused, and Sync asks again until it gets one.
+// The other checkpoint may take as long as it likes, and Close needs the turn
+// at the connection and the gate that Sync holds meanwhile. So a store that
+// closes ends Sync's wait. With an update pending, Close writes it before it
+// cancels the store's context, and the write waits for the turn as well: what
+// tells Sync is the store being closed, not that context.
+func TestSyncStopsAskingForItsCheckpointWhenTheStoreCloses(t *testing.T) {
+	for _, pending := range []bool{false, true} {
+		name := "nothing pending"
+		if pending {
+			name = "an update pending"
+		}
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			store, path, parent := drivenFamily(t)
+			// Sync settles first, which is not what is looked at here.
+			if err := store.Sync(ctx); err != nil {
+				t.Fatal(err)
+			}
+			// A reader left on an older snapshot keeps a checkpoint of the
+			// whole log from finishing. Another connection's checkpoint
+			// waits for the reader, with the checkpoint lock held.
+			other, err := sql.Open("sqlite", sqliteDataSource(ModeDisk, path))
+			if err != nil {
+				t.Fatal(err)
+			}
+			reader, err := other.Conn(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var count int
+			if _, err := reader.ExecContext(ctx, "BEGIN"); err != nil {
+				t.Fatal(err)
+			}
+			if err := reader.QueryRowContext(ctx, "SELECT count(*) FROM sessions").Scan(&count); err != nil {
+				t.Fatal(err)
+			}
+			later, err := store.Acquire(ctx, "later", AcquireOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := errors.Join(later.AddMessage(ctx, userMessage("past the reader's snapshot")), later.Close()); err != nil {
+				t.Fatal(err)
+			}
+			var running sync.WaitGroup
+			var checkpointErr error
+			running.Go(func() {
+				for {
+					var busy, logged, checkpointed int64
+					checkpointErr = other.QueryRow("PRAGMA wal_checkpoint(FULL)").Scan(&busy, &logged, &checkpointed)
+					// Refused: the look below at who has the lock had it.
+					if checkpointErr != nil || busy == 0 || logged >= 0 {
+						return
+					}
+				}
+			})
+			release := func() {
+				_, _ = reader.ExecContext(ctx, "ROLLBACK")
+				_ = reader.Close()
+			}
+			t.Cleanup(func() {
+				release()
+				running.Wait()
+				_ = other.Close()
+			})
+			eventually(t, "the other connection never held the checkpoint lock", func() bool {
+				var busy, logged, checkpointed int64
+				if err := other.QueryRow("PRAGMA wal_checkpoint(PASSIVE)").Scan(&busy, &logged, &checkpointed); err != nil {
+					t.Fatal(err)
+				}
+				return busy == 1 && logged < 0
+			})
+
+			synced := make(chan error, 1)
+			running.Go(func() { synced <- store.Sync(ctx) })
+			eventually(t, "Sync never took its turn at the connection", func() bool { return len(store.turn) == 1 })
+			if pending {
+				updateFrom(t, parent.(CoordinationSession), changeRecord("task", "a", `{"n":2}`))
+			}
+			closed := make(chan error, 1)
+			running.Go(func() { closed <- store.Close() })
+			select {
+			case err := <-synced:
+				if !errors.Is(err, ErrStoreClosed) {
+					t.Fatalf("Sync of a store that closed meanwhile = %v, want ErrStoreClosed", err)
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatal("Sync went on asking for a checkpoint after the store closed")
+			}
+			// The other checkpoint ends, and with it its hold on the database.
+			release()
+			if err := <-closed; err != nil {
+				t.Fatal(err)
+			}
+			running.Wait()
+			if checkpointErr != nil {
+				t.Fatal(checkpointErr)
+			}
+			if !pending {
+				return
+			}
+			// Close wrote what was pending once Sync was out of its way.
+			reopened, err := OpenStore(StoreConfig{Mode: ModeDisk, Path: path})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer reopened.Close()
+			if got := storedRecord(t, reopened, "task", "a"); got != `{"n":2}` {
+				t.Fatalf("the record on disk after Close = %s, want the pending update's", got)
+			}
+		})
+	}
+}
+
 func TestApplyLoggedSessionDoesNotRewindOrDangleTranscriptIdentity(t *testing.T) {
 	store, err := OpenStore(StoreConfig{Mode: ModeMemory})
 	if err != nil {
@@ -162,7 +277,7 @@ func TestPendingTailAndIdentityFilterByOwnerTokenAndLostTenure(t *testing.T) {
 	if start, tail, _ := w.pendingTail(id, tok2); start != 0 || len(tail) != 0 {
 		t.Fatalf("pendingTail leaked other tenure: start=%d tail=%d", start, len(tail))
 	}
-	if ident, used, out := w.pendingIdentity(id, tok2); ident != nil || used != 0 || out != "" {
+	if ident, used, out, _ := w.pendingIdentity(id, tok2); ident != nil || used != 0 || out != "" {
 		t.Fatalf("pendingIdentity leaked other tenure: %+v %d %q", ident, used, out)
 	}
 
@@ -170,7 +285,7 @@ func TestPendingTailAndIdentityFilterByOwnerTokenAndLostTenure(t *testing.T) {
 	if start, tail, _ := w.pendingTail(id, tok1); start != 0 || len(tail) != 1 {
 		t.Fatalf("pendingTail missed live tenure: start=%d tail=%d", start, len(tail))
 	}
-	if ident, used, out := w.pendingIdentity(id, tok1); ident == nil || ident.Execution != "e1" || used != 1234 || out != ReportFinished {
+	if ident, used, out, _ := w.pendingIdentity(id, tok1); ident == nil || ident.Execution != "e1" || used != 1234 || out != ReportFinished {
 		t.Fatalf("pendingIdentity missed live tenure: %+v %d %q", ident, used, out)
 	}
 
@@ -179,7 +294,7 @@ func TestPendingTailAndIdentityFilterByOwnerTokenAndLostTenure(t *testing.T) {
 	if start, tail, _ := w.pendingTail(id, tok1); start != 0 || len(tail) != 0 {
 		t.Fatalf("pendingTail leaked lost tenure: start=%d tail=%d", start, len(tail))
 	}
-	if ident, used, out := w.pendingIdentity(id, tok1); ident != nil || used != 0 || out != "" {
+	if ident, used, out, _ := w.pendingIdentity(id, tok1); ident != nil || used != 0 || out != "" {
 		t.Fatalf("pendingIdentity leaked lost tenure: %+v %d %q", ident, used, out)
 	}
 }
@@ -230,6 +345,104 @@ func TestGetHistoryDoesNotStaleCacheAcrossClear(t *testing.T) {
 	h2, err := sess.GetHistory(ctx)
 	if err != nil || len(h2) != 2 || h2[0].Content != "new-0" || h2[1].Content != "new-1" {
 		t.Fatalf("post-clear history poisoned: %+v, err=%v", h2, err)
+	}
+}
+
+// holdReaders takes every connection the store reads through, so that a read
+// which does not need the writing connection waits where it asks for one.
+// release gives them back.
+func holdReaders(t *testing.T, store *SQLiteStore) (release func()) {
+	t.Helper()
+	held := make([]*sql.Conn, 0, readConnections)
+	release = func() {
+		for _, conn := range held {
+			_ = conn.Close()
+		}
+		held = nil
+	}
+	t.Cleanup(release)
+	for range readConnections {
+		conn, err := store.readers.Conn(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		held = append(held, conn)
+	}
+	return release
+}
+
+// A session's metadata is its row with what is pending for the session laid
+// over it, and the two are read one after the other. A Clear or Reset that
+// comes in between writes what was pending and starts the transcript over:
+// the identity read as pending binds the transcript that is gone, and is not
+// laid over the row of the new one.
+func TestGetMetadataLeavesOutAnIdentityPendingBeforeTheTranscriptStartedOver(t *testing.T) {
+	ctx := context.Background()
+	bound := func(execution string, texts ...string) func(*CoordinationState) error {
+		return func(state *CoordinationState) error {
+			for _, text := range texts {
+				state.Append = append(state.Append, userMessage(text))
+			}
+			state.Transcript = &TranscriptIdentity{Execution: execution, Generation: 1}
+			return nil
+		}
+	}
+	for name, startOver := range map[string]func(session Session, was *Metadata) (want *TranscriptIdentity, err error){
+		"clear": func(session Session, _ *Metadata) (*TranscriptIdentity, error) {
+			return nil, session.Clear(ctx)
+		},
+		"reset": func(session Session, was *Metadata) (*TranscriptIdentity, error) {
+			return nil, session.Reset(ctx, was)
+		},
+		// The new transcript is bound in its row, at a sequence the old
+		// one's identity is past.
+		"clear and bind again": func(session Session, _ *Metadata) (*TranscriptIdentity, error) {
+			if err := session.Clear(ctx); err != nil {
+				return nil, err
+			}
+			err := session.(CoordinationSession).UpdateCoordination(ctx, bound("new", "new one"))
+			return &TranscriptIdentity{Execution: "new", Generation: 1, Sequence: 1}, err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			store, _, parent := drivenFamily(t)
+			updateFrom(t, parent.(CoordinationSession), bound("old", "old one", "old two"))
+			was, err := parent.GetMetadata(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if id := was.Transcript; id == nil || id.Execution != "old" || id.Sequence != 2 || storedMessages(t, store) != 0 {
+				t.Fatalf("identity before the transcript started over = %+v, with %d messages stored", id, storedMessages(t, store))
+			}
+			// With no connection to read its row through, GetMetadata stops
+			// between its two reads.
+			release := holdReaders(t, store)
+			waiting := store.readers.Stats().WaitCount
+			type result struct {
+				metadata *Metadata
+				err      error
+			}
+			read := make(chan result, 1)
+			go func() {
+				metadata, err := parent.GetMetadata(ctx)
+				read <- result{metadata, err}
+			}()
+			eventually(t, "GetMetadata never came to read the session's row", func() bool {
+				return store.readers.Stats().WaitCount > waiting
+			})
+			want, err := startOver(parent, was)
+			if err != nil {
+				t.Fatal(err)
+			}
+			release()
+			got := <-read
+			if got.err != nil {
+				t.Fatal(got.err)
+			}
+			if id := got.metadata.Transcript; (id == nil) != (want == nil) || id != nil && *id != *want {
+				t.Fatalf("identity read across the transcript starting over = %+v, want %+v", id, want)
+			}
+		})
 	}
 }
 
@@ -401,6 +614,141 @@ func TestPromoteAfterCloseDoesNotLeakUpdateLogLock(t *testing.T) {
 	if len(entries) != 0 {
 		t.Fatalf("leaked update log entries after refused Promote: %v", entries)
 	}
+}
+
+// A promotion copies the memory store's sessions into the disk database in
+// one transaction. A store that closes while the copy is under way is not
+// promoted, and the copy goes with the transaction: committed, it would leave
+// on disk sessions that no handle follows there, under leases nobody renews.
+func TestPromoteOfAStoreClosedMeanwhileLeavesNothingOnDisk(t *testing.T) {
+	// No heartbeat comes to wait for the connection the test holds.
+	overrideLeaseTiming(t, time.Hour, leaseStaleAfter)
+	ctx := context.Background()
+	store, _ := openTestStore(t, ModeMemory, nil, 0)
+	session := acquireNamed(t, store, "in-memory")
+	if err := session.AddMessage(ctx, userMessage("one")); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "polly.db")
+
+	// With the memory database's one connection taken, the promotion stops
+	// inside its transaction, at the first table it reads to copy.
+	conn, err := store.db.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	waiting := store.db.Stats().WaitCount
+	promoted := make(chan error, 1)
+	go func() { promoted <- store.Promote(ctx, path) }()
+	eventually(t, "the promotion never came to copy the sessions", func() bool {
+		return store.db.Stats().WaitCount > waiting
+	})
+	closed := make(chan error, 1)
+	go func() { closed <- store.Close() }()
+	eventually(t, "the store never began to close", store.closed.Load)
+	if err := conn.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-promoted; !errors.Is(err, ErrStoreClosed) {
+		t.Fatalf("Promote of a store closed meanwhile = %v, want ErrStoreClosed", err)
+	}
+	if err := <-closed; err != nil {
+		t.Fatal(err)
+	}
+
+	disk, err := OpenStore(StoreConfig{Mode: ModeDisk, Path: path})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer disk.Close()
+	names, err := disk.List(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var leases int
+	if err := disk.db.QueryRow("SELECT count(*) FROM session_leases").Scan(&leases); err != nil {
+		t.Fatal(err)
+	}
+	if len(names) != 0 || leases != 0 {
+		t.Fatalf("a promotion that was refused left sessions %q and %d leases on disk", names, leases)
+	}
+	if files := logFiles(t, path); len(files) != 1 || files[0] != disk.writer.owner()+".lock" {
+		t.Fatalf("a promotion that was refused left %v in the update log", files)
+	}
+}
+
+// Wherever in a promotion the store closes, the promotion lands whole or not
+// at all. One the store was closed in time for is refused and leaves nothing
+// on disk. One that had committed stands, and Close then closes the disk
+// store it made: the sessions are there with what they held, and no lease is.
+func TestPromoteRacingCloseLandsWholeOrNotAtAll(t *testing.T) {
+	ctx := context.Background()
+	// A family in memory: its root open, a member that appended a message
+	// and whose lease the store keeps.
+	family := func() *SQLiteStore {
+		store, _ := openTestStore(t, ModeMemory, nil, 0)
+		parent := acquireNamed(t, store, "parent")
+		if err := parent.(CoordinationSession).UpdateCoordination(ctx, setRecord("task", "a", `{"n":1}`)); err != nil {
+			t.Fatal(err)
+		}
+		memberSlice(t, store, nil, "one")
+		return store
+	}
+	// How long a promotion takes here, to spread the closes over it.
+	alone := family()
+	start := time.Now()
+	if err := alone.Promote(ctx, filepath.Join(t.TempDir(), "polly.db")); err != nil {
+		t.Fatal(err)
+	}
+	took := time.Since(start)
+
+	const rounds = 24
+	landed, refused := 0, 0
+	for round := range rounds {
+		store := family()
+		path := filepath.Join(t.TempDir(), "polly.db")
+		promoted := make(chan error, 1)
+		go func() { promoted <- store.Promote(ctx, path) }()
+		time.Sleep(took * time.Duration(round) / (rounds / 2))
+		if err := store.Close(); err != nil {
+			t.Fatalf("round %d: Close = %v", round, err)
+		}
+		err := <-promoted
+
+		disk, openErr := OpenStore(StoreConfig{Mode: ModeDisk, Path: path})
+		if openErr != nil {
+			t.Fatal(openErr)
+		}
+		names, listErr := disk.List(ctx)
+		if listErr != nil {
+			t.Fatal(listErr)
+		}
+		var leases int
+		if err := disk.db.QueryRow("SELECT count(*) FROM session_leases").Scan(&leases); err != nil {
+			t.Fatal(err)
+		}
+		holds := fmt.Sprintf("sessions %q, %d messages, task %q, %d leases, log %v",
+			names, storedMessages(t, disk), storedRecord(t, disk, "task", "a"), leases, logFiles(t, path))
+		ownLock := disk.writer.owner() + ".lock"
+		if err := disk.Close(); err != nil {
+			t.Fatal(err)
+		}
+		want := fmt.Sprintf("sessions %q, %d messages, task %q, %d leases, log %v", []string(nil), 0, "", 0, []string{ownLock})
+		switch {
+		case err == nil:
+			landed++
+			want = fmt.Sprintf("sessions %q, %d messages, task %q, %d leases, log %v", []string{"child", "parent"}, 1, `{"n":2}`, 0, []string{ownLock})
+		case errors.Is(err, ErrStoreClosed):
+			refused++
+		default:
+			t.Fatalf("round %d: Promote = %v", round, err)
+		}
+		if holds != want {
+			t.Fatalf("round %d: Promote = %v, and the disk holds %s, want %s", round, err, holds, want)
+		}
+	}
+	t.Logf("%d promotions landed and %d were refused", landed, refused)
 }
 
 func TestGetHistoryNeverReturnsEmptyWhenClearsOverlap(t *testing.T) {
