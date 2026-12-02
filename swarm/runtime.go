@@ -14,6 +14,7 @@ import (
 	"github.com/alexschlessinger/pollytool/llm"
 	"github.com/alexschlessinger/pollytool/messages"
 	"github.com/alexschlessinger/pollytool/sessions"
+	swarmcapture "github.com/alexschlessinger/pollytool/swarm/internal/capture"
 	swarmstate "github.com/alexschlessinger/pollytool/swarm/internal/state"
 	"github.com/alexschlessinger/pollytool/tools"
 	"github.com/alexschlessinger/pollytool/workflow"
@@ -171,8 +172,8 @@ type invocation struct {
 //     holds a distinct j.transcript.mu.
 //
 // Independent leaf locks (never acquire another Runtime lock while held):
-//   - captureMu       (coalesces concurrent captures by canonical source)
-//   - roCheckoutMu    (coalesces concurrent read-only checkout creations)
+//   - captures.mu     (coalesces concurrent captures by canonical source)
+//   - roCheckouts.mu  (coalesces concurrent read-only checkout creations)
 //   - releaseMu       (may be acquired under contextLock.mu, launchMu, or
 //     parentTools; lockMaintenance and releaseFailure drop it before blocking
 //     on maintenance or calling edit)
@@ -258,10 +259,8 @@ type Runtime struct {
 	runtimeDir                                     atomic.Pointer[string]
 	scratchNext                                    atomic.Int64  // where the search for a free live scratch slot starts
 	snapshotGen                                    atomic.Uint64 // bumped on Forget and Apply to invalidate pre-captures
-	captureMu                                      sync.Mutex
-	captureFlights                                 map[string]*captureFlight
-	roCheckoutMu                                   sync.Mutex
-	roCheckoutFlights                              map[roCheckoutKey]*roCheckoutFlight
+	captures                                       swarmcapture.Coalescer
+	roCheckouts                                    swarmcapture.ROCheckoutCoordinator
 	maintenance                                    chan struct{}
 	releaseMu                                      sync.Mutex
 	releasePending, releaseRunning, releaseStopped bool

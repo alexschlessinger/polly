@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 
+	swarmstate "github.com/alexschlessinger/pollytool/swarm/internal/state"
 	"github.com/alexschlessinger/pollytool/tools"
 	"github.com/alexschlessinger/pollytool/workflow"
 	"github.com/alexschlessinger/pollytool/worktree"
@@ -165,8 +166,5 @@ func sameBaseline(s *State, a, b string) bool {
 }
 
 func snapshotCommit(s *State, id string) string {
-	if snapshot := s.Snapshots[id]; validTaskSnapshot(snapshot, id) {
-		return snapshot.Commit
-	}
-	return ""
+	return swarmstate.SnapshotCommit(s, id)
 }

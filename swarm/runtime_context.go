@@ -328,7 +328,7 @@ func (r *Runtime) prepareContext(ctx context.Context, actor string, req AgentReq
 		snapshot:       snapshot,
 		sharedReadOnly: true,
 		dir:            dir,
-		roKey:          roCheckoutKey{source: snapshot.Source, commit: snapshot.Commit, tree: snapshot.Tree},
+		roKey:          roCheckoutKey{Source: snapshot.Source, Commit: snapshot.Commit, Tree: snapshot.Tree},
 	}
 	if err := prep.reprepareSharedCheckout(ctx, r); err != nil {
 		return nil, err
@@ -364,9 +364,9 @@ func (p *preparedContext) reprepareSharedCheckout(ctx context.Context, r *Runtim
 			flight, leader = r.enterROCheckoutFlight(p.roKey)
 			if !leader {
 				select {
-				case <-flight.done:
-					if flight.err != nil && ctx.Err() == nil && r.ctx.Err() == nil && !errors.Is(flight.err, context.Canceled) && !errors.Is(flight.err, context.DeadlineExceeded) {
-						return errors.Join(flight.err, p.cleanupScratch())
+				case <-flight.Done:
+					if flight.Err != nil && ctx.Err() == nil && r.ctx.Err() == nil && !errors.Is(flight.Err, context.Canceled) && !errors.Is(flight.Err, context.DeadlineExceeded) {
+						return errors.Join(flight.Err, p.cleanupScratch())
 					}
 				case <-ctx.Done():
 					return errors.Join(ctx.Err(), p.cleanupScratch())
@@ -420,27 +420,11 @@ func (p *preparedContext) reprepareSharedCheckout(ctx context.Context, r *Runtim
 }
 
 func (r *Runtime) enterROCheckoutFlight(key roCheckoutKey) (*roCheckoutFlight, bool) {
-	r.roCheckoutMu.Lock()
-	defer r.roCheckoutMu.Unlock()
-	if r.roCheckoutFlights == nil {
-		r.roCheckoutFlights = map[roCheckoutKey]*roCheckoutFlight{}
-	}
-	if existing, ok := r.roCheckoutFlights[key]; ok {
-		return existing, false
-	}
-	flight := &roCheckoutFlight{done: make(chan struct{})}
-	r.roCheckoutFlights[key] = flight
-	return flight, true
+	return r.roCheckouts.Enter(key)
 }
 
 func (r *Runtime) leaveROCheckoutFlight(key roCheckoutKey, flight *roCheckoutFlight, err error) {
-	flight.err = err
-	r.roCheckoutMu.Lock()
-	if r.roCheckoutFlights[key] == flight {
-		delete(r.roCheckoutFlights, key)
-	}
-	r.roCheckoutMu.Unlock()
-	close(flight.done)
+	r.roCheckouts.Leave(key, flight, err)
 }
 
 func runtimeScratchSuffix(dir string) string {

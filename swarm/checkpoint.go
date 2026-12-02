@@ -12,6 +12,7 @@ import (
 	"github.com/alexschlessinger/pollytool/messages"
 	"github.com/alexschlessinger/pollytool/sessions"
 	"github.com/alexschlessinger/pollytool/subagent"
+	swarmcapture "github.com/alexschlessinger/pollytool/swarm/internal/capture"
 )
 
 func (r *Runtime) bindCheckpoint(session sessions.CoordinationSession, execution string, offset, generation int, cb *llm.AgentCallbacks, structured *structuredResultState, transcript *transcriptBinding) {
@@ -491,7 +492,7 @@ func (r *Runtime) bindParent(cb *llm.AgentCallbacks, allowed func() bool) {
 			}
 		}
 		var next *captureBatch
-		if batchAllowsCaptureMemo(calls) {
+		if swarmcapture.BatchAllowsMemo(calls) {
 			next = newCaptureBatch()
 		}
 		batchMu.Lock()
