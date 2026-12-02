@@ -27,8 +27,8 @@ import (
 // `polly pane`, which relays that terminal back here (see internal/panes),
 // and the event loop paints it as a second screen. The pane has no state of
 // its own. It is one more place the view's surface can be (see
-// repl_surface.go), so it shows what this process knows, live, and its keys
-// and clicks reach the same handlers the frame's do.
+// repl_inspector_frame.go), so it shows what this process knows, live, and
+// its keys and clicks reach the same handlers the frame's do.
 //
 // One pane exists at a time and it follows the visible workspace: it is open
 // exactly while that workspace's view is. The event loop owns every field

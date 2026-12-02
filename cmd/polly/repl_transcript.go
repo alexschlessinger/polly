@@ -442,7 +442,7 @@ func (c *transcriptVisualCache) invalidate() { c.valid = false; c.revision++ }
 // the row rebuild below reuses every block whose key, text, cells, and images
 // are unchanged, so a cache that is merely marked invalid would put the
 // previous theme's colors back on screen. See applyStyleEpoch in
-// repl_theme_epoch.go.
+// repl_theme.go.
 func (c *transcriptVisualCache) fits(width int, nativeImages bool, cellWidth, cellHeight int) bool {
 	return c.epoch == style.Epoch() && c.width == width && c.nativeImages == nativeImages &&
 		c.cellWidth == cellWidth && c.cellHeight == cellHeight

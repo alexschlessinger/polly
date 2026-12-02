@@ -25,7 +25,7 @@ type managedTurnInput struct {
 	// but adds no user message and never continues the agent loop.
 	compact bool
 	// attach follows a backend turn that runs elsewhere, from its prompt,
-	// as this tab's turn: it sends nothing (backend_attach_tui.go).
+	// as this tab's turn: it sends nothing (backend_attach.go).
 	attach bool
 }
 

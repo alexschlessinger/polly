@@ -23,7 +23,7 @@ import (
 // Only the parser is used; rendering to gotui markup is done by the walker
 // below so every color stays inside the semantic ANSI palette. Capability
 // changes here must be reflected in richTerminalDisplayContract
-// (display_contract.go), which tells the model what this renderer supports.
+// (cmd/polly/contracts.go), which tells the model what this renderer supports.
 var mdParser = goldmark.New(goldmark.WithExtensions(extension.Strikethrough, extension.Table))
 
 // RenderWithLocalImages keeps the ordinary Markdown surface while

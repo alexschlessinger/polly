@@ -256,7 +256,7 @@ func agentActivityLine(a *agentActivity, labelWidth int) string {
 // agentLinkStyle is the cell style style.Link renders with. The agent detail
 // renderer uses it to find clickable cells. Resolve it on every call: caching
 // a ui.Color would stop matching freshly parsed links after a theme change
-// (see applyStyleEpoch in repl_theme_epoch.go).
+// (see applyStyleEpoch in repl_theme.go).
 func agentLinkStyle() ui.Style {
 	return style.ParseCells(style.Link("x"), ui.StyleClear)[0].Style
 }

@@ -20,7 +20,7 @@ import (
 //
 // A theme change is not visible until the screen is repainted, and the caches
 // holding resolved cells have to be dropped by applyStyleEpoch
-// (cmd/polly/repl_theme_epoch.go). applyTheme deliberately does not render
+// (below, in this file). applyTheme deliberately does not render
 // itself: /theme is dispatched with the model lock held (a slash command comes
 // from the composer's locked key handler) and render() takes that same lock, so
 // a render there would self-deadlock. Every caller repaints — the ticker arm
