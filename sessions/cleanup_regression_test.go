@@ -60,6 +60,121 @@ func TestSyncSucceedsWithActiveWALReader(t *testing.T) {
 	_, _ = readConn.ExecContext(ctx, "COMMIT")
 }
 
+// While another connection has the write-ahead log's checkpoint lock, a
+// checkpoint of Sync's own is refused, and Sync asks again until it gets one.
+// The other checkpoint may take as long as it likes, and Close needs the turn
+// at the connection and the gate that Sync holds meanwhile. So a store that
+// closes ends Sync's wait. With an update pending, Close writes it before it
+// cancels the store's context, and the write waits for the turn as well: what
+// tells Sync is the store being closed, not that context.
+func TestSyncStopsAskingForItsCheckpointWhenTheStoreCloses(t *testing.T) {
+	for _, pending := range []bool{false, true} {
+		name := "nothing pending"
+		if pending {
+			name = "an update pending"
+		}
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			store, path, parent := drivenFamily(t)
+			// Sync settles first, which is not what is looked at here.
+			if err := store.Sync(ctx); err != nil {
+				t.Fatal(err)
+			}
+			// A reader left on an older snapshot keeps a checkpoint of the
+			// whole log from finishing. Another connection's checkpoint
+			// waits for the reader, with the checkpoint lock held.
+			other, err := sql.Open("sqlite", sqliteDataSource(ModeDisk, path))
+			if err != nil {
+				t.Fatal(err)
+			}
+			reader, err := other.Conn(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var count int
+			if _, err := reader.ExecContext(ctx, "BEGIN"); err != nil {
+				t.Fatal(err)
+			}
+			if err := reader.QueryRowContext(ctx, "SELECT count(*) FROM sessions").Scan(&count); err != nil {
+				t.Fatal(err)
+			}
+			later, err := store.Acquire(ctx, "later", AcquireOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := errors.Join(later.AddMessage(ctx, userMessage("past the reader's snapshot")), later.Close()); err != nil {
+				t.Fatal(err)
+			}
+			var running sync.WaitGroup
+			var checkpointErr error
+			running.Go(func() {
+				for {
+					var busy, logged, checkpointed int64
+					checkpointErr = other.QueryRow("PRAGMA wal_checkpoint(FULL)").Scan(&busy, &logged, &checkpointed)
+					// Refused: the look below at who has the lock had it.
+					if checkpointErr != nil || busy == 0 || logged >= 0 {
+						return
+					}
+				}
+			})
+			release := func() {
+				_, _ = reader.ExecContext(ctx, "ROLLBACK")
+				_ = reader.Close()
+			}
+			t.Cleanup(func() {
+				release()
+				running.Wait()
+				_ = other.Close()
+			})
+			eventually(t, "the other connection never held the checkpoint lock", func() bool {
+				var busy, logged, checkpointed int64
+				if err := other.QueryRow("PRAGMA wal_checkpoint(PASSIVE)").Scan(&busy, &logged, &checkpointed); err != nil {
+					t.Fatal(err)
+				}
+				return busy == 1 && logged < 0
+			})
+
+			synced := make(chan error, 1)
+			running.Go(func() { synced <- store.Sync(ctx) })
+			eventually(t, "Sync never took its turn at the connection", func() bool { return len(store.turn) == 1 })
+			if pending {
+				updateFrom(t, parent.(CoordinationSession), changeRecord("task", "a", `{"n":2}`))
+			}
+			closed := make(chan error, 1)
+			running.Go(func() { closed <- store.Close() })
+			select {
+			case err := <-synced:
+				if !errors.Is(err, ErrStoreClosed) {
+					t.Fatalf("Sync of a store that closed meanwhile = %v, want ErrStoreClosed", err)
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatal("Sync went on asking for a checkpoint after the store closed")
+			}
+			// The other checkpoint ends, and with it its hold on the database.
+			release()
+			if err := <-closed; err != nil {
+				t.Fatal(err)
+			}
+			running.Wait()
+			if checkpointErr != nil {
+				t.Fatal(checkpointErr)
+			}
+			if !pending {
+				return
+			}
+			// Close wrote what was pending once Sync was out of its way.
+			reopened, err := OpenStore(StoreConfig{Mode: ModeDisk, Path: path})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer reopened.Close()
+			if got := storedRecord(t, reopened, "task", "a"); got != `{"n":2}` {
+				t.Fatalf("the record on disk after Close = %s, want the pending update's", got)
+			}
+		})
+	}
+}
+
 func TestApplyLoggedSessionDoesNotRewindOrDangleTranscriptIdentity(t *testing.T) {
 	store, err := OpenStore(StoreConfig{Mode: ModeMemory})
 	if err != nil {
