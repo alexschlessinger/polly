@@ -144,7 +144,9 @@ func (r *managedREPL) handleScrollbarFor(e ui.Event, pane string) bool {
 	// last-painted top is no longer necessarily the current scroll position.
 	switch pane {
 	case "modal":
-		b.top = r.model.modal.top
+		if r.model.modal != nil {
+			b.top = r.model.modal.top
+		}
 	case "panel":
 		if p := r.focusedOwnWindow(); p != nil {
 			b.top = p.panel.modal.top

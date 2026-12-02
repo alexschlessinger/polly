@@ -77,10 +77,15 @@ type replModel struct {
 	replComposerState
 	replViewState
 
-	// Notifications have their own short lock so painting one tab never waits
-	// for another tab's transcript mutations.
+	// Notifications and hidden-tab signals have their own short lock so painting
+	// one tab never waits for another tab's transcript mutations.
 	notificationMu sync.Mutex
 	notices        []string
+	// signals are what happened on this tab while it was hidden — a turn
+	// settling, a tool call needing approval — for the event loop to relay
+	// into the visible transcript as notice lines named after the tab.
+	// Showing the tab drops them: the user now sees the tab itself.
+	signals []tabSignal
 }
 
 // replTranscriptState holds the session transcript, hydration continuation,
@@ -228,11 +233,6 @@ type replTurnState struct {
 	turnHasOutput       bool
 	outcomeLabeled      bool
 
-	// signals are what happened on this tab while it was hidden — a turn
-	// settling, a tool call needing approval — for the event loop to relay
-	// into the visible transcript as notice lines named after the tab.
-	// Showing the tab drops them: the user now sees the tab itself.
-	signals []tabSignal
 	// unseenOutcome is how the turn that settled while the tab was hidden
 	// ended, kept for the status-row badge until the tab is shown.
 	unseenOutcome turnfmt.Outcome
@@ -290,16 +290,12 @@ type replActivityState struct {
 	settledAgentsShown map[string]bool
 }
 
-// replApprovalState holds pending tool-approval batches and modal dialogs
-// queued by in-flight turns. Guarded by replModel.mu.
+// replApprovalState holds pending tool-approval batches queued by in-flight
+// turns. Guarded by replModel.mu.
 type replApprovalState struct {
 	approval        *approvalState
 	approvalQueue   []*approvalState
 	approvalsClosed bool
-	modal           *replModal
-	// pendingModal waits for the open modal to close: the review of a model's
-	// sandbox proposal, which a turn waits on and must not be lost.
-	pendingModal *replModal
 }
 
 // replComposerState holds interactive composer input, prompt history, queued
@@ -375,6 +371,13 @@ type replViewState struct {
 	// input frame, which may differ after a concurrent cancellation.
 	paintedApproval      *approvalState
 	paintedApprovalIndex int
+
+	// Event-loop-owned modal dialog state (turn goroutines enqueue dialogs via
+	// postUI rather than mutating these directly).
+	modal *replModal
+	// pendingModal waits for the open modal to close: the review of a model's
+	// sandbox proposal, which a turn waits on and must not be lost.
+	pendingModal *replModal
 }
 
 type transcriptVisualBlock struct {

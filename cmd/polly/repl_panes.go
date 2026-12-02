@@ -97,8 +97,9 @@ type paneHost struct {
 	// repl_pane_own.go).
 	own ownLayout
 	// waking is the timer that brings a waiting question to the host when it
-	// is due.
-	waking *time.Timer
+	// is due, and wakingAt is when that timer is scheduled to fire.
+	waking   *time.Timer
+	wakingAt time.Time
 
 	// awaited holds the tokens of the relayed panes whose proxies have yet to
 	// connect, and execs the commands other panes are waiting to become, by
@@ -305,6 +306,8 @@ func (r *managedREPL) closePanes() {
 	}
 	if timer := r.panes.waking; timer != nil {
 		timer.Stop()
+		r.panes.waking = nil
+		r.panes.wakingAt = time.Time{}
 	}
 	r.untitlePane()
 	if closer, ok := r.panes.opener.(interface{ CloseHost() error }); ok {
