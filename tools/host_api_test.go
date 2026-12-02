@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestDeriveAllowExactAllowNoneExcludeBuiltinsAndOwnTools(t *testing.T) {
@@ -495,4 +496,87 @@ func TestLoadToolAutoCheckedFencesAgainstClose(t *testing.T) {
 			t.Fatal("shell tool committed into closed registry")
 		}
 	})
+}
+
+func TestDerivedInheritedBashPreservesHandleIdentityAndDetectsReplacement(t *testing.T) {
+	parent := NewToolRegistry(nil, WithNativeToolsOptIn(), WithUnsafeNoSandbox())
+	defer parent.Close()
+	if _, err := parent.LoadToolAuto("bash"); err != nil {
+		t.Fatalf("parent LoadToolAuto(bash): %v", err)
+	}
+	parentBash, ok := parent.Get("bash")
+	if !ok {
+		t.Fatal("parent missing bash")
+	}
+
+	child := parent.Derive(AllowExact("bash"))
+	defer child.Close()
+
+	fromGet, ok := child.Get("bash")
+	if !ok {
+		t.Fatal("child missing bash")
+	}
+	fromGetIfAllowed, _, allowed := child.GetIfAllowed("bash")
+	if !allowed {
+		t.Fatal("child GetIfAllowed(bash) not allowed")
+	}
+	var fromAll Tool
+	for _, tool := range child.All() {
+		if tool.GetName() == "bash" {
+			fromAll = tool
+			break
+		}
+	}
+	if fromAll == nil {
+		t.Fatal("child All() missing bash")
+	}
+	if fromGet != fromGetIfAllowed || fromGet != fromAll {
+		t.Fatalf("derived bash handle identity unstable: Get=%p GetIfAllowed=%p All=%p", fromGet, fromGetIfAllowed, fromAll)
+	}
+	if fromGet == parentBash {
+		t.Fatal("derived bash handle unexpectedly aliases parent handle")
+	}
+
+	execRes, err := child.ExecuteTool(context.Background(), fromGet, map[string]any{"command": "echo ok"}, 5*time.Second)
+	if err != nil {
+		t.Fatalf("ExecuteTool(derived bash) failed: %v", err)
+	}
+	if !execRes.Invoked || strings.TrimSpace(execRes.Output.Text) != "ok" {
+		t.Fatalf("ExecuteTool(derived bash) = invoked:%v output:%q, want invoked:true output:ok", execRes.Invoked, execRes.Output.Text)
+	}
+
+	// The unadapted parent handle must not pass the derived registry's checkHandle.
+	if _, err := child.ExecuteTool(context.Background(), parentBash, map[string]any{"command": "echo nope"}, 5*time.Second); err == nil || !strings.Contains(err.Error(), "replaced") {
+		t.Fatalf("ExecuteTool(parent bash on child) err = %v, want replaced error", err)
+	}
+
+	// Multi-level derivation keeps its own stable adapted handle.
+	grandchild := child.Derive(AllowExact("bash"))
+	defer grandchild.Close()
+	grandBash, ok := grandchild.Get("bash")
+	if !ok {
+		t.Fatal("grandchild missing bash")
+	}
+	if grandBash == fromGet {
+		t.Fatal("grandchild bash handle unexpectedly aliases child handle")
+	}
+	if execRes, err := grandchild.ExecuteTool(context.Background(), grandBash, map[string]any{"command": "echo grand"}, 5*time.Second); err != nil || strings.TrimSpace(execRes.Output.Text) != "grand" {
+		t.Fatalf("ExecuteTool(grandchild bash) = %+v, %v", execRes, err)
+	}
+
+	// Replacing bash on the parent must invalidate the previously resolved derived handle.
+	parent.Remove("bash")
+	if _, err := parent.LoadToolAuto("bash"); err != nil {
+		t.Fatalf("parent reload bash: %v", err)
+	}
+	if _, err := child.ExecuteTool(context.Background(), fromGet, map[string]any{"command": "echo stale"}, 5*time.Second); err == nil || !strings.Contains(err.Error(), "replaced") {
+		t.Fatalf("ExecuteTool(stale derived bash after parent replacement) err = %v, want replaced error", err)
+	}
+	refreshed, ok := child.Get("bash")
+	if !ok || refreshed == fromGet {
+		t.Fatalf("child refreshed bash = %p (old=%p), want new handle", refreshed, fromGet)
+	}
+	if execRes, err := child.ExecuteTool(context.Background(), refreshed, map[string]any{"command": "echo fresh"}, 5*time.Second); err != nil || strings.TrimSpace(execRes.Output.Text) != "fresh" {
+		t.Fatalf("ExecuteTool(refreshed derived bash) = %+v, %v", execRes, err)
+	}
 }
