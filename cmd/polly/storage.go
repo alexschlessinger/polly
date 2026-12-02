@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/sessiontree"
 	"github.com/alexschlessinger/pollytool/messages"
 	"github.com/alexschlessinger/pollytool/sessions"
 	"github.com/alexschlessinger/pollytool/tools"
@@ -160,7 +161,7 @@ func handleListContexts(ctx context.Context, store sessions.SessionStore, flat b
 	for i, summary := range summaries {
 		infos[i] = summary.Metadata
 	}
-	for _, node := range sessionTree(infos) {
+	for _, node := range sessiontree.Build(infos) {
 		info := infos[node.Index]
 		depth := node.Depth
 		if flat {

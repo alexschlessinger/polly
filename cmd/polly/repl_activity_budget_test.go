@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnfmt"
 	"github.com/alexschlessinger/pollytool/messages"
 )
 
@@ -241,7 +242,7 @@ func TestRunsSummaryCountsItsAgents(t *testing.T) {
 	if len(rows) != 5 || rows[0] != "▸ 3 earlier runs · 1 agent running, edited b.go and read a.go" {
 		t.Fatalf("a working agent in the earlier runs shows %q", rows)
 	}
-	if summary := activityBlocks(m, width)[0].chunks[0]; !summary.live || summary.kind != activityAgents {
+	if summary := activityBlocks(m, width)[0].chunks[0]; !summary.live || summary.kind != turnfmt.ActivityAgents {
 		t.Fatalf("the summary over a working agent: live=%v kind=%v", summary.live, summary.kind)
 	}
 	tui.AppendToolEnd(child, "ok", time.Millisecond, nil)

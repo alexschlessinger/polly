@@ -11,7 +11,7 @@ func TestStartupLogoIsNotAnInterstitial(t *testing.T) {
 	if quit := r.handleEvent(ui.Event{Type: ui.KeyboardEvent, ID: "p"}); quit {
 		t.Fatal("typing with the startup logo unexpectedly quit")
 	}
-	if got := r.model.ed.text(); got != "p" {
+	if got := r.model.ed.Text(); got != "p" {
 		t.Fatalf("live composer did not receive first key: %q", got)
 	}
 }

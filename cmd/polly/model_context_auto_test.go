@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnfmt"
 	"github.com/alexschlessinger/pollytool/llm"
 	"github.com/alexschlessinger/pollytool/sessions"
 	"github.com/urfave/cli/v3"
@@ -62,18 +63,18 @@ func TestAutomaticContextFollowsDetectedCapacity(t *testing.T) {
 		return llm.ModelCapabilities{ContextTokens: &window}
 	}
 	for _, tc := range []struct{ window, want int }{{1000000, 995904}, {128000, 123904}, {0, 256000}} {
-		if got := settings.requestBudget(capsFor(tc.window)); got.input != tc.want {
-			t.Fatalf("window %d: %d, want %d", tc.window, got.input, tc.want)
+		if got := settings.requestBudget(capsFor(tc.window)); got.Input != tc.want {
+			t.Fatalf("window %d: %d, want %d", tc.window, got.Input, tc.want)
 		}
 	}
 	settings.AutoMaxContext = false
 	settings.MaxHistoryTokens = 64000
-	if got := settings.requestBudget(capsFor(2000)); got.input != 1500 || got.response != 500 {
+	if got := settings.requestBudget(capsFor(2000)); got.Input != 1500 || got.Response != 500 {
 		t.Fatalf("explicit: %+v", got)
 	}
 	settings.MaxHistoryTokens = 0
-	if got := settings.requestBudget(capsFor(2000)); got.input != 0 {
-		t.Fatalf("unlimited: %d", got.input)
+	if got := settings.requestBudget(capsFor(2000)); got.Input != 0 {
+		t.Fatalf("unlimited: %d", got.Input)
 	}
 }
 
@@ -93,7 +94,7 @@ func TestModelFormDetectedContextAndApply(t *testing.T) {
 		f.hasKey = true
 		window, hostWindow := 1000000, 512000
 		f.infos = map[string]llm.ModelInfo{"org/model": {ID: "org/model", Routed: true, ModelCapabilities: llm.ModelCapabilities{ContextTokens: &window}, Endpoints: []llm.ModelEndpointInfo{{ID: "host", ModelCapabilities: llm.ModelCapabilities{ContextTokens: &hostWindow}}}}}
-		f.model.setText("org/model:host")
+		f.model.SetText("org/model:host")
 		if got := f.modelContextWindow(); got != hostWindow {
 			t.Fatalf("host context: %d", got)
 		}
@@ -105,7 +106,7 @@ func TestModelFormDetectedContextAndApply(t *testing.T) {
 			}
 			shown := "0"
 			if want > 0 {
-				shown = humanizeTokens(want)
+				shown = turnfmt.HumanizeTokens(want)
 			}
 			if !strings.Contains(text, "Context   "+shown) {
 				t.Fatalf("missing context: %q", text)
@@ -144,13 +145,13 @@ func TestModelFormContextDraftPrecedenceAndPersistence(t *testing.T) {
 		r.openSetupForm()
 		f := r.model.modal.modelForm
 		f.syncContextLimit()
-		if got := f.contextLimit.text(); got != "256000" {
+		if got := f.contextLimit.Text(); got != "256000" {
 			t.Fatalf("fallback: %s", got)
 		}
 		window := 1000000
 		f.infos = map[string]llm.ModelInfo{"current": {ID: "current", ModelCapabilities: llm.ModelCapabilities{ContextTokens: &window}}}
 		f.syncContextLimit()
-		if got := f.contextLimit.text(); got != "1000000" {
+		if got := f.contextLimit.Text(); got != "1000000" {
 			t.Fatalf("detection: %s", got)
 		}
 		r.focusModelForm(f, formFieldContext)
@@ -161,7 +162,7 @@ func TestModelFormContextDraftPrecedenceAndPersistence(t *testing.T) {
 		// A metadata refresh cannot overwrite the in-progress context draft.
 		window = 128000
 		f.text(20, 76)
-		if got := f.contextLimit.text(); got != tc.input {
+		if got := f.contextLimit.Text(); got != tc.input {
 			t.Fatalf("draft replaced: %s", got)
 		}
 		window = 1000000
@@ -177,7 +178,7 @@ func TestModelFormContextDraftPrecedenceAndPersistence(t *testing.T) {
 		f = r.model.modal.modelForm
 		f.infos = map[string]llm.ModelInfo{"current": {ID: "current", ModelCapabilities: llm.ModelCapabilities{ContextTokens: &window}}}
 		f.syncContextLimit()
-		if got := f.contextLimit.text(); got != fmt.Sprint(tc.want) {
+		if got := f.contextLimit.Text(); got != fmt.Sprint(tc.want) {
 			t.Fatalf("reopened: %s", got)
 		}
 	}
@@ -192,7 +193,7 @@ func TestModelFormContextInvalidAndCancelLeaveSettings(t *testing.T) {
 	for _, ch := range "-1" {
 		formKey(r, string(ch))
 	}
-	f.key.setText("draft-key")
+	f.key.SetText("draft-key")
 	f.keyChanged = true
 	formKey(r, "<Enter>")
 	if r.model.modal == nil || f.err == "" || r.state.settings.MaxHistoryTokens != before.MaxHistoryTokens || mp.APIKeySource("openai") != "environment" {

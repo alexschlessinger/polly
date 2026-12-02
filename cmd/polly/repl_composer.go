@@ -11,6 +11,7 @@ import (
 
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/markdown"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/style"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnfmt"
 	"github.com/alexschlessinger/pollytool/messages"
 	rw "github.com/mattn/go-runewidth"
 	ui "github.com/metaspartan/gotui/v5"
@@ -18,148 +19,18 @@ import (
 
 // The composer: prompt history, search, approval prompts, paste, and submit.
 
-// promptHistory is the composer's recall state: the accepted inputs, the ↑/↓
-// cursor with the draft it displaced, and the reverse-incremental search.
-type promptHistory struct {
-	entries []string
-	idx     int    // entry being recalled, -1 while editing the draft
-	draft   string // composer text displaced by the first ↑
-
-	searching bool
-	query     string
-	match     int // entry of the current search hit, -1 when nothing matches
-}
-
-// record appends one accepted input and returns recall to the live draft.
-func (h *promptHistory) record(input string) {
-	h.idx = -1
-	h.draft = ""
-	h.entries = append(h.entries, input)
-}
-
-// rewrite replaces the newest entry equal to old, so a prompt whose display
-// text changed after acceptance recalls in its final form.
-func (h *promptHistory) rewrite(old, text string) {
-	for i := len(h.entries) - 1; i >= 0; i-- {
-		if h.entries[i] == old {
-			h.entries[i] = text
-			return
-		}
-	}
-}
-
-func (h *promptHistory) up(ed *lineEditor) {
-	if len(h.entries) == 0 {
-		return
-	}
-	if h.idx == -1 {
-		h.draft = ed.text()
-		h.idx = len(h.entries) - 1
-	} else if h.idx > 0 {
-		h.idx--
-	}
-	ed.setText(h.entries[h.idx])
-}
-
-func (h *promptHistory) down(ed *lineEditor) {
-	if h.idx == -1 {
-		return
-	}
-	if h.idx < len(h.entries)-1 {
-		h.idx++
-		ed.setText(h.entries[h.idx])
-	} else {
-		h.idx = -1
-		ed.setText(h.draft)
-	}
-}
-
 // historyUp and historyDown recall older and newer inputs into the composer.
 // An approval prompt owns the keyboard, so recall is inert while one is up.
 func (m *replModel) historyUp() {
 	if m.approval == nil {
-		m.hist.up(&m.ed)
+		m.hist.Up(&m.ed)
 	}
 }
 
 func (m *replModel) historyDown() {
 	if m.approval == nil {
-		m.hist.down(&m.ed)
+		m.hist.Down(&m.ed)
 	}
-}
-
-// startSearch enters reverse-incremental search with an empty query.
-func (h *promptHistory) startSearch() {
-	h.searching = true
-	h.query = ""
-	h.match = -1
-}
-
-func (h *promptHistory) endSearch() {
-	h.searching = false
-	h.query = ""
-	h.match = -1
-}
-
-// searchFrom scans backward from index from, returning the newest entry
-// containing query, or -1.
-func (h *promptHistory) searchFrom(from int, query string) int {
-	if query == "" || from >= len(h.entries) {
-		return -1
-	}
-	for i := from; i >= 0; i-- {
-		if strings.Contains(h.entries[i], query) {
-			return i
-		}
-	}
-	return -1
-}
-
-// searchType extends the query by one rune and re-matches from the newest entry.
-func (h *promptHistory) searchType(r rune) {
-	h.query += string(r)
-	h.match = h.searchFrom(len(h.entries)-1, h.query)
-}
-
-// searchBackspace shortens the query by one rune and re-matches.
-func (h *promptHistory) searchBackspace() {
-	if h.query == "" {
-		return
-	}
-	q := []rune(h.query)
-	h.query = string(q[:len(q)-1])
-	h.match = h.searchFrom(len(h.entries)-1, h.query)
-}
-
-// searchNext steps to the next older match (repeated Ctrl-R). Stays put when
-// there's no earlier hit.
-func (h *promptHistory) searchNext() {
-	start := len(h.entries) - 1
-	if h.match >= 0 {
-		start = h.match - 1
-	}
-	if next := h.searchFrom(start, h.query); next >= 0 {
-		h.match = next
-	}
-}
-
-// acceptSearch places the current match into the editor and leaves search
-// mode. The text is not submitted; the user can edit it and press Enter.
-func (h *promptHistory) acceptSearch(ed *lineEditor) {
-	if h.match >= 0 && h.match < len(h.entries) {
-		ed.setText(h.entries[h.match])
-	}
-	h.endSearch()
-}
-
-// searchDisplay renders the reverse-i-search prompt and the current match.
-func (h *promptHistory) searchDisplay() string {
-	matched := ""
-	if h.match >= 0 && h.match < len(h.entries) {
-		matched = h.entries[h.match]
-	}
-	prompt := fmt.Sprintf("(reverse-i-search)`%s`: ", h.query)
-	return style.Styled(prompt, "accent", "bold") + style.Escape(matched)
 }
 
 // handleApprovalAnswer applies one answer to the pending approval batch.
@@ -264,20 +135,20 @@ func (m *replModel) inputRows() int {
 	if m.cancelKey != "" && m.busy && !m.canceling {
 		return 1
 	}
-	if m.hist.searching {
+	if m.hist.Searching() {
 		return 1
 	}
 	if m.approval != nil {
 		return min(approvalPromptMaxRows, 2+len(m.approvalCallLines()))
 	}
-	return min(maxInputRows, 1+strings.Count(m.ed.text(), "\n"))
+	return min(maxInputRows, 1+strings.Count(m.ed.Text(), "\n"))
 }
 
 // inputCursorRowCol is the cursor's row (0-based, within the full input text)
 // and on-screen column, accounting for the prompt/indent prefix and wide runes.
 // Caller must hold m.mu.
 func (m *replModel) inputCursorRowCol() (row, col int) {
-	before := m.ed.buf[:m.ed.cursor]
+	before := m.ed.Runes()[:m.ed.Cursor()]
 	lineStart := 0
 	for i, r := range before {
 		if r == '\n' {
@@ -316,14 +187,14 @@ func (m *replModel) renderInputForTerminal(maxRows, width int) (text string, cur
 			hint = rw.Truncate(hint, width, "…")
 		}
 		return style.Styled(hint, "active", ""), 0, 0, false
-	case m.hist.searching:
-		return m.hist.searchDisplay(), 0, 0, false
+	case m.hist.Searching():
+		return m.hist.SearchDisplay(), 0, 0, false
 	case m.approval != nil:
 		m.paintedApproval, m.paintedApprovalIndex = m.approval, m.approval.index
 		return m.approvalPromptRows(maxRows, width), 0, 0, false
 	}
 
-	lines := strings.Split(m.ed.text(), "\n")
+	lines := strings.Split(m.ed.Text(), "\n")
 	cr, cc := m.inputCursorRowCol()
 
 	// Window the visible lines to maxRows. Anchor to the bottom so the
@@ -447,10 +318,10 @@ func sliceDisplayWidth(s string, start, width int) (string, int) {
 
 // busyLabel maps the current turn state to the word shown on the input row.
 func (m *replModel) busyLabel() string {
-	if m.busy && !m.canceling && m.retry.waiting {
-		return m.retry.label(time.Now())
+	if m.busy && !m.canceling && m.retry.Waiting {
+		return m.retry.Label(time.Now())
 	}
-	return turnBusyLabel(m.state, m.toolName, m.canceling)
+	return turnfmt.BusyLabel(m.state, m.toolName, m.canceling)
 }
 
 // maxPersistedHistory bounds how many input lines are kept across runs. On
@@ -536,7 +407,7 @@ func (r *managedREPL) initHistory() {
 		return
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		r.model.hist.entries = loadHistory(path)
+		r.model.hist.SetEntries(loadHistory(path))
 		return
 	}
 	// Open without O_APPEND for the locked read-and-trim phase: on Windows,
@@ -546,12 +417,12 @@ func (r *managedREPL) initHistory() {
 	// concurrent session appends.
 	rw, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
-		r.model.hist.entries = loadHistory(path)
+		r.model.hist.SetEntries(loadHistory(path))
 		return
 	}
 	if err := lockHistoryFile(rw); err != nil {
 		if _, entries, readErr := readHistoryFile(rw); readErr == nil {
-			r.model.hist.entries = entries
+			r.model.hist.SetEntries(entries)
 		}
 		_ = rw.Close()
 		if f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600); err == nil {
@@ -560,7 +431,7 @@ func (r *managedREPL) initHistory() {
 		return
 	}
 	if data, entries, err := readHistoryFile(rw); err == nil {
-		r.model.hist.entries = entries
+		r.model.hist.SetEntries(entries)
 		formatted := formatHistoryBytes(entries)
 		if !bytes.Equal(data, formatted) {
 			if _, err := rw.Seek(0, io.SeekStart); err == nil {
@@ -599,7 +470,7 @@ func (r *managedREPL) recordAcceptedInput(input string) {
 	if input == "" {
 		return
 	}
-	r.model.hist.record(input)
+	r.model.hist.Record(input)
 	r.appendHistory(input)
 }
 
@@ -611,22 +482,22 @@ func (r *managedREPL) handleSearchKey(e ui.Event) {
 	m := r.model
 	switch e.ID {
 	case "<C-c>", "<Escape>", "<C-g>":
-		m.hist.endSearch()
+		m.hist.EndSearch()
 	case "<C-r>":
-		m.hist.searchNext()
+		m.hist.SearchNext()
 	case "<Enter>":
-		m.hist.acceptSearch(&m.ed)
+		m.hist.AcceptSearch(&m.ed)
 	case "<Backspace>", "<Delete>":
-		m.hist.searchBackspace()
+		m.hist.SearchBackspace()
 	case "<Space>":
-		m.hist.searchType(' ')
+		m.hist.SearchType(' ')
 	default:
 		if ch, ok := printableRune(e); ok {
-			m.hist.searchType(ch)
+			m.hist.SearchType(ch)
 			return
 		}
 		// Any other key (cursor moves, etc.) accepts the match and exits.
-		m.hist.acceptSearch(&m.ed)
+		m.hist.AcceptSearch(&m.ed)
 	}
 }
 
@@ -656,7 +527,7 @@ func (m *replModel) bufferPasted(e ui.Event) {
 func (m *replModel) flushPasteBuffer() {
 	text := string(m.pasteBuf)
 	m.pasteBuf = m.pasteBuf[:0]
-	if text == "" || m.approval != nil || m.hist.searching {
+	if text == "" || m.approval != nil || m.hist.Searching() {
 		return
 	}
 	if images := m.pastedImageAttachments(text); len(images) > 0 {
@@ -670,7 +541,7 @@ func (m *replModel) flushPasteBuffer() {
 
 func (m *replModel) insertEditorText(s string) {
 	for _, r := range s {
-		m.ed.insert(r)
+		m.ed.Insert(r)
 	}
 }
 
@@ -726,7 +597,7 @@ func (r *managedREPL) captureClipboardToComposer() {
 // reports whether it asked the REPL to quit. Caller must hold m.mu.
 func (r *managedREPL) runComposerCommandLocked(trimmed string) bool {
 	m := r.model
-	m.ed.clear()
+	m.ed.Clear()
 	r.recordAcceptedInput(trimmed)
 	m.followBottom = true
 	handled, quit := r.runCommand(trimmed)
@@ -747,7 +618,7 @@ func (r *managedREPL) runComposerCommandLocked(trimmed string) bool {
 // hold m.mu.
 func (r *managedREPL) submitComposerLocked() bool {
 	m := r.model
-	trimmed := strings.TrimSpace(m.ed.text())
+	trimmed := strings.TrimSpace(m.ed.Text())
 	if trimmed == "" {
 		return false
 	}
@@ -821,7 +692,7 @@ func (r *managedREPL) queueComposerInputLocked(trimmed string, isCommand bool) {
 		}
 		queued.turn = &turn
 	}
-	m.ed.clear()
+	m.ed.Clear()
 	r.recordAcceptedInput(trimmed)
 	m.queue = append(m.queue, queued)
 	m.appendQueuedInput(&m.queue[len(m.queue)-1])
@@ -842,7 +713,7 @@ func (r *managedREPL) submitComposerTurnLocked(trimmed string) {
 	}
 	select {
 	case r.pending <- pendingTurn{model: m, turn: turn}:
-		m.ed.clear()
+		m.ed.Clear()
 		r.recordAcceptedInput(trimmed)
 		m.currentPersistence = restoredPersistence
 		m.restoreDraftNext = reuseRestored

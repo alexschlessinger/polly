@@ -37,7 +37,7 @@ func TestChromeFrameGeometryAndEditor(t *testing.T) {
 	r, screen := chromeTestREPL(t)
 	m := r.model
 	m.appendNoticeLine(strings.Repeat("wrapped words ", 60))
-	m.ed.setText("first\n" + strings.Repeat("界", 80))
+	m.ed.SetText("first\n" + strings.Repeat("界", 80))
 	for _, size := range []image.Point{{140, 40}, {120, 24}, {80, 24}, {24, 12}, {20, 8}, {80, 6}} {
 		screen.SetSize(size.X, size.Y)
 		r.render()
@@ -59,7 +59,7 @@ func TestChromeFrameGeometryAndEditor(t *testing.T) {
 			}
 		}
 	}
-	if m.ed.text() != "first\n"+strings.Repeat("界", 80) {
+	if m.ed.Text() != "first\n"+strings.Repeat("界", 80) {
 		t.Fatal("render changed editor text")
 	}
 }
@@ -69,7 +69,7 @@ func TestChromeSplitResizeMaximizeAndControls(t *testing.T) {
 	r, screen := chromeTestREPL(t)
 	screen.SetSize(140, 40)
 	m := r.model
-	m.ed.setText("draft stays here")
+	m.ed.SetText("draft stays here")
 	m.status.description = strings.Repeat("界 long title ", 30)
 	call := messages.ChatMessageToolCall{ID: "one", Name: "read_file"}
 	m.appendToolCallStart(call)
@@ -129,7 +129,7 @@ func TestChromeSplitResizeMaximizeAndControls(t *testing.T) {
 	if r.workspace().inspector.open || r.transcriptW.Inner.Min.X != 0 || !r.chrome.frame.Empty() {
 		t.Fatal("close failed")
 	}
-	if m.ed.text() != "draft stays here" {
+	if m.ed.Text() != "draft stays here" {
 		t.Fatal("inspection changed composer")
 	}
 }
@@ -315,7 +315,7 @@ func TestChromeKeepsTerminalColors(t *testing.T) {
 	r, screen := chromeTestREPL(t)
 	screen.SetSize(140, 40)
 	m := r.model
-	m.ed.setText("draft")
+	m.ed.SetText("draft")
 	call := messages.ChatMessageToolCall{ID: "scope", Name: "read_file"}
 	m.appendToolCallStart(call)
 	m.appendLine(strings.Repeat("result\n", 80))
@@ -466,19 +466,19 @@ func TestPasteSearchAndApprovalFrame(t *testing.T) {
 	}
 	r.handleEvent(ui.Event{Type: ui.KeyboardEvent, ID: pasteEndID})
 	r.render()
-	if !strings.Contains(m.ed.text(), "界界") {
-		t.Fatalf("paste lost unicode: %q", m.ed.text())
+	if !strings.Contains(m.ed.Text(), "界界") {
+		t.Fatalf("paste lost unicode: %q", m.ed.Text())
 	}
 	glyph, _, _ := screenSnapshot(t, screen).Get(r.inputW.Inner.Min.X+2, r.inputW.Inner.Min.Y)
 	if glyph != "界" {
 		t.Fatalf("wide character was overwritten: %q", glyph)
 	}
-	m.hist.searching = true
+	m.hist.StartSearch()
 	r.render()
 	if _, _, visible := screenSnapshot(t, screen).GetCursor(); visible {
 		t.Fatal("history search exposed composer cursor")
 	}
-	m.hist.searching = false
+	m.hist.EndSearch()
 	m.busy = true
 	r.inspect(tabViewTarget(r.visibleTab()))
 	waitInspector(t, r, 80)
@@ -499,7 +499,7 @@ func TestPasteSearchAndApprovalFrame(t *testing.T) {
 		}
 	}
 	m.quiet = false
-	m.ed.setText("draft")
+	m.ed.SetText("draft")
 	r.closeInspector()
 	r.render()
 	if !r.frameLayoutFor(80, 24).chrome.frame.Empty() || r.inputW.Inner.Min.X != 0 {
@@ -555,7 +555,7 @@ func TestShortTranscriptUsesPlainInspector(t *testing.T) {
 	r.inspect(tabViewTarget(r.visibleTab()))
 	waitInspector(t, r, 80)
 	r.model.turnDock.visible = true
-	r.model.ed.setText(strings.Repeat("line\n", maxInputRows-1) + "line")
+	r.model.ed.SetText(strings.Repeat("line\n", maxInputRows-1) + "line")
 	l := r.frameLayoutFor(80, 12)
 	if !l.chrome.plain || l.transcriptHeight >= 3 {
 		t.Fatalf("fixture did not squeeze the transcript under the frame minimum: %+v", l)

@@ -85,7 +85,7 @@ func TestPasteConvertsDroppedImagePaths(t *testing.T) {
 	r := newManagedREPL(&Config{}, "ctx", 0, 0)
 	sendPasted(r, strings.ReplaceAll(path, " ", `\ `))
 
-	if got := r.model.ed.text(); got != "[image #1] " {
+	if got := r.model.ed.Text(); got != "[image #1] " {
 		t.Fatalf("editor after image-path paste = %q, want %q", got, "[image #1] ")
 	}
 	att, ok := r.model.attachments[1]
@@ -102,14 +102,14 @@ func TestPasteKeepsProseAndNonImagePathsAsText(t *testing.T) {
 	prose := "see " + path
 	r := newManagedREPL(&Config{}, "ctx", 0, 0)
 	sendPasted(r, prose)
-	if got := r.model.ed.text(); got != prose {
+	if got := r.model.ed.Text(); got != prose {
 		t.Fatalf("prose paste = %q, want %q", got, prose)
 	}
 
 	r = newManagedREPL(&Config{}, "ctx", 0, 0)
 	missing := filepath.Join(dir, "missing.png")
 	sendPasted(r, missing)
-	if got := r.model.ed.text(); got != missing {
+	if got := r.model.ed.Text(); got != missing {
 		t.Fatalf("missing-file paste = %q, want %q", got, missing)
 	}
 	if len(r.model.attachments) != 0 {
@@ -649,7 +649,7 @@ func TestReplAttachCommand(t *testing.T) {
 	if !handled || quit {
 		t.Fatalf("handled=%v quit=%v", handled, quit)
 	}
-	if got := r.model.ed.text(); got != "[image #1] " {
+	if got := r.model.ed.Text(); got != "[image #1] " {
 		t.Fatalf("editor after /attach = %q", got)
 	}
 
@@ -657,7 +657,7 @@ func TestReplAttachCommand(t *testing.T) {
 	if res.quit || res.err != nil {
 		t.Fatalf("attach error path should reply, not fail: %+v", res)
 	}
-	if got := r.model.ed.text(); got != "[image #1] " {
+	if got := r.model.ed.Text(); got != "[image #1] " {
 		t.Fatalf("failed attach must not touch the editor, got %q", got)
 	}
 }

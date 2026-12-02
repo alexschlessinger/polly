@@ -94,8 +94,8 @@ func TestReadOnlyWorkspaceReferenceInput(t *testing.T) {
 				}
 				sendPasted(r, text)
 			}
-			if r.model.ed.text() != text {
-				t.Fatalf("draft = %q, want %q", r.model.ed.text(), text)
+			if r.model.ed.Text() != text {
+				t.Fatalf("draft = %q, want %q", r.model.ed.Text(), text)
 			}
 			if r.model.referenceFilesLoading || r.model.referencePasting || r.model.referencesPopup != nil {
 				t.Fatal("read-only tab started file preparation or completion")
@@ -115,7 +115,7 @@ func TestComposerEmptyReferencesRemainLiteral(t *testing.T) {
 				if busy {
 					r.model.beginTurn("running")
 				}
-				r.model.ed.setText(prompt)
+				r.model.ed.SetText(prompt)
 				r.handleEvent(ui.Event{Type: ui.KeyboardEvent, ID: "<Enter>"})
 				var msg messages.ChatMessage
 				if busy {
@@ -130,8 +130,8 @@ func TestComposerEmptyReferencesRemainLiteral(t *testing.T) {
 					}
 					msg = pending.userMessage
 				}
-				if msg.GetContent() != prompt || r.model.ed.text() != "" || r.model.referencePreparing {
-					t.Fatalf("literal prompt changed: message=%q draft=%q", msg.GetContent(), r.model.ed.text())
+				if msg.GetContent() != prompt || r.model.ed.Text() != "" || r.model.referencePreparing {
+					t.Fatalf("literal prompt changed: message=%q draft=%q", msg.GetContent(), r.model.ed.Text())
 				}
 				if _, ok := readComposerMetadata(msg); ok {
 					t.Fatal("literal prompt acquired reference metadata")
@@ -151,13 +151,13 @@ func TestComposerFileInputRequiresRegistry(t *testing.T) {
 	if r.model.referencesPopup != nil || r.model.referenceFilesLoading {
 		t.Fatal("file completion requires a registry even with cached candidates")
 	}
-	r.model.ed.clear()
+	r.model.ed.Clear()
 	path := filepath.Join(r.model.imageBaseDir, "note.txt")
 	if err := os.WriteFile(path, []byte("contents"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	sendPasted(r, path)
-	if r.model.ed.text() != path || r.model.referencePasting {
+	if r.model.ed.Text() != path || r.model.referencePasting {
 		t.Fatal("paste without a registry must remain literal")
 	}
 }
@@ -175,7 +175,7 @@ func TestComposerIncompleteReferenceCompletion(t *testing.T) {
 			r.model.referenceFiles = []string{"note.txt"}
 			r.model.referenceFilesLoaded = true
 			r.model.referenceFilesAt = time.Now()
-			r.model.ed.setText(tc.input)
+			r.model.ed.SetText(tc.input)
 			r.refreshReferenceCompletionLocked()
 			popup := r.model.referencesPopup
 			if popup == nil {
@@ -192,8 +192,8 @@ func TestComposerIncompleteReferenceCompletion(t *testing.T) {
 				t.Fatalf("completion omitted %q", tc.choice)
 			}
 			r.handleEvent(ui.Event{Type: ui.KeyboardEvent, ID: "<Tab>"})
-			if r.model.ed.text() != tc.choice+" " {
-				t.Fatalf("completion = %q", r.model.ed.text())
+			if r.model.ed.Text() != tc.choice+" " {
+				t.Fatalf("completion = %q", r.model.ed.Text())
 			}
 			if _, ok := r.takePending(); ok {
 				t.Fatal("accepting completion submitted a turn")
@@ -240,7 +240,7 @@ func TestComposerTextSnapshotSurvivesQueueAndRestore(t *testing.T) {
 	path := filepath.Join(r.model.imageBaseDir, "note.txt")
 	os.WriteFile(path, []byte("original contents"), 0600)
 	r.model.beginTurn("busy")
-	r.model.ed.setText("read @note.txt")
+	r.model.ed.SetText("read @note.txt")
 	r.handleEvent(ui.Event{Type: ui.KeyboardEvent, ID: "<Enter>"})
 	awaitReferencePreparation(t, r)
 	if len(r.model.queue) != 1 {
@@ -258,14 +258,14 @@ func TestComposerTextSnapshotSurvivesQueueAndRestore(t *testing.T) {
 	if !ok {
 		t.Fatal("not restorable")
 	}
-	r.model.ed.clear()
+	r.model.ed.Clear()
 	r.model.restoreTurnDraft(restored, newTurnPersistenceAck(true))
-	r.model.ed.setText("summarize @note.txt")
-	edited, err := prepareReferenceTurn(context.Background(), r.state, r.model.imageBaseDir, r.model.ed.text(), nil, r.model.referenceSnapshotCopy())
+	r.model.ed.SetText("summarize @note.txt")
+	edited, err := prepareReferenceTurn(context.Background(), r.state, r.model.imageBaseDir, r.model.ed.Text(), nil, r.model.referenceSnapshotCopy())
 	if err != nil || !strings.Contains(edited.userMessage.GetContent(), "original contents") {
 		t.Fatalf("restore: %v", err)
 	}
-	r.model.ed.setText("summarize")
+	r.model.ed.SetText("summarize")
 	r.model.pruneReferenceSnapshots()
 	if len(r.model.referenceSnapshots) != 0 {
 		t.Fatal("deleted reference kept snapshot")
@@ -309,14 +309,14 @@ func TestComposerMixedPasteAndStaleResults(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("paste timed out")
 	}
-	if r.model.ed.text() != fileReference(a)+" "+fileReference(b)+" " {
-		t.Fatalf("paste = %q", r.model.ed.text())
+	if r.model.ed.Text() != fileReference(a)+" "+fileReference(b)+" " {
+		t.Fatalf("paste = %q", r.model.ed.Text())
 	}
-	r.model.ed.setText("@" + a)
+	r.model.ed.SetText("@" + a)
 	r.handleEvent(ui.Event{Type: ui.KeyboardEvent, ID: "<Enter>"})
-	r.model.ed.setText("newer draft")
+	r.model.ed.SetText("newer draft")
 	awaitReferencePreparation(t, r)
-	if r.model.ed.text() != "newer draft" {
+	if r.model.ed.Text() != "newer draft" {
 		t.Fatal("stale read overwrote draft")
 	}
 	if _, ok := r.takePending(); ok {
@@ -327,20 +327,20 @@ func TestComposerCompletionReplacesOnlyReference(t *testing.T) {
 	r := referenceTestREPL(t)
 	r.model.referenceFilesLoaded = true
 	r.model.referenceFiles = []string{"one.go", "other.go"}
-	r.model.ed.setText("inspect @on please")
-	r.model.ed.cursor = len([]rune("inspect @on"))
+	r.model.ed.SetText("inspect @on please")
+	r.model.ed.SetCursor(len([]rune("inspect @on")))
 	r.refreshReferenceCompletionLocked()
 	if r.model.referencesPopup == nil {
 		t.Fatal("no popup")
 	}
 	r.handleEvent(ui.Event{Type: ui.KeyboardEvent, ID: "<Tab>"})
-	if r.model.ed.text() != "inspect @one.go please" {
-		t.Fatalf("completion = %q", r.model.ed.text())
+	if r.model.ed.Text() != "inspect @one.go please" {
+		t.Fatalf("completion = %q", r.model.ed.Text())
 	}
 	if _, ok := r.takePending(); ok {
 		t.Fatal("selection submitted")
 	}
-	r.model.ed.setText("@o")
+	r.model.ed.SetText("@o")
 	r.refreshReferenceCompletionLocked()
 	r.handleEvent(ui.Event{Type: ui.KeyboardEvent, ID: "<Escape>"})
 	if r.model.referencesPopup != nil {
@@ -360,7 +360,7 @@ func TestComposerMentionsRemainLiteralWhenFilesDoNotExist(t *testing.T) {
 	for _, prompt := range []string{"ask @word", "install @scope/package", "@@ diff", "read @missing.go,", "@decorator"} {
 		t.Run(prompt, func(t *testing.T) {
 			r := referenceTestREPL(t)
-			r.model.ed.setText(prompt)
+			r.model.ed.SetText(prompt)
 			r.handleEvent(ui.Event{Type: ui.KeyboardEvent, ID: "<Enter>"})
 			pending := awaitPendingReferenceTurn(t, r)
 			if pending.turn.userMessage.GetContent() != prompt {
@@ -378,13 +378,13 @@ func TestComposerEnterAcceptsFuzzyCompletion(t *testing.T) {
 	r.model.referenceFilesLoaded = true
 	r.model.referenceFilesAt = time.Now()
 	r.model.referenceFiles = []string{"one.go"}
-	r.model.ed.setText("inspect @og")
+	r.model.ed.SetText("inspect @og")
 	r.refreshReferenceCompletionLocked()
 	if r.model.referencesPopup == nil || r.model.referencesPopup.choices[0].score != 3 {
 		t.Fatal("expected fuzzy completion")
 	}
 	r.handleEvent(ui.Event{Type: ui.KeyboardEvent, ID: "<Enter>"})
-	if got := r.model.ed.text(); got != "inspect @one.go " {
+	if got := r.model.ed.Text(); got != "inspect @one.go " {
 		t.Fatalf("Enter should accept the fuzzy choice, got %q", got)
 	}
 	if r.model.referencesPopup != nil {
@@ -601,13 +601,13 @@ func TestComposerPreparationStaysWithOriginatingTab(t *testing.T) {
 	r := referenceTestREPL(t)
 	origin := r.model
 	os.WriteFile(filepath.Join(origin.imageBaseDir, "a.txt"), []byte("hello"), 0600)
-	origin.ed.setText("@a.txt")
+	origin.ed.SetText("@a.txt")
 	r.handleEvent(ui.Event{Type: ui.KeyboardEvent, ID: "<Enter>"})
 	other := newReplModel()
-	other.ed.setText("other draft")
+	other.ed.SetText("other draft")
 	r.model = other
 	pending := awaitPendingReferenceTurn(t, r)
-	if pending.model != origin || !origin.ed.empty() || other.ed.text() != "other draft" {
+	if pending.model != origin || !origin.ed.Empty() || other.ed.Text() != "other draft" {
 		t.Fatal("preparation crossed tabs")
 	}
 }
@@ -618,7 +618,7 @@ func TestComposerPreparationCallbackOrders(t *testing.T) {
 			r := referenceTestREPL(t)
 			origin := r.model
 			os.WriteFile(filepath.Join(origin.imageBaseDir, "a.txt"), []byte("hello"), 0600)
-			origin.ed.setText("@a.txt")
+			origin.ed.SetText("@a.txt")
 			takeCallback := func() func() {
 				t.Helper()
 				select {
@@ -635,7 +635,7 @@ func TestComposerPreparationCallbackOrders(t *testing.T) {
 			r.handleEvent(ui.Event{Type: ui.KeyboardEvent, ID: "<Enter>"})
 			preparation := takeCallback()
 			other := newReplModel()
-			other.ed.setText("other draft")
+			other.ed.SetText("other draft")
 			r.model = other
 			if completionFirst {
 				r.uiTasks <- completion
@@ -648,7 +648,7 @@ func TestComposerPreparationCallbackOrders(t *testing.T) {
 			if !completionFirst {
 				(<-r.uiTasks)()
 			}
-			if pending.model != origin || !origin.ed.empty() || other.ed.text() != "other draft" || !origin.referenceFilesLoaded || origin.referencePreparing {
+			if pending.model != origin || !origin.ed.Empty() || other.ed.Text() != "other draft" || !origin.referenceFilesLoaded || origin.referencePreparing {
 				t.Fatal("callbacks changed destination draft or failed to prepare the origin")
 			}
 		})
@@ -678,7 +678,7 @@ func TestComposerFailedTurnDoesNotRebindNewerDraft(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r.model.ed.setText("@a.txt")
+	r.model.ed.SetText("@a.txt")
 	if r.model.restoreTurnDraft(turn, nil) {
 		t.Fatal("overwrote newer draft")
 	}
@@ -696,7 +696,7 @@ func TestReferencePopupFitsItsRows(t *testing.T) {
 	r := referenceTestREPL(t)
 	r.model.referenceFilesLoaded = true
 	r.model.referenceFiles = []string{"one.go", "other.go"}
-	r.model.ed.setText("@o")
+	r.model.ed.SetText("@o")
 	r.refreshReferenceCompletionLocked()
 	w := r.model.referencePopupWidget(120, 0, 10)
 	if w == nil {
@@ -711,7 +711,7 @@ func TestReferencePopupFitsItsRows(t *testing.T) {
 	}
 	r.model.referenceFiles = []string{strings.Repeat("x", 200) + ".go"}
 	r.model.referencesPopup = nil
-	r.model.ed.setText("@x")
+	r.model.ed.SetText("@x")
 	r.refreshReferenceCompletionLocked()
 	if w := r.model.referencePopupWidget(120, 0, 10); w == nil || w.Dx() != referencePopupMaxWidth {
 		t.Fatalf("long row popup = %v, want capped at %d", w, referencePopupMaxWidth)
@@ -754,7 +754,7 @@ func TestCommandActivatedSkillHasNoBareSpelling(t *testing.T) {
 
 	r := referenceTestREPL(t)
 	r.state.skillCatalog = cat
-	r.model.ed.setText("/")
+	r.model.ed.SetText("/")
 	r.refreshReferenceCompletionLocked()
 	if popupHasChoice(r.model.referencesPopup, "/setup-helper") {
 		t.Fatalf("the slash popup offered the skill: %#v", r.model.referencesPopup)
@@ -762,7 +762,7 @@ func TestCommandActivatedSkillHasNoBareSpelling(t *testing.T) {
 	if !popupHasChoice(r.model.referencesPopup, "/sandbox-init") {
 		t.Fatalf("the slash popup lost the command: %#v", r.model.referencesPopup)
 	}
-	r.model.ed.setText("/skill ")
+	r.model.ed.SetText("/skill ")
 	r.refreshReferenceCompletionLocked()
 	if !popupHasChoice(r.model.referencesPopup, "/skill setup-helper") {
 		t.Fatalf("/skill lost the skill: %#v", r.model.referencesPopup)

@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnfmt"
 	"github.com/alexschlessinger/pollytool/control"
 	"github.com/alexschlessinger/pollytool/llm"
 	"github.com/alexschlessinger/pollytool/messages"
@@ -20,7 +21,7 @@ import (
 type remoteTurnView struct {
 	state            *conversationState
 	ui               TurnUI
-	agg              *turnAggregate
+	agg              *turnfmt.Aggregate
 	settled, schema  bool
 	root             control.ID
 	onChild          func(control.Event)
@@ -55,7 +56,7 @@ type remoteToolEnd struct {
 }
 
 func newRemoteTurnView(state *conversationState, ui TurnUI, settled, schema bool) *remoteTurnView {
-	agg := newTurnAggregate()
+	agg := turnfmt.NewAggregate()
 	setTurnAggregate(ui, agg)
 	v := &remoteTurnView{state: state, ui: ui, agg: agg, settled: settled, schema: schema, seen: map[string]uint64{}, calls: map[string]messages.ChatMessageToolCall{}, ends: map[string]remoteToolEnd{}, started: map[string]bool{}, children: newRemoteChildren()}
 	if state != nil && state.remote != nil {
@@ -71,7 +72,7 @@ func (v *remoteTurnView) syncParentAggregate(outEst bool) {
 	in := v.totalIn + v.summaryIn
 	out := v.totalOut + v.summaryOut + v.liveOutGuess
 	genOut := v.totalOut + v.liveOutGuess
-	v.agg.setParent(in, out, genOut, false, outEst && v.liveOutGuess > 0, turnCost{})
+	v.agg.SetParent(in, out, genOut, false, outEst && v.liveOutGuess > 0, turnfmt.Cost{})
 }
 
 // watched takes the committed count a watch found.
@@ -146,7 +147,7 @@ func (v *remoteTurnView) delta(d control.Delta) {
 	if d.Last {
 		// The reply's text has ended: the next reply's text starts at 0.
 		v.seen = map[string]uint64{}
-		v.agg.parentGeneratingPause()
+		v.agg.ParentGeneratingPause()
 		return
 	}
 	text, ok := freshDeltaText(v.seen, d)
@@ -155,7 +156,7 @@ func (v *remoteTurnView) delta(d control.Delta) {
 	}
 	if text != "" {
 		v.liveOutGuess += messages.EstimatedStringTokens(text)
-		v.agg.parentGeneratingStart()
+		v.agg.ParentGeneratingStart()
 		v.syncParentAggregate(true)
 	}
 	switch d.Kind {
@@ -197,7 +198,7 @@ func (v *remoteTurnView) message(raw json.RawMessage, usage *control.LineUsage) 
 	switch msg.Role {
 	case messages.MessageRoleAssistant:
 		v.ui.ThinkingEnded()
-		v.agg.parentGeneratingPause()
+		v.agg.ParentGeneratingPause()
 		v.liveOutGuess = 0
 		for _, call := range msg.ToolCalls {
 			v.calls[call.ID] = call
@@ -229,11 +230,11 @@ func (v *remoteTurnView) message(raw json.RawMessage, usage *control.LineUsage) 
 	}
 }
 
-func (v *remoteTurnView) budget() contextBudgetDetails {
+func (v *remoteTurnView) budget() turnfmt.BudgetDetails {
 	if b := v.state.currentBudget(&v.state.settings); b != nil {
 		return *b
 	}
-	return contextBudgetDetails{input: v.state.settings.MaxHistoryTokens}
+	return turnfmt.BudgetDetails{Input: v.state.settings.MaxHistoryTokens}
 }
 
 func (v *remoteTurnView) callOf(id, name string) messages.ChatMessageToolCall {
@@ -246,7 +247,7 @@ func (v *remoteTurnView) callOf(id, name string) messages.ChatMessageToolCall {
 func (v *remoteTurnView) tool(t control.ToolEvent) {
 	switch t.State {
 	case "start":
-		v.agg.parentGeneratingPause()
+		v.agg.ParentGeneratingPause()
 		call := v.callOf(t.ID, t.Name)
 		if call.DisplayID == "" {
 			call.DisplayID = t.Display
@@ -307,7 +308,7 @@ func (v *remoteTurnView) notice(n control.Notice) {
 		v.ui.AppendWarning(n.Text)
 	case "retry":
 		if n.Waiting {
-			v.agg.parentGeneratingPause()
+			v.agg.ParentGeneratingPause()
 		}
 		ui, ok := v.ui.(retryStatusUI)
 		if !ok {
@@ -396,13 +397,13 @@ func (v *remoteTurnView) finish(ctx context.Context, config *Config, schema *llm
 	v.syncParentAggregate(false)
 	// The agents' totals so far came from their live events alone, and
 	// catching up reads only the root's lines. The reply counts them all.
-	v.agg.reconcileMembers(int(reply.Agents.InputTokens), int(reply.Agents.OutputTokens))
-	v.agg.finish()
+	v.agg.ReconcileMembers(int(reply.Agents.InputTokens), int(reply.Agents.OutputTokens))
+	v.agg.Finish()
 	v.ui.RecordTurnTokens(in, out, false)
 	if reply.Context.Used > 0 {
 		budget := v.budget()
 		if reply.Context.Size > 0 {
-			budget.input = int(reply.Context.Size)
+			budget.Input = int(reply.Context.Size)
 		}
 		v.state.recordBudget(&v.state.settings, budget)
 		v.ui.RecordContextUsage(int(reply.Context.Used), false, budget)
@@ -461,16 +462,16 @@ func (v *remoteTurnView) finish(ctx context.Context, config *Config, schema *llm
 	}
 	complete(reason, err)
 	if config.Metadata {
-		aggSnap := v.agg.snapshot()
-		metaIn, metaOut, metaCost := int(reply.Usage.InputTokens), int(reply.Usage.OutputTokens), turnCost{}
-		if aggSnap.in > 0 || aggSnap.out > 0 || aggSnap.cost.known {
-			metaIn, metaOut, metaCost = aggSnap.in, aggSnap.out, aggSnap.cost
+		aggSnap := v.agg.Snapshot()
+		metaIn, metaOut, metaCost := int(reply.Usage.InputTokens), int(reply.Usage.OutputTokens), turnfmt.Cost{}
+		if aggSnap.In > 0 || aggSnap.Out > 0 || aggSnap.Cost.Known {
+			metaIn, metaOut, metaCost = aggSnap.In, aggSnap.Out, aggSnap.Cost
 		}
 		meta := metadataFields{
 			StopReason: reason, Model: model, Iterations: int(reply.ModelCalls), ToolCalls: int(reply.ToolCalls), ToolErrors: int(reply.ToolFails),
 			LastTool: v.lastTool, InputTokens: metaIn, OutputTokens: metaOut,
 			CacheReadTokens: int(reply.Usage.CacheReadTokens), CacheWriteTokens: int(reply.Usage.CacheWriteTokens),
-			Throughput: aggSnap.throughput, Cost: metaCost, DurationMS: time.Since(started).Milliseconds(),
+			Throughput: aggSnap.Throughput, Cost: metaCost, DurationMS: time.Since(started).Milliseconds(),
 		}
 		if err != nil {
 			meta.Err = err.Error()

@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/style"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/termfx"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnfmt"
 	"github.com/alexschlessinger/pollytool/llm"
 	"github.com/alexschlessinger/pollytool/sessions"
 	rw "github.com/mattn/go-runewidth"
@@ -40,7 +42,7 @@ type sessionStatus struct {
 	contextUsed      int
 	contextLimit     int
 	contextEstimated bool
-	contextBudget    *contextBudgetDetails
+	contextBudget    *turnfmt.BudgetDetails
 
 	parentName   string
 	modelField   statusSessionPlacement
@@ -62,7 +64,7 @@ type sessionStatus struct {
 
 	// spend is the session's cost since this process opened it, members
 	// included; nil for views that do not run the session.
-	spend *sessionSpend
+	spend *turnfmt.SessionSpend
 }
 
 func newSessionStatus(settings *Settings, contextName string, toolCount, skillCount int) sessionStatus {
@@ -104,14 +106,14 @@ func (s *sessionStatus) contextUsageParts() (used, limit string) {
 	if s.contextUsed <= 0 && s.contextLimit <= 0 {
 		return "", ""
 	}
-	used = humanizeTokens(s.contextUsed)
+	used = turnfmt.HumanizeTokens(s.contextUsed)
 	if s.contextEstimated {
 		used = "~" + used
 	}
 	if s.contextLimit <= 0 {
 		return used + " tok", ""
 	}
-	return used, "/" + humanizeTokens(s.contextLimit)
+	return used, "/" + turnfmt.HumanizeTokens(s.contextLimit)
 }
 
 // contextUsageStyled colors the used count by how full the window is; the
@@ -150,17 +152,17 @@ func (s *sessionStatus) recordContextUsage(used, limit int) {
 // seedContextUsage takes the session's size before any request this
 // process made, estimated or not, and how its next request is sized, nil
 // when that is unknown.
-func (s *sessionStatus) seedContextUsage(used int, estimated bool, budget *contextBudgetDetails) {
+func (s *sessionStatus) seedContextUsage(used int, estimated bool, budget *turnfmt.BudgetDetails) {
 	s.contextUsed, s.contextEstimated, s.contextBudget, s.contextLimit = used, estimated, budget, 0
 	if budget != nil {
-		s.contextLimit = budget.input
+		s.contextLimit = budget.Input
 	}
 }
 
 // resizeContext takes how the next request is sized after the model or its
 // limits changed: the conversation is as large as it was, though only an
 // estimate in the new model's count.
-func (s *sessionStatus) resizeContext(budget *contextBudgetDetails) {
+func (s *sessionStatus) resizeContext(budget *turnfmt.BudgetDetails) {
 	s.seedContextUsage(s.contextUsed, s.contextUsed > 0, budget)
 }
 
@@ -185,10 +187,10 @@ func (m *replModel) statusRow(width int) string {
 		// moment.
 		leftRaw, leftStyled = depth, style.Styled(depth, "accent", "")
 	case m.busy && !m.turnStarted.IsZero():
-		leftRaw = formatElapsed(now.Sub(m.turnStarted))
+		leftRaw = turnfmt.FormatElapsed(now.Sub(m.turnStarted))
 		leftStyled = style.Styled(leftRaw, "accent", "")
 		if snap, ok := m.liveTurnAggregate(); ok {
-			if tps := formatTokPerSec(snap.throughput); tps != "" {
+			if tps := turnfmt.FormatTokPerSec(snap.Throughput); tps != "" {
 				leftExtraRaw = sep + tps
 				leftExtraStyled = style.Styled(leftExtraRaw, "muted", "")
 			}
@@ -251,10 +253,10 @@ func (m *replModel) statusRow(width int) string {
 	if m.status.changes != "" {
 		fields = append(fields, field{drop: 1, text: m.status.changes, rendered: m.status.changesStyled, color: "muted"})
 	}
-	if cost := m.status.spend.total(); cost.known {
+	if cost := m.status.spend.Total(); cost.Known {
 		// Keep cents and a slot for the estimate mark so precision changes
 		// and settling an estimate do not shift the other status fields.
-		text := fmt.Sprintf("%1s$%.2f", estimateMark(cost.estimated), cost.usd)
+		text := fmt.Sprintf("%1s$%.2f", turnfmt.EstimateMark(cost.Estimated), cost.USD)
 		fields = append(fields, field{drop: 2, text: text, color: "muted"})
 	}
 	if context := m.status.contextUsageText(); context != "" {
@@ -401,20 +403,20 @@ func (m *replModel) frameTitle() string {
 	case m.busy:
 		s := title + " — " + m.busyLabel()
 		if !m.turnStarted.IsZero() {
-			s += " · " + coarseElapsed(time.Since(m.turnStarted))
+			s += " · " + turnfmt.CoarseElapsed(time.Since(m.turnStarted))
 		}
 		return s
 	}
 	switch m.lastOutcome {
-	case turnOutcomeDone:
-		return title + " — done · " + formatElapsed(m.lastElapsed)
-	case turnOutcomeFailed:
+	case turnfmt.OutcomeDone:
+		return title + " — done · " + turnfmt.FormatElapsed(m.lastElapsed)
+	case turnfmt.OutcomeFailed:
 		return title + " — failed"
-	case turnOutcomeCanceled:
+	case turnfmt.OutcomeCanceled:
 		return title + " — canceled"
-	case turnOutcomePaused:
-		return title + " — " + retryPausedLabel
-	case turnOutcomeIncomplete:
+	case turnfmt.OutcomePaused:
+		return title + " — " + turnfmt.RetryPausedLabel
+	case turnfmt.OutcomeIncomplete:
 		return title + " — incomplete"
 	}
 	return title
@@ -425,19 +427,19 @@ func (m *replModel) frameTitle() string {
 // settled outcome, nothing otherwise. Caller must hold m.mu.
 func (m *replModel) frameProgress() string {
 	if m.busy {
-		return progressBusy
+		return termfx.ProgressBusy
 	}
-	if m.lastOutcome == turnOutcomeFailed {
-		return progressFail
+	if m.lastOutcome == turnfmt.OutcomeFailed {
+		return termfx.ProgressFail
 	}
-	return progressNone
+	return termfx.ProgressNone
 }
 
 // frameProgramStatus projects Polly's live turn, approval/question prompt, and
 // active worker states into OSC 7501 records for terminals such as Rex.
 // Caller must hold m.mu.
-func (m *replModel) frameProgramStatus() programStatusSnapshot {
-	root := programStatusRecord{App: "polly"}
+func (m *replModel) frameProgramStatus() termfx.ProgramStatusSnapshot {
+	root := termfx.ProgramStatusRecord{App: "polly"}
 	switch {
 	case m.approval != nil:
 		root.State = "blocked"
@@ -461,13 +463,13 @@ func (m *replModel) frameProgramStatus() programStatusSnapshot {
 	case m.busy:
 		root.State = "working"
 		root.Msg = m.busyLabel()
-	case m.lastOutcome == turnOutcomeFailed:
+	case m.lastOutcome == turnfmt.OutcomeFailed:
 		root.State = "error"
 		root.Msg = "Turn failed"
-	case m.lastOutcome == turnOutcomeIncomplete:
+	case m.lastOutcome == turnfmt.OutcomeIncomplete:
 		root.State = "error"
 		root.Msg = "Turn incomplete"
-	case m.lastOutcome == turnOutcomeDone:
+	case m.lastOutcome == turnfmt.OutcomeDone:
 		root.State = "done"
 		root.Msg = "Done"
 	default:
@@ -480,7 +482,7 @@ func (m *replModel) frameProgramStatus() programStatusSnapshot {
 	}
 	slices.Sort(ids)
 
-	var children []programStatusRecord
+	var children []termfx.ProgramStatusRecord
 	seen := make(map[string]bool)
 	for _, id := range ids {
 		rec := m.toolDisclosures.get(id)
@@ -496,11 +498,11 @@ func (m *replModel) frameProgramStatus() programStatusSnapshot {
 			if key == "" {
 				key = a.label
 			}
-			childID := sanitizeProgramStatusID("worker/" + key)
+			childID := termfx.SanitizeProgramStatusID("worker/" + key)
 			if childID == "" || seen[childID] {
 				continue
 			}
-			child := programStatusRecord{
+			child := termfx.ProgramStatusRecord{
 				ID:    childID,
 				Title: a.label,
 			}
@@ -523,7 +525,7 @@ func (m *replModel) frameProgramStatus() programStatusSnapshot {
 		}
 	}
 
-	return programStatusSnapshot{Root: root, Children: children}
+	return termfx.ProgramStatusSnapshot{Root: root, Children: children}
 }
 
 // notifyMinTurn is the shortest turn whose completion is worth a desktop

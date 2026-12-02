@@ -1,15 +1,15 @@
 package main
 
 import (
-	"errors"
-	"strings"
-	"testing"
-
 	"bytes"
 	"context"
+	"errors"
+	"strings"
+	"sync/atomic"
+	"testing"
+
 	"github.com/alexschlessinger/pollytool/llm"
 	"github.com/alexschlessinger/pollytool/messages"
-	"sync/atomic"
 )
 
 func TestSettledAnswerKeepsTheModelsAnswerOnFailure(t *testing.T) {

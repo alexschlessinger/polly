@@ -13,6 +13,7 @@ import (
 
 	"github.com/alexschlessinger/pollytool/artifacts"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/sandboxprofile"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnfmt"
 	"github.com/alexschlessinger/pollytool/llm"
 	"github.com/alexschlessinger/pollytool/messages"
 	"github.com/alexschlessinger/pollytool/sessions"
@@ -84,10 +85,10 @@ type conversationState struct {
 	uiMu     sync.Mutex
 	memberUI TurnUI
 	turnUI   TurnUI
-	turnAgg  *turnAggregate
+	turnAgg  *turnfmt.Aggregate
 	// spend totals this session's cost since this process opened it,
 	// including its swarm members' model calls.
-	spend sessionSpend
+	spend turnfmt.SessionSpend
 	// remote is set for a session of a control backend: its turns run there
 	// (backend_turn.go), and agent, swarm and the sandbox are left unset.
 	remote *remoteSession
@@ -113,13 +114,13 @@ func (s *conversationState) setTurnUI(ui TurnUI) {
 	s.turnUI = ui
 }
 
-func (s *conversationState) setTurnAggregate(agg *turnAggregate) {
+func (s *conversationState) setTurnAggregate(agg *turnfmt.Aggregate) {
 	s.uiMu.Lock()
 	defer s.uiMu.Unlock()
 	s.turnAgg = agg
 }
 
-func (s *conversationState) hostTurnAggregate() *turnAggregate {
+func (s *conversationState) hostTurnAggregate() *turnfmt.Aggregate {
 	s.uiMu.Lock()
 	defer s.uiMu.Unlock()
 	return s.turnAgg

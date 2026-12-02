@@ -28,7 +28,7 @@ type referenceCompletion struct {
 }
 
 func completionKey(m *replModel) string {
-	return fmt.Sprintf("%d:%d:%s", m.ed.revision, m.ed.cursor, m.ed.text())
+	return fmt.Sprintf("%d:%d:%s", m.ed.Revision(), m.ed.Cursor(), m.ed.Text())
 }
 func fuzzyReferenceScore(value, query string) int {
 	value, query = strings.ToLower(value), strings.ToLower(query)
@@ -55,7 +55,7 @@ func fuzzyReferenceScore(value, query string) int {
 }
 func (r *managedREPL) refreshReferenceCompletionLocked() {
 	m := r.model
-	if m.pasting || m.hist.searching || m.approval != nil || m.modal != nil || r.inspectorFocused() {
+	if m.pasting || m.hist.Searching() || m.approval != nil || m.modal != nil || r.inspectorFocused() {
 		m.referencesPopup = nil
 		return
 	}
@@ -69,7 +69,7 @@ func (r *managedREPL) refreshReferenceCompletionLocked() {
 	if m.referencesPopup != nil && m.referencesPopup.args {
 		// An argument popup tracks edits: re-filter it from the current
 		// input, closing it once nothing remains to choose.
-		start, end, choices, ok := defaultReplCommands.argCompletion(newManagedReplCommandContext(r), m.ed.text())
+		start, end, choices, ok := defaultReplCommands.argCompletion(newManagedReplCommandContext(r), m.ed.Text())
 		if !ok {
 			m.referencesPopup = nil
 			return
@@ -80,8 +80,8 @@ func (r *managedREPL) refreshReferenceCompletionLocked() {
 	m.referencesPopup = nil
 	var ref composerReference
 	found := false
-	for _, token := range scanComposerReferenceTokens(m.ed.text()) {
-		if m.ed.cursor > token.start && m.ed.cursor <= token.end {
+	for _, token := range scanComposerReferenceTokens(m.ed.Text()) {
+		if m.ed.Cursor() > token.start && m.ed.Cursor() <= token.end {
 			ref, found = token, true
 			break
 		}
@@ -126,7 +126,7 @@ func (r *managedREPL) refreshReferenceCompletionLocked() {
 			})
 		})
 	}
-	prefix := string(m.ed.buf[ref.start:m.ed.cursor])
+	prefix := string(m.ed.Runes()[ref.start:m.ed.Cursor()])
 	query := strings.TrimPrefix(prefix, ref.kind)
 	if ref.kind == "@" {
 		query = strings.Trim(query, "\"'")
@@ -175,7 +175,7 @@ func (r *managedREPL) refreshReferenceCompletionLocked() {
 	if len(choices) == 0 {
 		return
 	}
-	if choices[0].text == prefix && m.ed.cursor == ref.end {
+	if choices[0].text == prefix && m.ed.Cursor() == ref.end {
 		return
 	}
 	if len(choices) > 50 {
@@ -190,7 +190,7 @@ func (r *managedREPL) handleReferenceCompletionKey(e ui.Event) bool {
 		m.referencesPopup = nil
 		return false
 	}
-	if p == nil || r.inspectorFocused() || m.modal != nil || m.approval != nil || m.hist.searching || e.Type != ui.KeyboardEvent {
+	if p == nil || r.inspectorFocused() || m.modal != nil || m.approval != nil || m.hist.Searching() || e.Type != ui.KeyboardEvent {
 		return false
 	}
 	switch e.ID {
@@ -211,10 +211,10 @@ func (r *managedREPL) handleReferenceCompletionKey(e ui.Event) bool {
 		delete(m.referenceSnapshots, choice)
 		m.clearRestoredDraft()
 		suffix := " "
-		if p.end < len(m.ed.buf) && m.ed.buf[p.end] == ' ' {
+		if p.end < len(m.ed.Runes()) && m.ed.Runes()[p.end] == ' ' {
 			suffix = ""
 		}
-		m.ed.replace(p.start, p.end, choice+suffix)
+		m.ed.Replace(p.start, p.end, choice+suffix)
 		m.referencesPopup = nil
 		m.referenceDismissed = completionKey(m)
 		return true
@@ -228,7 +228,7 @@ func (r *managedREPL) handleReferenceCompletionKey(e ui.Event) bool {
 // and typing re-filters the list until the argument completes.
 func (r *managedREPL) openArgChoices() {
 	m := r.model
-	start, end, choices, ok := defaultReplCommands.argCompletion(newManagedReplCommandContext(r), m.ed.text())
+	start, end, choices, ok := defaultReplCommands.argCompletion(newManagedReplCommandContext(r), m.ed.Text())
 	if !ok {
 		return
 	}

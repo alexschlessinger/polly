@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/screenimg"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/termfx"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/termimg"
 	tcell "github.com/gdamore/tcell/v3"
 	ui "github.com/metaspartan/gotui/v5"
@@ -38,7 +39,7 @@ func (r *managedREPL) Run(ctx context.Context, runTurn turnRunner) error {
 	// known to be elsewhere); terminals without focus reporting simply never
 	// flip the gate open.
 	ui.DefaultBackend.Screen.EnableFocus()
-	r.fx = newTerminalFX(ui.DefaultBackend.Screen)
+	r.fx = termfx.NewScreenFX(ui.DefaultBackend.Screen)
 	r.startPanes()
 	r.affordanceW = &affordanceLayer{}
 	if r.headless == nil {
@@ -69,7 +70,7 @@ func (r *managedREPL) Run(ctx context.Context, runTurn turnRunner) error {
 				r.images.Shutdown()
 				r.images = nil
 			}
-			r.fx.shutdown()
+			r.fx.Shutdown()
 			r.closePanes()
 			ui.Close()
 		})

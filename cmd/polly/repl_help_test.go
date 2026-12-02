@@ -1,9 +1,10 @@
 package main
 
 import (
-	ui "github.com/metaspartan/gotui/v5"
 	"strings"
 	"testing"
+
+	ui "github.com/metaspartan/gotui/v5"
 )
 
 func TestHelpModalLeavesRoomAboveAndBelow(t *testing.T) {
@@ -13,7 +14,7 @@ func TestHelpModalLeavesRoomAboveAndBelow(t *testing.T) {
 	for _, size := range []struct{ w, h, lines int }{{80, 24, 1}, {140, 40, 1}, {80, 24, 8}} {
 		screen.SetSize(size.w, size.h)
 		draft := strings.Repeat("draft\n", size.lines-1) + "draft"
-		r.model.ed.setText(draft)
+		r.model.ed.SetText(draft)
 		before := r.model.fullTranscript()
 		openHelpPage(r)
 		r.render()
@@ -22,7 +23,7 @@ func TestHelpModalLeavesRoomAboveAndBelow(t *testing.T) {
 		if modal == nil || modal.bounds.Min.Y < 2 || modal.bounds.Max.Y > layout.transcriptHeight-2 || modal.bounds.Dy() > 24 {
 			t.Fatalf("help crowds frame at %+v: bounds=%v transcript height=%d", size, modal.bounds, layout.transcriptHeight)
 		}
-		if r.model.ed.text() != draft || r.model.fullTranscript() != before {
+		if r.model.ed.Text() != draft || r.model.fullTranscript() != before {
 			t.Fatal("help changed draft or transcript")
 		}
 		r.handleEvent(ui.Event{Type: ui.KeyboardEvent, ID: "<Down>"})
@@ -36,7 +37,7 @@ func TestHelpModalLeavesRoomAboveAndBelow(t *testing.T) {
 			t.Fatal("help did not scroll")
 		}
 		r.handleEvent(ui.Event{Type: ui.KeyboardEvent, ID: "<Escape>"})
-		if r.model.modal != nil || r.model.ed.text() != draft {
+		if r.model.modal != nil || r.model.ed.Text() != draft {
 			t.Fatal("closing help lost draft")
 		}
 	}

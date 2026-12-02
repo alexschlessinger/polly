@@ -30,7 +30,7 @@ func TestClickOutsideDismissesModal(t *testing.T) {
 
 	draft := ""
 	input := &replModal{title: "Message", inputMode: true, bounds: image.Rect(10, 10, 40, 20), onDraft: func(text string) { draft = text }}
-	input.input.setText("half typed")
+	input.input.SetText("half typed")
 	r.model.modal = input
 	r.handleModalEvent(mouseEvent("<MouseLeft>", image.Pt(5, 5)))
 	if r.model.modal != nil || draft != "half typed" {
@@ -67,7 +67,7 @@ func TestClickOutsideKeepsInspectorAndAgentsFieldRetargets(t *testing.T) {
 	r, screen := chromeTestREPL(t)
 	screen.SetSize(140, 40)
 	m := r.model
-	m.ed.setText("draft stays here")
+	m.ed.SetText("draft stays here")
 	call := messages.ChatMessageToolCall{ID: "one", Name: "read_file"}
 	m.appendToolCallStart(call)
 	m.displayCatalog.setResult(call, messages.ChatMessage{Content: "result line"})
@@ -92,7 +92,7 @@ func TestClickOutsideKeepsInspectorAndAgentsFieldRetargets(t *testing.T) {
 	if !w.inspector.open || w.inspector.focused {
 		t.Fatal("a click on the composer closed the inspector or kept its focus")
 	}
-	if m.ed.text() != "draft stays here" || m.modal != nil {
+	if m.ed.Text() != "draft stays here" || m.modal != nil {
 		t.Fatal("the outside click changed the draft or opened a dialog")
 	}
 	if r.handleInspectorEvent(mouseEvent("<MouseLeft>", r.inputW.Inner.Min)) {
@@ -107,7 +107,7 @@ func TestClickOutsideKeepsAgentInspection(t *testing.T) {
 	r := newTabTestREPL(t, testOpenMemoryStore(t, nil), "root", "agent")
 	r.setupWidgets()
 	r.showTab(0)
-	r.model.ed.setText("draft stays here")
+	r.model.ed.SetText("draft stays here")
 	r.tabs[1].model.appendUserPrompt("Agent assignment")
 	r.inspect(tabViewTarget(r.tabs[1]))
 	screen.SetSize(140, 40)
@@ -124,7 +124,7 @@ func TestClickOutsideKeepsAgentInspection(t *testing.T) {
 	if !i.open || i.target != target || i.focused {
 		t.Fatalf("outside click changed agent view: %+v", i)
 	}
-	if r.model.ed.text() != "draft stays here" {
+	if r.model.ed.Text() != "draft stays here" {
 		t.Fatal("outside click changed the composer draft")
 	}
 	r.handleEvent(mouseEvent("<MouseLeft>", r.chrome.close.Min))

@@ -210,11 +210,11 @@ var settingSpecs = []settingSpec{
 				value = "auto"
 			}
 			if ctx != nil {
-				if budget := ctx.state.currentBudget(s); budget != nil && budget.window > 0 {
-					if budget.input <= 0 {
-						return fmt.Sprintf("%s (window %d → unlimited)", value, budget.window)
+				if budget := ctx.state.currentBudget(s); budget != nil && budget.Window > 0 {
+					if budget.Input <= 0 {
+						return fmt.Sprintf("%s (window %d → unlimited)", value, budget.Window)
 					}
-					return fmt.Sprintf("%s (window %d → budget %d)", value, budget.window, budget.input)
+					return fmt.Sprintf("%s (window %d → budget %d)", value, budget.Window, budget.Input)
 				}
 			}
 			if s.AutoMaxContext {

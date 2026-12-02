@@ -113,7 +113,7 @@ func (r *managedREPL) openSessionTitleInput(summary sessions.SessionSummary) {
 		onCancel: func() { r.openSessionsPickerSelected(summary.ID) },
 		onSubmit: func(title string) { r.editSessionTitle(summary, title) },
 	}
-	m.input.setText(sessions.DisplayLabel(md))
+	m.input.SetText(sessions.DisplayLabel(md))
 	if pane := r.panes.floatOf(floatSessions); pane != nil {
 		m.keepHostOnClose = true
 		m.noReturnFocus = true

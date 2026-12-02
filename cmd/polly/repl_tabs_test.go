@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnfmt"
 	"github.com/alexschlessinger/pollytool/sessions"
 	ui "github.com/metaspartan/gotui/v5"
 )
@@ -315,10 +316,10 @@ func TestHiddenTurnSettlesOnItsOwnTabAndRunsItsQueue(t *testing.T) {
 	if err := r.settleTabs(context.Background(), runTurn); err != nil {
 		t.Fatal(err)
 	}
-	if busy.turnDone != nil || busy.model.busy || busy.model.lastOutcome != turnOutcomeDone {
+	if busy.turnDone != nil || busy.model.busy || busy.model.lastOutcome != turnfmt.OutcomeDone {
 		t.Fatalf("hidden turn did not settle on its tab: running=%v busy=%v outcome=%v", busy.turnDone != nil, busy.model.busy, busy.model.lastOutcome)
 	}
-	if r.visibleTabIndex() != 0 || r.model.busy || r.model.lastOutcome != turnOutcomeNone {
+	if r.visibleTabIndex() != 0 || r.model.busy || r.model.lastOutcome != turnfmt.OutcomeNone {
 		t.Fatal("settling a hidden turn touched the visible tab")
 	}
 	if busy.state.settings.Model != "openai/gpt-5.4" || r.state.settings.Model == "openai/gpt-5.4" {
@@ -387,7 +388,7 @@ func TestIdleInterruptWarnsAboutHiddenTurnsThenQuitsWithGrace(t *testing.T) {
 	}
 	// Any other key withdraws the warning; the next Ctrl-C warns again.
 	r.handleEvent(ui.Event{Type: ui.KeyboardEvent, ID: "x"})
-	r.model.ed.clear()
+	r.model.ed.Clear()
 	if r.handleInterrupt() {
 		t.Fatal("an interrupt after another key quit without warning again")
 	}
@@ -419,7 +420,7 @@ func TestIdleInterruptWarnsAboutHiddenTurnsThenQuitsWithGrace(t *testing.T) {
 	if !r.quitSettled() {
 		t.Fatal("quit did not settle once the turn returned")
 	}
-	if busy.model.lastOutcome != turnOutcomeCanceled {
+	if busy.model.lastOutcome != turnfmt.OutcomeCanceled {
 		t.Fatalf("hidden turn outcome = %v, want canceled", busy.model.lastOutcome)
 	}
 	if !r.beginQuit() {
@@ -490,7 +491,7 @@ func TestShowTabMovesScreenFactsAndKeepsEachTranscript(t *testing.T) {
 	store := testOpenMemoryStore(t, nil)
 	r := newTabTestREPL(t, store, "first-work", "second-work")
 	r.showTab(0)
-	r.model.hist.entries = []string{"first prompt", "second prompt"}
+	r.model.hist.SetEntries([]string{"first prompt", "second prompt"})
 	r.model.focusKnown, r.model.focused = true, false
 	r.model.nativeImages = true
 	r.model.imageCellWidth, r.model.imageCellHeight = 9, 18
@@ -501,8 +502,8 @@ func TestShowTabMovesScreenFactsAndKeepsEachTranscript(t *testing.T) {
 	if r.visibleTabIndex() != 1 || r.state != r.tabs[1].state {
 		t.Fatal("/tab 2 did not show the second tab")
 	}
-	if strings.Join(m.hist.entries, ",") != "first prompt,second prompt" {
-		t.Fatalf("prompt history did not follow the screen: %v", m.hist.entries)
+	if strings.Join(m.hist.Entries(), ",") != "first prompt,second prompt" {
+		t.Fatalf("prompt history did not follow the screen: %v", m.hist.Entries())
 	}
 	if !m.focusKnown || m.focused {
 		t.Fatalf("focus state did not follow the screen: known=%v focused=%v", m.focusKnown, m.focused)
@@ -766,7 +767,7 @@ func TestComposerHoldsInputWhileOpening(t *testing.T) {
 	if r.submitComposerLocked() {
 		t.Fatal("submit during an open requested quit")
 	}
-	if got := r.model.ed.text(); got != "draft for the next session" {
+	if got := r.model.ed.Text(); got != "draft for the next session" {
 		t.Fatalf("held draft was cleared: %q", got)
 	}
 	if transcript := r.model.fullTranscript(); !strings.Contains(transcript, "Opening older-work") {
@@ -777,7 +778,7 @@ func TestComposerHoldsInputWhileOpening(t *testing.T) {
 		t.Fatal("a turn was started during the open")
 	default:
 	}
-	r.model.ed.clear()
+	r.model.ed.Clear()
 	r.model.insertEditorText("/help")
 	r.submitComposerLocked()
 	if m := r.model.modal; m == nil || !strings.Contains(listLabels(m), "/sessions") {

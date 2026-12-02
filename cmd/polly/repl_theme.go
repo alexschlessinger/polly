@@ -398,6 +398,8 @@ type themedScreen struct {
 	tcell.Screen
 }
 
+func (s themedScreen) UnwrapScreen() tcell.Screen { return s.Screen }
+
 func (s themedScreen) surface(st tcell.Style) tcell.Style {
 	fg, bg := style.Surface()
 	if fg != ui.ColorClear && st.GetForeground() == tcell.ColorDefault {
@@ -475,9 +477,9 @@ func (s themedScreen) FillArea(x, y, w, h int, r rune, st tcell.Style) {
 //   - transcriptVisualCache.fits compares c.epoch against style.Epoch()
 //     (repl_transcript.go), which covers every model that reaches
 //     transcriptRows — a promoted child or main projection included.
-//   - assistantTypewriter.update re-parses its cells when the epoch it recorded
-//     changed (repl_typewriter.go), so a mid-stream theme change shows on the
-//     next frame instead of waiting for another provider chunk.
+//   - typewriter.Assistant.Update re-parses its cells when the epoch it
+//     recorded changed (internal/typewriter), so a mid-stream theme change
+//     shows on the next frame instead of waiting for another provider chunk.
 //   - agentLinkStyle resolves on every call (repl_agents.go): agentDetail finds
 //     clickable cells by exact style equality, so a cached accent would silently
 //     stop matching freshly parsed links.

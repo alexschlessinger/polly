@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/editor"
 	ui "github.com/metaspartan/gotui/v5"
 )
 
@@ -43,7 +44,7 @@ func (r *managedREPL) handleEvent(e ui.Event) bool {
 func (r *managedREPL) handleEventLocked(e ui.Event) bool {
 	m := r.model
 	// Confirmation belongs to consecutive presses in this turn and workspace.
-	if !m.busy || m.canceling || m.modal != nil || m.hist.searching || e.Type == ui.KeyboardEvent && e.ID != m.cancelKey || e.Type == ui.MouseEvent && e.ID == "<MouseLeft>" {
+	if !m.busy || m.canceling || m.modal != nil || m.hist.Searching() || e.Type == ui.KeyboardEvent && e.ID != m.cancelKey || e.Type == ui.MouseEvent && e.ID == "<MouseLeft>" {
 		m.cancelKey = ""
 	}
 	// Track motion even while a dialog, search, or paste owns input, so hover
@@ -219,7 +220,7 @@ func (r *managedREPL) handleEventLocked(e ui.Event) bool {
 
 	// Reverse-incremental search owns the keyboard while active, so Ctrl-C
 	// cancels the search rather than quitting. Scroll still works (handled above).
-	if m.hist.searching {
+	if m.hist.Searching() {
 		r.handleSearchKey(e)
 		return false
 	}
@@ -247,7 +248,7 @@ func (r *managedREPL) handleEventLocked(e ui.Event) bool {
 		return quit
 	}
 	if ch, ok := printableRune(e); ok {
-		m.ed.insert(ch)
+		m.ed.Insert(ch)
 	}
 	return false
 }
@@ -318,7 +319,7 @@ func action(label, desc string, phase keyPhase, do func(*managedREPL), keys ...s
 }
 
 // editorKey binds composer keys to a line-editor operation.
-func editorKey(label, desc string, edit func(*lineEditor), keys ...string) keyBinding {
+func editorKey(label, desc string, edit func(*editor.Line), keys ...string) keyBinding {
 	return action(label, desc, composerPhase, func(r *managedREPL) { edit(&r.model.ed) }, keys...)
 }
 
@@ -351,9 +352,9 @@ func keyBindingGroups() []keyGroup {
 	return []keyGroup{
 		{title: "Send and edit", bindings: []keyBinding{
 			replKey("Enter", "Send the message", composerPhase, func(r *managedREPL, _ keyContext) bool { return r.submitComposerLocked() }, "<Enter>"),
-			editorKey("Ctrl-J", "Insert a newline", func(ed *lineEditor) { ed.insert('\n') }, "<C-j>"),
+			editorKey("Ctrl-J", "Insert a newline", func(ed *editor.Line) { ed.Insert('\n') }, "<C-j>"),
 			replKey("Tab", "Complete a reference · focus the next open panel", composerPhase, completeOrFocusInspector, "<Tab>"),
-			action("Ctrl-R", "Search history", composerPhase, func(r *managedREPL) { r.model.hist.startSearch() }, "<C-r>"),
+			action("Ctrl-R", "Search history", composerPhase, func(r *managedREPL) { r.model.hist.StartSearch() }, "<C-r>"),
 			action("Ctrl-V", "Attach the clipboard image", composerPhase, func(r *managedREPL) { r.captureClipboardToComposer() }, "<C-v>"),
 			action("Ctrl-L", "Clear the display", composerPhase, func(r *managedREPL) { r.model.clearScreen() }, "<C-l>"),
 			// tcell runs the terminal in raw mode, so the terminal driver cannot
@@ -366,22 +367,22 @@ func keyBindingGroups() []keyGroup {
 					r.confirmCancelBusyTurn("<Escape>")
 				}
 			}, "<Escape>"),
-			editorKey("Home Ctrl-A", "Line start", (*lineEditor).home, "<Home>", "<C-a>"),
+			editorKey("Home Ctrl-A", "Line start", (*editor.Line).Home, "<Home>", "<C-a>"),
 			action("End Ctrl-E", "Line end · scroll to the bottom", composerPhase, func(r *managedREPL) {
-				r.model.ed.end()
+				r.model.ed.End()
 				r.model.scrollToBottom()
 			}, "<End>", "<C-e>"),
-			editorKey("Ctrl-U", "Clear to the line start", (*lineEditor).killToStart, "<C-u>"),
-			editorKey("Ctrl-K", "Clear to the line end", (*lineEditor).killToEnd, "<C-k>"),
-			editorKey("Ctrl-W", "Delete the previous word", (*lineEditor).deleteWordBackward, "<C-w>"),
-			editorKey("Alt-D", "Delete the next word", (*lineEditor).deleteWordForward, "<M-d>"),
-			editorKey("Alt-B", "Previous word", (*lineEditor).wordLeft, "<M-b>"),
-			editorKey("Alt-F", "Next word", (*lineEditor).wordRight, "<M-f>"),
-			editorKey("Ctrl-D Delete", "Delete the next character", (*lineEditor).deleteForward, "<C-d>", "<Delete>"),
-			editorKey("", "", (*lineEditor).backspace, "<Backspace>", "<C-h>"),
-			editorKey("", "", (*lineEditor).left, "<Left>"),
-			editorKey("", "", (*lineEditor).right, "<Right>"),
-			editorKey("", "", func(ed *lineEditor) { ed.insert(' ') }, "<Space>"),
+			editorKey("Ctrl-U", "Clear to the line start", (*editor.Line).KillToStart, "<C-u>"),
+			editorKey("Ctrl-K", "Clear to the line end", (*editor.Line).KillToEnd, "<C-k>"),
+			editorKey("Ctrl-W", "Delete the previous word", (*editor.Line).DeleteWordBackward, "<C-w>"),
+			editorKey("Alt-D", "Delete the next word", (*editor.Line).DeleteWordForward, "<M-d>"),
+			editorKey("Alt-B", "Previous word", (*editor.Line).WordLeft, "<M-b>"),
+			editorKey("Alt-F", "Next word", (*editor.Line).WordRight, "<M-f>"),
+			editorKey("Ctrl-D Delete", "Delete the next character", (*editor.Line).DeleteForward, "<C-d>", "<Delete>"),
+			editorKey("", "", (*editor.Line).Backspace, "<Backspace>", "<C-h>"),
+			editorKey("", "", (*editor.Line).Left, "<Left>"),
+			editorKey("", "", (*editor.Line).Right, "<Right>"),
+			editorKey("", "", func(ed *editor.Line) { ed.Insert(' ') }, "<Space>"),
 		}, notes: []keyHelpRow{
 			{"Ctrl-C", "Press twice to cancel · again to quit"},
 		}},
@@ -389,12 +390,12 @@ func keyBindingGroups() []keyGroup {
 			// Move within a multi-line prompt; recall history only from its first
 			// or last line (zsh up-line-or-history).
 			action("Up", "Move up a line or recall older history", composerPhase, func(r *managedREPL) {
-				if !r.model.ed.up() {
+				if !r.model.ed.Up() {
 					r.model.historyUp()
 				}
 			}, "<Up>"),
 			action("Down", "Move down a line or recall newer history", composerPhase, func(r *managedREPL) {
-				if !r.model.ed.down() {
+				if !r.model.ed.Down() {
 					r.model.historyDown()
 				}
 			}, "<Down>"),
@@ -485,16 +486,16 @@ func completeOrFocusInspector(r *managedREPL, _ keyContext) bool {
 	// window of the host's, without the draft changing: always beside an
 	// inspector in polly's frame, and otherwise unless a slash command is
 	// being typed, which Tab completes.
-	if r.framed() && !r.workspace().inspector.searching || !strings.HasPrefix(m.ed.text(), "/") {
+	if r.framed() && !r.workspace().inspector.searching || !strings.HasPrefix(m.ed.Text(), "/") {
 		if r.tabToNextPanel(noPanel, false) {
 			return false
 		}
 	}
-	cur := m.ed.text()
+	cur := m.ed.Text()
 	ctx := newManagedReplCommandContext(r)
 	if completed, matches, ok := defaultReplCommands.complete(cur, ctx); ok {
 		if completed != cur {
-			m.ed.setText(completed)
+			m.ed.SetText(completed)
 		}
 		if len(matches) > 1 {
 			r.openArgChoices()
@@ -506,7 +507,7 @@ func completeOrFocusInspector(r *managedREPL, _ keyContext) bool {
 		// than dropping a literal tab into the input.
 		return false
 	}
-	m.ed.insert('\t')
+	m.ed.Insert('\t')
 	return false
 }
 

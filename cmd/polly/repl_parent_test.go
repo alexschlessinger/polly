@@ -47,7 +47,7 @@ func TestReopenedAgentClosesOnLeavingButKeepsUserWork(t *testing.T) {
 			}
 			switch mode {
 			case "draft":
-				child.model.ed.setText("one more question")
+				child.model.ed.SetText("one more question")
 			case "followup":
 				child.model.beginTurn("one more question")
 				r.startTurn(context.Background(), "one more question", func(context.Context, string, TurnUI) error { return nil })
@@ -61,7 +61,7 @@ func TestReopenedAgentClosesOnLeavingButKeepsUserWork(t *testing.T) {
 			if len(r.tabs) != want || r.visibleTab().name != "parent-work" {
 				t.Fatalf("after leaving %s: %d tabs, visible %s", mode, len(r.tabs), r.visibleTab().name)
 			}
-			if mode == "draft" && child.model.ed.text() != "one more question" {
+			if mode == "draft" && child.model.ed.Text() != "one more question" {
 				t.Fatal("draft lost")
 			}
 		})
@@ -118,7 +118,7 @@ func TestParentDividerFollowsLayout(t *testing.T) {
 	r := savedAgentREPL(t, true)
 	m := r.model
 	for _, input := range []string{"", "one\ntwo\nthree"} {
-		m.ed.setText(input)
+		m.ed.SetText(input)
 		for _, width := range []int{1, 4, 12, 24, 80, 120} {
 			l := r.frameLayoutFor(width, 24)
 			row := plainStyledText(m.dividerRow(l))

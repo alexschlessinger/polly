@@ -10,6 +10,7 @@ import (
 
 	"github.com/alexschlessinger/pollytool/artifacts"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/style"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnfmt"
 	"github.com/alexschlessinger/pollytool/llm"
 	"github.com/alexschlessinger/pollytool/messages"
 )
@@ -144,7 +145,7 @@ type historyHydrator struct {
 	stepIDs     []string
 	turnInput   int
 	turnOutput  int
-	cache       turnCacheUsage
+	cache       turnfmt.CacheUsage
 	stopReason  messages.StopReason
 	retryPaused bool
 	// summaryModel is the model the last usage record names, which a
@@ -189,7 +190,7 @@ func (h *historyHydrator) user(msg messages.ChatMessage) {
 	h.step, h.stepIDs = 0, nil
 	m.turnStep, m.turnSteps, m.turnStepKnown = 0, 0, false
 	h.turnInput, h.turnOutput = 0, 0
-	h.cache = turnCacheUsage{}
+	h.cache = turnfmt.CacheUsage{}
 	h.stopReason = ""
 	h.retryPaused = false
 	m.appendTurnSeparator()
@@ -325,7 +326,7 @@ func (h *historyHydrator) recordUsage(msg messages.ChatMessage) {
 		h.turnInput = max(h.turnInput, msg.GetInputTokens())
 	}
 	h.turnOutput += msg.GetOutputTokens()
-	h.cache.add(msg)
+	h.cache.Add(msg)
 }
 
 // internal applies a durable turn marker: the safe display metadata for the
@@ -381,10 +382,10 @@ func (h *historyHydrator) internal(msg messages.ChatMessage) {
 		// Everything before the marker is durable completed work; the
 		// turn ended early without a final response. Settle it so the
 		// preceding user message isn't restored as an unsent draft.
-		h.retryPaused, _ = msg.Metadata[retryPauseMetadataKey].(bool)
+		h.retryPaused, _ = msg.Metadata[turnfmt.RetryPauseMetadataKey].(bool)
 		label := "Turn interrupted · completed work retained"
 		if h.retryPaused {
-			label = retryPausedLabel + " · completed work retained"
+			label = turnfmt.RetryPausedLabel + " · completed work retained"
 		}
 		m.appendLine("  " + style.Styled(label, "muted", ""))
 		h.lastRole = messages.MessageRoleAssistant
@@ -629,9 +630,9 @@ func (h *historyHydrator) finishTurn() {
 	h.flushTools()
 	h.m.setHydratedTurnDock(h.dockReasoning, h.tools, h.turnInput, h.turnOutput)
 	h.m.turnDock.cache = h.cache
-	h.m.turnDock.outcome = (turnCompletion{Reason: h.stopReason}).outcome()
+	h.m.turnDock.outcome = (turnfmt.Completion{Reason: h.stopReason}).Outcome()
 	if h.retryPaused {
-		h.m.turnDock.outcome = turnOutcomePaused
+		h.m.turnDock.outcome = turnfmt.OutcomePaused
 	}
 	if len(h.toolGroups) > 0 {
 		h.m.turnDock.toolIDs = nil

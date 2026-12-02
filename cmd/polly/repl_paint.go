@@ -188,6 +188,8 @@ type trackedPaintScreen struct {
 	style   tcell.Style
 }
 
+func (s *trackedPaintScreen) UnwrapScreen() tcell.Screen { return s.Screen }
+
 func (p *framePainter) track(screen tcell.Screen) tcell.Screen {
 	if themed, ok := screen.(themedScreen); ok {
 		return themedScreen{p.track(themed.Screen)}

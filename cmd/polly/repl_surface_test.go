@@ -62,15 +62,15 @@ func TestDetachedViewLeavesTheMainScreenAlone(t *testing.T) {
 		t.Fatalf("a wheel turn on the main screen scrolled the view: top %d -> %d", top, got)
 	}
 	i.searching = true
-	r.model.ed.setText("") // Tab, with nothing to focus, went to the composer.
+	r.model.ed.SetText("") // Tab, with nothing to focus, went to the composer.
 	r.handleEvent(ui.Event{Type: ui.KeyboardEvent, ID: "x"})
-	if r.model.ed.text() != "x" || i.searchInput.text() != "" {
-		t.Fatalf("the view's search took the composer's key: composer=%q search=%q", r.model.ed.text(), i.searchInput.text())
+	if r.model.ed.Text() != "x" || i.searchInput.Text() != "" {
+		t.Fatalf("the view's search took the composer's key: composer=%q search=%q", r.model.ed.Text(), i.searchInput.Text())
 	}
 
 	// The view's own handlers work at its surface, whoever delivers the event.
-	if !r.viewSearchKey(ui.Event{Type: ui.KeyboardEvent, ID: "y"}) || i.searchInput.text() != "y" {
-		t.Fatalf("the view's search ignored its own key: %q", i.searchInput.text())
+	if !r.viewSearchKey(ui.Event{Type: ui.KeyboardEvent, ID: "y"}) || i.searchInput.Text() != "y" {
+		t.Fatalf("the view's search ignored its own key: %q", i.searchInput.Text())
 	}
 	i.searching = false
 	if !r.viewContentMouse(mouseEvent("<MouseWheelUp>", image.Pt(5, 5)), image.Pt(5, 5)) {

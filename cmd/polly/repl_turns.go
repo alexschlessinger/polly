@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/style"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnfmt"
 )
 
 // Turns across tabs. Every tab may have a turn in flight. The event loop
@@ -385,7 +386,7 @@ func (r *managedREPL) settleTurn(tab *replTab, err error) {
 	if !m.turnStarted.IsZero() {
 		m.lastElapsed = time.Since(m.turnStarted)
 	}
-	completion := turnCompletion{Err: err, Elapsed: m.lastElapsed, ProgressSaved: err == nil || turnProgressSaved(err)}
+	completion := turnfmt.Completion{Err: err, Elapsed: m.lastElapsed, ProgressSaved: err == nil || turnProgressSaved(err)}
 	if m.completion != nil {
 		completion = *m.completion
 		if err != nil {
@@ -393,7 +394,7 @@ func (r *managedREPL) settleTurn(tab *replTab, err error) {
 		}
 	}
 	m.lastElapsed = completion.Elapsed
-	m.lastOutcome = completion.outcome()
+	m.lastOutcome = completion.Outcome()
 	err = completion.Err
 	m.busy = false
 	m.canceling = false
@@ -402,9 +403,9 @@ func (r *managedREPL) settleTurn(tab *replTab, err error) {
 	// Any tool whose OnToolEnd never fired must settle to a terminal row; leaving
 	// the animated arrow frozen would make an idle transcript look active.
 	activeToolReason := "stopped"
-	if m.lastOutcome == turnOutcomeCanceled {
+	if m.lastOutcome == turnfmt.OutcomeCanceled {
 		activeToolReason = "canceled"
-	} else if err != nil && m.lastOutcome != turnOutcomeIncomplete && m.lastOutcome != turnOutcomePaused {
+	} else if err != nil && m.lastOutcome != turnfmt.OutcomeIncomplete && m.lastOutcome != turnfmt.OutcomePaused {
 		activeToolReason = "failed"
 	}
 	// A partially persisted turn keeps its completed iterations — reasoning
@@ -417,26 +418,26 @@ func (r *managedREPL) settleTurn(tab *replTab, err error) {
 		unsavedSuffix = " · not saved"
 	}
 	switch {
-	case m.lastOutcome == turnOutcomeDone:
+	case m.lastOutcome == turnfmt.OutcomeDone:
 		m.finishAssistantBlock("")
 		if !m.turnHasOutput {
 			m.appendNoticeLine("No response")
 		}
-	case m.lastOutcome == turnOutcomeIncomplete:
+	case m.lastOutcome == turnfmt.OutcomeIncomplete:
 		// A cap is news like a failure but settles like success: completed
 		// work is persisted, queued input still flows, and the prompt is not
 		// clawed back — matching how hydration treats an interrupted turn.
-		label := turnOutcomeLabel(m.lastOutcome) + unsavedSuffix
+		label := turnfmt.OutcomeLabel(m.lastOutcome) + unsavedSuffix
 		m.finishAssistantBlock(label)
 		m.labelTurnOutcome(label)
 		if !m.turnHasOutput {
 			m.appendNoticeLine("No response")
 		}
-	case m.lastOutcome == turnOutcomePaused:
-		m.finishAssistantBlock(retryPausedLabel + unsavedSuffix)
-		m.labelTurnOutcome(retryPausedLabel + unsavedSuffix)
+	case m.lastOutcome == turnfmt.OutcomePaused:
+		m.finishAssistantBlock(turnfmt.RetryPausedLabel + unsavedSuffix)
+		m.labelTurnOutcome(turnfmt.RetryPausedLabel + unsavedSuffix)
 		m.appendNoticeLine("Continue explicitly when ready; no automatic retry")
-	case m.lastOutcome == turnOutcomeCanceled:
+	case m.lastOutcome == turnfmt.OutcomeCanceled:
 		m.finishAssistantBlock("canceled" + unsavedSuffix)
 		m.labelTurnOutcome("canceled" + unsavedSuffix)
 		m.restoreTurnInput(m.currentTurn, m.currentPersistence)
@@ -452,33 +453,33 @@ func (r *managedREPL) settleTurn(tab *replTab, err error) {
 	// tab is shown, and a notice line. Cancellation is user-initiated.
 	if m.hidden {
 		switch m.lastOutcome {
-		case turnOutcomeDone:
+		case turnfmt.OutcomeDone:
 			m.unseenOutcome = m.lastOutcome
-			m.signalHiddenLocked(signalTurnDone, formatElapsed(m.lastElapsed))
-		case turnOutcomeFailed:
+			m.signalHiddenLocked(signalTurnDone, turnfmt.FormatElapsed(m.lastElapsed))
+		case turnfmt.OutcomeFailed:
 			m.unseenOutcome = m.lastOutcome
 			m.signalHiddenLocked(signalTurnFailed, style.Truncate(err.Error(), 120))
-		case turnOutcomePaused:
+		case turnfmt.OutcomePaused:
 			m.unseenOutcome = m.lastOutcome
-			m.signalHiddenLocked(signalTurnPaused, formatElapsed(m.lastElapsed))
-		case turnOutcomeIncomplete:
+			m.signalHiddenLocked(signalTurnPaused, turnfmt.FormatElapsed(m.lastElapsed))
+		case turnfmt.OutcomeIncomplete:
 			// err is nil for a token cap, so the detail is elapsed, not err.
 			m.unseenOutcome = m.lastOutcome
-			m.signalHiddenLocked(signalTurnIncomplete, formatElapsed(m.lastElapsed))
+			m.signalHiddenLocked(signalTurnIncomplete, turnfmt.FormatElapsed(m.lastElapsed))
 		}
 	}
 	// A long turn settling is the "walk away and get pinged" moment; a quick
 	// one never gave the user time to leave. Cancellation is user-initiated,
 	// so only done/failed/incomplete notify.
-	if m.lastElapsed >= notifyMinTurn && m.lastOutcome != turnOutcomeCanceled {
-		body := "done in " + coarseElapsed(m.lastElapsed)
+	if m.lastElapsed >= notifyMinTurn && m.lastOutcome != turnfmt.OutcomeCanceled {
+		body := "done in " + turnfmt.CoarseElapsed(m.lastElapsed)
 		switch m.lastOutcome {
-		case turnOutcomeFailed:
-			body = "failed after " + coarseElapsed(m.lastElapsed)
-		case turnOutcomePaused:
-			body = retryPausedLabel + " after " + coarseElapsed(m.lastElapsed)
-		case turnOutcomeIncomplete:
-			body = "incomplete after " + coarseElapsed(m.lastElapsed)
+		case turnfmt.OutcomeFailed:
+			body = "failed after " + turnfmt.CoarseElapsed(m.lastElapsed)
+		case turnfmt.OutcomePaused:
+			body = turnfmt.RetryPausedLabel + " after " + turnfmt.CoarseElapsed(m.lastElapsed)
+		case turnfmt.OutcomeIncomplete:
+			body = "incomplete after " + turnfmt.CoarseElapsed(m.lastElapsed)
 		}
 		if preview := compactQueuePreview(m.currentPrompt); preview != "" {
 			body += " — " + preview
@@ -488,7 +489,7 @@ func (r *managedREPL) settleTurn(tab *replTab, err error) {
 	m.currentAssistant = -1
 	m.resetAssistantStream()
 	m.turnStarted = time.Time{}
-	m.state = turnStateIdle
+	m.state = turnfmt.StateIdle
 	m.currentPrompt = ""
 	m.currentTurn = managedTurnInput{}
 	m.currentPersistence = nil
@@ -579,8 +580,8 @@ func (r *managedREPL) abandonCanceledTurn(tab *replTab) {
 	m.toolName = ""
 	m.settleTurnActivity("canceled", true)
 	m.denyApprovalLocked()
-	m.state = turnStateIdle
-	m.lastOutcome = turnOutcomeCanceled
+	m.state = turnfmt.StateIdle
+	m.lastOutcome = turnfmt.OutcomeCanceled
 	m.settleTurnDock()
 	m.attachTurnDockTrailer()
 	restored := cloneManagedTurn(m.currentTurn)
@@ -599,8 +600,8 @@ func (r *managedREPL) abandonCanceledTurn(tab *replTab) {
 func (r *managedREPL) handleInterrupt() bool {
 	m := r.model
 	if !m.busy {
-		if !m.ed.empty() {
-			m.ed.clear()
+		if !m.ed.Empty() {
+			m.ed.Clear()
 			return false
 		}
 		return r.requestIdleQuitLocked()

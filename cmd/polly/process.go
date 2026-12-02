@@ -75,6 +75,8 @@ func (e *shutdownSignal) Error() string {
 	return e.signal.String()
 }
 
+func (e *shutdownSignal) IsShutdownSignal() bool { return true }
+
 // splitSignalError finds the process signal while retaining independent
 // cleanup failures joined during deferred unwinding. The expected signal branch
 // stays silent, but losing the session/store/tool cleanup error would hide

@@ -9,6 +9,7 @@ import (
 
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/headlessscreen"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/termimg"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnfmt"
 	"github.com/alexschlessinger/pollytool/control"
 	"github.com/alexschlessinger/pollytool/sessions"
 	"github.com/alexschlessinger/pollytool/tools"
@@ -24,7 +25,7 @@ func TestPausedTabActivityCountsAsSettled(t *testing.T) {
 	r := newManagedREPL(&Config{}, "root", 0, 0)
 	root := r.visibleTab()
 	childModel := newReplModel()
-	childModel.unseenOutcome = turnOutcomePaused
+	childModel.unseenOutcome = turnfmt.OutcomePaused
 	child := &replTab{name: "child-1", model: childModel, parent: root}
 	r.tabs = append(r.tabs, child)
 
@@ -74,7 +75,7 @@ func TestModalEmptyListSelectionNeverGoesNegative(t *testing.T) {
 		items: []replModalItem{{label: "alpha", value: "alpha"}},
 	}
 	// Filter out all items so filteredItems() is empty.
-	m.input.setText("zzz")
+	m.input.SetText("zzz")
 	m.visible = 5
 	r.openModal(m)
 
@@ -88,7 +89,7 @@ func TestModalEmptyListSelectionNeverGoesNegative(t *testing.T) {
 	}
 
 	// Even if selected were somehow negative before items reappear, Enter/F2/toggle must clamp safely.
-	m.input.clear()
+	m.input.Clear()
 	m.selected = -1
 	m.onEditTitle = func(string) {}
 	if m.toggle(true) {

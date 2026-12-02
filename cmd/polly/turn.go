@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnfmt"
 	"github.com/alexschlessinger/pollytool/llm"
 	"github.com/alexschlessinger/pollytool/messages"
 	"github.com/alexschlessinger/pollytool/sessions"
@@ -46,8 +47,8 @@ type turnExecution struct {
 	// answer block prints once, after the run, instead of streaming.
 	settledOutput bool
 	stats         turnToolStats
-	usage         turnUsage
-	agg           *turnAggregate
+	usage         turnfmt.Usage
+	agg           *turnfmt.Aggregate
 	// wroteWorkspace records that a call in this turn may have changed the
 	// workspace. The turn-end report costs a full snapshot, so a turn made
 	// only of reads skips it; a tool that does not declare ReadsOnly counts
@@ -179,13 +180,13 @@ func (t *turnExecution) completionRequest(history []messages.ChatMessage) (*llm.
 	window := 0
 	if info, host, ok := t.state.modelInfoFor(t.ctx, t.settings.Model, t.settings.ModelHost); ok {
 		window = info.EffectiveCapabilities(host).ContextWindow()
-		t.usage.rates = modelRatesFor(info, host)
+		t.usage.Rates = turnfmt.ModelRatesFor(info, host)
 	}
-	t.usage.compactRates = t.usage.rates
+	t.usage.CompactRates = t.usage.Rates
 	if model := t.settings.CompactModel; model != "" && model != t.settings.Model {
-		t.usage.compactRates = turnRates{}
+		t.usage.CompactRates = turnfmt.Rates{}
 		if info, host, ok := t.state.modelInfoFor(t.ctx, model, ""); ok {
-			t.usage.compactRates = modelRatesFor(info, host)
+			t.usage.CompactRates = turnfmt.ModelRatesFor(info, host)
 		}
 	}
 	// The agent clamps the limit to each model's window and reports the
@@ -232,8 +233,8 @@ func (t *turnExecution) callbacks() *llm.AgentCallbacks {
 		OnModelAttempt: t.audit.modelAttempt,
 		OnModelRequest: func(iteration, attempt int) {
 			trimLeadingNL = false
-			t.usage.beginAttempt()
-			t.agg.parentBeginAttempt()
+			t.usage.BeginAttempt()
+			t.agg.ParentBeginAttempt()
 			if ui, ok := turnUI.(attemptTurnUI); ok {
 				ui.ModelAttemptStarted(iteration, attempt)
 			}
@@ -242,7 +243,7 @@ func (t *turnExecution) callbacks() *llm.AgentCallbacks {
 		OnRetry: func(event llm.RetryEvent) {
 			t.audit.retry(event)
 			if event.Waiting {
-				t.agg.parentGeneratingPause()
+				t.agg.ParentGeneratingPause()
 			}
 			// HTTP retry notifications may arrive on a provider goroutine.
 			// They touch only the UI's locked status, never usage bookkeeping.
@@ -262,26 +263,26 @@ func (t *turnExecution) callbacks() *llm.AgentCallbacks {
 		OnReasoning: func(content string) {
 			trimLeadingNL = true
 			if content != "" {
-				t.agg.parentGeneratingStart()
+				t.agg.ParentGeneratingStart()
 			}
 			turnUI.ShowThinking(content)
-			t.usage.streamed(content)
+			t.usage.Streamed(content)
 			t.pushUsage()
 		},
 		OnCommentary: func(text messages.AssistantText, _ bool) {
 			turnUI.ThinkingEnded()
 			if text.Text != "" {
-				t.agg.parentGeneratingStart()
+				t.agg.ParentGeneratingStart()
 			}
-			t.usage.streamed(text.Text)
+			t.usage.Streamed(text.Text)
 			t.pushUsage()
 		},
 		OnContent: func(content string) {
 			turnUI.ThinkingEnded()
 			if content != "" {
-				t.agg.parentGeneratingStart()
+				t.agg.ParentGeneratingStart()
 			}
-			t.usage.streamed(content)
+			t.usage.Streamed(content)
 			t.pushUsage()
 			if config.SchemaPath != "" {
 				return
@@ -302,7 +303,7 @@ func (t *turnExecution) callbacks() *llm.AgentCallbacks {
 			turnUI.AppendAssistantText(content)
 		},
 		OnToolStart: func(calls []messages.ChatMessageToolCall) {
-			t.agg.parentGeneratingPause()
+			t.agg.ParentGeneratingPause()
 			turnUI.AppendToolStart(calls)
 		},
 		// A spawned child's approvals come back through this turn's UI.
@@ -335,34 +336,34 @@ func (t *turnExecution) callbacks() *llm.AgentCallbacks {
 		OnError:            func(err error) {},
 		BeforeFirstRequest: t.persistUser,
 		OnRequestProjection: func(_ int, stats llm.ProjectionStats) {
-			t.usage.project(stats)
-			t.state.recordBudget(t.settings, t.usage.budget)
-			turnUI.RecordContextUsage(t.usage.used, t.usage.estimated, t.usage.budget)
+			t.usage.Project(stats)
+			t.state.recordBudget(t.settings, t.usage.Budget)
+			turnUI.RecordContextUsage(t.usage.Used, t.usage.Estimated, t.usage.Budget)
 			t.pushUsage()
 		},
 		OnUsageProgress: func(usage llm.UsageUpdate) {
-			t.usage.progress(usage)
+			t.usage.Progress(usage)
 			t.pushUsage()
 		},
 		OnCompactionUsage: func(model string, usage llm.UsageUpdate) {
-			t.usage.compacted(model, usage)
+			t.usage.Compacted(model, usage)
 			t.pushUsage()
 		},
 		OnIterationUsage: func(_ int, in, out int) {
 			turnUI.ThinkingEnded()
-			t.agg.parentGeneratingPause()
-			t.usage.record(in, out)
+			t.agg.ParentGeneratingPause()
+			t.usage.Record(in, out)
 			t.pushUsage()
 			// Without a reported input, the request's own size stands.
 			if in > 0 {
-				turnUI.RecordContextUsage(t.usage.used, false, t.usage.budget)
+				turnUI.RecordContextUsage(t.usage.Used, false, t.usage.Budget)
 			}
 		},
 	}
 	if ui, ok := turnUI.(attemptTurnUI); ok && ui.SupportsAttemptRecovery() {
 		callbacks.OnAttemptAborted = func(iteration, attempt int, err error) {
-			t.agg.parentGeneratingPause()
-			t.usage.abortAttempt()
+			t.agg.ParentGeneratingPause()
+			t.usage.AbortAttempt()
 			trimLeadingNL = false
 			ui.ModelAttemptAborted(iteration, attempt, err)
 			t.pushUsage()
@@ -373,14 +374,14 @@ func (t *turnExecution) callbacks() *llm.AgentCallbacks {
 
 // pushUsage shows the turn's tokens and, when it can be known, its cost.
 func (t *turnExecution) pushUsage() {
-	in, out, estimated := t.usage.tokens()
-	cost := t.usage.cost()
-	totIn, totOut, genOut, inEst, outEst := t.usage.totalTokens()
-	t.agg.setParent(totIn, totOut, genOut, inEst, outEst, cost)
+	in, out, estimated := t.usage.Tokens()
+	cost := t.usage.Cost()
+	totIn, totOut, genOut, inEst, outEst := t.usage.TotalTokens()
+	t.agg.SetParent(totIn, totOut, genOut, inEst, outEst, cost)
 	t.turnUI.RecordTurnTokens(in, out, estimated)
-	if cost.known {
-		t.turnUI.RecordTurnCost(cost.usd, cost.estimated)
-		t.state.spend.observeTurn(cost)
+	if cost.Known {
+		t.turnUI.RecordTurnCost(cost.USD, cost.Estimated)
+		t.state.spend.ObserveTurn(cost)
 	}
 }
 
@@ -388,14 +389,14 @@ func (t *turnExecution) pushUsage() {
 // and returns them for the meta trailer. The trailer retains peak input usage
 // and total output usage; context usage needs no final reconciliation, since
 // each projection and measured iteration already reported the current value.
-func (t *turnExecution) recordUsage(resp *llm.AgentResponse) (in, out int, cost turnCost) {
+func (t *turnExecution) recordUsage(resp *llm.AgentResponse) (in, out int, cost turnfmt.Cost) {
 	if resp == nil {
-		return 0, 0, turnCost{}
+		return 0, 0, turnfmt.Cost{}
 	}
-	t.usage.settle(resp)
+	t.usage.Settle(resp)
 	t.pushUsage()
-	in, out, _ = t.usage.tokens()
-	return in, out, t.usage.cost()
+	in, out, _ = t.usage.Tokens()
+	return in, out, t.usage.Cost()
 }
 
 // settlePersistence persists everything the run generated, completed or not,
@@ -408,7 +409,7 @@ func (t *turnExecution) recordUsage(resp *llm.AgentResponse) (in, out int, cost 
 // being canceled along with it; the persistence gate stops a detached turn
 // from appending after newer turns already have.
 func (t *turnExecution) settlePersistence(resp *llm.AgentResponse, runErr error) error {
-	hasProgress := resp != nil && (len(resp.AllMessages) > 0 || retryPauseError(runErr))
+	hasProgress := resp != nil && (len(resp.AllMessages) > 0 || turnfmt.RetryPauseError(runErr))
 	if (!hasProgress && (t.audit == nil || !t.inputPersisted)) || !t.turnUI.TurnPersistenceAllowed() {
 		return runErr
 	}
@@ -441,7 +442,7 @@ func (t *turnExecution) persistTurn(ctx context.Context, resp *llm.AgentResponse
 	if resp != nil {
 		durable = durableTurnMessages(resp.AllMessages[resp.PersistedMessages:])
 	}
-	interrupted := runErr != nil && resp != nil && (len(resp.AllMessages) > 0 || retryPauseError(runErr))
+	interrupted := runErr != nil && resp != nil && (len(resp.AllMessages) > 0 || turnfmt.RetryPauseError(runErr))
 	if interrupted {
 		durable = append(durable, interruptedTurnMarker(runErr))
 	}
@@ -576,7 +577,7 @@ func executeTurnWithUserMessage(ctx context.Context, config *Config, state *conv
 	if turnUI == nil {
 		turnUI = newLineTurnUIWithCapabilities(config, inputReader, state.outputCapabilities)
 	}
-	t.agg = newTurnAggregate()
+	t.agg = turnfmt.NewAggregate()
 	t.turnUI = turnUI
 	setTurnModel(turnUI, t.settings.Model, turnModelSpeed(config, state, t.settings))
 	setTurnAggregate(turnUI, t.agg)
@@ -588,12 +589,12 @@ func executeTurnWithUserMessage(ctx context.Context, config *Config, state *conv
 	defer state.setTurnAggregate(nil)
 	activityStart := time.Now()
 	completed := false
-	var cache turnCacheUsage
+	var cache turnfmt.CacheUsage
 	complete := func(reason messages.StopReason, err error) {
 		if !completed {
 			completed = true
-			t.agg.finish()
-			turnUI.CompleteTurn(turnCompletion{Reason: reason, Err: err, Elapsed: time.Since(activityStart), ProgressSaved: err == nil || turnProgressSaved(err), Cache: cache})
+			t.agg.Finish()
+			turnUI.CompleteTurn(turnfmt.Completion{Reason: reason, Err: err, Elapsed: time.Since(activityStart), ProgressSaved: err == nil || turnProgressSaved(err), Cache: cache})
 		}
 	}
 	defer func() {
@@ -629,8 +630,8 @@ func executeTurnWithUserMessage(ctx context.Context, config *Config, state *conv
 	}
 	callbacks := t.callbacks()
 	defer func() {
-		in, out, _ := t.usage.tokens()
-		state.spend.finishTurn(t.usage.cost(), in+out > 0)
+		in, out, _ := t.usage.Tokens()
+		state.spend.FinishTurn(t.usage.Cost(), in+out > 0)
 	}()
 	var resp *llm.AgentResponse
 	if t.todoSession != nil && t.plan != nil && t.plan.Mode == sessions.PlanAccepted {
@@ -660,7 +661,7 @@ func executeTurnWithUserMessage(ctx context.Context, config *Config, state *conv
 	}
 	if resp != nil {
 		for _, msg := range resp.AllMessages {
-			cache.add(msg)
+			cache.Add(msg)
 		}
 	}
 	// One report per turn, and only when a call could have changed the
@@ -695,12 +696,12 @@ func executeTurnWithUserMessage(ctx context.Context, config *Config, state *conv
 	stopReason, code := classifyOutcome(resp, runErr)
 	complete(stopReason, runErr)
 	if config.Metadata {
-		aggSnap := t.agg.snapshot()
+		aggSnap := t.agg.Snapshot()
 		metaIn, metaOut, metaCost := in, out, cost
-		if aggSnap.in > 0 || aggSnap.out > 0 || aggSnap.cost.known {
-			metaIn, metaOut, metaCost = aggSnap.in, aggSnap.out, aggSnap.cost
+		if aggSnap.In > 0 || aggSnap.Out > 0 || aggSnap.Cost.Known {
+			metaIn, metaOut, metaCost = aggSnap.In, aggSnap.Out, aggSnap.Cost
 		}
-		writeMetadata(os.Stderr, buildMetadata(stopReason, resp, runErr, t.settings.Model, &t.stats, metaIn, metaOut, metaCost, aggSnap.throughput, time.Since(turnStart).Milliseconds()))
+		writeMetadata(os.Stderr, buildMetadata(stopReason, resp, runErr, t.settings.Model, &t.stats, metaIn, metaOut, metaCost, aggSnap.Throughput, time.Since(turnStart).Milliseconds()))
 	}
 	return code, runErr
 }

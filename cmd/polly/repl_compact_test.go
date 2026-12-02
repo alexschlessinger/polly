@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnfmt"
 	"github.com/alexschlessinger/pollytool/llm"
 	"github.com/alexschlessinger/pollytool/messages"
 	"github.com/alexschlessinger/pollytool/sessions"
@@ -66,9 +67,9 @@ type compactTestUI struct {
 	out     int
 }
 
-func (u *compactTestUI) AppendNotice(text string)                                    { u.notices = append(u.notices, text) }
-func (u *compactTestUI) RecordContextUsage(used int, _ bool, _ contextBudgetDetails) { u.used = used }
-func (u *compactTestUI) RecordTurnTokens(_, out int, _ bool)                         { u.out = out }
+func (u *compactTestUI) AppendNotice(text string)                                     { u.notices = append(u.notices, text) }
+func (u *compactTestUI) RecordContextUsage(used int, _ bool, _ turnfmt.BudgetDetails) { u.used = used }
+func (u *compactTestUI) RecordTurnTokens(_, out int, _ bool)                          { u.out = out }
 
 func TestCompactCommandRegistryAndValidation(t *testing.T) {
 	if defaultReplCommands.busySafeCommand("/compact") || startupSafeCommand("/compact") {
@@ -292,8 +293,8 @@ func TestManagedCompactionCancellationKeepsHistory(t *testing.T) {
 	if got := testSessionHistory(t, state.session); !reflect.DeepEqual(got, before) {
 		t.Fatal("canceled compaction changed history")
 	}
-	if tab.model.busy || tab.model.ed.text() != "/compact" {
-		t.Fatalf("cancellation did not settle and restore the action: busy=%v draft=%q", tab.model.busy, tab.model.ed.text())
+	if tab.model.busy || tab.model.ed.Text() != "/compact" {
+		t.Fatalf("cancellation did not settle and restore the action: busy=%v draft=%q", tab.model.busy, tab.model.ed.Text())
 	}
 }
 

@@ -30,7 +30,7 @@ func TestFrameLayoutSeatsEveryRegion(t *testing.T) {
 // this split, so the cursor lands where the composer actually starts.
 func TestFrameLayoutShortTerminalCapsComposer(t *testing.T) {
 	r := &managedREPL{model: newReplModel()}
-	r.model.ed.setText("1\n2\n3\n4\n5\n6\n7\n8")
+	r.model.ed.SetText("1\n2\n3\n4\n5\n6\n7\n8")
 	r.model.turnDock.visible = true
 
 	l := r.frameLayoutFor(80, 6)

@@ -10,6 +10,7 @@ import (
 
 	"github.com/alexschlessinger/pollytool/artifacts"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/style"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnfmt"
 	"github.com/alexschlessinger/pollytool/messages"
 )
 
@@ -279,8 +280,8 @@ func (m *replModel) beginManagedTurnState(turn managedTurnInput) {
 	m.busy = true
 	m.canceling = false
 	m.cancelKey = ""
-	m.state = turnStateWaiting
-	m.retry = modelRetryStatus{}
+	m.state = turnfmt.StateWaiting
+	m.retry = turnfmt.RetryStatus{}
 	m.runningTools = 0
 	m.activeToolsPhase = -1
 	m.resetToolDisclosure()
@@ -295,14 +296,14 @@ func (m *replModel) beginManagedTurnState(turn managedTurnInput) {
 	}
 	m.turnHasOutput = false
 	m.outcomeLabeled = false
-	m.lastOutcome = turnOutcomeNone
+	m.lastOutcome = turnfmt.OutcomeNone
 	m.completion = nil
-	m.unseenOutcome = turnOutcomeNone
+	m.unseenOutcome = turnfmt.OutcomeNone
 	// Token counts are per-turn and appear in the dock once reported.
 	m.lastIn = 0
 	m.lastOut = 0
 	m.lastEstimated = false
-	m.lastCost = turnCost{}
+	m.lastCost = turnfmt.Cost{}
 	m.followBottom = true
 }
 
@@ -359,15 +360,15 @@ func (m *replModel) restoreTurnDraft(turn managedTurnInput, persistence *turnPer
 		}
 	}
 	if turn.displayText != originalDisplay {
-		m.hist.rewrite(originalDisplay, turn.displayText)
+		m.hist.Rewrite(originalDisplay, turn.displayText)
 	}
 	m.restoredDraft = &turn
 	m.restoredPersistence = persistence
-	if !m.ed.empty() {
+	if !m.ed.Empty() {
 		return false
 	}
 	m.rememberReferenceSnapshots(turn.userMessage)
-	m.ed.setText(turn.displayText)
+	m.ed.SetText(turn.displayText)
 	return true
 }
 
@@ -441,12 +442,12 @@ func (m *replModel) adoptRestoredDraft(next *replModel) {
 	if m.restoredDraft == next.restoredDraft {
 		return
 	}
-	if m.restoredDraft != nil && m.ed.text() == m.restoredDraft.displayText {
-		m.ed.clear()
+	if m.restoredDraft != nil && m.ed.Text() == m.restoredDraft.displayText {
+		m.ed.Clear()
 	}
 	m.restoredDraft, m.restoredPersistence = next.restoredDraft, next.restoredPersistence
-	if m.restoredDraft != nil && m.ed.empty() {
+	if m.restoredDraft != nil && m.ed.Empty() {
 		m.rememberReferenceSnapshots(m.restoredDraft.userMessage)
-		m.ed.setText(m.restoredDraft.displayText)
+		m.ed.SetText(m.restoredDraft.displayText)
 	}
 }

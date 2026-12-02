@@ -8,6 +8,7 @@ import (
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/markdown"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/style"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/termimg"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnfmt"
 	"github.com/alexschlessinger/pollytool/images"
 	rw "github.com/mattn/go-runewidth"
 	ui "github.com/metaspartan/gotui/v5"
@@ -31,8 +32,8 @@ type transcriptDisplayBlock struct {
 	// activityFields are the chunk headers and activityLabels the words on
 	// them. Both count logical lines of text until the wrap pass turns them
 	// into display rows.
-	activityFields []turnDockPlacement
-	activityLabels []turnDockPlacement // label paint bounds, independent of hitboxes
+	activityFields []turnfmt.DockPlacement
+	activityLabels []turnfmt.DockPlacement // label paint bounds, independent of hitboxes
 	// activityTargets are the line's thought rows, call rows and page
 	// controls, at logical lines of text; a target without a key is a
 	// chunk header, which ends the detail above it. activityLines is how

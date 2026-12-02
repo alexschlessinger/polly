@@ -9,6 +9,7 @@ import (
 
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/style"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/termimg"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnfmt"
 	ui "github.com/metaspartan/gotui/v5"
 )
 
@@ -168,7 +169,7 @@ func (m *replModel) layoutInlineActivityBlock(block *transcriptDisplayBlock, wid
 			cols := style.TextWidth(row)
 			// The row starts at the edge, a rail's width left of a chunk's rows.
 			block.activityTargets = append(block.activityTargets, toolOutputTarget{recordID: p.thought.id, key: m.thoughtPartKey(p.thought, p.segment), action: thoughtPartAction, line: at, x: -activityRailCols, cols: cols})
-			block.activityLabels = append(block.activityLabels, turnDockPlacement{chunk: i + 1, kind: activityThought, X: 2, Y: at, Cols: cols - 2})
+			block.activityLabels = append(block.activityLabels, turnfmt.DockPlacement{Chunk: i + 1, Kind: turnfmt.ActivityThought, X: 2, Y: at, Cols: cols - 2})
 			if text := thoughtTextRows(p.thought, p.segment); len(text) > 0 {
 				for j := range text {
 					text[j] = reasoningBlockIndent + text[j]
@@ -182,9 +183,9 @@ func (m *replModel) layoutInlineActivityBlock(block *transcriptDisplayBlock, wid
 		open := m.chunkOpen(c.key)
 		text, cols, label := renderChunkHeader(c, width, open)
 		at := write(text)
-		block.activityFields = append(block.activityFields, turnDockPlacement{chunk: i + 1, kind: activityAll, Y: at, Cols: cols})
+		block.activityFields = append(block.activityFields, turnfmt.DockPlacement{Chunk: i + 1, Kind: turnfmt.ActivityAll, Y: at, Cols: cols})
 		if label.Cols > 0 {
-			label.chunk, label.Y = i+1, at
+			label.Chunk, label.Y = i+1, at
 			block.activityLabels = append(block.activityLabels, label)
 		}
 		// A header ends the detail above it: the row before never claims it.
@@ -293,11 +294,11 @@ func layoutToolOutputLinks(starts []int, firstLine, endLine int, targets []toolO
 // activityDisplayRows turns placements that count logical lines of a block's
 // text into ones that count its display rows, by the wrap pass's line
 // starts. shift is how many lines the spacing pass put above the layout's.
-func activityDisplayRows(starts []int, shift int, placements []turnDockPlacement) []turnDockPlacement {
+func activityDisplayRows(starts []int, shift int, placements []turnfmt.DockPlacement) []turnfmt.DockPlacement {
 	if len(placements) == 0 {
 		return nil
 	}
-	out := make([]turnDockPlacement, len(placements))
+	out := make([]turnfmt.DockPlacement, len(placements))
 	for i, p := range placements {
 		if line := shift + p.Y; len(starts) > 0 {
 			p.Y = starts[min(max(0, line), len(starts)-1)]
@@ -429,7 +430,7 @@ func (r *managedREPL) selectedInlineAction() (inspectorKeyboardAction, bool) {
 
 func (r *managedREPL) handleInlineActionKey(e ui.Event) bool {
 	m := r.model
-	if r.inspectorFocused() || r.frameSearching() || m.pasting || m.hist.searching || m.approval != nil || e.Type != ui.KeyboardEvent {
+	if r.inspectorFocused() || r.frameSearching() || m.pasting || m.hist.Searching() || m.approval != nil || e.Type != ui.KeyboardEvent {
 		m.inlineKeyboardAction = ""
 		return false
 	}

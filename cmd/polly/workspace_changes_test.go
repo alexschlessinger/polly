@@ -269,9 +269,9 @@ func TestWorkspaceStartupAsync(t *testing.T) {
 				t.Fatal(err)
 			}
 			r.model.mu.Lock()
-			r.model.ed.setText("hello")
+			r.model.ed.SetText("hello")
 			r.submitComposerLocked()
-			r.model.ed.setText("/swarm resume member")
+			r.model.ed.SetText("/swarm resume member")
 			r.submitComposerLocked()
 			r.model.mu.Unlock()
 			if r.model.busy || len(r.model.queue) != 2 {

@@ -47,7 +47,7 @@ func (r *managedREPL) inspectorAction(action string) {
 		r.resizeInspector(-1)
 	case "find":
 		i.searching = true
-		i.searchInput.setText(s.search)
+		i.searchInput.SetText(s.search)
 	case "parent":
 		i.searching = false
 		if i.target.kind == agentsViewKind {
@@ -127,7 +127,7 @@ func (r *managedREPL) inspectorFind() {
 	w := r.workspace()
 	i := &w.inspector
 	s := w.viewState(i.target)
-	s.search = i.searchInput.text()
+	s.search = i.searchInput.Text()
 	i.searching = false
 	if s.search == "" || i.current == nil || i.current.model == nil {
 		return
@@ -193,14 +193,14 @@ func (r *managedREPL) viewSearchKey(e ui.Event) bool {
 	case "<Enter>":
 		r.inspectorFind()
 	case "<Backspace>":
-		text := i.searchInput.text()
+		text := i.searchInput.Text()
 		if text != "" {
 			_, size := utf8.DecodeLastRuneInString(text)
-			i.searchInput.setText(text[:len(text)-size])
+			i.searchInput.SetText(text[:len(text)-size])
 		}
 	default:
 		if !strings.HasPrefix(e.ID, "<") {
-			i.searchInput.setText(i.searchInput.text() + e.ID)
+			i.searchInput.SetText(i.searchInput.Text() + e.ID)
 		}
 	}
 	return true
@@ -259,7 +259,7 @@ func (r *managedREPL) inspectorFocused() bool {
 // with the composer, whose history recall and paging they drive. Control-key
 // editor shortcuts and text input always address the composer.
 func (r *managedREPL) handleFocusedNavigation(e ui.Event) bool {
-	if !r.inspectorFocused() || r.model.hist.searching {
+	if !r.inspectorFocused() || r.model.hist.Searching() {
 		return false
 	}
 	return r.navigateView(e)

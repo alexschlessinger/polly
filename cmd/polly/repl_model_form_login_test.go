@@ -58,8 +58,8 @@ func TestModelFormShowsTheAccountForASignedInProvider(t *testing.T) {
 	formKey(r, "x")
 	formKey(r, "<Backspace>")
 	formKey(r, "<Left>")
-	if f.keyChanged || f.key.text() != "" || f.err != "" {
-		t.Fatalf("typing on the account row: changed %v, key %q, err %q", f.keyChanged, f.key.text(), f.err)
+	if f.keyChanged || f.key.Text() != "" || f.err != "" {
+		t.Fatalf("typing on the account row: changed %v, key %q, err %q", f.keyChanged, f.key.Text(), f.err)
 	}
 	// Another provider brings the key row back.
 	r.selectFormProvider(f, "openai")
@@ -76,7 +76,7 @@ func TestModelFormShowsTheAccountForASignedInProvider(t *testing.T) {
 	if !strings.Contains(text, "Account   not signed in") || !strings.Contains(text, "/login codex") {
 		t.Fatalf("form = %q", text)
 	}
-	f.model.setText("gpt-5.5")
+	f.model.SetText("gpt-5.5")
 	formKey(r, "<Enter>")
 	if r.model.modal == nil || f.err != "Sign in first: /login codex" || f.focus != formFieldKey {
 		t.Fatalf("apply while signed out: modal %v, err %q, focus %d", r.model.modal != nil, f.err, f.focus)

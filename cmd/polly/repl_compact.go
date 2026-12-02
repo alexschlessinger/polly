@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnfmt"
 	"github.com/alexschlessinger/pollytool/llm"
 	"github.com/alexschlessinger/pollytool/messages"
 )
@@ -48,9 +49,9 @@ func executeCompaction(ctx context.Context, config *Config, state *conversationS
 	defer ui.Stop()
 	started := time.Now()
 	defer func() {
-		in, out, _ := t.usage.tokens()
-		state.spend.finishTurn(t.usage.cost(), in+out > 0)
-		ui.CompleteTurn(turnCompletion{Err: finalErr, Elapsed: time.Since(started), ProgressSaved: finalErr == nil})
+		in, out, _ := t.usage.Tokens()
+		state.spend.FinishTurn(t.usage.Cost(), in+out > 0)
+		ui.CompleteTurn(turnfmt.Completion{Err: finalErr, Elapsed: time.Since(started), ProgressSaved: finalErr == nil})
 	}()
 	history, err := state.session.GetHistory(ctx)
 	if err != nil {
@@ -76,16 +77,16 @@ func executeCompaction(ctx context.Context, config *Config, state *conversationS
 			}
 		},
 		OnCompactionUsage: func(model string, usage llm.UsageUpdate) {
-			t.usage.compacted(model, usage)
+			t.usage.Compacted(model, usage)
 			t.pushUsage()
 		},
 	})
 	if response != nil {
-		t.usage.settle(response)
+		t.usage.Settle(response)
 		// Normal turns show peak input excluding summary calls; here the
 		// summary calls are the entire operation.
 		for _, msg := range response.AllMessages {
-			t.usage.peakIn = max(t.usage.peakIn, msg.GetInputTokens())
+			t.usage.PeakIn = max(t.usage.PeakIn, msg.GetInputTokens())
 		}
 		t.pushUsage()
 	}
@@ -143,7 +144,7 @@ func executeCompaction(ctx context.Context, config *Config, state *conversationS
 		return nil
 	}
 	stats := response.Projection
-	budget := contextBudgetDetails{window: stats.Window, input: stats.Budget, response: stats.MaxTokens, learned: stats.Learned}
+	budget := turnfmt.BudgetDetails{Window: stats.Window, Input: stats.Budget, Response: stats.MaxTokens, Learned: stats.Learned}
 	state.recordBudget(t.settings, budget)
 	ui.RecordContextUsage(stats.CountedTokens, !stats.Counted, budget)
 	ui.AppendNotice(llm.CompactionNote(*marker, summaryModel) + " · saved to this session · original transcript retained")

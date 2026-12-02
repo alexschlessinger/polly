@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnfmt"
 	"github.com/alexschlessinger/pollytool/llm"
 	"github.com/alexschlessinger/pollytool/messages"
 	"github.com/alexschlessinger/pollytool/sessions"
@@ -190,7 +191,7 @@ func TestTurnAuditRequestTimeoutIsNotRootInterruption(t *testing.T) {
 	if err := session.AddMessage(context.Background(), execution.audit.input(messages.ChatMessage{Role: messages.MessageRoleUser, Content: "hello"})); err != nil {
 		t.Fatal(err)
 	}
-	if err := execution.settlePersistence(&llm.AgentResponse{}, pause); !retryPauseError(err) {
+	if err := execution.settlePersistence(&llm.AgentResponse{}, pause); !turnfmt.RetryPauseError(err) {
 		t.Fatalf("pause not saved: %v", err)
 	}
 	audits := savedTurnAudits(t, session)
@@ -350,7 +351,7 @@ func TestTurnAuditDoesNotRenderOrReachProvider(t *testing.T) {
 		before.hydrateHistory(history, "test")
 		withAudit := append(append([]messages.ChatMessage(nil), history...), marker)
 		after.hydrateHistory(withAudit, "test")
-		if before.fullTranscript() != after.fullTranscript() || before.ed.text() != after.ed.text() || before.restoreDraftNext != after.restoreDraftNext {
+		if before.fullTranscript() != after.fullTranscript() || before.ed.Text() != after.ed.Text() || before.restoreDraftNext != after.restoreDraftNext {
 			t.Fatalf("audit changed hydrated display or draft: before=%q after=%q", before.fullTranscript(), after.fullTranscript())
 		}
 	}

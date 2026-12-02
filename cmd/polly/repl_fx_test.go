@@ -1,7 +1,6 @@
 package main
 
 import (
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,6 +10,8 @@ import (
 	"time"
 
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/style"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/termfx"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnfmt"
 	"github.com/alexschlessinger/pollytool/llm"
 	"github.com/alexschlessinger/pollytool/messages"
 	"github.com/alexschlessinger/pollytool/swarm"
@@ -25,7 +26,7 @@ func TestStreamCursorOnlyWhileStreaming(t *testing.T) {
 	m.appendAssistant("partial answer")
 
 	// Waiting/thinking/tool states stream no visible text, so no caret.
-	for _, s := range []turnState{turnStateWaiting, turnStateThinking, turnStateTool} {
+	for _, s := range []turnfmt.State{turnfmt.StateWaiting, turnfmt.StateThinking, turnfmt.StateTool} {
 		m.state = s
 		m.refreshStreamCursor()
 		if got := strings.Join(m.transcriptDisplayBlocks(), "\n"); strings.Contains(got, streamCursorGlyph) {
@@ -33,7 +34,7 @@ func TestStreamCursorOnlyWhileStreaming(t *testing.T) {
 		}
 	}
 
-	m.state = turnStateStreaming
+	m.state = turnfmt.StateStreaming
 	m.refreshStreamCursor()
 	blocks := m.transcriptDisplayBlocks()
 	last := blocks[len(blocks)-1]
@@ -61,7 +62,7 @@ func TestStreamCursorPulseInvalidatesVisualCache(t *testing.T) {
 	m := newReplModel()
 	m.beginTurn("explain")
 	m.appendAssistant("answer")
-	m.state = turnStateStreaming
+	m.state = turnfmt.StateStreaming
 
 	m.turnStarted = time.Now()
 	m.refreshStreamCursor()
@@ -93,7 +94,7 @@ func TestFrameTitleReflectsTurnState(t *testing.T) {
 	}
 
 	m.beginTurn("explain")
-	m.state = turnStateThinking
+	m.state = turnfmt.StateThinking
 	m.turnStarted = time.Now().Add(-12 * time.Second)
 	if got := m.frameTitle(); got != "polly · mychat — thinking · 12s" {
 		t.Fatalf("busy title = %q", got)
@@ -106,7 +107,7 @@ func TestFrameTitleReflectsTurnState(t *testing.T) {
 	m.approval = nil
 
 	m.busy = false
-	m.lastOutcome = turnOutcomeDone
+	m.lastOutcome = turnfmt.OutcomeDone
 	m.lastElapsed = 1800 * time.Millisecond
 	if got := m.frameTitle(); got != "polly · mychat — done · 1.8s" {
 		t.Fatalf("done title = %q", got)
@@ -114,7 +115,7 @@ func TestFrameTitleReflectsTurnState(t *testing.T) {
 
 	// The placeholder context name is not worth a title segment.
 	m.status.contextName = "-"
-	m.lastOutcome = turnOutcomeFailed
+	m.lastOutcome = turnfmt.OutcomeFailed
 	if got := m.frameTitle(); got != "polly — failed" {
 		t.Fatalf("failed title = %q", got)
 	}
@@ -122,20 +123,20 @@ func TestFrameTitleReflectsTurnState(t *testing.T) {
 
 func TestFrameProgressStates(t *testing.T) {
 	m := newReplModel()
-	if got := m.frameProgress(); got != progressNone {
+	if got := m.frameProgress(); got != termfx.ProgressNone {
 		t.Fatalf("idle progress = %q", got)
 	}
 	m.busy = true
-	if got := m.frameProgress(); got != progressBusy {
+	if got := m.frameProgress(); got != termfx.ProgressBusy {
 		t.Fatalf("busy progress = %q", got)
 	}
 	m.busy = false
-	m.lastOutcome = turnOutcomeFailed
-	if got := m.frameProgress(); got != progressFail {
+	m.lastOutcome = turnfmt.OutcomeFailed
+	if got := m.frameProgress(); got != termfx.ProgressFail {
 		t.Fatalf("failed progress = %q", got)
 	}
-	m.lastOutcome = turnOutcomeDone
-	if got := m.frameProgress(); got != progressNone {
+	m.lastOutcome = turnfmt.OutcomeDone
+	if got := m.frameProgress(); got != termfx.ProgressNone {
 		t.Fatalf("done progress = %q", got)
 	}
 }
@@ -221,39 +222,11 @@ func TestFocusEventsUpdateModel(t *testing.T) {
 	// Focus reports are never input, even mid-paste.
 	r.model.pasting = true
 	r.handleEvent(ui.Event{Type: ui.KeyboardEvent, ID: focusLostID})
-	if !r.model.ed.empty() {
-		t.Fatalf("focus event leaked into the editor: %q", r.model.ed.text())
+	if !r.model.ed.Empty() {
+		t.Fatalf("focus event leaked into the editor: %q", r.model.ed.Text())
 	}
 	if r.model.focused {
 		t.Fatal("focus lost during paste should still be recorded")
-	}
-}
-
-func TestSupportsProgressOSC(t *testing.T) {
-	env := func(vals map[string]string) func(string) string {
-		return func(k string) string { return vals[k] }
-	}
-	if supportsProgressOSC(env(map[string]string{"TERM_PROGRAM": "iTerm.app"})) {
-		t.Fatal("iTerm2 must not receive OSC 9;4 — it parses OSC 9 as a notification")
-	}
-	if !supportsProgressOSC(env(map[string]string{"TERM_PROGRAM": "ghostty"})) {
-		t.Fatal("ghostty supports OSC 9;4 progress")
-	}
-	if !supportsProgressOSC(env(map[string]string{"WT_SESSION": "some-guid"})) {
-		t.Fatal("Windows Terminal supports OSC 9;4 progress")
-	}
-	if supportsProgressOSC(env(nil)) {
-		t.Fatal("unknown terminal should get no progress writes")
-	}
-}
-
-func TestSanitizeNoticeStripsControlRunes(t *testing.T) {
-	got := sanitizeNotice("done\x1b]9;evil\x07 in 30s\n")
-	if strings.ContainsAny(got, "\x1b\x07\n") {
-		t.Fatalf("control runes survived: %q", got)
-	}
-	if !strings.Contains(got, "evil") || !strings.Contains(got, "in 30s") {
-		t.Fatalf("printable text should survive: %q", got)
 	}
 }
 
@@ -479,11 +452,11 @@ func TestClearDuringReasoningStartsOneCleanDisclosure(t *testing.T) {
 	m.beginTurn("explain")
 	tui := &gotuiTurnUI{repl: r, model: r.model, config: r.config}
 	tui.ShowThinking("reasoning before clear")
-	m.disclosurePlacements[activityThought] = []disclosurePlacement{{key: "stale", Cols: 10}}
+	m.disclosurePlacements[turnfmt.ActivityThought] = []disclosurePlacement{{key: "stale", Cols: 10}}
 	m.clearDisplay()
-	if m.reasoningRecords.count() != 0 || m.reasoningRecords.count() != 0 || len(m.disclosurePlacements[activityThought]) != 0 || m.currentReasoningRecord() != nil {
+	if m.reasoningRecords.count() != 0 || m.reasoningRecords.count() != 0 || len(m.disclosurePlacements[turnfmt.ActivityThought]) != 0 || m.currentReasoningRecord() != nil {
 		t.Fatalf("clear retained reasoning state: records=%d at=%d placements=%d current=%#v",
-			m.reasoningRecords.count(), m.reasoningRecords.count(), len(m.disclosurePlacements[activityThought]), m.currentReasoningRecord())
+			m.reasoningRecords.count(), m.reasoningRecords.count(), len(m.disclosurePlacements[turnfmt.ActivityThought]), m.currentReasoningRecord())
 	}
 
 	tui.ShowThinking("reasoning after clear")
@@ -652,7 +625,7 @@ func TestCompletedThoughtKeepsItsRow(t *testing.T) {
 	}
 
 	rows := m.transcriptRows(width)
-	if visible := m.visibleDisclosurePlacements(fullViewport(len(rows), width), activityAll); len(visible) != 0 {
+	if visible := m.visibleDisclosurePlacements(fullViewport(len(rows), width), turnfmt.ActivityAll); len(visible) != 0 {
 		t.Fatalf("a thought row was laid out as a fold: %#v", visible)
 	}
 	link := thoughtLink(t, m, width, record.id, 0)
@@ -688,7 +661,7 @@ func TestActivityTickerWhileScrolledUp(t *testing.T) {
 	// Singular row, and live activity while a turn runs. The ticker shows the
 	// busy label but not the elapsed timer (that lives in the status row).
 	m.busy = true
-	m.state = turnStateTool
+	m.state = turnfmt.StateTool
 	m.toolName = "bash"
 	m.turnStarted = time.Now().Add(-8 * time.Second)
 	got = m.activityTicker(52, 30, 21)
@@ -783,7 +756,7 @@ func TestLineToggleAddressesOneLine(t *testing.T) {
 	ids := append([]int64(nil), m.turnToolDisclosureIDs...)
 
 	// A toggle addresses the line of the record it names and no other.
-	if !m.toggleDisclosureGroup(activityTools, ids, 0) {
+	if !m.toggleDisclosureGroup(turnfmt.ActivityTools, ids, 0) {
 		t.Fatal("line toggle returned false")
 	}
 	if first, second := m.toolDisclosures.get(ids[0]), m.toolDisclosures.get(ids[1]); !m.lineOpenOf(first) || m.lineOpenOf(second) {
@@ -818,61 +791,13 @@ func TestNewTerminalFXUnwrapsScreenDecorators(t *testing.T) {
 	base := &fakePrintableScreen{}
 	var painter framePainter
 	wrapped := themedScreen{painter.track(base)}
-	p := screenPrinter(wrapped)
+	p := termfx.ScreenPrinter(wrapped)
 	if p == nil {
 		t.Fatal("screenPrinter failed to unwrap themedScreen/trackedPaintScreen")
 	}
 	p.Print("\x1b]7501;state=idle:app=polly\x1b\\")
 	if len(base.writes) != 1 || base.writes[0] != "\x1b]7501;state=idle:app=polly\x1b\\" {
 		t.Fatalf("unexpected writes = %q", base.writes)
-	}
-}
-
-func TestSupportsProgramStatusOSC(t *testing.T) {
-	env := func(vals map[string]string) func(string) string {
-		return func(k string) string { return vals[k] }
-	}
-	if !supportsProgramStatusOSC(env(map[string]string{"REX_SESSION": "session:1"})) {
-		t.Fatal("REX_SESSION should enable OSC 7501")
-	}
-	if !supportsProgramStatusOSC(env(map[string]string{"REX_BLOCK": "block:1"})) {
-		t.Fatal("REX_BLOCK should enable OSC 7501")
-	}
-	if supportsProgramStatusOSC(env(map[string]string{"TERM_PROGRAM": "ghostty"})) {
-		t.Fatal("non-Rex terminals should not emit OSC 7501 by default")
-	}
-}
-
-func TestFormatProgramStatusOSC(t *testing.T) {
-	seq := formatProgramStatusOSC(programStatusRecord{
-		State: "blocked",
-		Kind:  "permission",
-		App:   "polly",
-		Msg:   "Approve bash\n\x1b]7501;evil\x07",
-	})
-	if !strings.HasPrefix(seq, "\x1b]7501;") || !strings.HasSuffix(seq, "\x1b\\") {
-		t.Fatalf("malformed OSC 7501 wrapper: %q", seq)
-	}
-	body := strings.TrimSuffix(strings.TrimPrefix(seq, "\x1b]7501;"), "\x1b\\")
-	if !strings.Contains(body, "state=blocked:kind=permission:app=polly:msg=") {
-		t.Fatalf("unexpected OSC 7501 body: %q", body)
-	}
-	_, b64, ok := strings.Cut(body, "msg=")
-	if !ok {
-		t.Fatalf("missing msg in %q", body)
-	}
-	decoded, err := base64.StdEncoding.DecodeString(b64)
-	if err != nil {
-		t.Fatalf("decode msg base64: %v", err)
-	}
-	if strings.ContainsAny(string(decoded), "\x1b\x07\n\r") {
-		t.Fatalf("decoded msg retained control characters: %q", string(decoded))
-	}
-
-	// Non-blocked states must omit kind.
-	working := formatProgramStatusOSC(programStatusRecord{State: "working", Kind: "permission", App: "polly"})
-	if strings.Contains(working, "kind=") {
-		t.Fatalf("working record must not emit kind: %q", working)
 	}
 }
 
@@ -883,7 +808,7 @@ func TestFrameProgramStatusAndTerminalFXLifecycle(t *testing.T) {
 	}
 
 	m.beginTurn("check")
-	m.state = turnStateThinking
+	m.state = turnfmt.StateThinking
 	if snap := m.frameProgramStatus(); snap.Root.State != "working" || snap.Root.Msg != "thinking" {
 		t.Fatalf("working snapshot = %+v", snap)
 	}
@@ -901,11 +826,11 @@ func TestFrameProgramStatusAndTerminalFXLifecycle(t *testing.T) {
 	m.modal = nil
 
 	m.busy = false
-	m.lastOutcome = turnOutcomeDone
+	m.lastOutcome = turnfmt.OutcomeDone
 	if snap := m.frameProgramStatus(); snap.Root.State != "done" {
 		t.Fatalf("done snapshot = %+v", snap)
 	}
-	m.lastOutcome = turnOutcomeFailed
+	m.lastOutcome = turnfmt.OutcomeFailed
 	if snap := m.frameProgramStatus(); snap.Root.State != "error" {
 		t.Fatalf("error snapshot = %+v", snap)
 	}
@@ -928,26 +853,26 @@ func TestFrameProgramStatusAndTerminalFXLifecycle(t *testing.T) {
 	}
 
 	printer := &fakeFXPrinter{}
-	fx := &terminalFX{printer: printer, programStatusOK: true}
-	fx.setProgramStatus(snap)
+	fx := termfx.NewScreenFXWithPrinter(nil, printer, false, true)
+	fx.SetProgramStatus(snap)
 	if len(printer.writes) != 2 {
 		t.Fatalf("expected 2 writes (root + worker), got %d: %q", len(printer.writes), printer.writes)
 	}
 	// Repeating identical state must not emit redundant escapes.
-	fx.setProgramStatus(snap)
+	fx.SetProgramStatus(snap)
 	if len(printer.writes) != 2 {
 		t.Fatalf("duplicate snapshot emitted extra writes: %q", printer.writes)
 	}
 
 	// Settling the worker emits an explicit clear for its child ID.
 	rec.rows[0].agent.state = swarm.AgentPresentation{Lifecycle: swarm.LifecycleIdle, TaskStatus: "done"}
-	fx.setProgramStatus(m.frameProgramStatus())
+	fx.SetProgramStatus(m.frameProgramStatus())
 	if len(printer.writes) != 3 || printer.writes[2] != "\x1b]7501;state=clear:id=worker/audit-1\x1b\\" {
 		t.Fatalf("expected child clear sequence, got %q", printer.writes)
 	}
 
 	// Shutdown clears all OSC 7501 state.
-	fx.shutdown()
+	fx.Shutdown()
 	if len(printer.writes) != 4 || printer.writes[3] != "\x1b]7501;state=clear\x1b\\" {
 		t.Fatalf("expected shutdown clear sequence, got %q", printer.writes)
 	}

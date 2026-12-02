@@ -14,13 +14,13 @@ func TestCancellationWarningPreservesDraftAndStreaming(t *testing.T) {
 			r := newManagedREPL(&Config{}, "ctx", 0, 0)
 			m := r.model
 			m.beginTurn("question")
-			m.ed.setText("unfinished\ndraft")
+			m.ed.SetText("unfinished\ndraft")
 			before := m.fullTranscript()
 			canceled := false
 			r.visibleTab().turnCancel = func() { canceled = true }
 			press := func(id string) { r.handleEvent(ui.Event{Type: ui.KeyboardEvent, ID: id}) }
 			press(key)
-			if canceled || m.canceling || m.cancelKey != key || m.fullTranscript() != before || m.ed.text() != "unfinished\ndraft" {
+			if canceled || m.canceling || m.cancelKey != key || m.fullTranscript() != before || m.ed.Text() != "unfinished\ndraft" {
 				t.Fatal("warning changed turn, transcript, or draft")
 			}
 			for _, width := range []int{20, 80} {
@@ -35,7 +35,7 @@ func TestCancellationWarningPreservesDraftAndStreaming(t *testing.T) {
 				t.Fatal("first press interrupted streaming")
 			}
 			press("x")
-			if m.cancelKey != "" || canceled || m.ed.text() != "unfinished\ndraftx" {
+			if m.cancelKey != "" || canceled || m.ed.Text() != "unfinished\ndraftx" {
 				t.Fatal("typing did not dismiss warning and preserve input")
 			}
 			press(key)

@@ -8,6 +8,7 @@ import (
 	"image"
 	"strings"
 
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/editor"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/style"
 	"github.com/alexschlessinger/pollytool/llm"
 	tcell "github.com/gdamore/tcell/v3"
@@ -50,7 +51,7 @@ type loginDialog struct {
 	// why the sign-in stopped.
 	status, statusRole string
 	// paste takes the redirect; focus is the paste row or a button.
-	paste                              lineEditor
+	paste                              editor.Line
 	focus                              int
 	pasting                            bool
 	url, callback, userCode, verifyURL string
@@ -97,7 +98,7 @@ func (r *managedREPL) startLogin(d *loginDialog) {
 	d.running, d.cancel = true, cancel
 	d.browser, d.code = nil, nil
 	d.url, d.callback, d.userCode, d.verifyURL = "", "", "", ""
-	d.paste.clear()
+	d.paste.Clear()
 	if d.device {
 		d.focus = 0
 	} else {
@@ -264,10 +265,10 @@ func (r *managedREPL) handleLoginEventFor(d *loginDialog, e ui.Event, hosted boo
 	}
 	switch e.ID {
 	case "<Backspace>", "<C-h>":
-		d.paste.backspace()
+		d.paste.Backspace()
 	default:
 		if ch, ok := printableRune(e); ok {
-			d.paste.insert(ch)
+			d.paste.Insert(ch)
 		}
 	}
 	return true
@@ -302,7 +303,7 @@ func (r *managedREPL) handleLoginMouse(d *loginDialog, e ui.Event, hosted bool) 
 
 // submitLoginPaste hands the pasted redirect to the sign-in.
 func (r *managedREPL) submitLoginPaste(d *loginDialog) {
-	text := strings.TrimSpace(d.paste.text())
+	text := strings.TrimSpace(d.paste.Text())
 	if text == "" {
 		return
 	}
@@ -314,7 +315,7 @@ func (r *managedREPL) submitLoginPaste(d *loginDialog) {
 		d.setStatus(err.Error(), "err")
 		return
 	}
-	d.paste.clear()
+	d.paste.Clear()
 	d.setStatus("redirect received; finishing the sign-in…", "muted")
 }
 
@@ -375,7 +376,7 @@ func (d *loginDialog) text(maxRows, modalWidth int) string {
 		if d.focus == loginPasteRow {
 			prefix = "› "
 		}
-		value := rw.Truncate(d.paste.text(), max(1, inner-10), "…")
+		value := rw.Truncate(d.paste.Text(), max(1, inner-10), "…")
 		if d.focus == loginPasteRow {
 			value = formEditorText(&d.paste, false, max(1, inner-10))
 		}

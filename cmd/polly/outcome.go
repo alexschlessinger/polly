@@ -9,6 +9,7 @@ import (
 	"slices"
 	"sync"
 
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnfmt"
 	"github.com/alexschlessinger/pollytool/llm"
 	"github.com/alexschlessinger/pollytool/messages"
 )
@@ -86,7 +87,7 @@ func (s *turnToolStats) snapshot() (calls, errCount int, lastTool string, failur
 // 0 end_turn, 2 max_tokens, 3 max_iterations, 1 hard error.
 func classifyOutcome(resp *llm.AgentResponse, err error) (messages.StopReason, int) {
 	switch {
-	case !activityCanceled(err) && llm.IsIterationLimit(err):
+	case !turnfmt.ActivityCanceled(err) && llm.IsIterationLimit(err):
 		return messages.StopReasonMaxIterations, 3
 	case err != nil:
 		return messages.StopReasonError, 1
@@ -112,8 +113,8 @@ type metadataFields struct {
 	OutputTokens     int
 	CacheReadTokens  int
 	CacheWriteTokens int
-	Throughput       turnThroughput // omitted when unknown
-	Cost             turnCost       // omitted when unknown
+	Throughput       turnfmt.Throughput // omitted when unknown
+	Cost             turnfmt.Cost       // omitted when unknown
 	DurationMS       int64
 	Err              string // present only on hard error
 }
@@ -140,7 +141,7 @@ type metadataJSON struct {
 // buildMetadata assembles the metadata record from a turn's final state.
 // stopReason must come from the same classifyOutcome call that produced the
 // turn's exit code, so the metadata and exit code cannot diverge.
-func buildMetadata(stopReason messages.StopReason, resp *llm.AgentResponse, err error, model string, stats *turnToolStats, inTokens, outTokens int, cost turnCost, throughput turnThroughput, durationMS int64) metadataFields {
+func buildMetadata(stopReason messages.StopReason, resp *llm.AgentResponse, err error, model string, stats *turnToolStats, inTokens, outTokens int, cost turnfmt.Cost, throughput turnfmt.Throughput, durationMS int64) metadataFields {
 	iterations := 0
 	cacheRead, cacheWrite := 0, 0
 	if resp != nil {
@@ -194,14 +195,14 @@ func writeMetadata(w io.Writer, m metadataFields) {
 		DurationMS:       m.DurationMS,
 		Error:            m.Err,
 	}
-	if m.Throughput.known && m.Throughput.tokensPerSec > 0 {
-		tps := math.Round(m.Throughput.tokensPerSec*10) / 10
+	if m.Throughput.Known && m.Throughput.TokensPerSec > 0 {
+		tps := math.Round(m.Throughput.TokensPerSec*10) / 10
 		rec.TokensPerSecond = &tps
 	}
-	if m.Cost.known {
-		usd := math.Round(m.Cost.usd*1e6) / 1e6
+	if m.Cost.Known {
+		usd := math.Round(m.Cost.USD*1e6) / 1e6
 		rec.CostUSD = &usd
-		rec.CostEstimated = m.Cost.estimated
+		rec.CostEstimated = m.Cost.Estimated
 	}
 	enc := json.NewEncoder(w)
 	enc.SetEscapeHTML(false)

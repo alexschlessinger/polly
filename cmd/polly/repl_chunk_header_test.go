@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/style"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnfmt"
 	ui "github.com/metaspartan/gotui/v5"
 )
 
@@ -24,18 +25,18 @@ func headerRow(t *testing.T, text string, width int) []ui.Cell {
 // grapheme is cut, and the hit target is exactly what was painted.
 func TestChunkHeaderFitsOneRowAtEveryWidth(t *testing.T) {
 	for _, c := range []activityChunk{
-		{kind: activityTools, label: "read 👩‍💻 仙台 é.go and ran 2 commands"},
-		{kind: activityTools, label: "read 12 files and ran 3 commands", mark: "1 failed", failed: true},
-		{kind: activityTools, label: "editing 🌱👩‍💻界é.go", live: true},
-		{kind: activityTools, label: "tests failed", failed: true},
-		{kind: activityAgents, label: "2 agents running, 1 completed, 1 failed", live: true, failed: true},
+		{kind: turnfmt.ActivityTools, label: "read 👩‍💻 仙台 é.go and ran 2 commands"},
+		{kind: turnfmt.ActivityTools, label: "read 12 files and ran 3 commands", mark: "1 failed", failed: true},
+		{kind: turnfmt.ActivityTools, label: "editing 🌱👩‍💻界é.go", live: true},
+		{kind: turnfmt.ActivityTools, label: "tests failed", failed: true},
+		{kind: turnfmt.ActivityAgents, label: "2 agents running, 1 completed, 1 failed", live: true, failed: true},
 	} {
 		for _, open := range []bool{false, true} {
 			for width := -1; width <= 96; width++ {
 				text, cols, label := renderChunkHeader(&c, width, open)
 				where := fmt.Sprintf("%q open=%v width=%d", c.label, open, width)
 				if width < 1 {
-					if text != "" || cols != 0 || label != (turnDockPlacement{}) {
+					if text != "" || cols != 0 || label != (turnfmt.DockPlacement{}) {
 						t.Fatalf("%s: painted %q without a row", where, text)
 					}
 					continue
@@ -68,7 +69,7 @@ func TestChunkHeaderFitsOneRowAtEveryWidth(t *testing.T) {
 				if label.Cols == 0 {
 					continue
 				}
-				if label.kind != c.kind || label.X != chunkLabelLead || label.X+label.Cols > cols {
+				if label.Kind != c.kind || label.X != chunkLabelLead || label.X+label.Cols > cols {
 					t.Fatalf("%s: label %+v outside the painted %d columns", where, label, cols)
 				}
 				var ink strings.Builder
@@ -120,12 +121,12 @@ func TestChunkHeaderStyles(t *testing.T) {
 // becoming style markup.
 func TestChunkHeaderSanitizesItsLabel(t *testing.T) {
 	unsafe := "  read\t[x](fg:err)\n" + string(style.ImageMarker(2)) + "界.go\r\a‮"
-	text, cols, label := renderChunkHeader(&activityChunk{kind: activityTools, label: unsafe, mark: "[1 failed]\n", failed: true}, 60, false)
+	text, cols, label := renderChunkHeader(&activityChunk{kind: turnfmt.ActivityTools, label: unsafe, mark: "[1 failed]\n", failed: true}, 60, false)
 	plain := ui.CellsToString(headerRow(t, text, 60))
 	if want := "▸ Read [x](fg:err) 界.go · [1 failed]"; plain != want || strings.ContainsAny(plain, "\r\t\n\a‮"+string(style.ImageMarker(2))) {
 		t.Fatalf("unsafe or misparsed literal: %q, want %q", plain, want)
 	}
-	if cols != headerCols(plain) || label != (turnDockPlacement{kind: activityTools, X: chunkLabelLead, Cols: headerCols("Read [x](fg:err) 界.go")}) {
+	if cols != headerCols(plain) || label != (turnfmt.DockPlacement{Kind: turnfmt.ActivityTools, X: chunkLabelLead, Cols: headerCols("Read [x](fg:err) 界.go")}) {
 		t.Fatalf("sanitized geometry: cols=%d label=%+v", cols, label)
 	}
 }
@@ -135,8 +136,8 @@ func TestChunkHeaderSanitizesItsLabel(t *testing.T) {
 // in view.
 func TestChunkHeaderFitsItsCommandToTheRow(t *testing.T) {
 	const command = "go test ./cmd/polly/internal/markdown/render_test.go -run TestRender"
-	c := &activityChunk{kind: activityTools, verb: "ran ", command: newBashSummary(command)}
-	c.label = c.verb + c.command.fit(chunkLabelCols)
+	c := &activityChunk{kind: turnfmt.ActivityTools, verb: "ran ", command: turnfmt.NewBashSummary(command)}
+	c.label = c.verb + c.command.Fit(chunkLabelCols)
 	wide, _, _ := renderChunkHeader(c, 120, false)
 	if got := plainStyledText(wide); got != "▸ Ran "+command {
 		t.Fatalf("wide header = %q", got)
@@ -155,8 +156,8 @@ func TestChunkHeaderFitsItsCommandToTheRow(t *testing.T) {
 // never reads as a stub of every command.
 func TestChunkHeaderNamesALongScriptByItsFirstCommands(t *testing.T) {
 	const script = "set -e -o pipefail; git diff --check; git ls-files -zco --exclude-standard '*.go' | xargs -0 gofmt -l; git diff -U3 -- cmd/polly/repl_transcript.go | grep -C 7 -E 'hold|until'; git diff --stat | grep -A47 handoff || test \"$?\" = 1"
-	c := &activityChunk{kind: activityTools, verb: "ran ", command: newBashSummary(script)}
-	c.label = c.verb + c.command.fit(chunkLabelCols)
+	c := &activityChunk{kind: turnfmt.ActivityTools, verb: "ran ", command: turnfmt.NewBashSummary(script)}
+	c.label = c.verb + c.command.Fit(chunkLabelCols)
 	for width, want := range map[int]string{
 		137: "▸ Ran git diff --check ; git ls-files -zco --exclude-standard '*.go' | xargs -0 gofmt -l ; git diff -U3 -- cmd/…/repl_transcript.go | …",
 		80:  "▸ Ran git diff --check ; git ls-files -zco --exclude-st… | xargs -0 gofmt -l ; …",

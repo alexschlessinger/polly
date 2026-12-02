@@ -7,7 +7,9 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/sessiontree"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/style"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnfmt"
 	"github.com/alexschlessinger/pollytool/sessions"
 	"github.com/alexschlessinger/pollytool/swarm"
 )
@@ -107,7 +109,7 @@ func (r *managedREPL) workspaceActivity(tab *replTab) string {
 	}
 	running, approvals, decisions, _ := r.agentCountsFor(tab)
 	if running > 0 {
-		parts = append(parts, turnAgentLabel(running)+" running")
+		parts = append(parts, turnfmt.AgentLabel(running)+" running")
 	}
 	if approvals > 0 {
 		parts = append(parts, fmt.Sprintf("%d need approval", approvals))
@@ -230,12 +232,12 @@ func (r *managedREPL) beginWorkspaceTarget(target sessions.ViewTarget) bool {
 		local[tab.viewID()] = true
 	}
 	go func() {
-		e, err := resolveWorkspaceTarget(ctx, store, target)
+		e, err := sessiontree.ResolveWorkspaceTarget(ctx, store, target)
 		res := openResult{name: name, err: err, workspaceEntry: e, store: sessionStore}
 		if err == nil {
-			res.name = e.root.Metadata.Name
-			if !local[e.root.ID] && !e.root.InUse {
-				openCtx := context.WithValue(ctx, childViewIdentityKey{}, e.root.ID)
+			res.name = e.Root.Metadata.Name
+			if !local[e.Root.ID] && !e.Root.InUse {
+				openCtx := context.WithValue(ctx, childViewIdentityKey{}, e.Root.ID)
 				_, settings, prepareErr := opener.prepare(openCtx, res.name, func(notice string) { res.notices = append(res.notices, notice) })
 				res.err = prepareErr
 				if res.err == nil {
@@ -243,7 +245,7 @@ func (r *managedREPL) beginWorkspaceTarget(target sessions.ViewTarget) bool {
 				}
 			}
 		}
-		if res.err == nil && !local[e.root.ID] {
+		if res.err == nil && !local[e.Root.ID] {
 			if res.state != nil {
 				res.name, res.display, res.err = r.newTabModelContext(ctx, res.state)
 				if res.err != nil {
@@ -251,7 +253,7 @@ func (r *managedREPL) beginWorkspaceTarget(target sessions.ViewTarget) bool {
 					res.state = nil
 				}
 			} else {
-				res.display = prepareChildDisplay(e.root, r.config, 80)
+				res.display = prepareChildDisplay(e.Root, r.config, 80)
 			}
 		}
 		r.openDone <- res
@@ -290,7 +292,7 @@ func (r *managedREPL) finishWorkspaceOpen(res openResult) error {
 	e := res.workspaceEntry
 	var root *replTab
 	for _, t := range r.tabs {
-		if t.viewID() == e.root.ID {
+		if t.viewID() == e.Root.ID {
 			root = t
 			break
 		}
@@ -303,9 +305,9 @@ func (r *managedREPL) finishWorkspaceOpen(res openResult) error {
 	} else if res.state != nil {
 		var err error
 		if res.display != nil {
-			err = r.addPreparedTab(res.state, res.name, res.display, e.orphan)
+			err = r.addPreparedTab(res.state, res.name, res.display, e.Orphan)
 		} else {
-			err = r.addWorkspaceTab(res.state, e.orphan)
+			err = r.addWorkspaceTab(res.state, e.Orphan)
 		}
 		if err != nil {
 			_ = res.state.Close()
@@ -313,15 +315,15 @@ func (r *managedREPL) finishWorkspaceOpen(res openResult) error {
 		}
 		root = r.visibleTab()
 	} else {
-		root = r.addReadOnlyWorkspace(e.root, res.store, res.display)
+		root = r.addReadOnlyWorkspace(e.Root, res.store, res.display)
 	}
-	if e.orphan {
+	if e.Orphan {
 		root.model.mu.Lock()
 		root.model.appendNoticeLine("Parent unavailable")
 		root.model.mu.Unlock()
 	}
-	if e.selected.ID != e.root.ID {
-		r.inspect(viewTarget{session: sessions.ViewTarget{ID: e.selected.ID, Name: e.selected.Metadata.Name}})
+	if e.Selected.ID != e.Root.ID {
+		r.inspect(viewTarget{session: sessions.ViewTarget{ID: e.Selected.ID, Name: e.Selected.Metadata.Name}})
 	}
 	return nil
 }
@@ -369,7 +371,7 @@ func formatTabSignal(tab *replTab, s tabSignal) string {
 	case signalTurnFailed:
 		return name + " failed · " + s.detail
 	case signalTurnPaused:
-		return name + " " + retryPausedLabel + " · " + s.detail
+		return name + " " + turnfmt.RetryPausedLabel + " · " + s.detail
 	case signalTurnIncomplete:
 		return name + " incomplete · " + s.detail
 	case signalApprovalNeeded:

@@ -605,7 +605,7 @@ func (r *managedREPL) hostPopup(p *satellitePane, label string) bool {
 func discardDialog(m *replModal) {
 	cancel := m.onCancel
 	if m.onDraft != nil {
-		m.onDraft(m.input.text())
+		m.onDraft(m.input.Text())
 	}
 	m.wipe()
 	if cancel != nil && !m.keepHostOnClose {
@@ -775,7 +775,7 @@ func (r *managedREPL) renderFloats() {
 				}
 				if !m.hideHelp {
 					maxRows -= 2
-				} else if m.input.text() != "" {
+				} else if m.input.Text() != "" {
 					maxRows -= 1
 				}
 				maxRows = max(1, maxRows)

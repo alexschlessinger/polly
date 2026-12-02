@@ -11,6 +11,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/editor"
 	"github.com/alexschlessinger/pollytool/llm"
 	tcell "github.com/gdamore/tcell/v3"
 	rw "github.com/mattn/go-runewidth"
@@ -27,8 +28,8 @@ type modelForm struct {
 	initialModel    string
 	initialRoute    *modelFormRoute
 	selectedRoute   *modelFormRoute
-	model, key      lineEditor
-	contextLimit    lineEditor
+	model, key      editor.Line
+	contextLimit    editor.Line
 	contextSettings Settings
 	contextChanged  bool
 	keyChanged      bool
@@ -60,7 +61,7 @@ type modelForm struct {
 	ctx         context.Context
 	pasting     bool
 
-	endpoint        lineEditor
+	endpoint        editor.Line
 	endpointChanged bool
 	initialEndpoint string
 	thinking        string
@@ -123,10 +124,7 @@ func (f *modelForm) wipe() {
 		f.cancel()
 	}
 	f.revision++
-	for i := range f.key.buf {
-		f.key.buf[i] = 0
-	}
-	f.key.clear()
+	f.key.Zero()
 }
 
 // openSetupForm opens the setup form: the first run with nothing configured,
@@ -174,11 +172,11 @@ func (r *managedREPL) openSetupFormAt(focus int) {
 	} else if r.config != nil {
 		f.contextSettings = r.config.Launch.clone()
 	}
-	f.model.setText(name)
+	f.model.SetText(name)
 	if r.config != nil {
-		f.endpoint.setText(r.config.BaseURL)
+		f.endpoint.SetText(r.config.BaseURL)
 	}
-	f.initialEndpoint = f.endpoint.text()
+	f.initialEndpoint = f.endpoint.Text()
 	baseline := cmp.Or(f.contextSettings.ThinkingEffort, defaultThinkingEffort)
 	f.thinking, f.initialThinking = baseline, baseline
 	r.initSetupDefaults(f)
@@ -252,8 +250,8 @@ func (r *managedREPL) modelFormKeySource(f *modelForm) {
 func (f *modelForm) changed() bool {
 	return f.contextChanged || f.keyChanged ||
 		f.provider != f.initialProvider ||
-		strings.TrimSpace(f.model.text()) != f.initialModel ||
-		strings.TrimSpace(f.endpoint.text()) != f.initialEndpoint ||
+		strings.TrimSpace(f.model.Text()) != f.initialModel ||
+		strings.TrimSpace(f.endpoint.Text()) != f.initialEndpoint ||
 		f.thinking != f.initialThinking ||
 		f.theme != f.initialTheme ||
 		f.sandbox != f.initialSandbox
@@ -326,7 +324,7 @@ func (f *modelForm) thinkingCapabilities() llm.ModelCapabilities {
 // OpenRouter has no "max". A value outside that vocabulary is not in the
 // cycle, so the first press lands on its first word.
 func (f *modelForm) cycleThinking(delta int) {
-	words := llm.ThinkingEffortWordsFor(f.provider+"/"+strings.TrimSpace(f.model.text()), f.thinkingCapabilities())
+	words := llm.ThinkingEffortWordsFor(f.provider+"/"+strings.TrimSpace(f.model.Text()), f.thinkingCapabilities())
 	f.thinking = cycleAmong(words, f.thinking, delta)
 }
 
@@ -340,7 +338,7 @@ func (f *modelForm) completionShadow() string {
 		next = (f.selected + 1) % len(f.suggestions)
 	}
 	candidate := f.suggestions[next]
-	value := f.model.text()
+	value := f.model.Text()
 	if candidate == value {
 		return ""
 	}
@@ -351,14 +349,14 @@ func (f *modelForm) completionShadow() string {
 	return " → " + candidate
 }
 
-func formEditorText(ed *lineEditor, masked bool, width int) string {
-	chars := append([]rune(nil), ed.buf...)
+func formEditorText(ed *editor.Line, masked bool, width int) string {
+	chars := append([]rune(nil), ed.Runes()...)
 	if masked {
 		for i := range chars {
 			chars[i] = '*'
 		}
 	}
-	pos := min(ed.cursor, len(chars))
+	pos := min(ed.Cursor(), len(chars))
 	before, after := string(chars[:pos]), string(chars[pos:])
 	// Keep the insertion point visible while editing long identifiers or keys.
 	for rw.StringWidth(before) > max(0, width-2) {
@@ -400,7 +398,7 @@ func (f *modelForm) updateSuggestions() {
 	if f.selected >= 0 && f.selected < len(f.suggestions) {
 		previous = f.suggestions[f.selected]
 	}
-	query := f.model.text()
+	query := f.model.Text()
 	if f.completing {
 		query = f.completionQuery
 	}
@@ -451,9 +449,9 @@ func (f *modelForm) setCatalog(cat llm.ModelCatalog) {
 
 func (f *modelForm) target(r *managedREPL) llm.ModelTarget {
 	t := r.browserTarget(f.provider, "")
-	t.BaseURL = modelMetadataBaseURL(f.provider, strings.TrimSpace(f.endpoint.text()))
+	t.BaseURL = modelMetadataBaseURL(f.provider, strings.TrimSpace(f.endpoint.Text()))
 	if f.keyChanged {
-		t.APIKey = strings.TrimSpace(f.key.text())
+		t.APIKey = strings.TrimSpace(f.key.Text())
 		t.UseConfiguredKey = t.APIKey == ""
 	}
 	return t
@@ -520,7 +518,7 @@ func (r *managedREPL) fetchFormDetails(f *modelForm, force bool) {
 	if f.ctx == nil || f.ctx.Err() != nil || r.state == nil || r.state.agent == nil {
 		return
 	}
-	query := strings.ToLower(strings.TrimSpace(f.model.text()))
+	query := strings.ToLower(strings.TrimSpace(f.model.Text()))
 	if len(query) < 2 {
 		return
 	}
@@ -620,7 +618,7 @@ func (r *managedREPL) handleModelFormEventFor(f *modelForm, e ui.Event, hosted b
 	case "<Tab>", "<Backtab>", "<S-Tab>":
 		if f.focus == formFieldModel {
 			if !f.completing {
-				f.completionQuery = f.model.text()
+				f.completionQuery = f.model.Text()
 				f.completing = true
 				f.selected = -1
 				f.updateSuggestions()
@@ -634,7 +632,7 @@ func (r *managedREPL) handleModelFormEventFor(f *modelForm, e ui.Event, hosted b
 					f.selected = 0
 				}
 				f.selected = (f.selected + delta + len(f.suggestions)) % len(f.suggestions)
-				f.model.setText(f.suggestions[f.selected])
+				f.model.SetText(f.suggestions[f.selected])
 				_, _, _ = f.route()
 			}
 			r.fetchFormDetails(f, false)
@@ -671,7 +669,7 @@ func (r *managedREPL) handleModelFormEventFor(f *modelForm, e ui.Event, hosted b
 		// Enter applies from any field; Up and Down move between them.
 		r.applyModelForm(f)
 	default:
-		var ed *lineEditor
+		var ed *editor.Line
 		if f.focus == formFieldModel {
 			ed = &f.model
 		}
@@ -688,15 +686,15 @@ func (r *managedREPL) handleModelFormEventFor(f *modelForm, e ui.Event, hosted b
 		if ed == nil {
 			return true
 		}
-		before := ed.text()
+		before := ed.Text()
 		if !handleModalInputKey(ed, e.ID) {
 			if e.ID == "<Backspace>" || e.ID == "<C-h>" {
-				ed.backspace()
+				ed.Backspace()
 			} else if ch, ok := printableRune(e); ok {
-				ed.insert(ch)
+				ed.Insert(ch)
 			}
 		}
-		if before != ed.text() || f.focus == formFieldKey && (e.ID == "<C-u>" || !f.keyChanged && (e.ID == "<Backspace>" || e.ID == "<Delete>" || e.ID == "<C-h>")) {
+		if before != ed.Text() || f.focus == formFieldKey && (e.ID == "<C-u>" || !f.keyChanged && (e.ID == "<Backspace>" || e.ID == "<Delete>" || e.ID == "<C-h>")) {
 			f.err = ""
 			f.completing = false
 			if f.focus == formFieldContext {
@@ -760,7 +758,7 @@ func (r *managedREPL) selectFormProvider(f *modelForm, provider string) {
 		f.wipe()
 		f.keyChanged = false
 		f.provider = provider
-		f.model.clear()
+		f.model.Clear()
 		f.infos = map[string]llm.ModelInfo{}
 		f.suggestions = nil
 		f.selected = -1
@@ -772,7 +770,7 @@ func (r *managedREPL) selectFormProvider(f *modelForm, provider string) {
 }
 
 func (f *modelForm) route() (string, string, error) {
-	name := strings.TrimSpace(f.model.text())
+	name := strings.TrimSpace(f.model.Text())
 	name = strings.TrimPrefix(name, f.provider+"/")
 	if name == "" || strings.ContainsAny(name, " \t\r\n") {
 		return "", "", fmt.Errorf("Enter a model name without spaces")
@@ -817,7 +815,7 @@ func (f *modelForm) setupDefaults(model, host string) setupDefaults {
 	defaults := setupDefaults{
 		model:    model,
 		host:     host,
-		endpoint: strings.TrimSpace(f.endpoint.text()),
+		endpoint: strings.TrimSpace(f.endpoint.Text()),
 		thinking: f.thinking,
 	}
 	if f.sandbox {
@@ -832,7 +830,7 @@ func (f *modelForm) setupDefaults(model, host string) setupDefaults {
 			}
 			return ""
 		}
-		if f.provider == f.initialProvider && strings.TrimSpace(f.model.text()) == f.initialModel {
+		if f.provider == f.initialProvider && strings.TrimSpace(f.model.Text()) == f.initialModel {
 			defaults.model, defaults.host = saved(envVarModel), saved(envVarModelHost)
 		}
 		if defaults.endpoint == f.initialEndpoint {
@@ -894,14 +892,14 @@ func (r *managedREPL) applyModelForm(f *modelForm) {
 		return
 	}
 	if f.keyChanged {
-		if key := strings.TrimSpace(f.key.text()); key != "" {
+		if key := strings.TrimSpace(f.key.Text()); key != "" {
 			r.state.agent.SetProviderAPIKey(f.provider, key)
 		} else {
 			r.state.agent.ClearProviderAPIKey(f.provider)
 		}
 	}
 	// The session takes what the form shows; the file may keep another value.
-	endpoint := strings.TrimSpace(f.endpoint.text())
+	endpoint := strings.TrimSpace(f.endpoint.Text())
 	if r.config != nil {
 		r.config.BaseURL = endpoint
 		r.config.Launch.Model, r.config.Launch.ModelHost, r.config.Launch.ThinkingEffort = model, host, f.thinking
@@ -947,13 +945,13 @@ func (r *managedREPL) saveSetupTheme(f *modelForm) {
 // the credential its provider needs: no configured key and no draft key.
 func (f *modelForm) keyMissing(model string) bool {
 	if f.keyChanged {
-		if strings.TrimSpace(f.key.text()) != "" || f.hasEnvKey {
+		if strings.TrimSpace(f.key.Text()) != "" || f.hasEnvKey {
 			return false
 		}
 	} else if f.hasKey {
 		return false
 	}
-	return llm.ProviderRequiresKey(model, strings.TrimSpace(f.endpoint.text()))
+	return llm.ProviderRequiresKey(model, strings.TrimSpace(f.endpoint.Text()))
 }
 
 // skipSetup records a dismissed setup form as an empty configuration when
@@ -989,8 +987,8 @@ func (f *modelForm) syncContextLimit() {
 		return
 	}
 	value := fmt.Sprint(f.contextSettings.contextLimit(f.modelContextWindow()))
-	if f.contextLimit.text() != value {
-		f.contextLimit.setText(value)
+	if f.contextLimit.Text() != value {
+		f.contextLimit.SetText(value)
 	}
 }
 
@@ -998,6 +996,6 @@ func (f *modelForm) contextOverride() *string {
 	if !f.contextChanged {
 		return nil
 	}
-	value := strings.TrimSpace(f.contextLimit.text())
+	value := strings.TrimSpace(f.contextLimit.Text())
 	return &value
 }

@@ -17,9 +17,6 @@ import (
 	"testing"
 	"time"
 
-	rw "github.com/mattn/go-runewidth"
-	"github.com/modelcontextprotocol/go-sdk/mcp"
-
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/style"
 	"github.com/alexschlessinger/pollytool/llm"
 	"github.com/alexschlessinger/pollytool/messages"
@@ -27,6 +24,8 @@ import (
 	"github.com/alexschlessinger/pollytool/sessions"
 	"github.com/alexschlessinger/pollytool/tools"
 	"github.com/alexschlessinger/pollytool/tools/sandbox"
+	rw "github.com/mattn/go-runewidth"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 type passthroughSandbox struct{}

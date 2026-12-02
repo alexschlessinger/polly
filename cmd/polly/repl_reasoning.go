@@ -7,6 +7,7 @@ import (
 
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/markdown"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/style"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnfmt"
 	rw "github.com/mattn/go-runewidth"
 )
 
@@ -218,7 +219,7 @@ func (m *replModel) resetCurrentThinking() {
 func (m *replModel) clearReasoningRecords() {
 	m.reasoningRecords.reset()
 	m.reasoningOrder = nil
-	m.disclosurePlacements[activityThought] = nil
+	m.disclosurePlacements[turnfmt.ActivityThought] = nil
 	m.resetCurrentThinking()
 }
 
@@ -340,7 +341,7 @@ func (m *replModel) reasoningRecordText(record *reasoningRecord, width int) stri
 	if record.active && !m.thinkingSegmentStart.IsZero() && record.id == m.turnReasoningID {
 		elapsed += time.Since(m.thinkingSegmentStart)
 	}
-	label := reasoningDisclosureLabel(record.active, record.unsaved, elapsed)
+	label := turnfmt.ReasoningDisclosureLabel(record.active, record.unsaved, elapsed)
 	header := activityRowHeader(glyph, label)
 	if !open {
 		return header

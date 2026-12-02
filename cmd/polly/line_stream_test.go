@@ -15,6 +15,7 @@ import (
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/markdown"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/style"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/termimg"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnfmt"
 	"github.com/alexschlessinger/pollytool/messages"
 	rw "github.com/mattn/go-runewidth"
 )
@@ -132,7 +133,7 @@ func TestLineStreamingShowsMutableAnswerAndFooter(t *testing.T) {
 			ui.AppendAssistantText("** and last.")
 			paintLineStream(ui)
 			ui.FinishTextTurn()
-			ui.CompleteTurn(turnCompletion{Elapsed: time.Second})
+			ui.CompleteTurn(turnfmt.Completion{Elapsed: time.Second})
 			got = lineTestScreen(out.String())
 			if strings.Count(got, "first unclosed and last.") != 1 || strings.Contains(got, "streaming") || !strings.HasSuffix(got, "\n  1.0s\n") {
 				t.Fatalf("bad settlement: %q", got)
@@ -169,7 +170,7 @@ func TestLineStreamingOverflowDoesNotLoseOrDuplicateSource(t *testing.T) {
 				ui.AppendAssistantText("\n```")
 			}
 			ui.FinishTextTurn()
-			ui.CompleteTurn(turnCompletion{})
+			ui.CompleteTurn(turnfmt.Completion{})
 			got := lineTestScreen(out.String())
 			if code {
 				if strings.Count(got, "╭─ go") != 1 {
@@ -203,7 +204,7 @@ func TestLineStreamingCompletedBlocksAndLateReferences(t *testing.T) {
 	ui.AppendAssistantText("\n\n[ref]: https://example.com")
 	paintLineStream(ui)
 	ui.FinishTextTurn()
-	ui.CompleteTurn(turnCompletion{})
+	ui.CompleteTurn(turnfmt.Completion{})
 	got := lineTestScreen(out.String())
 	if strings.Count(got, "stable [old][ref]") != 1 || strings.Count(got, "https://example.com") != 1 || !strings.Contains(got, "mutable new") {
 		t.Fatalf("late definition changed committed text or missed mutable text: %q", got)
@@ -253,7 +254,7 @@ func TestLineStreamingHeightShrinkThenNoticeDoesNotReplayScrollback(t *testing.T
 	height = 3
 	ui.AppendWarning("check this")
 	ui.FinishTextTurn()
-	ui.CompleteTurn(turnCompletion{Elapsed: time.Second})
+	ui.CompleteTurn(turnfmt.Completion{Elapsed: time.Second})
 	got := lineTestScreen(out.String())
 	for _, text := range append(words, "Warning: check this") {
 		if strings.Count(got, text) != 1 {
@@ -313,7 +314,7 @@ func TestLineStreamingResizeCJKAndNotice(t *testing.T) {
 	ui.AppendAssistantText("The continuation.")
 	paintLineStream(ui)
 	ui.FinishTextTurn()
-	ui.CompleteTurn(turnCompletion{Elapsed: time.Second})
+	ui.CompleteTurn(turnfmt.Completion{Elapsed: time.Second})
 	got := lineTestScreen(out.String())
 	for _, text := range []string{"你好世界", "Warning: check this", "The continuation.", "\n  1.0s\n"} {
 		if strings.Count(got, text) != 1 {
@@ -339,7 +340,7 @@ func TestLineStreamingImagesCommitOnce(t *testing.T) {
 	columns = 65
 	paintLineStream(ui)
 	ui.FinishTextTurn()
-	ui.CompleteTurn(turnCompletion{})
+	ui.CompleteTurn(turnfmt.Completion{})
 	if count := strings.Count(out.String(), "\x1b_Ga=T"); count != 1 {
 		t.Fatalf("native image transmitted %d times", count)
 	}
@@ -371,7 +372,7 @@ func TestLineStreamingApprovalDefersTextAndNotices(t *testing.T) {
 	ui.pending.Reset()
 	ui.toolMu.Unlock()
 	ui.FinishTextTurn()
-	ui.CompleteTurn(turnCompletion{})
+	ui.CompleteTurn(turnfmt.Completion{})
 	got := lineTestScreen(out.String())
 	for _, text := range []string{"before approval", "allow? yes", "text arriving during approval", "Warning: queued notice"} {
 		if strings.Count(got, text) != 1 {
@@ -384,7 +385,7 @@ func TestLineCompletionRejectsLateCallbacks(t *testing.T) {
 	ui, out, status := activityTestUI(t, true, &Config{})
 	ui.AppendAssistantText("answer")
 	ui.FinishTextTurn()
-	ui.CompleteTurn(turnCompletion{})
+	ui.CompleteTurn(turnfmt.Completion{})
 	beforeAnswer, beforeStatus := out.String(), status.String()
 	ui.AppendAssistantText("late answer")
 	ui.ShowThinking("late reasoning")
@@ -408,7 +409,7 @@ func TestPrintedImagePreviewsStayOffStdout(t *testing.T) {
 	}
 	ui.AppendAssistantText("answer")
 	ui.FinishTextTurn()
-	ui.CompleteTurn(turnCompletion{})
+	ui.CompleteTurn(turnfmt.Completion{})
 	ui.Stop()
 	if strings.Count(status.String(), "\x1b_Ga=T") != 1 {
 		t.Fatal("image preview was duplicated")
@@ -420,8 +421,8 @@ func TestPrintedImagePreviewsStayOffStdout(t *testing.T) {
 
 func TestLineFooterFittingProtectsOutcomeAndElapsed(t *testing.T) {
 	for _, width := range []int{12, 20, 24, 40, 80, 160} {
-		activity := []turnDockField{accentField("thought 1.2s"), accentField("20 tools"), accentField("4 agents, 1 failed, 1 canceled"), accentField("3 images viewed")}
-		status := []turnDockField{turnOutcomeField(turnOutcomeIncomplete, "30.0s"), mutedField("100k in / 20k out", true), mutedField("ctx 100k/128k", true), mutedField("long/model/name", true), mutedField("saved-session-name", true)}
+		activity := []turnfmt.DockField{accentField("thought 1.2s"), accentField("20 tools"), accentField("4 agents, 1 failed, 1 canceled"), accentField("3 images viewed")}
+		status := []turnfmt.DockField{turnfmt.OutcomeField(turnfmt.OutcomeIncomplete, "30.0s"), mutedField("100k in / 20k out", true), mutedField("ctx 100k/128k", true), mutedField("long/model/name", true), mutedField("saved-session-name", true)}
 		rows := renderLineActivityRows(activity, status, width)
 		if len(rows) > 2 {
 			t.Fatal("footer exceeds two rows")
@@ -444,7 +445,7 @@ func TestNarrowLiveAgentsShowAggregateStatus(t *testing.T) {
 	call := messages.ChatMessageToolCall{ID: "a", Name: "spawn_agent", Arguments: `{"label":"a very long description for the child"}`}
 	ui.AppendToolStart([]messages.ChatMessageToolCall{call})
 	child := ui.childActivity(call)
-	child.phase(turnStateThinking)
+	child.phase(turnfmt.StateThinking)
 	ui.toolMu.Lock()
 	rows := ui.activityRowsLocked(false)
 	ui.toolMu.Unlock()
@@ -459,7 +460,7 @@ func TestSeparateTerminalsDoNotShareCursorOrWhitespace(t *testing.T) {
 	ui.AppendAssistantText("partial")
 	ui.AppendWarning("independent")
 	ui.AppendToolMedia(messages.ChatMessageToolCall{}, []style.Image{{Alt: "receipt"}})
-	ui.CompleteTurn(turnCompletion{})
+	ui.CompleteTurn(turnfmt.Completion{})
 	if out.String() != "partial" || !strings.Contains(status.String(), "independent") {
 		t.Fatalf("independent streams interfered: stdout=%q stderr=%q", out.String(), status.String())
 	}

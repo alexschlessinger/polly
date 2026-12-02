@@ -591,7 +591,7 @@ func TestWindowsFollowTheChecklistAndTheComposer(t *testing.T) {
 		t.Fatalf("the view ends at %v of the tab", bottom)
 	}
 	r.model.mu.Lock()
-	r.model.ed.setText(strings.Repeat("a line of the draft\n", 9))
+	r.model.ed.SetText(strings.Repeat("a line of the draft\n", 9))
 	r.model.mu.Unlock()
 	settleFloats(t, r)
 	settleFloats(t, r)
@@ -625,7 +625,7 @@ func TestTabGoesRoundTheHostsWindows(t *testing.T) {
 	r.panes.block = "block-of-polly"
 	plan := progressFixture()
 	r.model.setPlanProgress(plan, plan.Todos)
-	r.model.ed.setText("half a thought")
+	r.model.ed.SetText("half a thought")
 	r.model.mu.Lock()
 	r.openTodoPanel()
 	r.model.mu.Unlock()
@@ -655,14 +655,14 @@ func TestTabGoesRoundTheHostsWindows(t *testing.T) {
 	if got := fake.waitFocused(t, 3); got[2] != "block-of-polly" {
 		t.Fatalf("Tab in the last window focused %q, want polly's own terminal", got)
 	}
-	if r.model.ed.text() != "half a thought" || r.panes.floatOf(floatChecklist) != todo || r.panes.pane != view {
-		t.Fatalf("going round changed the draft to %q, or closed a window", r.model.ed.text())
+	if r.model.ed.Text() != "half a thought" || r.panes.floatOf(floatChecklist) != todo || r.panes.pane != view {
+		t.Fatalf("going round changed the draft to %q, or closed a window", r.model.ed.Text())
 	}
 
 	// A command being typed keeps Tab to complete it.
-	r.model.ed.setText("/mod")
+	r.model.ed.SetText("/mod")
 	ownKey(r, "<Tab>")
-	r.model.ed.setText("")
+	r.model.ed.SetText("")
 	ownKey(r, "!")
 	if got := fake.focuses(); len(got) != 3 {
 		t.Fatalf("Tab on a command focused a window: %q", got)

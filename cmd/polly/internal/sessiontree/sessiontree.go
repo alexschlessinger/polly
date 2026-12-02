@@ -1,4 +1,4 @@
-package main
+package sessiontree
 
 import (
 	"context"
@@ -9,20 +9,20 @@ import (
 	"github.com/alexschlessinger/pollytool/sessions"
 )
 
-// sessionTreeNode places one session in the parent tree: Index is its
-// position in the slice given to sessionTree, Depth is 0 for a session with
-// no listed parent and grows under the session that spawned it, and Children
-// counts the agents listed beneath it.
-type sessionTreeNode struct {
+// Node places one session in the parent tree: Index is its position in the
+// slice given to Build, Depth is 0 for a session with no listed parent and
+// grows under the session that spawned it, and Children counts the agents
+// listed beneath it.
+type Node struct {
 	Index    int
 	Depth    int
 	Children int
 }
 
-// sessionTree orders sessions as a tree: the sessions with no listed parent
-// by last use, newest first, each followed by the agents it spawned, ordered
-// the same way. An agent whose parent is gone stands on its own.
-func sessionTree(infos []*sessions.Metadata) []sessionTreeNode {
+// Build orders sessions as a tree: the sessions with no listed parent by last
+// use, newest first, each followed by the agents it spawned, ordered the same
+// way. An agent whose parent is gone stands on its own.
+func Build(infos []*sessions.Metadata) []Node {
 	order := make([]int, len(infos))
 	for i := range order {
 		order[i] = i
@@ -48,7 +48,7 @@ func sessionTree(infos []*sessions.Metadata) []sessionTreeNode {
 		}
 		roots = append(roots, i)
 	}
-	nodes := make([]sessionTreeNode, 0, len(infos))
+	nodes := make([]Node, 0, len(infos))
 	placed := make(map[int]bool, len(infos))
 	var walk func(i, depth int)
 	walk = func(i, depth int) {
@@ -56,7 +56,7 @@ func sessionTree(infos []*sessions.Metadata) []sessionTreeNode {
 			return
 		}
 		placed[i] = true
-		nodes = append(nodes, sessionTreeNode{Index: i, Depth: depth, Children: len(children[i])})
+		nodes = append(nodes, Node{Index: i, Depth: depth, Children: len(children[i])})
 		for _, child := range children[i] {
 			walk(child, depth+1)
 		}
@@ -71,9 +71,9 @@ func sessionTree(infos []*sessions.Metadata) []sessionTreeNode {
 	return nodes
 }
 
-// sessionTreeName is what a session is listed as: an agent goes by the
-// label of its brief under its parent, everything else by its name.
-func sessionTreeName(info *sessions.Metadata, depth int) string {
+// Name is what a session is listed as: an agent goes by the label of its brief
+// under its parent, everything else by its name.
+func Name(info *sessions.Metadata, depth int) string {
 	name := sessions.DisplayLabel(info)
 	if depth > 0 {
 		return "↳ " + name
@@ -81,13 +81,13 @@ func sessionTreeName(info *sessions.Metadata, depth int) string {
 	return name
 }
 
-// orderSessionGroups puts the subtrees rooted at open workspaces first, in
-// workspace order, ahead of the saved sessions in their tree order. Within an
-// open subtree the agents sort by priority (lower first) when they are all
-// direct children, so the one waiting on an approval leads.
-func orderSessionGroups(nodes []sessionTreeNode, workspaceIndex func(sessionTreeNode) (int, bool), priority func(sessionTreeNode) int) []sessionTreeNode {
+// OrderGroups puts the subtrees rooted at open workspaces first, in workspace
+// order, ahead of the saved sessions in their tree order. Within an open
+// subtree the agents sort by priority (lower first) when they are all direct
+// children, so the one waiting on an approval leads.
+func OrderGroups(nodes []Node, workspaceIndex func(Node) (int, bool), priority func(Node) int) []Node {
 	type group struct {
-		nodes []sessionTreeNode
+		nodes []Node
 		order int
 		open  bool
 	}
@@ -107,7 +107,7 @@ func orderSessionGroups(nodes []sessionTreeNode, workspaceIndex func(sessionTree
 		}
 		return a.open && a.order < b.order
 	})
-	out := make([]sessionTreeNode, 0, len(nodes))
+	out := make([]Node, 0, len(nodes))
 	for _, g := range groups {
 		children := g.nodes[1:]
 		flat := true
@@ -122,32 +122,38 @@ func orderSessionGroups(nodes []sessionTreeNode, workspaceIndex func(sessionTree
 	return out
 }
 
-type workspaceEntry struct {
-	root, selected *sessions.SessionView
-	orphan         bool
+// WorkspaceEntry is the resolved root workspace and initially selected session
+// (possibly a descendant) for a session lookup. Orphan is true when an ancestor
+// along the parent chain was missing.
+type WorkspaceEntry struct {
+	Root, Selected *sessions.SessionView
+	Orphan         bool
 }
 
-// Follow stored parent identities, never a last-known display name. Missing
-// ancestors leave the highest surviving conversation as a standalone root.
-func resolveWorkspaceEntry(ctx context.Context, store sessions.ViewStore, name string) (*workspaceEntry, error) {
-	return resolveWorkspaceTarget(ctx, store, sessions.ViewTarget{Name: name})
+// ResolveWorkspace follows stored parent identities, never a last-known display
+// name. Missing ancestors leave the highest surviving conversation as a
+// standalone root.
+func ResolveWorkspace(ctx context.Context, store sessions.ViewStore, name string) (*WorkspaceEntry, error) {
+	return ResolveWorkspaceTarget(ctx, store, sessions.ViewTarget{Name: name})
 }
 
-func resolveWorkspaceTarget(ctx context.Context, store sessions.ViewStore, target sessions.ViewTarget) (*workspaceEntry, error) {
+// ResolveWorkspaceTarget resolves a session view target to its surviving root
+// workspace entry.
+func ResolveWorkspaceTarget(ctx context.Context, store sessions.ViewStore, target sessions.ViewTarget) (*WorkspaceEntry, error) {
 	selected, err := store.ReadView(ctx, target, "")
 	if err != nil {
 		return nil, err
 	}
-	e := &workspaceEntry{root: selected, selected: selected}
+	e := &WorkspaceEntry{Root: selected, Selected: selected}
 	seen := map[string]bool{selected.ID: true}
-	for e.root.Metadata.Parent != "" {
-		if e.root.ParentID == "" {
-			e.orphan = true
+	for e.Root.Metadata.Parent != "" {
+		if e.Root.ParentID == "" {
+			e.Orphan = true
 			break
 		}
-		parent, err := store.ReadView(ctx, sessions.ViewTarget{ID: e.root.ParentID}, "")
+		parent, err := store.ReadView(ctx, sessions.ViewTarget{ID: e.Root.ParentID}, "")
 		if errors.Is(err, sessions.ErrSessionNotFound) {
-			e.orphan = true
+			e.Orphan = true
 			break
 		}
 		if err != nil {
@@ -157,7 +163,7 @@ func resolveWorkspaceTarget(ctx context.Context, store sessions.ViewStore, targe
 			return nil, fmt.Errorf("session ancestry contains a cycle")
 		}
 		seen[parent.ID] = true
-		e.root = parent
+		e.Root = parent
 	}
 	return e, nil
 }

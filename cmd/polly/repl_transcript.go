@@ -8,6 +8,8 @@ import (
 
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/markdown"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/style"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnfmt"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/typewriter"
 	ui "github.com/metaspartan/gotui/v5"
 )
 
@@ -96,10 +98,14 @@ func (m *replModel) appendTranscriptEntry(text string) int {
 	return len(m.transcript) - 1
 }
 
+func (m *replModel) typewriterVisible() bool {
+	return m.affordancesVisible() && m.busy && !m.canceling && m.followBottom
+}
+
 func (m *replModel) resetAssistantStream() {
 	m.streamRaw.Reset()
 	m.streamShown = 0
-	m.streamTypewriter = assistantTypewriter{}
+	m.streamTypewriter = typewriter.Assistant{}
 	m.streamCodeCache = nil
 }
 
@@ -120,7 +126,7 @@ func (m *replModel) appendAssistant(text string) {
 		m.transcript[m.currentAssistant].assistant = true
 	}
 	m.streamRaw.WriteString(text)
-	m.streamTypewriter.received(time.Now(), m.typewriterVisible())
+	m.streamTypewriter.Received(time.Now(), m.typewriterVisible())
 }
 
 // renderPendingMarkdown runs only for a visible paint, never on a provider
@@ -178,7 +184,7 @@ func (m *replModel) renderAssistantStream(now time.Time) {
 	entry := &m.transcript[m.currentAssistant]
 	// Captions and reserved thumbnail rows arrive as a unit, never as a
 	// growing partial image slot beneath the typing caret.
-	if m.streamTypewriter.update(entry.text, now, m.typewriterVisible() && len(entry.images) == 0) {
+	if m.streamTypewriter.Update(entry.text, now, m.typewriterVisible() && len(entry.images) == 0) {
 		m.visual.invalidate()
 	}
 }
@@ -275,7 +281,7 @@ func (m *replModel) markTurnPrompt() {
 // is clipped or wrapped anew, so settling a turn never moves a row.
 func (m *replModel) promptWithTrailer(entry *transcriptEntry, text string, width int) string {
 	field := m.promptTrailerField(*entry.trailer)
-	if field.raw == "" || entry.promptLines < 1 || width < 1 {
+	if field.Raw == "" || entry.promptLines < 1 || width < 1 {
 		return text
 	}
 	lines := strings.Split(text, "\n")
@@ -288,15 +294,15 @@ func (m *replModel) promptWithTrailer(entry *transcriptEntry, text string, width
 	if n := len(rows); n > 0 {
 		used = style.CellsWidth(rows[n-1])
 	}
-	if used+2+style.TextWidth(field.raw) > width {
+	if used+2+style.TextWidth(field.Raw) > width {
 		// The transcript says how an unfinished turn ended on a row of its
 		// own; here the word goes before the time does.
-		if field.elapsed == "" || field.elapsed == field.raw || used+2+style.TextWidth(field.elapsed) > width {
+		if field.Elapsed == "" || field.Elapsed == field.Raw || used+2+style.TextWidth(field.Elapsed) > width {
 			return text
 		}
-		field = turnDockField{raw: field.elapsed, rendered: style.Styled(field.elapsed, "muted", "")}
+		field = turnfmt.DockField{Raw: field.Elapsed, Rendered: style.Styled(field.Elapsed, "muted", "")}
 	}
-	lines[last] += strings.Repeat(" ", width-used-style.TextWidth(field.raw)) + field.rendered
+	lines[last] += strings.Repeat(" ", width-used-style.TextWidth(field.Raw)) + field.Rendered
 	return strings.Join(lines, "\n")
 }
 
@@ -343,7 +349,7 @@ const streamCursorGlyph = "▍"
 // when no assistant text is actively streaming. It breathes on the same
 // bold↔dim cycle as the running-tool arrows. Caller must hold m.mu.
 func (m *replModel) streamCursorNow() string {
-	if !m.busy || m.canceling || m.state != turnStateStreaming || m.turnStarted.IsZero() {
+	if !m.busy || m.canceling || m.state != turnfmt.StateStreaming || m.turnStarted.IsZero() {
 		return ""
 	}
 	mod := arrowPulse[int(time.Since(m.turnStarted)/arrowPulsePeriod)%len(arrowPulse)]
@@ -647,7 +653,7 @@ func (m *replModel) transcriptDisplayEntriesAt(width int, now time.Time) []trans
 				continue
 			}
 			images := m.transcript[i].images
-			if prefix := m.streamTypewriter.prefix(); prefix != nil {
+			if prefix := m.streamTypewriter.Prefix(); prefix != nil {
 				cells = append([]ui.Cell{}, prefix...)
 				entry = ui.CellsToString(prefix)
 			}

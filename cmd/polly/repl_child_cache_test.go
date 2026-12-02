@@ -75,13 +75,13 @@ func TestChildDisplayCacheDropsExecutionAndInputState(t *testing.T) {
 	m.finishAssistantBlock("")
 	m.renderPendingMarkdown()
 	m.transcriptRows(80)
-	m.ed.setText("do not cache this")
+	m.ed.SetText("do not cache this")
 	m.approval = &approvalState{reply: make(chan []bool)}
 	m.attachmentSeq = 3
 	m.attachments = map[int]composerAttachment{2: {Artifact: &artifacts.Ref{ID: "saved-image"}}, 3: {Path: "unsent-file"}}
 	m.ambiguousAttachments = map[int]bool{1: true}
 	view := childDisplayCopy(m)
-	if view.busy || view.approval != nil || !view.ed.empty() || len(view.queue) > 0 || len(view.activeTools) > 0 || view.artifactStore != nil {
+	if view.busy || view.approval != nil || !view.ed.Empty() || len(view.queue) > 0 || len(view.activeTools) > 0 || view.artifactStore != nil {
 		t.Fatal("view retained execution/input state")
 	}
 	_, cachedRow := view.toolDisclosureRowForCall("a")
@@ -219,7 +219,7 @@ func TestChildViewDraftSurvivesRefreshAndFollowupStartup(t *testing.T) {
 				<-release
 				return original(ctx, name, settings, auto)
 			}
-			child.model.ed.setText("follow up")
+			child.model.ed.SetText("follow up")
 			child.model.mu.Lock()
 			r.submitComposerLocked()
 			r.submitComposerLocked()
@@ -230,7 +230,7 @@ func TestChildViewDraftSurvivesRefreshAndFollowupStartup(t *testing.T) {
 				t.Fatal("runtime did not start")
 			}
 			if edit {
-				child.model.ed.setText("changed draft")
+				child.model.ed.SetText("changed draft")
 			}
 			r.showTab(0)
 			close(release)
@@ -240,7 +240,7 @@ func TestChildViewDraftSurvivesRefreshAndFollowupStartup(t *testing.T) {
 			}
 			pending, ok := r.takePendingTurn()
 			if edit {
-				if ok || child.model.ed.text() != "changed draft" {
+				if ok || child.model.ed.Text() != "changed draft" {
 					t.Fatal("edited draft was sent or lost")
 				}
 			} else {
@@ -271,15 +271,15 @@ func TestChildViewRestoresUnansweredPromptAndReusesItOnResend(t *testing.T) {
 	}
 	child := clickChildView(t, r, activity)
 	driveChildView(t, r, func() bool { return !child.viewLoading })
-	if transcript := plainStyledText(child.model.fullTranscript()); !strings.Contains(transcript, "restored to composer") || child.model.ed.text() != "retry me" || child.model.restoredDraft == nil {
-		t.Fatalf("view did not restore the unanswered prompt: composer %q, transcript %q", child.model.ed.text(), transcript)
+	if transcript := plainStyledText(child.model.fullTranscript()); !strings.Contains(transcript, "restored to composer") || child.model.ed.Text() != "retry me" || child.model.restoredDraft == nil {
+		t.Fatalf("view did not restore the unanswered prompt: composer %q, transcript %q", child.model.ed.Text(), transcript)
 	}
 	id := child.viewID()
 	r.showTab(0)
 	driveChildView(t, r, func() bool { return r.childViews.entries[id] != nil })
 	child = clickChildView(t, r, activity)
-	if child.viewLoading || child.model.ed.text() != "retry me" || child.model.restoredDraft == nil {
-		t.Fatalf("cached view lost the restored prompt: %q", child.model.ed.text())
+	if child.viewLoading || child.model.ed.Text() != "retry me" || child.model.restoredDraft == nil {
+		t.Fatalf("cached view lost the restored prompt: %q", child.model.ed.Text())
 	}
 	driveChildView(t, r, func() bool { return child.childView.Unchanged })
 	child.model.mu.Lock()
@@ -332,8 +332,8 @@ func TestRetiredChildResendsUnpersistedRestoredPrompt(t *testing.T) {
 	r.showTab(0)
 	driveChildView(t, r, func() bool { return r.childViews.entries[id] != nil })
 	child = clickChildView(t, r, activity)
-	if child.viewLoading || child.model.ed.text() != "retry me" {
-		t.Fatalf("cached view lost the unpersisted prompt: %q", child.model.ed.text())
+	if child.viewLoading || child.model.ed.Text() != "retry me" {
+		t.Fatalf("cached view lost the unpersisted prompt: %q", child.model.ed.Text())
 	}
 	driveChildView(t, r, func() bool { return child.childView.Unchanged })
 	child.model.mu.Lock()
@@ -342,7 +342,7 @@ func TestRetiredChildResendsUnpersistedRestoredPrompt(t *testing.T) {
 	driveChildView(t, r, func() bool { return !child.viewOpening })
 	pending, ok := r.takePendingTurn()
 	if !ok || child.state.session == nil || pending.turn.userMessage.Content != "retry me" {
-		t.Fatalf("unchanged resend was dropped: pending %v, composer %q", ok, child.model.ed.text())
+		t.Fatalf("unchanged resend was dropped: pending %v, composer %q", ok, child.model.ed.Text())
 	}
 }
 
@@ -363,7 +363,7 @@ func TestClearedChildViewLoadsColdOnNextInspection(t *testing.T) {
 	r, _, activity := savedChildViewFixture(t)
 	child := clickChildView(t, r, activity)
 	driveChildView(t, r, func() bool { return !child.viewLoading })
-	child.model.ed.setText("/clear")
+	child.model.ed.SetText("/clear")
 	child.model.mu.Lock()
 	r.submitComposerLocked()
 	child.model.mu.Unlock()
@@ -399,7 +399,7 @@ func TestClearedLeasedChildIsNotCachedOnRetirement(t *testing.T) {
 	}
 	child := r.visibleTab()
 	child.agentActivity = activity
-	child.model.ed.setText("/clear")
+	child.model.ed.SetText("/clear")
 	child.model.mu.Lock()
 	r.submitComposerLocked()
 	child.model.mu.Unlock()
@@ -449,7 +449,7 @@ func TestChildViewStartupShutdownReleasesUnadoptedRuntime(t *testing.T) {
 		<-release
 		return original(context.WithoutCancel(ctx), name, settings, auto)
 	}
-	child.model.ed.setText("follow up")
+	child.model.ed.SetText("follow up")
 	child.model.mu.Lock()
 	r.submitComposerLocked()
 	child.model.mu.Unlock()
@@ -516,11 +516,11 @@ func TestChildViewRefreshesChangedHistoryWithoutLosingDraft(t *testing.T) {
 	_ = writer.Close()
 	child = clickChildView(t, r, activity)
 	modelBeforeRefresh := child.model
-	child.model.ed.setText("my unsent draft")
+	child.model.ed.SetText("my unsent draft")
 	driveChildView(t, r, func() bool {
 		return strings.Contains(plainStyledText(child.model.fullTranscript()), "New external answer.")
 	})
-	if child.model.ed.text() != "my unsent draft" {
+	if child.model.ed.Text() != "my unsent draft" {
 		t.Fatal("refresh lost draft")
 	}
 	if child.model != modelBeforeRefresh {
@@ -548,12 +548,12 @@ func TestChildViewFollowupRefusesReusedName(t *testing.T) {
 		_ = replacement.Close()
 		return original(ctx, name, settings, auto)
 	}
-	child.model.ed.setText("must stay with original child")
+	child.model.ed.SetText("must stay with original child")
 	child.model.mu.Lock()
 	r.submitComposerLocked()
 	child.model.mu.Unlock()
 	driveChildView(t, r, func() bool { return !child.viewOpening })
-	if child.state.session != nil || child.model.ed.text() != "must stay with original child" {
+	if child.state.session != nil || child.model.ed.Text() != "must stay with original child" {
 		t.Fatal("reused session received draft")
 	}
 	if _, ok := r.takePendingTurn(); ok {

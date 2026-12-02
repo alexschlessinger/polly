@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/panes"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/sessiontree"
 	"github.com/alexschlessinger/pollytool/internal/log"
 	"github.com/alexschlessinger/pollytool/messages"
 	"github.com/alexschlessinger/pollytool/sessions"
@@ -408,19 +409,19 @@ func (r *commandRunner) openFirstWorkspace(ctx context.Context) (openResult, err
 	res := openResult{name: r.contextID, store: r.sessionStore}
 	reader, ok := r.sessionStore.(sessions.ViewStore)
 	if ok && !r.autoContext && r.contextID != "" {
-		entry, err := resolveWorkspaceEntry(ctx, reader, r.contextID)
+		entry, err := sessiontree.ResolveWorkspace(ctx, reader, r.contextID)
 		if err != nil && !errors.Is(err, sessions.ErrSessionNotFound) {
 			return openResult{}, err
 		}
 		if entry != nil {
 			res.workspaceEntry = entry
-			res.name = entry.root.Metadata.Name
+			res.name = entry.Root.Metadata.Name
 			// A backend's session holds no lease here: one whose turn runs
 			// elsewhere opens to follow that turn, not read-only.
-			if entry.root.InUse && r.backend == nil {
+			if entry.Root.InUse && r.backend == nil {
 				return res, nil
 			}
-			ctx = context.WithValue(ctx, childViewIdentityKey{}, entry.root.ID)
+			ctx = context.WithValue(ctx, childViewIdentityKey{}, entry.Root.ID)
 		}
 	}
 	state, err := r.openNew(ctx, res.name, r.autoContext)

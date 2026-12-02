@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnfmt"
 	"github.com/alexschlessinger/pollytool/llm"
 	"github.com/alexschlessinger/pollytool/messages"
 	"github.com/alexschlessinger/pollytool/swarm"
@@ -190,7 +191,7 @@ func TestCompactedSessionRetrySurvivesReopen(t *testing.T) {
 			}
 			history := testSessionHistory(t, state.session)
 			assertCompactionRecoveryHistory(t, history, original, summary, answer, discarded, failedID, failures, firstAnswers, pause)
-			if got, want := state.spend.total(), (turnCost{usd: float64(3 + 3*failures + 4*accepted), known: true}); got != want {
+			if got, want := state.spend.Total(), (turnfmt.Cost{USD: float64(3 + 3*failures + 4*accepted), Known: true}); got != want {
 				t.Fatalf("live cost=%+v want %+v", got, want)
 			}
 			if err := state.Close(); err != nil {
@@ -232,7 +233,7 @@ func TestCompactedSessionRetrySurvivesReopen(t *testing.T) {
 			if prompts != 1 {
 				t.Fatalf("saved original prompt %d times, want 1", prompts)
 			}
-			if got := state.spend.total(); got != (turnCost{usd: 4, known: true}) {
+			if got := state.spend.Total(); got != (turnfmt.Cost{USD: 4, Known: true}) {
 				t.Fatalf("reopened process charged historical usage again: %+v", got)
 			}
 			coordination, err := state.swarm.State(ctx)
@@ -322,7 +323,7 @@ func assertCompactionRecoveryHistory(t *testing.T, history, original []messages.
 				t.Fatalf("wrong persisted compaction: %+v", c)
 			}
 		}
-		if msg.Metadata[retryPauseMetadataKey] == true {
+		if msg.Metadata[turnfmt.RetryPauseMetadataKey] == true {
 			pauses++
 		}
 		if msg.Role == messages.MessageRoleTool {

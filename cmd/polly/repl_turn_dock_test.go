@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/style"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnfmt"
 	"github.com/alexschlessinger/pollytool/messages"
 	ui "github.com/metaspartan/gotui/v5"
 )
@@ -109,7 +110,7 @@ func TestPromptTrailerFitsItsRowOrStaysOff(t *testing.T) {
 				t.Fatalf("the settled turn did not land on its prompt: %#v, %d status rows", entry.trailer, m.turnTrailers.count())
 			}
 			field := m.promptTrailerField(*entry.trailer)
-			if field.elapsed != "34.0s" || (tc.err == nil) != (field.raw == field.elapsed) || (tc.err != nil && field.raw != "✗ failed · 34.0s") {
+			if field.Elapsed != "34.0s" || (tc.err == nil) != (field.Raw == field.Elapsed) || (tc.err != nil && field.Raw != "✗ failed · 34.0s") {
 				t.Fatalf("prompt field = %+v", field)
 			}
 			fitted := map[string]bool{}
@@ -121,7 +122,7 @@ func TestPromptTrailerFitsItsRowOrStaysOff(t *testing.T) {
 				}
 				room := width - style.TextWidth(was[last])
 				want := was[last]
-				for _, text := range []string{field.raw, field.elapsed} {
+				for _, text := range []string{field.Raw, field.Elapsed} {
 					if room >= 2+style.TextWidth(text) {
 						want += strings.Repeat(" ", room-style.TextWidth(text)) + text
 						fitted[text] = true
@@ -137,7 +138,7 @@ func TestPromptTrailerFitsItsRowOrStaysOff(t *testing.T) {
 			}
 			// The widths cover each case: the whole field, the time alone
 			// where an outcome leads it, and nothing.
-			if !fitted[field.raw] || !fitted[field.elapsed] || !fitted[""] {
+			if !fitted[field.Raw] || !fitted[field.Elapsed] || !fitted[""] {
 				t.Fatalf("fixture widths missed a case: %v", fitted)
 			}
 		})
@@ -231,7 +232,7 @@ func TestLiveTurnDockIsStatusOnly(t *testing.T) {
 	// the dock exposes no clickable overlay fields.
 	_, placements := m.turnDockRow(80)
 	for _, p := range placements {
-		if p.kind != activityNone {
+		if p.Kind != turnfmt.ActivityNone {
 			t.Fatalf("live dock exposed an activity field: %#v", placements)
 		}
 	}
@@ -472,7 +473,7 @@ func TestLastTurnSummaryShowsEstimatesAndCost(t *testing.T) {
 func TestTUIStatusBarAndLastTurnSummaryShowAggregateThroughputAndAgents(t *testing.T) {
 	withDisplayTTY(t)
 	now := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
-	agg := &turnAggregate{now: func() time.Time { return now }}
+	agg := &turnfmt.Aggregate{Now: func() time.Time { return now }}
 
 	r := newManagedREPL(&Config{}, "ctx", 0, 0)
 	m := r.model
@@ -481,13 +482,13 @@ func TestTUIStatusBarAndLastTurnSummaryShowAggregateThroughputAndAgents(t *testi
 	tui := &gotuiTurnUI{repl: r, model: m, config: r.config, turnID: m.turnID}
 	tui.SetTurnAggregate(agg)
 
-	agg.parentGeneratingStart()
+	agg.ParentGeneratingStart()
 	now = now.Add(2 * time.Second)
-	agg.setParent(2000, 200, 200, false, false, turnCost{usd: 0.02, known: true})
-	agg.memberBeginAttempt("w1")
-	agg.memberStreamed("w1", strings.Repeat("x", 40))
-	agg.memberIteration("w1", 3000, 400, turnCost{usd: 0.05, known: true})
-	agg.parentGeneratingPause()
+	agg.SetParent(2000, 200, 200, false, false, turnfmt.Cost{USD: 0.02, Known: true})
+	agg.MemberBeginAttempt("w1")
+	agg.MemberStreamed("w1", strings.Repeat("x", 40))
+	agg.MemberIteration("w1", 3000, 400, turnfmt.Cost{USD: 0.05, Known: true})
+	agg.ParentGeneratingPause()
 
 	// Wide busy status bar shows live aggregate tok/s beside elapsed.
 	wide := plainStyledText(m.statusRow(120))
@@ -509,7 +510,7 @@ func TestTUIStatusBarAndLastTurnSummaryShowAggregateThroughputAndAgents(t *testi
 	}
 
 	m.turnStarted = time.Now().Add(-10 * time.Second)
-	agg.finish()
+	agg.Finish()
 	r.endTurn(nil)
 	settledSummary := m.lastTurnSummary()
 	for _, want := range []string{"10.0s", "5.0k in / 600 out", "300 tok/s", "$0.07"} {
@@ -524,7 +525,7 @@ func TestStatusRowKeepsSpendPrecisionStable(t *testing.T) {
 	m.status.modelName = "gpt-mini"
 	m.status.contextName = "ctx"
 	m.status.recordContextUsage(1000, 10000)
-	var spend sessionSpend
+	var spend turnfmt.SessionSpend
 	m.status.spend = &spend
 
 	for _, width := range []int{120, 40} {
@@ -545,7 +546,7 @@ func TestStatusRowKeepsSpendPrecisionStable(t *testing.T) {
 			{9.99, "$9.99"},
 		} {
 			for _, estimated := range []bool{false, true} {
-				spend.observeTurn(turnCost{usd: tc.usd, known: true, estimated: estimated})
+				spend.ObserveTurn(turnfmt.Cost{USD: tc.usd, Known: true, Estimated: estimated})
 				row := strings.TrimSpace(plainStyledText(m.statusRow(width)))
 				mark := " "
 				if estimated {
@@ -573,10 +574,10 @@ func TestStatusRowShowsSessionSpend(t *testing.T) {
 	if strings.Contains(plainStyledText(m.statusRow(120)), "$") {
 		t.Fatal("status row shows a cost with no spend")
 	}
-	var spend sessionSpend
+	var spend turnfmt.SessionSpend
 	m.status.spend = &spend
-	spend.add(turnCost{usd: 0.5, known: true})
-	spend.observeTurn(turnCost{usd: 0.34, known: true, estimated: true})
+	spend.Add(turnfmt.Cost{USD: 0.5, Known: true})
+	spend.ObserveTurn(turnfmt.Cost{USD: 0.34, Known: true, Estimated: true})
 	row := plainStyledText(m.statusRow(120))
 	if !strings.Contains(row, "~$0.84") {
 		t.Fatalf("status row = %q, want the running session total", row)
@@ -661,10 +662,10 @@ func TestTurnFailingBeforeItsAggregateSettlesWithoutTheLastTurnsUsage(t *testing
 	r := newManagedREPL(&Config{}, "ctx", 0, 0)
 	m := r.model
 	m.beginTurn("first")
-	agg := newTurnAggregate()
+	agg := turnfmt.NewAggregate()
 	(&gotuiTurnUI{repl: r, model: m, config: r.config, turnID: m.turnID}).SetTurnAggregate(agg)
-	agg.setParent(2000, 200, 200, false, false, turnCost{usd: 0.02, known: true})
-	agg.finish()
+	agg.SetParent(2000, 200, 200, false, false, turnfmt.Cost{USD: 0.02, Known: true})
+	agg.Finish()
 	r.endTurn(nil)
 	if m.lastIn != 2000 || m.lastOut != 200 {
 		t.Fatalf("first turn settled %d in, %d out; want 2000 and 200", m.lastIn, m.lastOut)
@@ -672,7 +673,7 @@ func TestTurnFailingBeforeItsAggregateSettlesWithoutTheLastTurnsUsage(t *testing
 
 	m.beginTurn("second")
 	r.endTurn(errors.New("could not prepare the request"))
-	if m.lastIn != 0 || m.lastOut != 0 || m.lastCost.known || m.lastThroughput.known {
+	if m.lastIn != 0 || m.lastOut != 0 || m.lastCost.Known || m.lastThroughput.Known {
 		t.Fatalf("failed turn inherited the last turn's usage: %d in, %d out, cost %+v, throughput %+v", m.lastIn, m.lastOut, m.lastCost, m.lastThroughput)
 	}
 }

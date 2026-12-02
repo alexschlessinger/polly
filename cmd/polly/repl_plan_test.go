@@ -248,7 +248,7 @@ func TestPlanTUIBusySubmissionNeverQueues(t *testing.T) {
 	r := newTabTestREPL(t, testOpenMemoryStore(t, nil), "plan-busy")
 	m := r.model
 	m.busy = true
-	m.ed.setText("/plan investigate")
+	m.ed.SetText("/plan investigate")
 	if r.submitComposerLocked() || len(m.queue) > 0 {
 		t.Fatalf("queued unsafe command: %+v", m.queue)
 	}
@@ -256,7 +256,7 @@ func TestPlanTUIBusySubmissionNeverQueues(t *testing.T) {
 		t.Fatal(p)
 	}
 	m.busy = false
-	m.ed.setText("/plan")
+	m.ed.SetText("/plan")
 	r.submitComposerLocked()
 	if p, _ := currentPlan(context.Background(), r.state); p == nil || p.Mode != sessions.PlanDraft {
 		t.Fatal(p)

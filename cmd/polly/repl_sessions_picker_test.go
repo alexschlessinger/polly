@@ -140,7 +140,7 @@ func TestSessionsPickerRelistRefreshesImmediatelyAndPinsSelection(t *testing.T) 
 	r.model.mu.Lock()
 	r.openSessionsPickerSelected("saved")
 	m := r.model.modal
-	m.input.setText("needle")
+	m.input.SetText("needle")
 	m.selected = 0
 	r.model.mu.Unlock()
 	entered, release := make(chan struct{}), make(chan struct{})

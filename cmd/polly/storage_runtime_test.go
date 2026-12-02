@@ -8,11 +8,10 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
-	"testing"
-	"time"
-
 	"sort"
 	"strings"
+	"testing"
+	"time"
 
 	"github.com/alexschlessinger/pollytool/messages"
 	"github.com/alexschlessinger/pollytool/sessions"

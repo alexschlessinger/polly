@@ -1,4 +1,4 @@
-package main
+package turnfmt
 
 import (
 	"fmt"
@@ -8,39 +8,44 @@ import (
 	"github.com/alexschlessinger/pollytool/llm"
 )
 
-// turnRates are a model's advertised prices in US dollars per token. A zero
-// cache rate means the catalog advertised none.
-type turnRates struct {
-	in, out, cacheRead, cacheWrite float64
-	hasCacheRead, hasCacheWrite    bool
-	known                          bool
+// Rates are a model's advertised prices in US dollars per token. A zero cache
+// rate means the catalog advertised none.
+type Rates struct {
+	In, Out, CacheRead, CacheWrite float64
+	HasCacheRead, HasCacheWrite    bool
+	Known                          bool
 }
 
-// cost prices a request's usage. Cache counts are subsets of in: a cache rate
+// Cost prices a request's usage. Cache counts are subsets of in: a cache rate
 // replaces the input rate for those tokens, and a missing one leaves them at
 // the input rate.
-func (r turnRates) cost(in, out, cacheRead, cacheWrite int) float64 {
-	usd := float64(in)*r.in + float64(out)*r.out
-	if r.hasCacheRead {
-		usd += float64(cacheRead) * (r.cacheRead - r.in)
+func (r Rates) Cost(in, out, cacheRead, cacheWrite int) float64 {
+	usd := float64(in)*r.In + float64(out)*r.Out
+	if r.HasCacheRead {
+		usd += float64(cacheRead) * (r.CacheRead - r.In)
 	}
-	if r.hasCacheWrite {
-		usd += float64(cacheWrite) * (r.cacheWrite - r.in)
+	if r.HasCacheWrite {
+		usd += float64(cacheWrite) * (r.CacheWrite - r.In)
 	}
 	return max(usd, 0)
 }
 
-// turnCost is a turn's cost as a status row shows it: billed by the provider,
-// or estimated from advertised rates.
-type turnCost struct {
-	usd       float64
-	known     bool
-	estimated bool
+// Cost is a turn's cost as a status row shows it: billed by the provider, or
+// estimated from advertised rates.
+type Cost struct {
+	USD       float64
+	Known     bool
+	Estimated bool
 }
 
-// formatCostAmount renders a US dollar amount to four significant digits
+// Plus sums two costs: known once either part is, estimated when either is.
+func (c Cost) Plus(o Cost) Cost {
+	return Cost{USD: c.USD + o.USD, Known: c.Known || o.Known, Estimated: c.Estimated || o.Estimated}
+}
+
+// FormatCostAmount renders a US dollar amount to four significant digits
 // without exponent notation, trimming trailing zeros.
-func formatCostAmount(usd float64) string {
+func FormatCostAmount(usd float64) string {
 	if usd <= 0 || math.IsNaN(usd) || math.IsInf(usd, 0) {
 		return "0"
 	}
@@ -57,14 +62,14 @@ func formatCostAmount(usd float64) string {
 	return s
 }
 
-// formatCostUSD is formatCostAmount with the dollar sign.
-func formatCostUSD(usd float64) string {
-	return "$" + formatCostAmount(usd)
+// FormatCostUSD is FormatCostAmount with the dollar sign.
+func FormatCostUSD(usd float64) string {
+	return "$" + FormatCostAmount(usd)
 }
 
-// routeRates returns a route's input, output and cached-input prices per
+// RouteRates returns a route's input, output and cached-input prices per
 // million tokens, "" for each one the catalog leaves out.
-func routeRates(info llm.ModelInfo, host string) (in, out, cached string) {
+func RouteRates(info llm.ModelInfo, host string) (in, out, cached string) {
 	for _, price := range routePrices(info, host) {
 		amount, ok := pricePerMillion(price)
 		if !ok {
@@ -121,10 +126,10 @@ func priceItemKind(item string) priceKind {
 	return priceOther
 }
 
-// modelRatesFor returns a route's US dollar rates per token. Rates are known
+// ModelRatesFor returns a route's US dollar rates per token. Rates are known
 // only when both input and output prices are.
-func modelRatesFor(info llm.ModelInfo, host string) turnRates {
-	var rates turnRates
+func ModelRatesFor(info llm.ModelInfo, host string) Rates {
+	var rates Rates
 	var hasIn, hasOut bool
 	for _, price := range routePrices(info, host) {
 		if price.Currency != "USD" {
@@ -137,16 +142,16 @@ func modelRatesFor(info llm.ModelInfo, host string) turnRates {
 		perToken := perMillion / 1_000_000
 		switch priceItemKind(price.Item) {
 		case priceInput:
-			rates.in, hasIn = perToken, true
+			rates.In, hasIn = perToken, true
 		case priceOutput:
-			rates.out, hasOut = perToken, true
+			rates.Out, hasOut = perToken, true
 		case priceCacheRead:
-			rates.cacheRead, rates.hasCacheRead = perToken, true
+			rates.CacheRead, rates.HasCacheRead = perToken, true
 		case priceCacheWrite:
-			rates.cacheWrite, rates.hasCacheWrite = perToken, true
+			rates.CacheWrite, rates.HasCacheWrite = perToken, true
 		}
 	}
-	rates.known = hasIn && hasOut
+	rates.Known = hasIn && hasOut
 	return rates
 }
 

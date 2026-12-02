@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/sessiontree"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/style"
 	"github.com/alexschlessinger/pollytool/sessions"
 	"github.com/alexschlessinger/pollytool/swarm"
@@ -125,7 +126,7 @@ func (r *managedREPL) listSessions() (*sessionsPicker, bool) {
 		metas[i] = &meta
 	}
 	workspaces := r.workspaceTabs()
-	workspaceIndex := func(node sessionTreeNode) (int, bool) {
+	workspaceIndex := func(node sessiontree.Node) (int, bool) {
 		for n, workspace := range workspaces {
 			if workspace.viewID() == infos[node.Index].ID {
 				return n, true
@@ -133,7 +134,7 @@ func (r *managedREPL) listSessions() (*sessionsPicker, bool) {
 		}
 		return 0, false
 	}
-	priority := func(node sessionTreeNode) int {
+	priority := func(node sessiontree.Node) int {
 		info := infos[node.Index]
 		p, approval, owned := r.swarmListing(info.ID, info.Metadata.SwarmID)
 		active := p.Busy
@@ -152,7 +153,7 @@ func (r *managedREPL) listSessions() (*sessionsPicker, bool) {
 		}
 		return 2
 	}
-	for _, node := range orderSessionGroups(sessionTree(metas), workspaceIndex, priority) {
+	for _, node := range sessiontree.OrderGroups(sessiontree.Build(metas), workspaceIndex, priority) {
 		p.rows = append(p.rows, sessionsPickerRow{id: infos[node.Index].ID, depth: node.Depth})
 	}
 	if len(p.rows) == 0 {
@@ -435,7 +436,7 @@ func (r *managedREPL) sessionsPickerItems(p *sessionsPicker) []replModalItem {
 		}
 		tabIndex := r.summaryTab(summary)
 		locked := r.sessionLocked(summary)
-		name := sessionTreeName(info, row.depth)
+		name := sessiontree.Name(info, row.depth)
 		if locked {
 			name = "× " + name
 		}

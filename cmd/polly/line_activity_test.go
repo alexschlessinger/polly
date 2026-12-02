@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/style"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnfmt"
 	"github.com/alexschlessinger/pollytool/llm"
 	"github.com/alexschlessinger/pollytool/messages"
 )
@@ -63,7 +64,7 @@ func TestLineActivityLiveSettlesOnceAndLeavesAnswerClean(t *testing.T) {
 	ui.AppendToolEnd(call, "private tool result", time.Second, nil)
 	ui.AppendAssistantText("the answer")
 	ui.RecordTurnTokens(12, 8, false)
-	ui.RecordContextUsage(12, false, contextBudgetDetails{input: 100})
+	ui.RecordContextUsage(12, false, turnfmt.BudgetDetails{Input: 100})
 	ui.FinishTextTurn()
 	ui.SetTurnOutcome(messages.StopReasonEndTurn, nil)
 	ui.Stop()
@@ -631,7 +632,7 @@ func TestLineActivityApprovalPromptDoesNotBlockSiblings(t *testing.T) {
 // SetTurnOutcome completes the turn with only its outcome, the way the
 // production callers do at the end of a run.
 func (ui *lineTurnUI) SetTurnOutcome(reason messages.StopReason, err error) {
-	ui.CompleteTurn(turnCompletion{Reason: reason, Err: err})
+	ui.CompleteTurn(turnfmt.Completion{Reason: reason, Err: err})
 }
 
 func TestOneShotActivityKeepsSettledTrailerOnTTYOnly(t *testing.T) {
@@ -665,7 +666,7 @@ func TestOneShotActivityKeepsSettledTrailerOnTTYOnly(t *testing.T) {
 			ui.RecordTurnCost(0.04, false)
 			ui.AppendAssistantText("the answer")
 			ui.FinishTextTurn()
-			ui.CompleteTurn(turnCompletion{Reason: messages.StopReasonEndTurn, Elapsed: 2 * time.Second})
+			ui.CompleteTurn(turnfmt.Completion{Reason: messages.StopReasonEndTurn, Elapsed: 2 * time.Second})
 			ui.Stop()
 			if got := answer.String(); strings.TrimSpace(got) != "the answer" {
 				t.Fatalf("answer = %q", got)

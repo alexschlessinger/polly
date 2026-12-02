@@ -6,6 +6,7 @@ import (
 	"unicode"
 
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/style"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnfmt"
 	rw "github.com/mattn/go-runewidth"
 	"github.com/rivo/uniseg"
 )
@@ -79,7 +80,7 @@ const collapsedActivityMinimum = 500 * time.Millisecond
 type collapsedActivityHold struct {
 	turn                    uint64
 	key, batch, label, verb string
-	command                 *bashSummary
+	command                 *turnfmt.BashSummary
 	mark                    string
 	failed, pending         bool
 	until                   time.Time
@@ -87,7 +88,7 @@ type collapsedActivityHold struct {
 
 func (m *replModel) holdCollapsedActivity(c *activityChunk, now time.Time) {
 	h := &m.activityHold
-	if c.kind != activityTools || m.chunkOpen(c.key) || m.canceling {
+	if c.kind != turnfmt.ActivityTools || m.chunkOpen(c.key) || m.canceling {
 		*h = collapsedActivityHold{}
 		return
 	}
@@ -136,9 +137,9 @@ const thoughtGlyph = "∴"
 // drops that count, then shortens the label, and keeps the cue. cols is how
 // much of the row the header paints, all of it one hit target; label is
 // where the words sit, for the sweep that marks a call in flight.
-func renderChunkHeader(c *activityChunk, width int, open bool) (text string, cols int, label turnDockPlacement) {
+func renderChunkHeader(c *activityChunk, width int, open bool) (text string, cols int, label turnfmt.DockPlacement) {
 	if width < 1 {
-		return "", 0, turnDockPlacement{}
+		return "", 0, turnfmt.DockPlacement{}
 	}
 	glyph := "▸"
 	if open {
@@ -147,7 +148,7 @@ func renderChunkHeader(c *activityChunk, width int, open bool) (text string, col
 	text = style.Styled(glyph, "accent", "bold")
 	const indent = chunkLabelLead
 	if width <= indent {
-		return text, 1, turnDockPlacement{}
+		return text, 1, turnfmt.DockPlacement{}
 	}
 	room := width - indent
 	mark := headerText(c.mark)
@@ -168,7 +169,7 @@ func renderChunkHeader(c *activityChunk, width int, open bool) (text string, col
 	room -= leadCols
 	words := c.label
 	if c.command != nil {
-		words = c.verb + c.command.fit(max(1, room-markCols-headerCols(c.verb)))
+		words = c.verb + c.command.Fit(max(1, room-markCols-headerCols(c.verb)))
 	}
 	words = headerText(words)
 	if lead == "" {
@@ -184,7 +185,7 @@ func renderChunkHeader(c *activityChunk, width int, open bool) (text string, col
 	if markCols > 0 && room-markCols < 2 {
 		// No room for a word beside the cue: the cue is what stays.
 		mark = fitLabel(mark, room)
-		return text + " " + style.Styled(mark, "err", "bold"), indent + headerCols(mark), turnDockPlacement{}
+		return text + " " + style.Styled(mark, "err", "bold"), indent + headerCols(mark), turnfmt.DockPlacement{}
 	}
 	shown := fitLabel(words, room-markCols)
 	text += " "
@@ -198,10 +199,10 @@ func renderChunkHeader(c *activityChunk, width int, open bool) (text string, col
 	if shown != words {
 		ink = strings.TrimSuffix(strings.TrimSuffix(shown, "…"), ".")
 	}
-	if c.kind == activityAgents {
+	if c.kind == turnfmt.ActivityAgents {
 		ink, _, _ = strings.Cut(ink, ",")
 	}
-	label = turnDockPlacement{kind: c.kind, X: indent + leadCols, Cols: headerCols(ink)}
+	label = turnfmt.DockPlacement{Kind: c.kind, X: indent + leadCols, Cols: headerCols(ink)}
 	if markCols > 0 {
 		text += style.Styled(chunkMarkSeparator, "muted", "") + style.Styled(mark, "err", "bold")
 	}
