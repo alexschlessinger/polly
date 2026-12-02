@@ -213,7 +213,7 @@ indexed by provider name. Build the router once and reuse it.
 | `codex/` | [llm/codex](../llm/codex): OpenAI's Codex backend on a signed-in ChatGPT plan, no key |
 | `replay/` | [llm/replay](../llm/replay): scripted turns installed by a headless shot fixture; inert otherwise |
 
-All routing rules live in [defaultProviders](../llm/multipass.go).
+All routing rules live in [defaultProviders](../llm/providers.go).
 
 Polly identifies itself on provider HTTP requests with `User-Agent: polly/<version> (<os> <arch>)`.
 This identifies the build in HTTP logs that record the header, not a user or session.

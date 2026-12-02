@@ -88,11 +88,17 @@ func Bearer(key string) func(*http.Request) {
 // EscapeModelPath escapes each path segment of a model id, keeping the
 // slashes that separate an organization from its model.
 func EscapeModelPath(s string) string {
-	parts := strings.Split(s, "/")
-	for i := range parts {
-		parts[i] = url.PathEscape(parts[i])
+	var b strings.Builder
+	b.Grow(len(s))
+	first := true
+	for part := range strings.SplitSeq(s, "/") {
+		if !first {
+			b.WriteByte('/')
+		}
+		first = false
+		b.WriteString(url.PathEscape(part))
 	}
-	return strings.Join(parts, "/")
+	return b.String()
 }
 
 // PageQuery appends a continuation token to a listing URL under param.
@@ -127,8 +133,7 @@ func IntPtr(v any) *int {
 	if !ok || x < 0 {
 		return nil
 	}
-	n := int(x)
-	return &n
+	return new(int(x))
 }
 
 // Strings returns the sorted strings under key, or nil when the value is not
@@ -284,4 +289,61 @@ func (l *Listing) Catalog(model string, err error) (contract.ModelCatalog, error
 	}
 	slices.SortFunc(cat.Models, func(a, b contract.ModelInfo) int { return strings.Compare(a.ID, b.ID) })
 	return cat, nil
+}
+
+// RoutedModel decodes what gateway catalogs (OpenRouter, Hugging Face) share
+// for a model served by several hosts: the routed flag, chat support from
+// the output modalities, the pricing object, the supported parameter list,
+// and the top provider's completion limit.
+func RoutedModel(r map[string]any) contract.ModelInfo {
+	info := BaseModel(r)
+	info.Routed = true
+	info.Chat = Truth(info.OutputModalities == nil || slices.Contains(info.OutputModalities, "text"))
+	info.Pricing = Obj(r["pricing"])
+	SupportedParameters(&info.ModelCapabilities, r)
+	info.OutputTokens = IntPtr(Obj(r["top_provider"])["max_completion_tokens"])
+	return info
+}
+
+// SupportedParameters reads a gateway's supported_parameters list, deriving
+// tool, structured-output and reasoning support from it.
+func SupportedParameters(c *contract.ModelCapabilities, r map[string]any) {
+	p := Strings(r, "supported_parameters")
+	if p == nil {
+		return
+	}
+	c.Parameters = make(map[string]bool, len(p))
+	c.ParametersComplete = true
+	for _, s := range p {
+		c.Parameters[s] = true
+	}
+	c.Tools = Truth(c.Parameters["tools"])
+	c.StructuredOutput = Truth(c.Parameters["structured_outputs"] || c.Parameters["response_format"])
+	c.Reasoning = Truth(c.Parameters["reasoning"] || c.Parameters["reasoning_effort"] || c.Parameters["include_reasoning"])
+}
+
+// Endpoint decodes the route record shape gateways share: the serving
+// provider, its status, limits, capabilities, pricing and performance keys.
+func Endpoint(r map[string]any) contract.ModelEndpointInfo {
+	e := contract.ModelEndpointInfo{ID: Str(r["provider"]), Name: Str(r["provider"]), Status: Str(r["status"]), Raw: BoundedRaw(r), Pricing: Obj(r["pricing"]),
+		Performance: AdvertisedFields(r, "first_token_latency_ms", "throughput", "latency_last_30m", "throughput_last_30m", "uptime_last_30m", "uptime_last_1d")}
+	e.ContextTokens = IntPtr(r["context_length"])
+	e.Tools = BoolPtr(r["supports_tools"])
+	e.StructuredOutput = BoolPtr(r["supports_structured_output"])
+	e.InputModalities = Strings(Obj(r["architecture"]), "input_modalities")
+	return e
+}
+
+// Prices normalizes a pricing object into sorted prices with the unit each
+// item is billed in, keeping the record's free and conditional pricing hints.
+func Prices(pricing map[string]any, record map[string]any, unit func(item string) string) []contract.ModelPrice {
+	if len(pricing) == 0 {
+		return nil
+	}
+	out := make([]contract.ModelPrice, 0, len(pricing))
+	for item, amount := range pricing {
+		out = append(out, contract.ModelPrice{Item: item, Amount: amount, Currency: "USD", Unit: unit(item), Conditions: AdvertisedFields(record, "is_free", "pricing_conditions")})
+	}
+	slices.SortFunc(out, func(a, b contract.ModelPrice) int { return strings.Compare(a.Item, b.Item) })
+	return out
 }

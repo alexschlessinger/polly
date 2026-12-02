@@ -5,7 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"maps"
+	"sync/atomic"
+	"time"
 
 	"github.com/alexschlessinger/pollytool/messages"
 )
@@ -26,9 +27,9 @@ type StreamingCore struct {
 	notifyActivity  func()
 	observeActivity func()
 	errorEmitted    bool
-	// lastUsage is the usage metadata last sent mid-stream, so an unchanged
-	// report is not re-sent after every chunk.
-	lastUsage map[string]any
+	completed       atomic.Bool
+	// lastUsageVersion tracks the StreamState usage version last emitted mid-stream.
+	lastUsageVersion uint64
 }
 
 // ProviderAdapter allows provider-specific handling while using common state.
@@ -124,6 +125,13 @@ func (sc *StreamingCore) emit(chunk string, msg messages.ChatMessage, accumulate
 // done — dropping it would let the processor fabricate a successful
 // completion from the partial state at channel close.
 func (sc *StreamingCore) EmitError(err error) {
+	// Once a terminal completion message has already been delivered to the
+	// channel, a late watchdog cancellation during body cleanup must not
+	// overwrite the finished reply with an error.
+	if sc.completed.Load() {
+		return
+	}
+	sendCtx := sc.ctx
 	if cause := WatchdogCause(sc.ctx); cause != nil {
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 			err = cause
@@ -131,21 +139,14 @@ func (sc *StreamingCore) EmitError(err error) {
 		if sc.errorEmitted {
 			return
 		}
-		sc.errorEmitted = true
-		// A watchdog error must survive provider cancellation, but an
-		// abandoned consumer must never leave this send blocked.
-		select {
-		case <-sc.deliveryCtx.Done():
-			return
-		case sc.messageChannel <- errorMessage(err):
-		}
-		slog.Debug("streaming_error", "error", err)
-		return
+		sendCtx = sc.deliveryCtx
 	}
 
 	sc.errorEmitted = true
+	// A watchdog error must survive provider cancellation, but an abandoned
+	// consumer must never leave this send blocked.
 	select {
-	case <-sc.ctx.Done():
+	case <-sendCtx.Done():
 		return
 	case sc.messageChannel <- errorMessage(err):
 		slog.Debug("streaming_error", "error", err)
@@ -179,14 +180,14 @@ func (sc *StreamingCore) ProcessChunk(chunk any) error {
 // response is still streaming. The final message carries the same usage
 // again.
 func (sc *StreamingCore) emitUsage() {
-	msg, ok := sc.state.usageMessage()
-	if !ok || maps.Equal(msg.Metadata, sc.lastUsage) {
+	msg, version, ok := sc.state.usageMessageSince(sc.lastUsageVersion)
+	if !ok {
 		return
 	}
 	select {
 	case <-sc.ctx.Done():
 	case sc.messageChannel <- msg:
-		sc.lastUsage = msg.Metadata
+		sc.lastUsageVersion = version
 	}
 }
 
@@ -254,6 +255,7 @@ func (sc *StreamingCore) complete(msg messages.ChatMessage) {
 	case <-sc.ctx.Done():
 		return
 	case sc.messageChannel <- msg:
+		sc.completed.Store(true)
 		sc.logCompletionDetails()
 	}
 }
@@ -324,4 +326,52 @@ func (sc *StreamingCore) logCompletionDetails() {
 	}
 
 	slog.Debug("streaming_completed", fields...)
+}
+
+type activityObserverKey struct{}
+
+// WithActivityObserver observes provider data without changing the watchdog's
+// notifier. The observer runs on the provider goroutine and must not block.
+func WithActivityObserver(ctx context.Context, fn func()) context.Context {
+	return context.WithValue(ctx, activityObserverKey{}, fn)
+}
+
+func activityObserver(ctx context.Context) func() {
+	fn, _ := ctx.Value(activityObserverKey{}).(func())
+	return fn
+}
+
+// StallError is the cancellation cause recorded when a stream produced no
+// provider data for the configured stall timeout. The watchdog bounds
+// silence, not total stream length: healthy long generations keep resetting
+// it, while a hung connection or an unresponsive provider is cut off.
+type StallError struct{ Timeout time.Duration }
+
+func (e *StallError) Error() string {
+	return fmt.Sprintf("stream stalled: no data from provider for %s", e.Timeout)
+}
+
+// DeadlineError is the cancellation cause recorded when a request exceeded
+// its hard wall-clock deadline. Unlike the stall timeout, arriving data does
+// not push it out — it caps total call duration, catching endpoints that
+// trickle keepalive data forever without ever finishing.
+type DeadlineError struct{ Deadline time.Duration }
+
+func (e *DeadlineError) Error() string {
+	return fmt.Sprintf("request exceeded the %s deadline", e.Deadline)
+}
+
+// WatchdogCause returns the stall or deadline error that canceled ctx, or nil
+// when ctx is alive or was canceled for any other reason. These causes must
+// be surfaced deterministically: the watchdog canceled the stream itself, so
+// no provider error can be relied on to tell the story.
+func WatchdogCause(ctx context.Context) error {
+	cause := context.Cause(ctx)
+	if stall, ok := errors.AsType[*StallError](cause); ok {
+		return stall
+	}
+	if deadline, ok := errors.AsType[*DeadlineError](cause); ok {
+		return deadline
+	}
+	return nil
 }

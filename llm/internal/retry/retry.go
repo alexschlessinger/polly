@@ -129,8 +129,7 @@ func (b *Budget) Wait(ctx context.Context, err error, retryAfter time.Duration) 
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
-	var exhausted *ExhaustedError
-	if errors.As(err, &exhausted) {
+	if _, ok := errors.AsType[*ExhaustedError](err); ok {
 		return err
 	}
 
@@ -151,7 +150,7 @@ func (b *Budget) Wait(ctx context.Context, err error, retryAfter time.Duration) 
 	next := now.Add(delay)
 	remaining := b.policy.MaxElapsed - now.Sub(b.started)
 	if b.retries >= b.policy.MaxRetries || remaining <= 0 || delay >= remaining {
-		exhausted = b.exhausted(err, next)
+		exhausted := b.exhausted(err, next)
 		b.mu.Unlock()
 		return exhausted
 	}

@@ -1,7 +1,11 @@
 package streaming
 
 import (
+	"crypto/rand"
+	"encoding/hex"
+	"fmt"
 	"maps"
+	"regexp"
 	"strings"
 	"sync"
 
@@ -70,6 +74,7 @@ type StreamState struct {
 
 	// Internal state management
 	mu               sync.Mutex // Protects concurrent access to fields
+	usageVersion     uint64     // Increments when any usage or cost field changes
 	contentBuilder   strings.Builder
 	reasoningBuilder strings.Builder
 }
@@ -119,26 +124,35 @@ func (s *StreamState) AddToolCall(toolCall messages.ChatMessageToolCall) {
 func (s *StreamState) SetTokenUsage(input, output int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.InputTokens = input
-	s.OutputTokens = output
-	s.TokenUsageSet = true
+	if !s.TokenUsageSet || s.InputTokens != input || s.OutputTokens != output {
+		s.InputTokens = input
+		s.OutputTokens = output
+		s.TokenUsageSet = true
+		s.usageVersion++
+	}
 }
 
 // SetPromptCacheUsage safely records provider-reported prompt cache usage.
 func (s *StreamState) SetPromptCacheUsage(read, write int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.CacheReadInputTokens = read
-	s.CacheWriteInputTokens = write
-	s.PromptCacheUsageSet = true
+	if !s.PromptCacheUsageSet || s.CacheReadInputTokens != read || s.CacheWriteInputTokens != write {
+		s.CacheReadInputTokens = read
+		s.CacheWriteInputTokens = write
+		s.PromptCacheUsageSet = true
+		s.usageVersion++
+	}
 }
 
 // SetReportedCost safely records the provider-billed cost.
 func (s *StreamState) SetReportedCost(usd float64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.ReportedCost = usd
-	s.ReportedCostSet = true
+	if !s.ReportedCostSet || s.ReportedCost != usd {
+		s.ReportedCost = usd
+		s.ReportedCostSet = true
+		s.usageVersion++
+	}
 }
 
 // SetStopReason safely sets the stop reason
@@ -240,17 +254,22 @@ func (s *StreamState) HasPromptCacheUsage() bool {
 	return s.PromptCacheUsageSet
 }
 
-// usageMessage returns a metadata-only message carrying the usage reported
-// so far, and whether any was reported.
 func (s *StreamState) usageMessage() (messages.ChatMessage, bool) {
+	msg, _, ok := s.usageMessageSince(0)
+	return msg, ok
+}
+
+// usageMessageSince returns a metadata-only message carrying the usage reported
+// so far only when it changed since lastVersion, avoiding per-chunk allocations.
+func (s *StreamState) usageMessageSince(lastVersion uint64) (messages.ChatMessage, uint64, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	msg := messages.ChatMessage{Role: messages.MessageRoleAssistant}
-	if !s.TokenUsageSet && !s.PromptCacheUsageSet && !s.ReportedCostSet {
-		return msg, false
+	if s.usageVersion == 0 || s.usageVersion == lastVersion {
+		return messages.ChatMessage{}, lastVersion, false
 	}
+	msg := messages.ChatMessage{Role: messages.MessageRoleAssistant}
 	s.attachUsageLocked(&msg)
-	return msg, true
+	return msg, s.usageVersion, true
 }
 
 // attachUsage copies the usage reported so far onto msg's metadata.
@@ -289,8 +308,9 @@ func (s *StreamState) Clone() *StreamState {
 		PromptCacheUsageSet:   s.PromptCacheUsageSet,
 		ReportedCost:          s.ReportedCost,
 		ReportedCostSet:       s.ReportedCostSet,
+		usageVersion:          s.usageVersion,
 		ToolCalls:             make([]messages.ChatMessageToolCall, len(s.ToolCalls)),
-		Metadata:              make(map[string]any),
+		Metadata:              make(map[string]any, len(s.Metadata)),
 	}
 
 	// Deep copy tool calls
@@ -300,4 +320,67 @@ func (s *StreamState) Clone() *StreamState {
 	maps.Copy(clone.Metadata, s.Metadata)
 
 	return &clone
+}
+
+// Each call keeps a separate buffer because providers may interleave argument
+// deltas. Pointers keep nonempty Builders stationary when the map grows.
+type ToolArgumentBuffers map[int]*strings.Builder
+
+func (buffers *ToolArgumentBuffers) Append(index int, current, delta string) string {
+	if *buffers == nil {
+		*buffers = make(ToolArgumentBuffers)
+	}
+	builder := (*buffers)[index]
+	if builder == nil {
+		builder = &strings.Builder{}
+		(*buffers)[index] = builder
+	}
+	// "{}" is the state API's placeholder for an unstarted argument stream.
+	if current == "{}" {
+		current = ""
+	}
+	// A completed Responses event can replace the accumulated arguments, so
+	// reseeding the buffer from current is what makes the next delta correct.
+	return appendStreamText(builder, current, delta)
+}
+
+// RandomIDPrefix returns a short random token used to namespace synthetic
+// tool-call IDs. Providers that don't supply call IDs (Gemini, Ollama) get
+// per-position IDs; without a per-stream prefix those repeat across LLM calls
+// ("gemini-0" in every response), which corrupts ID-keyed history operations
+// such as denial stripping.
+func RandomIDPrefix() string {
+	var b [4]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "0000"
+	}
+	return hex.EncodeToString(b[:])
+}
+
+// SyntheticCallID names a tool call the provider left unnamed: the nth call
+// of a stream whose adapter holds nonce (from RandomIDPrefix). The shape is
+// polly's own so replay can tell it from a server-issued ID.
+func SyntheticCallID(provider, nonce string, n int) string {
+	return fmt.Sprintf("%s_call_%s_%d", provider, nonce, n)
+}
+
+// syntheticCallIDPattern matches every ID shape polly has synthesized: the
+// current <provider>_call_<nonce>_<n>, and the earlier Ollama call_<nonce>_<n>
+// and Gemini gemini-<nonce>-<n> still present in saved sessions.
+var syntheticCallIDPattern = regexp.MustCompile(`^(?:[a-z]+_call_[0-9a-f]+_[0-9]+|call_[0-9a-f]{8}_[0-9]+|gemini-[0-9a-f]+-[0-9]+)$`)
+
+// IsSyntheticCallID reports whether id was synthesized by polly rather than
+// issued by a provider.
+func IsSyntheticCallID(id string) bool {
+	return syntheticCallIDPattern.MatchString(id)
+}
+
+// NativeCallID returns the provider-issued call ID, or "" when polly
+// synthesized it: a synthetic ID pairs calls with results internally and
+// must never be echoed back to the provider.
+func NativeCallID(id string) string {
+	if IsSyntheticCallID(id) {
+		return ""
+	}
+	return id
 }

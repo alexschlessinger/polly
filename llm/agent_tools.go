@@ -83,11 +83,7 @@ func (r *agentRun) dispatch(ctx context.Context, response *messages.ChatMessage,
 		// The legacy response-tool reminder is sent once, only after a
 		// normal text completion. Receipt-based callers own their correction.
 		r.nudgedResponseTool = true
-		r.append(messages.ChatMessage{
-			Role:     messages.MessageRoleUser,
-			Content:  "Respond using the " + a.config.ResponseTool + " tool.",
-			Metadata: map[string]any{messages.MetadataKeyAgentSynthetic: true},
-		})
+		r.append(syntheticUserMessage("Respond using the " + a.config.ResponseTool + " tool."))
 		return false, nil
 	}
 
@@ -232,6 +228,17 @@ func (a *Agent) resolveTools(calls []messages.ChatMessageToolCall) []resolvedToo
 	return handles
 }
 
+func toolResultMessage(tc messages.ChatMessageToolCall, content string) messages.ChatMessage {
+	msg := messages.ChatMessage{
+		Role:       messages.MessageRoleTool,
+		Content:    content,
+		ToolCallID: tc.ID,
+		ToolName:   tc.Name,
+	}
+	setDisplayID(&msg, tc.DisplayID)
+	return msg
+}
+
 // executeTool executes a single tool call and returns the result message. Tool
 // execution failures remain durable tool outcomes, while artifact persistence
 // failures abort the turn because a configured store is authoritative.
@@ -251,18 +258,23 @@ func (a *Agent) executeTool(ctx context.Context, tc messages.ChatMessageToolCall
 	start := time.Now()
 	output, err := a.executeToolCall(pageCap(execCtx, inline), tc, args, handle)
 	duration := time.Since(start)
-	result := output.Text
-	for _, media := range output.Media {
-		result += fmt.Sprintf("\n[%s media: %s, %d bytes]", media.MIMEType, media.Name, len(media.Data))
-	}
 
 	// Once the tool has finished executing, persist its real output with a
 	// bounded non-canceled context so a late cancellation does not discard
 	// completed work as ToolInterruptedContent.
-	storeCtx, cancelStore := context.WithTimeout(context.WithoutCancel(execCtx), 5*time.Second)
+	storeCtx, cancelStore := detachedPersistContext(execCtx)
 	defer cancelStore()
 	msg, artifactErr := a.toolOutputMessage(storeCtx, tc, output, inline)
 	if cb != nil && cb.OnToolEnd != nil {
+		result := output.Text
+		if len(output.Media) > 0 {
+			var b strings.Builder
+			b.WriteString(result)
+			for _, media := range output.Media {
+				fmt.Fprintf(&b, "\n[%s media: %s, %d bytes]", media.MIMEType, media.Name, len(media.Data))
+			}
+			result = b.String()
+		}
 		cb.OnToolEnd(tc, result, duration, errors.Join(err, artifactErr))
 	}
 	if artifactErr != nil {
@@ -324,7 +336,7 @@ func (a *Agent) executeToolCall(ctx context.Context, tc messages.ChatMessageTool
 			output.Text = mergeToolErrorText(msg, output.Text)
 			return output, err
 		}
-		if execution.ContextErr == context.DeadlineExceeded {
+		if execution.ContextErr == context.DeadlineExceeded && ctx.Err() == nil && a.config.ToolTimeout > 0 && !tools.Untimed(handle.tool) {
 			output.Text = mergeToolErrorText(fmt.Sprintf("Error: tool execution timed out after %v", a.config.ToolTimeout), output.Text)
 			return output, err
 		}
@@ -371,10 +383,7 @@ func (a *Agent) executeToolsParallel(ctx context.Context, toolCalls []messages.C
 	}
 
 	// Determine which tools are approved
-	approved := make([]bool, len(toolCalls))
-	for i := range approved {
-		approved[i] = true
-	}
+	var approved []bool
 	if cb != nil && cb.ApproveToolCalls != nil {
 		var err error
 		approved, err = cb.ApproveToolCalls(ctx, toolCalls)
@@ -391,16 +400,10 @@ func (a *Agent) executeToolsParallel(ctx context.Context, toolCalls []messages.C
 	}
 
 	// Fill in denied results immediately
-	var approvedIndices []int
+	approvedIndices := make([]int, 0, len(toolCalls))
 	for i, tc := range toolCalls {
-		if !approved[i] {
-			results[i] = messages.ChatMessage{
-				Role:       messages.MessageRoleTool,
-				Content:    ToolDeniedContent,
-				ToolCallID: tc.ID,
-				ToolName:   tc.Name,
-			}
-			setDisplayID(&results[i], tc.DisplayID)
+		if approved != nil && !approved[i] {
+			results[i] = toolResultMessage(tc, ToolDeniedContent)
 			settled[i].Store(true)
 			if cb != nil && cb.OnToolEnd != nil {
 				cb.OnToolEnd(tc, results[i].Content, 0, nil)
@@ -479,13 +482,7 @@ func completeAbortedToolBatch(calls []messages.ChatMessageToolCall, results []me
 			completed[i] = results[i]
 			continue
 		}
-		stub := messages.ChatMessage{
-			Role:       messages.MessageRoleTool,
-			Content:    ToolInterruptedContent,
-			ToolCallID: tc.ID,
-			ToolName:   tc.Name,
-		}
-		setDisplayID(&stub, tc.DisplayID)
+		stub := toolResultMessage(tc, ToolInterruptedContent)
 		stub.SetToolSucceeded(false)
 		completed[i] = stub
 	}

@@ -99,10 +99,22 @@ func (m *MultiPass) metadataTarget(t ModelTarget) (ModelTarget, providerSpec, er
 	}
 	return t, spec, nil
 }
+func catalogListTarget(t ModelTarget) ModelTarget {
+	t.Model, t.Host = "", ""
+	return t
+}
+
+func findModelInfo(models []ModelInfo, id string) (ModelInfo, bool) {
+	for _, info := range models {
+		if info.ID == id {
+			return info, true
+		}
+	}
+	return ModelInfo{}, false
+}
+
 func (m *MultiPass) ListModels(ctx context.Context, t ModelTarget, refresh bool) (ModelCatalog, error) {
-	t.Model = ""
-	t.Host = ""
-	return m.modelMetadata(ctx, t, refresh, "")
+	return m.modelMetadata(ctx, catalogListTarget(t), refresh, "")
 }
 func (m *MultiPass) LookupModel(ctx context.Context, t ModelTarget, refresh bool) (ModelCatalog, error) {
 	t, spec, err := m.metadataTarget(t)
@@ -112,11 +124,17 @@ func (m *MultiPass) LookupModel(ctx context.Context, t ModelTarget, refresh bool
 	if !spec.routedCatalog || t.Model == "" {
 		return m.modelMetadata(ctx, t, refresh, "")
 	}
+	catalogTarget := catalogListTarget(t)
+	// Fast path: if both detail and catalog are warm and fresh in memory, read
+	// them directly without spawning a goroutine or allocating a channel.
+	if !refresh {
+		if detail, catalog, ok := m.warmRoutedCatalog(t, catalogTarget, spec.catalogVersion); ok {
+			return mergeRoutedCatalog(detail, catalog, t.Model), nil
+		}
+	}
 	// These are separate cached reads, outside the fetch semaphore, so a cold
 	// lookup fetches both at once. Endpoint responses omit model-wide policy;
 	// absence must not erase catalog facts.
-	catalogTarget := t
-	catalogTarget.Model, catalogTarget.Host = "", ""
 	catalogRead := make(chan ModelCatalog, 1)
 	go func() {
 		catalog, _ := m.modelMetadata(ctx, catalogTarget, refresh, t.Model)
@@ -127,36 +145,49 @@ func (m *MultiPass) LookupModel(ctx context.Context, t ModelTarget, refresh bool
 	return mergeRoutedCatalog(detail, catalog, t.Model), routedDetailError(detail, catalog, t.Model, detailErr)
 }
 
+func (m *MultiPass) warmRoutedCatalog(detailTarget, catalogTarget ModelTarget, version string) (ModelCatalog, ModelCatalog, bool) {
+	now := time.Now()
+	dKey := metadataKey(detailTarget, version)
+	cKey := metadataKey(catalogTarget, version)
+	m.metadata.mu.Lock()
+	de, dOK := m.metadata.entries[dKey]
+	ce, cOK := m.metadata.entries[cKey]
+	m.metadata.mu.Unlock()
+	isFresh := func(e metadataEntry, ok bool) bool {
+		return ok && e.err == nil && !e.catalog.FetchedAt.IsZero() && now.Sub(e.catalog.FetchedAt) < modelMetadataTTL
+	}
+	if !isFresh(de, dOK) || !isFresh(ce, cOK) {
+		return ModelCatalog{}, ModelCatalog{}, false
+	}
+	return copyCatalog(de.catalog, ""), copyCatalog(ce.catalog, detailTarget.Model), true
+}
+
 func routedDetailError(detail, catalog ModelCatalog, model string, err error) error {
 	if len(detail.Models) > 0 {
 		return err
 	}
-	for _, info := range catalog.Models {
-		if info.ID == model {
-			return nil
-		}
+	if _, ok := findModelInfo(catalog.Models, model); ok {
+		return nil
 	}
 	return err
 }
 
 func mergeRoutedCatalog(detail, catalog ModelCatalog, model string) ModelCatalog {
-	for _, info := range catalog.Models {
-		if info.ID != model {
-			continue
-		}
-		if len(detail.Models) == 0 {
-			catalog.Models = []ModelInfo{info}
-			catalog.Partial = true
-			return catalog
-		}
-		// Catalog policy provides defaults; explicit endpoint policy wins.
-		policy := info.ModelCapabilities
-		for i := range detail.Models {
-			contract.MergeReasoningPolicy(&detail.Models[i].ModelCapabilities, policy)
-		}
-		detail.Stale = detail.Stale || catalog.Stale
-		break
+	info, ok := findModelInfo(catalog.Models, model)
+	if !ok {
+		return detail
 	}
+	if len(detail.Models) == 0 {
+		catalog.Models = []ModelInfo{info}
+		catalog.Partial = true
+		return catalog
+	}
+	// Catalog policy provides defaults; explicit endpoint policy wins.
+	policy := info.ModelCapabilities
+	for i := range detail.Models {
+		contract.MergeReasoningPolicy(&detail.Models[i].ModelCapabilities, policy)
+	}
+	detail.Stale = detail.Stale || catalog.Stale
 	return detail
 }
 
@@ -175,9 +206,7 @@ func (m *MultiPass) cachedModelInfo(t ModelTarget) *ModelInfo {
 	}
 	detail := read(t)
 	if spec.routedCatalog {
-		catalogTarget := t
-		catalogTarget.Model, catalogTarget.Host = "", ""
-		detail = mergeRoutedCatalog(detail, read(catalogTarget), t.Model)
+		detail = mergeRoutedCatalog(detail, read(catalogListTarget(t)), t.Model)
 	}
 	if len(detail.Models) == 0 {
 		return nil
@@ -187,8 +216,7 @@ func (m *MultiPass) cachedModelInfo(t ModelTarget) *ModelInfo {
 func (m *MultiPass) GetModelInfo(ctx context.Context, t ModelTarget) (*ModelInfo, error) {
 	cat, err := m.LookupModel(ctx, t, false)
 	if len(cat.Models) > 0 {
-		info := cat.Models[0]
-		return &info, nil
+		return new(cat.Models[0]), nil
 	}
 	return nil, err
 }
@@ -197,17 +225,20 @@ func (m *MultiPass) GetModelInfo(ctx context.Context, t ModelTarget) (*ModelInfo
 // a one-model read never copies a whole catalog.
 func copyCatalog(c ModelCatalog, model string) ModelCatalog {
 	if model != "" {
-		all := c.Models
-		c.Models = nil
-		for _, info := range all {
-			if info.ID == model {
-				c.Models = []ModelInfo{info}
-				break
-			}
+		if info, ok := findModelInfo(c.Models, model); ok {
+			c.Models = []ModelInfo{info}
+		} else {
+			c.Models = nil
 		}
 	}
 	return cloneCatalog(c)
 }
+func staleCatalog(c ModelCatalog, only string) ModelCatalog {
+	out := copyCatalog(c, only)
+	out.Stale = true
+	return out
+}
+
 func cloneCatalog(c ModelCatalog) ModelCatalog {
 	return c.Clone()
 }
@@ -254,9 +285,7 @@ func (m *MultiPass) modelMetadata(ctx context.Context, t ModelTarget, force bool
 		if done := s.pending[key]; done != nil {
 			s.mu.Unlock()
 			if !force && len(e.catalog.Models) > 0 {
-				c := copyCatalog(e.catalog, only)
-				c.Stale = true
-				return c, nil
+				return staleCatalog(e.catalog, only), nil
 			}
 			select {
 			case <-ctx.Done():
@@ -318,9 +347,7 @@ func (m *MultiPass) modelMetadata(ctx context.Context, t ModelTarget, force bool
 		}
 		if !force && len(e.catalog.Models) > 0 {
 			go func() { _, _ = fetch(context.WithoutCancel(ctx)) }()
-			c := copyCatalog(e.catalog, only)
-			c.Stale = true
-			return c, nil
+			return staleCatalog(e.catalog, only), nil
 		}
 		return fetch(ctx)
 	}

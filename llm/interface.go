@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"github.com/alexschlessinger/pollytool/llm/internal/contract"
+	"github.com/alexschlessinger/pollytool/llm/internal/retry"
 	"github.com/alexschlessinger/pollytool/messages"
 	"github.com/alexschlessinger/pollytool/schema"
 )
@@ -147,3 +148,41 @@ func MustSchemaFor(v any) *Schema { return schema.MustSchemaFor(v) }
 
 // MustSchemaFromJSON constructs a static JSON schema and panics on error.
 func MustSchemaFromJSON(s string) *Schema { return schema.MustSchemaFromJSON(s) }
+
+// RetryPolicy bounds recovery of one model call, shared by its HTTP and stream
+// attempts. A nil CompletionRequest.RetryPolicy selects DefaultRetryPolicy.
+// MaxRetries is the number of additional attempts; zero disables retries.
+// MaxElapsed runs from the first transient failure, not the start of a healthy
+// generation, and never cancels an attempt that is already running.
+type RetryPolicy = retry.Policy
+
+// DefaultRetryPolicy allows twelve retries within five minutes of the first
+// transient failure, with jittered exponential backoff capped at thirty seconds.
+func DefaultRetryPolicy() RetryPolicy { return retry.DefaultPolicy() }
+
+// RetryEvent announces a scheduled retry, including HTTP retries inside a
+// provider call. RetryCount is one-based; NextRetryAt is the earliest next send.
+type RetryEvent = retry.RetryEvent
+
+// RetryExhaustedError reports a transient failure that exhausted recovery.
+// The original error is available through errors.Unwrap. Coordinators can
+// persist its attempt count and NextRetryAt for explicit, recoverable pauses.
+type RetryExhaustedError = retry.ExhaustedError
+
+// Login is a sign-in a provider draws its credential from at request time,
+// as a provider served on a subscription plan does; Credential and Account
+// describe it. ErrNotSignedIn is the refusal when the sign-in is missing,
+// and ErrLoginClosed reports an interactive sign-in closed before completion.
+type (
+	Login        = contract.Login
+	Credential   = contract.Credential
+	Account      = contract.Account
+	BrowserLogin = contract.BrowserLogin
+	DeviceLogin  = contract.DeviceLogin
+	LoginStore   = contract.LoginStore
+)
+
+var (
+	ErrNotSignedIn = contract.ErrNotSignedIn
+	ErrLoginClosed = contract.ErrLoginClosed
+)

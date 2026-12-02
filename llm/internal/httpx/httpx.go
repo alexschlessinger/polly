@@ -9,12 +9,15 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"iter"
 	"net/http"
+	"net/url"
+	"strings"
 	"time"
 
 	"github.com/alexschlessinger/pollytool/llm/internal/retry"
@@ -74,6 +77,9 @@ func (r Retrier) Do(ctx context.Context, newRequest func() (*http.Request, error
 		resp, err := r.Client.Do(req)
 		if err != nil {
 			err = fmt.Errorf("%s: request failed: %w", r.Prefix, err)
+			if r.isTerminal(err) || isPermanentTransportError(err) {
+				return nil, err
+			}
 			if err := wait(err, nil, attempt); err != nil {
 				return nil, err
 			}
@@ -93,15 +99,51 @@ func (r Retrier) Do(ctx context.Context, newRequest func() (*http.Request, error
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		var classified interface{ Retryable() bool }
-		if !retryableStatus(resp.StatusCode) || (r.Terminal != nil && r.Terminal(apiErr)) ||
-			(errors.As(apiErr, &classified) && !classified.Retryable()) {
+		if !retryableStatus(resp.StatusCode) || r.isTerminal(apiErr) {
 			return nil, apiErr
 		}
 		if err := wait(apiErr, resp, attempt); err != nil {
 			return nil, err
 		}
 	}
+}
+
+func (r Retrier) isTerminal(err error) bool {
+	if r.Terminal != nil && r.Terminal(err) {
+		return true
+	}
+	if classified, ok := errors.AsType[interface {
+		error
+		Retryable() bool
+	}](err); ok && !classified.Retryable() {
+		return true
+	}
+	return false
+}
+
+// isPermanentTransportError identifies client-side transport errors (TLS
+// certificate verification failures, invalid URL schemes) that no retry can
+// resolve.
+func isPermanentTransportError(err error) bool {
+	if _, ok := errors.AsType[x509.UnknownAuthorityError](err); ok {
+		return true
+	}
+	if _, ok := errors.AsType[x509.HostnameError](err); ok {
+		return true
+	}
+	if _, ok := errors.AsType[x509.CertificateInvalidError](err); ok {
+		return true
+	}
+	if _, ok := errors.AsType[x509.SystemRootsError](err); ok {
+		return true
+	}
+	if urlErr, ok := errors.AsType[*url.Error](err); ok && urlErr.Err != nil {
+		msg := urlErr.Err.Error()
+		if strings.Contains(msg, "unsupported protocol scheme") || strings.Contains(msg, "missing protocol scheme") {
+			return true
+		}
+	}
+	return false
 }
 
 func retryableStatus(code int) bool {
@@ -185,7 +227,9 @@ const maxSSELine = 256 << 20
 // are skipped; payload type fields are authoritative. Any other line is
 // handed to stray, whose non-nil error is yielded in place and the stream
 // continues; a nil stray ignores such lines. A read failure ends the stream
-// with an error wrapped as "reading stream".
+// with an error wrapped as "reading stream". Yielded payload slices may reuse
+// an internal buffer across events; callers that retain raw bytes past the
+// current iteration must copy them.
 func ScanSSE(r io.Reader, stray func(line []byte) error) iter.Seq2[[]byte, error] {
 	return func(yield func([]byte, error) bool) {
 		var data []byte
@@ -194,7 +238,11 @@ func ScanSSE(r io.Reader, stray func(line []byte) error) iter.Seq2[[]byte, error
 				return true
 			}
 			payload := data
-			data = nil
+			if cap(data) > 64<<10 {
+				data = nil
+			} else {
+				data = data[:0]
+			}
 			return yield(payload, nil)
 		}
 
@@ -233,4 +281,79 @@ func ScanSSE(r io.Reader, stray func(line []byte) error) iter.Seq2[[]byte, error
 		}
 		flush()
 	}
+}
+
+// retryAfter returns the longest valid server hint, or -1 if absent. A huge
+// positive hint saturates rather than overflowing into a short or negative wait.
+func retryAfter(resp *http.Response, now time.Time) time.Duration {
+	if resp == nil {
+		return -1
+	}
+	delay := durationHint(resp.Header.Get("Retry-After-Ms"), time.Millisecond)
+	raw := strings.TrimSpace(resp.Header.Get("Retry-After"))
+	if seconds := durationHint(raw, time.Second); seconds >= 0 {
+		delay = max(delay, seconds)
+	} else if at, err := http.ParseTime(raw); err == nil {
+		delay = max(delay, max(at.Sub(now), 0))
+	}
+	return delay
+}
+
+func durationHint(raw string, unit time.Duration) time.Duration {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return -1
+	}
+	const maxDuration = time.Duration(1<<63 - 1)
+	limit := maxDuration / unit
+	var n time.Duration
+	overflow := false
+	for _, r := range raw {
+		if r < '0' || r > '9' {
+			return -1
+		}
+		digit := time.Duration(r - '0')
+		if n > limit/10 || n == limit/10 && digit > limit%10 {
+			overflow = true
+		}
+		if !overflow {
+			n = n*10 + digit
+		}
+	}
+	if overflow {
+		return maxDuration
+	}
+	return n * unit
+}
+
+// maxLegacyRetryAfter caps Retry-After waits when no shared retry.Budget is in
+// context so a huge or saturated header cannot stall a caller indefinitely.
+const maxLegacyRetryAfter = 30 * time.Second
+
+// sleepBeforeRetry retains the legacy policy when no shared budget is present.
+func sleepBeforeRetry(ctx context.Context, resp *http.Response, attempt int) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	delay := 500 * time.Millisecond * time.Duration(1<<min(max(attempt, 0), 4))
+	if hint := retryAfter(resp, time.Now()); hint >= 0 {
+		delay = min(hint, maxLegacyRetryAfter)
+	}
+	observer := retry.Observer(ctx)
+	if observer != nil {
+		observer(retry.RetryEvent{RetryCount: attempt + 1, Delay: delay, Waiting: true, Source: "http"})
+	}
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	var err error
+	select {
+	case <-ctx.Done():
+		err = ctx.Err()
+	case <-timer.C:
+		err = ctx.Err()
+	}
+	if observer != nil {
+		observer(retry.RetryEvent{RetryCount: attempt + 1, Delay: delay, Waiting: false, Source: "http", WaitError: context.Cause(ctx), Canceled: err != nil})
+	}
+	return err
 }

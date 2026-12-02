@@ -43,7 +43,6 @@ type cachedRequestSchema struct {
 	raw             json.RawMessage
 	err             error
 	tokens          int
-	toolJSON        []byte
 }
 
 var (
@@ -197,10 +196,9 @@ func updateRequestSchema(old *cachedRequestSchema, present, strict bool, name st
 	if present {
 		entry.tokens = 8
 		if entry.err == nil {
-			entry.tokens += estimatedJSONTokens(string(entry.raw))
+			entry.tokens += estimatedJSONBytesTokens(len(entry.raw))
 		}
 	}
-	entry.toolJSON, _ = json.Marshal(promptCacheTool{Name: name, Strict: strict, Raw: entry.raw})
 	return entry
 }
 
@@ -252,17 +250,23 @@ func schemaValueEqual(a, b any) bool {
 		return true
 	case []string:
 		vb, ok := b.([]string)
-		if !ok || (va == nil) != (vb == nil) || len(va) != len(vb) {
+		if !ok || (va == nil) != (vb == nil) {
 			return false
 		}
-		for i := range va {
-			if va[i] != vb[i] {
-				return false
-			}
-		}
-		return true
+		return slices.Equal(va, vb)
 	default:
 		return reflect.DeepEqual(a, b)
+	}
+}
+
+func compareBool(a, b bool) int {
+	switch {
+	case a == b:
+		return 0
+	case !a:
+		return -1
+	default:
+		return 1
 	}
 }
 
@@ -299,18 +303,20 @@ func (c *requestShapeCache) promptCacheKey(req *CompletionRequest) (string, erro
 		ProviderFingerprint: providerFingerprint,
 	}
 	if req.Temperature != nil {
-		v := *req.Temperature
-		shape.Temperature = &v
+		shape.Temperature = new(*req.Temperature)
 	}
 	c.sampling = req.Sampling
 	if !req.Sampling.IsZero() {
-		sampling := req.Sampling
-		shape.Sampling = &sampling
+		shape.Sampling = new(req.Sampling)
 	}
 	ordered := slices.Clone(c.tools)
 	slices.SortStableFunc(ordered, func(a, b *cachedRequestSchema) int {
-		return cmp.Or(strings.Compare(a.name, b.name), bytes.Compare(a.toolJSON, b.toolJSON))
+		if d := cmp.Or(strings.Compare(a.name, b.name), compareBool(a.strict, b.strict)); d != 0 {
+			return d
+		}
+		return bytes.Compare(a.raw, b.raw)
 	})
+	shape.Tools = make([]promptCacheTool, 0, len(ordered))
 	for _, entry := range ordered {
 		if entry.err != nil {
 			return "", entry.err
@@ -330,4 +336,42 @@ func (c *requestShapeCache) promptCacheKey(req *CompletionRequest) (string, erro
 	digest := sha256.Sum256(encoded)
 	c.shape, c.key, c.keyValid = shape, hex.EncodeToString(digest[:]), true
 	return c.key, nil
+}
+
+const promptCacheKeyVersion = "polly-prompt-cache-v1"
+
+type promptCacheShape struct {
+	Version             string             `json:"version"`
+	Model               string             `json:"model"`
+	System              []string           `json:"system"`
+	Tools               []promptCacheTool  `json:"tools"`
+	ResponseSchema      *promptCacheSchema `json:"response_schema,omitempty"`
+	Temperature         *float32           `json:"temperature,omitempty"`
+	Sampling            *Sampling          `json:"sampling,omitempty"`
+	MaxTokens           int                `json:"max_tokens,omitempty"`
+	ThinkingEffort      string             `json:"thinking_effort"`
+	ProviderFingerprint string             `json:"provider_fingerprint,omitempty"`
+}
+
+type promptCacheTool struct {
+	Name   string          `json:"name"`
+	Strict bool            `json:"strict"`
+	Raw    json.RawMessage `json:"schema"`
+}
+
+type promptCacheSchema struct {
+	Strict bool            `json:"strict"`
+	Raw    json.RawMessage `json:"schema"`
+}
+
+// derivePromptCacheKey hashes only the resolved, stable agent shape plus any
+// provider-specific request identity fingerprint. Dynamic transcript content is
+// excluded for prefix caching. A nil cache derives the key from
+// resolvedMessages and the request alone.
+func derivePromptCacheKey(req *CompletionRequest, resolvedMessages []messages.ChatMessage, cache *requestShapeCache) (string, error) {
+	if cache == nil {
+		cache = newRequestShapeCache(resolvedMessages)
+		cache.prepareTools(req.Tools)
+	}
+	return cache.promptCacheKey(req)
 }

@@ -1,6 +1,7 @@
 package contract
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"maps"
@@ -150,42 +151,20 @@ func (m ModelInfo) EffectiveCapabilities(host string) ModelCapabilities {
 }
 
 func intersectCapabilities(out *ModelCapabilities, c ModelCapabilities) {
-	if !equalBoolPtr(out.Chat, c.Chat) {
-		out.Chat = nil
-	}
-	if !equalStringSlices(out.InputModalities, c.InputModalities) {
-		out.InputModalities = nil
-	}
-	if !equalStringSlices(out.OutputModalities, c.OutputModalities) {
-		out.OutputModalities = nil
-	}
-	if !equalBoolPtr(out.Tools, c.Tools) {
-		out.Tools = nil
-	}
-	if !equalBoolPtr(out.StructuredOutput, c.StructuredOutput) {
-		out.StructuredOutput = nil
-	}
-	if !equalBoolPtr(out.Reasoning, c.Reasoning) {
-		out.Reasoning = nil
-	}
-	if !equalBoolPtr(out.ReasoningMandatory, c.ReasoningMandatory) {
-		out.ReasoningMandatory = nil
-	}
-	if !equalBoolPtr(out.ReasoningDefaultEnabled, c.ReasoningDefaultEnabled) {
-		out.ReasoningDefaultEnabled = nil
-	}
-	if !equalStringPtr(out.ReasoningDefaultEffort, c.ReasoningDefaultEffort) {
-		out.ReasoningDefaultEffort = nil
-	}
-	if !equalBoolPtr(out.ReasoningMaxTokens, c.ReasoningMaxTokens) {
-		out.ReasoningMaxTokens = nil
-	}
+	clearIfPtrDiff(&out.Chat, c.Chat)
+	clearIfSliceDiff(&out.InputModalities, c.InputModalities)
+	clearIfSliceDiff(&out.OutputModalities, c.OutputModalities)
+	clearIfPtrDiff(&out.Tools, c.Tools)
+	clearIfPtrDiff(&out.StructuredOutput, c.StructuredOutput)
+	clearIfPtrDiff(&out.Reasoning, c.Reasoning)
+	clearIfPtrDiff(&out.ReasoningMandatory, c.ReasoningMandatory)
+	clearIfPtrDiff(&out.ReasoningDefaultEnabled, c.ReasoningDefaultEnabled)
+	clearIfPtrDiff(&out.ReasoningDefaultEffort, c.ReasoningDefaultEffort)
+	clearIfPtrDiff(&out.ReasoningMaxTokens, c.ReasoningMaxTokens)
 	if out.ReasoningPolicy != c.ReasoningPolicy {
 		out.ReasoningPolicy = false
 	}
-	if !equalStringSlices(out.ReasoningEfforts, c.ReasoningEfforts) {
-		out.ReasoningEfforts = nil
-	}
+	clearIfSliceDiff(&out.ReasoningEfforts, c.ReasoningEfforts)
 	if out.ReasoningEffortsComplete != c.ReasoningEffortsComplete {
 		out.ReasoningEffortsComplete = false
 	}
@@ -209,8 +188,18 @@ func intersectCapabilities(out *ModelCapabilities, c ModelCapabilities) {
 	mergeLimit(&out.OutputTokens, c.OutputTokens, "outputTokens", &out.UnlimitedLimits, c.UnlimitedLimits)
 	mergeLimit(&out.RuntimeContextTokens, c.RuntimeContextTokens, "runtimeContextTokens", &out.UnlimitedLimits, c.UnlimitedLimits)
 	mergeLimit(&out.MaxImages, c.MaxImages, "maxImages", &out.UnlimitedLimits, c.UnlimitedLimits)
-	if !equalStringSlices(out.ServiceTiers, c.ServiceTiers) {
-		out.ServiceTiers = nil
+	clearIfSliceDiff(&out.ServiceTiers, c.ServiceTiers)
+}
+
+func clearIfPtrDiff[T comparable](dst **T, other *T) {
+	if !equalPtr(*dst, other) {
+		*dst = nil
+	}
+}
+
+func clearIfSliceDiff(dst *[]string, other []string) {
+	if !equalStringSlices(*dst, other) {
+		*dst = nil
 	}
 }
 
@@ -280,12 +269,11 @@ func overlayCapabilities(model, endpoint ModelCapabilities, sharedLimits bool) M
 	if endpoint.ReasoningPolicy {
 		model.ReasoningPolicy = true
 	}
-	if endpoint.ReasoningEfforts != nil {
-		model.ReasoningEfforts = endpoint.ReasoningEfforts
-	}
 	if endpoint.ReasoningEffortsComplete {
 		model.ReasoningEfforts = endpoint.ReasoningEfforts
 		model.ReasoningEffortsComplete = true
+	} else if endpoint.ReasoningEfforts != nil {
+		model.ReasoningEfforts = endpoint.ReasoningEfforts
 	}
 	if endpoint.Sampling != nil {
 		model.Sampling = endpoint.Sampling
@@ -326,14 +314,7 @@ func overlayCapabilities(model, endpoint ModelCapabilities, sharedLimits bool) M
 	return model
 }
 
-func equalBoolPtr(a, b *bool) bool {
-	if a == nil || b == nil {
-		return a == b
-	}
-	return *a == *b
-}
-
-func equalStringPtr(a, b *string) bool {
+func equalPtr[T comparable](a, b *T) bool {
 	if a == nil || b == nil {
 		return a == b
 	}
@@ -396,7 +377,7 @@ func equalAnyValues(a, b any) bool {
 	default:
 		ra, ea := json.Marshal(a)
 		rb, eb := json.Marshal(b)
-		return ea == nil && eb == nil && string(ra) == string(rb)
+		return ea == nil && eb == nil && bytes.Equal(ra, rb)
 	}
 }
 
@@ -444,16 +425,16 @@ func (e ModelEndpointInfo) Clone() ModelEndpointInfo {
 // Clone returns a deep structural copy of c, preserving nil vs empty slices.
 func (c ModelCapabilities) Clone() ModelCapabilities {
 	return ModelCapabilities{
-		Chat:                     cloneBoolPtr(c.Chat),
+		Chat:                     clonePtr(c.Chat),
 		InputModalities:          slices.Clone(c.InputModalities),
 		OutputModalities:         slices.Clone(c.OutputModalities),
-		Tools:                    cloneBoolPtr(c.Tools),
-		StructuredOutput:         cloneBoolPtr(c.StructuredOutput),
-		Reasoning:                cloneBoolPtr(c.Reasoning),
-		ReasoningMandatory:       cloneBoolPtr(c.ReasoningMandatory),
-		ReasoningDefaultEnabled:  cloneBoolPtr(c.ReasoningDefaultEnabled),
-		ReasoningDefaultEffort:   cloneStringPtr(c.ReasoningDefaultEffort),
-		ReasoningMaxTokens:       cloneBoolPtr(c.ReasoningMaxTokens),
+		Tools:                    clonePtr(c.Tools),
+		StructuredOutput:         clonePtr(c.StructuredOutput),
+		Reasoning:                clonePtr(c.Reasoning),
+		ReasoningMandatory:       clonePtr(c.ReasoningMandatory),
+		ReasoningDefaultEnabled:  clonePtr(c.ReasoningDefaultEnabled),
+		ReasoningDefaultEffort:   clonePtr(c.ReasoningDefaultEffort),
+		ReasoningMaxTokens:       clonePtr(c.ReasoningMaxTokens),
 		ReasoningPolicy:          c.ReasoningPolicy,
 		ReasoningEfforts:         slices.Clone(c.ReasoningEfforts),
 		ReasoningEffortsComplete: c.ReasoningEffortsComplete,
@@ -462,12 +443,12 @@ func (c ModelCapabilities) Clone() ModelCapabilities {
 		ImageConstraints:         cloneAnyMap(c.ImageConstraints),
 		Parameters:               maps.Clone(c.Parameters),
 		ParametersComplete:       c.ParametersComplete,
-		ContextTokens:            cloneIntPtr(c.ContextTokens),
-		InputTokens:              cloneIntPtr(c.InputTokens),
-		OutputTokens:             cloneIntPtr(c.OutputTokens),
-		RuntimeContextTokens:     cloneIntPtr(c.RuntimeContextTokens),
+		ContextTokens:            clonePtr(c.ContextTokens),
+		InputTokens:              clonePtr(c.InputTokens),
+		OutputTokens:             clonePtr(c.OutputTokens),
+		RuntimeContextTokens:     clonePtr(c.RuntimeContextTokens),
 		UnlimitedLimits:          maps.Clone(c.UnlimitedLimits),
-		MaxImages:                cloneIntPtr(c.MaxImages),
+		MaxImages:                clonePtr(c.MaxImages),
 		ServiceTiers:             slices.Clone(c.ServiceTiers),
 	}
 }
@@ -485,28 +466,11 @@ func cloneModelPrices(src []ModelPrice) []ModelPrice {
 	return out
 }
 
-func cloneBoolPtr(p *bool) *bool {
+func clonePtr[T any](p *T) *T {
 	if p == nil {
 		return nil
 	}
-	v := *p
-	return &v
-}
-
-func cloneIntPtr(p *int) *int {
-	if p == nil {
-		return nil
-	}
-	v := *p
-	return &v
-}
-
-func cloneStringPtr(p *string) *string {
-	if p == nil {
-		return nil
-	}
-	v := *p
-	return &v
+	return new(*p)
 }
 
 func cloneAnyMap(src map[string]any) map[string]any {
@@ -557,6 +521,5 @@ func commonModelLimit(a, b *int, au, bu bool) (*int, bool) {
 	if a == nil || b == nil {
 		return nil, false
 	}
-	n := min(*a, *b)
-	return &n, false
+	return new(min(*a, *b)), false
 }
