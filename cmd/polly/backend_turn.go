@@ -80,6 +80,9 @@ func runRemoteTurn(ctx context.Context, config *Config, state *conversationState
 
 	session := r.session
 	id := session.ID()
+	// A turn asked of the session while it was new may have failed here after
+	// the backend made it: it is not asked for as a new one again.
+	r.learnMade(ctx, client)
 	name, _ := session.GetName(ctx)
 	promptReq := control.Prompt{
 		Cwd:           worker.boot.Start.Setup.Dir,
@@ -143,6 +146,7 @@ func runRemoteTurn(ctx context.Context, config *Config, state *conversationState
 	}
 
 	replies := make(chan promptAnswer, 1)
+	r.asked = r.asked || session.Pending()
 	go func() {
 		// The prompt is the backend's once asked: a cancel here stops the
 		// turn by `stop`, and the answer is still waited for.
@@ -155,6 +159,10 @@ func runRemoteTurn(ctx context.Context, config *Config, state *conversationState
 		if control.IsRefusal(err, control.RefusedBusy) {
 			err = fmt.Errorf("session %s has a turn running elsewhere: follow it with --attach %s", name, name)
 		}
+		// No answer says whether the backend made a session that was new.
+		madeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+		r.learnMade(madeCtx, follow.currentClient())
+		cancel()
 		return 1, err
 	}
 	if session.Pending() || reply.Name != "" {
@@ -164,6 +172,22 @@ func runRemoteTurn(ctx context.Context, config *Config, state *conversationState
 		turnUI.AppendWarning("the session could not be kept: " + reply.Unkept)
 	}
 	return view.finish(ctx, config, schema, reply, complete, settings.Model, started)
+}
+
+// learnMade asks the store, on c, whether the backend made a session that is
+// still new here though a turn was asked of it. The backend makes a session
+// on the first prompt it takes of it, and the prompt's answer says so; a turn
+// that failed here had no answer to say it, and the session may be there all
+// the same, for the next turn to ask for by its id. A connection that has
+// ended, or a store that does not have the session, leaves it new here: the
+// next turn asks again.
+func (r *remoteSession) learnMade(ctx context.Context, c *control.Client) {
+	if !r.asked || !r.session.Pending() || c == nil || c.Err() != nil {
+		return
+	}
+	if info, err := c.Info(ctx, control.InfoReq{ID: r.session.ID()}); err == nil {
+		r.session.Made(info.Metadata.Name)
+	}
 }
 
 func compactJSON(raw []byte) []byte {

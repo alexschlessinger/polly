@@ -640,6 +640,102 @@ func TestBackendTurnReconnectedToASessionAtRestSaysItsAnswerWasNotKept(t *testin
 	}
 }
 
+// A session opened as new is the backend's to make, on the first prompt it
+// takes of it. Where that turn fails here though the backend made the
+// session, the launch's next turn asks for the session by its id, and not as
+// a new one again, which the backend refuses.
+func TestBackendTurnLearnsItsNewSessionWasMadeThoughItsFirstTurnFailed(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		// lost has the launch find no way back to the backend during the
+		// turn, which goes on there. Otherwise it is back to a session at
+		// rest whose answer the backend did not keep, and the store is there
+		// to say at once that the session was made.
+		lost bool
+		// want is how the first turn fails here.
+		want string
+	}{
+		{name: "its answer was not kept", want: "not kept"},
+		{name: "the launch found no way back during the turn", lost: true, want: "lost the connection"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var rig *backendRig
+			var turns atomic.Int32
+			running := make(chan struct{})
+			end := make(chan struct{})
+			mayRejoin := make(chan struct{})
+			rig = newBackendRig(t, func(ctx context.Context, tt *controltest.Turn) control.Reply {
+				if turns.Add(1) > 1 {
+					return controltest.Say("made after all")(ctx, tt)
+				}
+				close(running)
+				<-end
+				// The launch is away: this is the store's to read.
+				tt.Message(controltest.Assistant("kept while away"), nil, nil)
+				tt.Commit()
+				return control.Reply{Stop: control.StopEndTurn}
+			})
+			if tc.lost {
+				rig.backend.rejoinFn = func(context.Context, control.Bootstrap) (*control.Client, error) {
+					return nil, errors.New("the backend is not there")
+				}
+			} else {
+				rig.rejoinAfter(mayRejoin)
+			}
+			state := rig.open(t, "made-late")
+			id := state.remote.session.ID()
+			returned := make(chan turnExit, 1)
+			go func() {
+				code, err := runRemoteTurn(context.Background(), rig.config, state, messages.ChatMessage{Role: "user", Content: "go"}, nil, nil, &recordingTurnUI{})
+				returned <- turnExit{code, err}
+			}()
+			<-running
+			rig.srv.DropConnections(false)
+			endFirst := func() {
+				close(end)
+				controltest.Wait(t, "the first turn to end", func() bool { return !rig.srv.Running(id) })
+			}
+			if !tc.lost {
+				endFirst()
+				// A backend that kept no answer of the turn: the session is as
+				// it was left, at rest.
+				kept := rig.srv.Get(id)
+				rig.srv.Add(&controltest.Session{ID: id, Name: kept.Name, Model: kept.Model, Lines: kept.Lines})
+				close(mayRejoin)
+			}
+			var first turnExit
+			select {
+			case first = <-returned:
+			case <-time.After(10 * time.Second):
+				t.Fatal("the first turn never returned")
+			}
+			if first.code != 1 || first.err == nil || !strings.Contains(first.err.Error(), tc.want) {
+				t.Fatalf("first turn = %d, %v, want it to fail with %q", first.code, first.err, tc.want)
+			}
+			if tc.lost {
+				endFirst()
+			} else if history, err := state.session.GetHistory(context.Background()); err != nil || len(history) != 2 {
+				// The launch was back at the backend when the turn failed: it
+				// knows the session from then, and reads what the turn kept.
+				t.Errorf("history after the first turn = %d messages, %v, want the prompt and the line the turn kept", len(history), err)
+			}
+
+			ui := &recordingTurnUI{}
+			code, err := runRemoteTurn(context.Background(), rig.config, state, messages.ChatMessage{Role: "user", Content: "again"}, nil, nil, ui)
+			if err != nil || code != 0 {
+				t.Fatalf("next turn = %d, %v, want it to run in the session the backend made", code, err)
+			}
+			prompts := rig.srv.Prompts()
+			if len(prompts) != 2 || prompts[1].Session.New || prompts[1].Session.ID != id {
+				t.Fatalf("next prompt named its session %+v, want it by the id %s", prompts[len(prompts)-1].Session, id)
+			}
+			if state.remote.session.Pending() || !ui.said("made after all") {
+				t.Fatalf("pending %v, text = %q, want the session made and its next turn told", state.remote.session.Pending(), ui.text.String())
+			}
+		})
+	}
+}
+
 // A worker's row of a session at rest is as old as its own last turn of it.
 // Where another worker has kept lines since, the launch's turn begins past
 // the count that row gives: back from a connection that ended, the launch
