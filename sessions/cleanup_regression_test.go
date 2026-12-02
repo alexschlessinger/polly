@@ -15,6 +15,7 @@ import (
 
 	"github.com/alexschlessinger/pollytool/artifacts"
 	"github.com/alexschlessinger/pollytool/messages"
+	"github.com/alexschlessinger/pollytool/sessions/internal/updatelog"
 )
 
 func TestSyncSucceedsWithActiveWALReader(t *testing.T) {
@@ -332,11 +333,11 @@ func TestRecoverOwnerHandlesVanishedLockWithoutCreatingOrphan(t *testing.T) {
 	}
 	defer store.Close()
 
-	logsDir := logDir(dbPath)
+	logsDir := updatelog.Dir(dbPath)
 	if err := os.MkdirAll(logsDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	ghostOwner, err := randomBytes(logIDBytes)
+	ghostOwner, err := randomBytes(updatelog.IDBytes)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -345,7 +346,7 @@ func TestRecoverOwnerHandlesVanishedLockWithoutCreatingOrphan(t *testing.T) {
 	if err != nil || wrote {
 		t.Fatalf("recoverOwner on vanished lock = (%v, %v), want (false, nil)", wrote, err)
 	}
-	if _, statErr := os.Stat(logLockPath(logsDir, ghostOwner)); !errors.Is(statErr, os.ErrNotExist) {
+	if _, statErr := os.Stat(updatelog.LockPath(logsDir, ghostOwner)); !errors.Is(statErr, os.ErrNotExist) {
 		t.Fatalf("recoverOwner created orphan lock file: %v", statErr)
 	}
 }
@@ -393,7 +394,7 @@ func TestPromoteAfterCloseDoesNotLeakUpdateLogLock(t *testing.T) {
 	if err := store.Promote(context.Background(), dbPath); !errors.Is(err, ErrStoreClosed) {
 		t.Fatalf("Promote after Close = %v, want ErrStoreClosed", err)
 	}
-	entries, err := os.ReadDir(logDir(dbPath))
+	entries, err := os.ReadDir(updatelog.Dir(dbPath))
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		t.Fatal(err)
 	}

@@ -1,4 +1,6 @@
-package sessions
+// Package stmtcache provides a database/sql/driver connector wrapping
+// modernc.org/sqlite that caches prepared statements per connection.
+package stmtcache
 
 import (
 	"context"
@@ -14,11 +16,11 @@ import (
 // and over on its one connection, so its connection keeps each statement it
 // has prepared and runs that the next time the same text comes.
 
-// maxCachedStatements bounds the statements a connection keeps. The store's
+// MaxCachedStatements bounds the statements a connection keeps. The store's
 // statements are few; the bound is for texts built from their arguments.
-const maxCachedStatements = 256
+const MaxCachedStatements = 256
 
-// sqliteConn is what the store needs of the driver's connection.
+// sqliteConn is what the cache needs of the driver's connection.
 type sqliteConn interface {
 	driver.Conn
 	driver.ConnPrepareContext
@@ -30,17 +32,22 @@ type sqliteConn interface {
 	driver.Validator
 }
 
-// statementConnector opens connections that keep their statements.
-type statementConnector struct {
-	dsn    string
+// Connector opens SQLite connections that keep their prepared statements.
+type Connector struct {
+	DSN    string
 	driver sqlite.Driver
 }
 
-func (c *statementConnector) Connect(context.Context) (driver.Conn, error) { return c.Open(c.dsn) }
+// NewConnector returns a Connector for dsn.
+func NewConnector(dsn string) *Connector {
+	return &Connector{DSN: dsn}
+}
 
-func (c *statementConnector) Driver() driver.Driver { return c }
+func (c *Connector) Connect(context.Context) (driver.Conn, error) { return c.Open(c.DSN) }
 
-func (c *statementConnector) Open(dsn string) (driver.Conn, error) {
+func (c *Connector) Driver() driver.Driver { return c }
+
+func (c *Connector) Open(dsn string) (driver.Conn, error) {
 	conn, err := c.driver.Open(dsn)
 	if err != nil {
 		return nil, err
@@ -49,18 +56,24 @@ func (c *statementConnector) Open(dsn string) (driver.Conn, error) {
 	if !ok {
 		return nil, errors.Join(errors.New("sqlite connection lacks a context interface"), conn.Close())
 	}
-	return &statementConn{sqliteConn: inner, statements: map[string]*keptStatement{}}, nil
+	return &Conn{sqliteConn: inner, statements: map[string]*keptStatement{}}, nil
 }
 
-// statementConn is a driver connection that keeps the statements it has
-// prepared. database/sql calls a driver connection, and the rows it handed
-// out, from one goroutine at a time, which is what guards the fields here.
-type statementConn struct {
+// Conn is a driver connection that keeps the statements it has prepared.
+// database/sql calls a driver connection, and the rows it handed out, from
+// one goroutine at a time, which is what guards the fields here.
+type Conn struct {
 	sqliteConn
 	statements map[string]*keptStatement
 	// prepared counts the statements the connection has prepared to keep.
 	prepared int
 }
+
+// Prepared returns how many statements this connection has prepared to keep.
+func (c *Conn) Prepared() int { return c.prepared }
+
+// Held returns how many statements this connection currently keeps cached.
+func (c *Conn) Held() int { return len(c.statements) }
 
 type keptStatement struct {
 	stmt  driver.Stmt
@@ -76,14 +89,14 @@ type keptStatement struct {
 // use, or nil when the text is to be run without one: its statement is being
 // read, the connection keeps as many as it may and all are being read, or
 // the driver's statement cannot run with a context.
-func (c *statementConn) statement(ctx context.Context, query string) (*keptStatement, error) {
+func (c *Conn) statement(ctx context.Context, query string) (*keptStatement, error) {
 	if kept := c.statements[query]; kept != nil {
 		if kept.open {
 			return nil, nil
 		}
 		return kept, nil
 	}
-	if len(c.statements) >= maxCachedStatements && !c.dropOne() {
+	if len(c.statements) >= MaxCachedStatements && !c.dropOne() {
 		return nil, nil
 	}
 	stmt, err := c.sqliteConn.PrepareContext(ctx, query)
@@ -103,7 +116,7 @@ func (c *statementConn) statement(ctx context.Context, query string) (*keptState
 
 // dropOne closes one kept statement that is not being read, and reports
 // whether there was one.
-func (c *statementConn) dropOne() bool {
+func (c *Conn) dropOne() bool {
 	for query, kept := range c.statements {
 		if !kept.open {
 			delete(c.statements, query)
@@ -114,7 +127,7 @@ func (c *statementConn) dropOne() bool {
 	return false
 }
 
-func (c *statementConn) ExecContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Result, error) {
+func (c *Conn) ExecContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Result, error) {
 	kept, err := c.statement(ctx, query)
 	if err != nil {
 		return nil, err
@@ -125,7 +138,7 @@ func (c *statementConn) ExecContext(ctx context.Context, query string, args []dr
 	return kept.exec.ExecContext(ctx, args)
 }
 
-func (c *statementConn) QueryContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {
+func (c *Conn) QueryContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {
 	kept, err := c.statement(ctx, query)
 	if err != nil {
 		return nil, err
@@ -143,7 +156,7 @@ func (c *statementConn) QueryContext(ctx context.Context, query string, args []d
 
 // Close closes the kept statements before the connection: SQLite keeps a
 // connection with statements left on it open.
-func (c *statementConn) Close() error {
+func (c *Conn) Close() error {
 	var err error
 	for query, kept := range c.statements {
 		delete(c.statements, query)

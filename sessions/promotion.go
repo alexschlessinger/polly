@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+
+	"github.com/alexschlessinger/pollytool/sessions/internal/updatelog"
 )
 
 // SyncStore is implemented by stores whose commits may trail the disk. Sync
@@ -70,13 +72,13 @@ func (s *SQLiteStore) promoteLocked(ctx context.Context, path string) (*sql.DB, 
 	// Open this store's disk update log before mutating or swapping handles so
 	// a log-setup failure leaves the memory store untouched and surfaces to the
 	// caller instead of degrading silently.
-	log, err := openUpdateLog(destination.path)
+	log, err := updatelog.Open(destination.path)
 	if err != nil {
 		return nil, err
 	}
 	defer func() {
 		if !transferred {
-			_ = log.close(true)
+			_ = log.Close(true)
 		}
 	}()
 	// Foreign keys are checked at commit so self-referential parent rows can

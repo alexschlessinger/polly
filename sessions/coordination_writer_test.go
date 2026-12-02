@@ -346,7 +346,7 @@ func TestAcceptedUpdateHandsBackTheWaitForTheLog(t *testing.T) {
 		t.Fatal(err)
 	}
 	logged := readOwnLog(t, store, path)
-	if len(logged) != 1 || string(logged[0].changes["task"]["a"]) != `{"n":2}` || len(logged[0].appended) != 1 {
+	if len(logged) != 1 || string(logged[0].Changes["task"]["a"]) != `{"n":2}` || len(logged[0].Appended) != 1 {
 		t.Fatalf("the log once the wait returned: %+v", logged)
 	}
 	if stored, appended := storedRecord(t, store, "task", "a"), storedMessages(t, store); stored != `{"n":1}` || appended != 0 {
@@ -544,7 +544,7 @@ func TestVolatileChangeStaysInMemory(t *testing.T) {
 		t.Fatal(err)
 	}
 	logged := readOwnLog(t, here, path)
-	if len(logged) != 1 || len(logged[0].changes["task"]) != 1 || string(logged[0].changes["task"]["b"]) != `{"n":3}` {
+	if len(logged) != 1 || len(logged[0].Changes["task"]) != 1 || string(logged[0].Changes["task"]["b"]) != `{"n":3}` {
 		t.Fatalf("the log after an update that is partly volatile: %+v", logged)
 	}
 	// The record's next change that is not volatile writes it.
