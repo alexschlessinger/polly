@@ -478,7 +478,9 @@ does any request no compaction can bring within budget. When a compaction
 fails, or a summary comes out too long for the room it was planned for, a
 request that fits as it is goes uncompacted, with a note, and the run makes no
 more summaries unless a provider rejects a request; a request that does not
-fit fails.
+fit fails. A failed run still returns a clear, or a summary that shrank the
+request, in `AllMessages`, so the next run starts from it; a summary that did
+not shrink it is withdrawn. `Compact` withdraws any marker it cannot fit.
 
 Compaction runs between tool batches as well as before a turn, after the first
 request clears `BeforeFirstRequest`. Every agent that runs a conversation,

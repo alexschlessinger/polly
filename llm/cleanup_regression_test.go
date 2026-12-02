@@ -113,6 +113,49 @@ func TestPrepareWithdrawsCompactionMarkerOnPostCompactionOverBudget(t *testing.T
 	}
 }
 
+func TestPrepareKeepsShrinkingCompactionMarkerOnPostCompactionOverBudget(t *testing.T) {
+	client := cleanupFuncLLM(func(ctx context.Context, req *CompletionRequest, processor EventStreamProcessor) <-chan *messages.StreamEvent {
+		// Shorter than the history it covers, but too long for the budget.
+		return cleanupStreamMsg(ctx, processor, messages.ChatMessage{
+			Role:       messages.MessageRoleAssistant,
+			Content:    strings.Repeat("summary ", 400),
+			StopReason: messages.StopReasonEndTurn,
+		})
+	})
+	agent := NewAgent(client, nil, AgentConfig{})
+	defer agent.Close()
+
+	var observed int
+	history := []messages.ChatMessage{
+		{Role: messages.MessageRoleUser, Content: strings.Repeat("old ", 2000)},
+		{Role: messages.MessageRoleAssistant, Content: strings.Repeat("reply ", 2000)},
+		{Role: messages.MessageRoleUser, Content: "final"},
+	}
+	resp, err := agent.Run(context.Background(), &CompletionRequest{
+		Model:            "openai/gpt-4o",
+		MaxContextTokens: 600,
+		Messages:         history,
+	}, &AgentCallbacks{
+		OnMessage: func(_ int, msg messages.ChatMessage) {
+			if _, ok := msg.Compaction(); ok {
+				observed++
+			}
+		},
+	})
+	if _, ok := errors.AsType[*ContextLimitError](err); !ok {
+		t.Fatalf("Run error = %v, want ContextLimitError", err)
+	}
+	kept := 0
+	for _, msg := range resp.AllMessages {
+		if _, ok := msg.Compaction(); ok {
+			kept++
+		}
+	}
+	if kept != 1 || observed != 1 {
+		t.Fatalf("shrinking compaction marker: %d in AllMessages, %d observed, want 1 and 1", kept, observed)
+	}
+}
+
 func TestExecuteToolCallDoesNotMisattributeParentDeadlineToToolTimeout(t *testing.T) {
 	reg := tools.NewToolRegistry([]tools.Tool{
 		&tools.Func{

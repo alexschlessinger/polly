@@ -144,14 +144,22 @@ func (r *agentRun) prepare(ctx context.Context, iteration int, force, admit bool
 			return CompletionRequest{}, err
 		}
 		if budget := req.MaxContextTokens; budget > 0 && size > budget {
-			// The summary or clear left the request over budget: withdraw it
-			// before failing or falling back, while keeping any compaction cost
-			// and the post-compaction projection that explains overBudget.
-			r.withdraw()
-			if !fits || !plan.summarize {
-				return CompletionRequest{}, r.overBudget(size, budget)
+			if fits && plan.summarize {
+				// The summary came out longer than planned: withdraw it,
+				// though what it cost stays recorded.
+				r.withdraw()
+				return sendUncompacted("Compaction left the request over its budget; sending it uncompacted")
 			}
-			return sendUncompacted("Compaction left the request over its budget; sending it uncompacted")
+			// The request fails either way, with the post-compaction
+			// projection that explains overBudget. A clear, or a summary that
+			// shrank the estimate, stays: the next run starts from it rather
+			// than paying for the same summary again. Unlike Compact, which
+			// withdraws any marker it cannot fit. A summary that grew the
+			// estimate is no progress, whatever a rebased bias made of size.
+			if plan.summarize && r.lastProjection.RequestEstimatedTokens >= stats.RequestEstimatedTokens {
+				r.withdraw()
+			}
+			return CompletionRequest{}, r.overBudget(size, budget)
 		}
 		if plan.summarize && r.lastProjection.RequestEstimatedTokens >= stats.RequestEstimatedTokens {
 			// A smaller rebased bias alone is not a shrinking conversation.
