@@ -24,9 +24,11 @@ type ContentBlock struct {
 
 	// Thinking and Signature carry "thinking" blocks. The signature is an
 	// opaque token that must be replayed with its thinking text verbatim, or
-	// the API rejects the conversation on later turns.
-	Thinking  string `json:"thinking,omitempty"`
-	Signature string `json:"signature,omitempty"`
+	// the API rejects the conversation on later turns. The text is a pointer
+	// because the API returns signed blocks whose text is empty and refuses
+	// one sent back without the field: nil omits it, "" keeps it.
+	Thinking  *string `json:"thinking,omitempty"`
+	Signature string  `json:"signature,omitempty"`
 
 	// Data carries "redacted_thinking" blocks: an opaque encrypted payload
 	// that must be replayed unchanged during tool loops.
@@ -45,6 +47,15 @@ type ContentBlock struct {
 	IsError   *bool           `json:"is_error,omitempty"`
 }
 
+// ThinkingText returns the text of a "thinking" block, which is empty for a
+// block the API returned without any.
+func (b *ContentBlock) ThinkingText() string {
+	if b.Thinking == nil {
+		return ""
+	}
+	return *b.Thinking
+}
+
 // ImageSource is the inline payload of an "image" block.
 type ImageSource struct {
 	Type      string `json:"type"` // "base64"
@@ -59,13 +70,22 @@ type MessageParam struct {
 	Content []*ContentBlock `json:"content"`
 }
 
+// ThinkingBlockBinding controls how the API handles replayed thinking blocks
+// whose cryptographic signature no longer matches the current prefix (system
+// prompt, tools, or preceding messages). Sending it requires the
+// thinking-binding-controls-2026-08-01 value in the anthropic-beta header.
+type ThinkingBlockBinding struct {
+	PrefixMismatchBehavior string `json:"prefix_mismatch_behavior,omitempty"`
+}
+
 // ThinkingConfig enables extended thinking. Modern models use
 // {type:"adaptive", display:"summarized"}; legacy models use
 // {type:"enabled", budget_tokens:N} with N in [1024, max_tokens).
 type ThinkingConfig struct {
-	Type         string `json:"type"` // "adaptive" or "enabled"
-	Display      string `json:"display,omitempty"`
-	BudgetTokens int64  `json:"budget_tokens,omitempty"`
+	Type         string                `json:"type"` // "adaptive" or "enabled"
+	Display      string                `json:"display,omitempty"`
+	BudgetTokens int64                 `json:"budget_tokens,omitempty"`
+	BlockBinding *ThinkingBlockBinding `json:"block_binding,omitempty"`
 }
 
 const (
@@ -75,6 +95,11 @@ const (
 	// DisplaySummarized keeps thinking text in the response stream; the
 	// default "omitted" returns only signatures.
 	DisplaySummarized = "summarized"
+
+	// PrefixMismatchDropBlock asks Anthropic to drop replayed thinking blocks
+	// whose signature no longer matches the current conversation prefix
+	// instead of rejecting the request with a 400.
+	PrefixMismatchDropBlock = "drop_block"
 )
 
 // Effort is the adaptive-thinking depth passed via output_config.
@@ -193,6 +218,31 @@ func (u *Usage) PromptCacheUsage() (read, write int, reported bool) {
 	return read, write, true
 }
 
+// InputTransformation is one entry of input_transformations, the array in
+// which a response lists what the API did to the request's input before the
+// model read it. The array comes with the thinking-binding-controls beta,
+// which a request that sets thinking.block_binding carries. Path is the
+// block's place in the request as it was sent, "messages.N.content.M". The
+// API adds types and reasons over time, so readers ignore the ones they do
+// not know.
+type InputTransformation struct {
+	Type   string `json:"type"`
+	Path   string `json:"path,omitempty"`
+	Reason string `json:"reason,omitempty"`
+}
+
+const (
+	// TransformationThinkingDropped is the entry type for a replayed
+	// thinking block the API left out of the request.
+	TransformationThinkingDropped = "thinking_dropped"
+
+	// ReasonPrefixBindingMismatch is the reason for a block left out because
+	// the conversation before it is no longer the one it was produced in.
+	// The other reasons are for a block another model or account produced,
+	// which is valid again where it came from.
+	ReasonPrefixBindingMismatch = "prefix_binding_mismatch"
+)
+
 // Message is a complete (non-streaming) response, and the message_start
 // payload in streams.
 type Message struct {
@@ -201,6 +251,9 @@ type Message struct {
 	Content    []*ContentBlock `json:"content,omitempty"`
 	StopReason StopReason      `json:"stop_reason,omitempty"`
 	Usage      *Usage          `json:"usage,omitempty"`
+	// InputTransformations is nil when the response does not carry the
+	// array, which is not the same as carrying it empty.
+	InputTransformations []InputTransformation `json:"input_transformations,omitempty"`
 }
 
 // Stream event types. Unknown types must be ignored by consumers — the API
@@ -236,4 +289,8 @@ type StreamEvent struct {
 	Delta        *StreamDelta  `json:"delta,omitempty"`         // content_block_delta, message_delta
 	Usage        *Usage        `json:"usage,omitempty"`         // message_delta
 	Error        *APIError     `json:"error,omitempty"`         // error
+	// InputTransformations arrives on message_delta only when the response
+	// changed hands on the server after message_start, whose array it
+	// replaces.
+	InputTransformations []InputTransformation `json:"input_transformations,omitempty"`
 }

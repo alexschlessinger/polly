@@ -53,7 +53,7 @@ func TestCreateMessageGoldenRequest(t *testing.T) {
 				{Type: "image", Source: &ImageSource{Type: "base64", MediaType: "image/png", Data: "AQI="}},
 			}},
 			{Role: "assistant", Content: []*ContentBlock{
-				{Type: "thinking", Thinking: "pondering", Signature: "sig"},
+				{Type: "thinking", Thinking: new("pondering"), Signature: "sig"},
 				{Type: "tool_use", ID: "toolu_1", Name: "lookup", Input: json.RawMessage(`{"q":"x"}`)},
 			}},
 			{Role: "user", Content: []*ContentBlock{
@@ -286,5 +286,70 @@ func TestErrorEnvelopeAndRetry(t *testing.T) {
 	}
 	if badCalls.Load() != 1 {
 		t.Errorf("400 was retried: %d calls", badCalls.Load())
+	}
+}
+
+// TestThinkingBlockBindingWireFormat verifies that thinking.block_binding sets
+// the required anthropic-beta header and serializes prefix_mismatch_behavior,
+// while requests without BlockBinding omit both.
+func TestThinkingBlockBindingWireFormat(t *testing.T) {
+	type captured struct {
+		beta string
+		body map[string]any
+	}
+	var calls []captured
+	client := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		var body map[string]any
+		if err := json.Unmarshal(raw, &body); err != nil {
+			t.Errorf("invalid JSON: %v", err)
+		}
+		calls = append(calls, captured{beta: r.Header.Get("anthropic-beta"), body: body})
+		w.Write([]byte(`{}`))
+	})
+
+	withBinding := &MessageRequest{
+		Model:     "claude-fable-5-2",
+		MaxTokens: 1024,
+		Messages:  []MessageParam{{Role: "user", Content: []*ContentBlock{{Type: "text", Text: "hi"}}}},
+		Thinking: &ThinkingConfig{
+			Type:         ThinkingTypeAdaptive,
+			Display:      DisplaySummarized,
+			BlockBinding: &ThinkingBlockBinding{PrefixMismatchBehavior: PrefixMismatchDropBlock},
+		},
+	}
+	if _, err := client.CreateMessage(context.Background(), withBinding); err != nil {
+		t.Fatalf("CreateMessage with binding: %v", err)
+	}
+
+	withoutBinding := &MessageRequest{
+		Model:     "claude-fable-5-2",
+		MaxTokens: 1024,
+		Messages:  []MessageParam{{Role: "user", Content: []*ContentBlock{{Type: "text", Text: "hi"}}}},
+		Thinking:  &ThinkingConfig{Type: ThinkingTypeAdaptive, Display: DisplaySummarized},
+	}
+	if _, err := client.CreateMessage(context.Background(), withoutBinding); err != nil {
+		t.Fatalf("CreateMessage without binding: %v", err)
+	}
+
+	if len(calls) != 2 {
+		t.Fatalf("calls = %d, want 2", len(calls))
+	}
+	if calls[0].beta != thinkingBindingBetaVersion {
+		t.Errorf("with binding anthropic-beta = %q, want %q", calls[0].beta, thinkingBindingBetaVersion)
+	}
+	wantThinking := map[string]any{
+		"type":          "adaptive",
+		"display":       "summarized",
+		"block_binding": map[string]any{"prefix_mismatch_behavior": "drop_block"},
+	}
+	if got := calls[0].body["thinking"]; !reflect.DeepEqual(got, wantThinking) {
+		t.Errorf("with binding thinking = %#v, want %#v", got, wantThinking)
+	}
+	if calls[1].beta != "" {
+		t.Errorf("without binding anthropic-beta = %q, want empty", calls[1].beta)
+	}
+	if got := calls[1].body["thinking"]; !reflect.DeepEqual(got, map[string]any{"type": "adaptive", "display": "summarized"}) {
+		t.Errorf("without binding thinking = %#v", got)
 	}
 }

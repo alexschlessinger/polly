@@ -12,6 +12,24 @@ import (
 // the client can replay them on later requests.
 const ThinkingBlocksKey = "anthropic_thinking_blocks"
 
+// thinkingResetKey is the message metadata key that marks a reply to a
+// request the API took only once it was resent without its replayed thinking
+// blocks, having refused one of them. The API checks the thinking produced
+// from then on against the conversation as that request carried it, so the
+// blocks left out stay out: requests replay no thinking from the messages
+// before the latest reply that carries this key.
+const thinkingResetKey = "anthropic_thinking_reset"
+
+// thinkingDroppedKey is the message metadata key under which a reply records
+// the replayed thinking blocks the API left out of its request because the
+// conversation before them had changed: the blocks, and the system prompt and
+// tools the request carried (see droppedBlocksField and droppedUnderField).
+// The API leaves such a block out of every request that carries it after the
+// same change, and checks the thinking it produces meanwhile against the
+// conversation without the block. So a request with that system prompt and
+// those tools omits the blocks that the replies in its transcript record.
+const thinkingDroppedKey = "anthropic_thinking_dropped"
+
 // Adapter handles Anthropic-specific streaming patterns.
 // Anthropic uses event-based streaming with thinking blocks and structured events.
 type Adapter struct {
@@ -49,7 +67,7 @@ func (a *Adapter) processMessage(msg *Message, state streaming.StreamStateInterf
 	for _, block := range msg.Content {
 		switch block.Type {
 		case "thinking":
-			a.addThinkingBlock(block.Thinking, block.Signature)
+			a.addThinkingBlock(block.ThinkingText(), block.Signature)
 		case "redacted_thinking":
 			// Preserve verbatim; must be replayed unchanged in tool loops
 			a.addRedactedThinkingBlock(block.Data)
@@ -166,14 +184,26 @@ func (a *Adapter) handleContentBlockStop() {
 	a.currentBlockType = ""
 }
 
-// EnrichFinalMessage adds Anthropic-specific metadata to the final message
+// EnrichFinalMessage adds Anthropic-specific metadata to the final message:
+// the reply's thinking blocks, the record that its request went out without
+// the thinking before it, and the record of the thinking blocks the API left
+// out of that request for good.
 func (a *Adapter) EnrichFinalMessage(msg *messages.ChatMessage, state streaming.StreamStateInterface) {
-	// Add thinking blocks to metadata
-	if len(a.thinkingBlocks) > 0 {
+	set := func(key string, value any) {
 		if msg.Metadata == nil {
 			msg.Metadata = make(map[string]any)
 		}
-		msg.Metadata[ThinkingBlocksKey] = a.thinkingBlocks
+		msg.Metadata[key] = value
+	}
+	if len(a.thinkingBlocks) > 0 {
+		set(ThinkingBlocksKey, a.thinkingBlocks)
+	}
+	if _, reset := state.GetMetadata(thinkingResetKey); reset {
+		set(thinkingResetKey, true)
+	}
+	dropped, _ := state.GetMetadata(thinkingDroppedKey)
+	if record, _ := dropped.(map[string]any); len(record) > 0 {
+		set(thinkingDroppedKey, record)
 	}
 }
 

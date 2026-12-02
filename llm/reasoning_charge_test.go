@@ -69,6 +69,7 @@ func TestReasoningEstimatesFollowReplayFences(t *testing.T) {
 		{"OpenAI to Codex", "codex/gpt-5.5", "", openAIState("gpt-5.5", true), false},
 		{"Codex to OpenAI", "openai/gpt-5.5", "", openAIState("codex/gpt-5.5", true), false},
 		{"signed thinking", "anthropic/claude-sonnet-4-6", "", thinking, true},
+		{"signed thinking without text", "anthropic/claude-sonnet-4-6", "", map[string]any{anthropic.ThinkingBlocksKey: []map[string]any{{"type": "thinking", "thinking": "", "signature": opaque}}}, true},
 		{"unsigned thinking", "anthropic/claude-sonnet-4-6", "", map[string]any{anthropic.ThinkingBlocksKey: []map[string]any{{"type": "thinking", "thinking": opaque}}}, false},
 		{"redacted thinking", "anthropic/claude-sonnet-4-6", "", map[string]any{anthropic.ThinkingBlocksKey: []map[string]any{{"type": "redacted_thinking", "data": opaque}}}, true},
 		{"foreign thinking", "openai/gpt-5.5", "", thinking, false},
