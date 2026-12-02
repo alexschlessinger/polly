@@ -142,13 +142,15 @@ func (sc *StreamingCore) EmitError(err error) {
 		sendCtx = sc.deliveryCtx
 	}
 
-	sc.errorEmitted = true
 	// A watchdog error must survive provider cancellation, but an abandoned
-	// consumer must never leave this send blocked.
+	// consumer must never leave this send blocked. Only an error the consumer
+	// took counts as emitted: one the watchdog cut off mid-send leaves the
+	// watchdog's own still to be sent.
 	select {
 	case <-sendCtx.Done():
 		return
 	case sc.messageChannel <- errorMessage(err):
+		sc.errorEmitted = true
 		slog.Debug("streaming_error", "error", err)
 	}
 }
