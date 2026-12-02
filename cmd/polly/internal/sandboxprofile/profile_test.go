@@ -1,13 +1,16 @@
 package sandboxprofile
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
+	"github.com/alexschlessinger/pollytool/tools"
 	"github.com/alexschlessinger/pollytool/tools/sandbox"
 )
 
@@ -323,4 +326,51 @@ func TestJudgeProfileBuildsTheLayer(t *testing.T) {
 	if len(layer.Config.WritablePaths) != 0 {
 		t.Errorf("under denyWrite: writes %v, want none", layer.Config.WritablePaths)
 	}
+}
+
+func TestStateConcurrentReadsAndUpdateProfileContext(t *testing.T) {
+	home, ws := profileTestHome(t)
+	cacheDir := filepath.Join(home, ".cache", "tool")
+	mkdirs(t, cacheDir)
+	workspace, err := ResolveWorkspace(ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := &State{WS: workspace}
+	state.Apply(sandbox.Config{WritablePaths: []string{ws}}, nil)
+	reg := tools.NewToolRegistry(nil)
+	defer reg.Close()
+
+	item := Item{Kind: KindWrite, Path: "~/.cache/tool"}
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		for i := range 80 {
+			err := state.UpdateProfileContext(context.Background(), reg, func(p *Profile) error {
+				if i%2 == 0 {
+					p.Items = []Item{item}
+				} else {
+					p.Items = nil
+				}
+				return nil
+			}, nil, false)
+			if err != nil {
+				t.Errorf("UpdateProfileContext: %v", err)
+				return
+			}
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for range 120 {
+			_ = state.Summary()
+			_ = state.Listed()
+			_ = state.SessionOnly(0)
+			_ = state.StateOf(item)
+			_ = state.Notices()
+			_, _ = state.GrantedPaths()
+		}
+	}()
+	wg.Wait()
 }

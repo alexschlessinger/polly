@@ -60,7 +60,10 @@ func readAllInput(r io.Reader) (string, error) {
 
 // hasStdinData checks if stdin has data available
 func hasStdinData() bool {
-	stat, _ := os.Stdin.Stat()
+	stat, err := os.Stdin.Stat()
+	if err != nil {
+		return false
+	}
 	return (stat.Mode() & os.ModeCharDevice) == 0
 }
 

@@ -55,7 +55,7 @@ const (
 
 	// The variables that carry a sandbox policy. --nosandbox refuses to
 	// coexist with any of them, so they are named once and paired with their
-	// flags in sandboxPolicySources.
+	// flags in sandboxPolicyFlags.
 	envVarSandbox    = "POLLYTOOL_SANDBOX"
 	envVarDenyPaths  = "POLLYTOOL_DENYPATHS"
 	envVarWritePaths = "POLLYTOOL_WRITEPATHS"
@@ -178,6 +178,9 @@ func writeUserConfig(path string, updates map[string]string) error {
 		return err
 	}
 	for key, value := range updates {
+		if strings.ContainsAny(value, "\r\n") {
+			return fmt.Errorf("config value for %s cannot contain newlines", key)
+		}
 		if value == "" {
 			delete(values, key)
 		} else {
@@ -189,15 +192,50 @@ func writeUserConfig(path string, updates map[string]string) error {
 	for _, key := range slices.Sorted(maps.Keys(values)) {
 		fmt.Fprintf(&b, "%s=%s\n", key, values[key])
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	if err := os.WriteFile(path, []byte(b.String()), 0o644); err != nil {
+	if err := writeFileAtomically(path, []byte(b.String()), 0o644); err != nil {
 		return err
 	}
 	userConfigCache.Lock()
 	userConfigCache.loaded = false
 	userConfigCache.Unlock()
+	return nil
+}
+
+func writeFileAtomically(path string, data []byte, perm os.FileMode) error {
+	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".tmp-*")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	if err := tmp.Chmod(perm); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpPath, path); err != nil {
+		return err
+	}
+	cleanup = false
 	return nil
 }
 
