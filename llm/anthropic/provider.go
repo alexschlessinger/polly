@@ -388,7 +388,7 @@ func (p *Provider) processNonStreaming(ctx context.Context, params *MessageReque
 	for _, block := range resp.Content {
 		switch block.Type {
 		case "thinking":
-			streamCore.EmitReasoning(block.Thinking)
+			streamCore.EmitReasoning(block.ThinkingText())
 		case "text":
 			streamCore.EmitContent(block.Text)
 		}

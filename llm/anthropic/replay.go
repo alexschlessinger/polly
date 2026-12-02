@@ -6,8 +6,10 @@ import (
 )
 
 // ReplayThinkingBlocks restores the signed or redacted thinking blocks that
-// requests replay from an assistant message. Plain or unsigned thinking is not
-// replayable.
+// requests replay from an assistant message. A signed block is replayed
+// whatever its text: the API returns blocks that have a signature and no
+// text, and each later block's signature records the one before it, so
+// leaving one out invalidates the rest. Unsigned thinking is not replayable.
 func ReplayThinkingBlocks(msg messages.ChatMessage) []*ContentBlock {
 	if msg.Role != messages.MessageRoleAssistant {
 		return nil
@@ -19,9 +21,9 @@ func ReplayThinkingBlocks(msg messages.ChatMessage) []*ContentBlock {
 		case "thinking":
 			thinking, _ := block["thinking"].(string)
 			signature, _ := block["signature"].(string)
-			if signature != "" && thinking != "" {
+			if signature != "" {
 				blocks = append(blocks, &ContentBlock{
-					Type: "thinking", Thinking: thinking, Signature: signature,
+					Type: "thinking", Thinking: &thinking, Signature: signature,
 				})
 			}
 		case "redacted_thinking":

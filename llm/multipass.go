@@ -604,7 +604,7 @@ func defaultProviderEntries(deps providerDeps) []providerEntry {
 				reasoningTokens: func(msg messages.ChatMessage, _ ModelTarget) int {
 					n := 0
 					for _, block := range anthropic.ReplayThinkingBlocks(msg) {
-						n += len(block.Thinking) + len(block.Signature) + len(block.Data) + 48
+						n += len(block.ThinkingText()) + len(block.Signature) + len(block.Data) + 48
 					}
 					return (n + 2) / 3
 				},

@@ -385,7 +385,7 @@ func TestMessagesToParamsThinkingBlocksAfterReload(t *testing.T) {
 			for _, b := range params[0].Content {
 				if b.Type == "thinking" {
 					sawThinking = true
-					if b.Thinking != "chain" || b.Signature != "sig" {
+					if b.ThinkingText() != "chain" || b.Signature != "sig" {
 						t.Errorf("thinking block content = %+v", b)
 					}
 				}

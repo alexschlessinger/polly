@@ -53,7 +53,7 @@ func TestCreateMessageGoldenRequest(t *testing.T) {
 				{Type: "image", Source: &ImageSource{Type: "base64", MediaType: "image/png", Data: "AQI="}},
 			}},
 			{Role: "assistant", Content: []*ContentBlock{
-				{Type: "thinking", Thinking: "pondering", Signature: "sig"},
+				{Type: "thinking", Thinking: new("pondering"), Signature: "sig"},
 				{Type: "tool_use", ID: "toolu_1", Name: "lookup", Input: json.RawMessage(`{"q":"x"}`)},
 			}},
 			{Role: "user", Content: []*ContentBlock{

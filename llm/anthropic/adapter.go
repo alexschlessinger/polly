@@ -49,7 +49,7 @@ func (a *Adapter) processMessage(msg *Message, state streaming.StreamStateInterf
 	for _, block := range msg.Content {
 		switch block.Type {
 		case "thinking":
-			a.addThinkingBlock(block.Thinking, block.Signature)
+			a.addThinkingBlock(block.ThinkingText(), block.Signature)
 		case "redacted_thinking":
 			// Preserve verbatim; must be replayed unchanged in tool loops
 			a.addRedactedThinkingBlock(block.Data)
