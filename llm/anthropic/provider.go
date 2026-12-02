@@ -314,7 +314,7 @@ func (p *Provider) processStream(ctx context.Context, params *MessageRequest, re
 		for event, err := range p.client.CreateMessageStream(ctx, params) {
 			if err != nil {
 				if !sawEvent {
-					if next, reason, ok := p.nextThinkingFallback(params, err); ok {
+					if next, reason, ok := p.nextThinkingFallback(params, err, streamCore.GetState()); ok {
 						slog.Debug("anthropic_thinking_fallback", "model", req.Model, "reason", reason)
 						retry = next
 						break
@@ -371,7 +371,7 @@ func (p *Provider) processNonStreaming(ctx context.Context, params *MessageReque
 		if err == nil {
 			break
 		}
-		if next, reason, ok := p.nextThinkingFallback(params, err); ok {
+		if next, reason, ok := p.nextThinkingFallback(params, err, streamCore.GetState()); ok {
 			slog.Debug("anthropic_thinking_fallback", "model", req.Model, "reason", reason)
 			params = next
 			continue
@@ -455,8 +455,10 @@ func stripThinkingBlocks(params *MessageRequest) *MessageRequest {
 // strictly shrinks the request state (clearing BlockBinding, then stripping
 // replayed thinking blocks), bounding retries to at most two attempts. A
 // refused block_binding is remembered for the model on the provider, which
-// serves one endpoint, so its later requests leave the binding out.
-func (p *Provider) nextThinkingFallback(params *MessageRequest, err error) (*MessageRequest, string, bool) {
+// serves one endpoint, so its later requests leave the binding out. Stripped
+// thinking is recorded in state, which marks the reply with thinkingResetKey
+// so that the conversation's later requests leave the same blocks out.
+func (p *Provider) nextThinkingFallback(params *MessageRequest, err error, state streaming.StreamStateInterface) (*MessageRequest, string, bool) {
 	var apiErr *APIError
 	if !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusBadRequest || !strings.EqualFold(apiErr.Type, "invalid_request_error") {
 		return nil, "", false
@@ -466,6 +468,7 @@ func (p *Provider) nextThinkingFallback(params *MessageRequest, err error) (*Mes
 	if hasReplayedThinkingBlocks(params.Messages) &&
 		strings.Contains(msg, "thinking") &&
 		(strings.Contains(msg, "signature") || strings.Contains(msg, "bound to a different conversation")) {
+		state.SetMetadata(thinkingResetKey, true)
 		return stripThinkingBlocks(params), "thinking_signature_mismatch", true
 	}
 
@@ -558,8 +561,9 @@ func textBlock(text string) *ContentBlock {
 func messagesToParams(msgs []messages.ChatMessage, replay *contract.ReplayCache) ([]MessageParam, string) {
 	var anthropicMessages []MessageParam
 	var systemParts []string
+	reset := thinkingResetIndex(msgs)
 
-	for _, msg := range msgs {
+	for i, msg := range msgs {
 		msg.FlattenAssistantText()
 		switch msg.Role {
 		case messages.MessageRoleSystem:
@@ -610,7 +614,11 @@ func messagesToParams(msgs []messages.ChatMessage, replay *contract.ReplayCache)
 			}
 
 		case messages.MessageRoleAssistant:
-			blocks := ReplayThinkingBlocks(msg)
+			// Thinking the API refused stays out of every later request.
+			var blocks []*ContentBlock
+			if i >= reset {
+				blocks = ReplayThinkingBlocks(msg)
+			}
 
 			hasTextPart := false
 			for _, part := range msg.Parts {

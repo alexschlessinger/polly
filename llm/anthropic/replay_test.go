@@ -156,6 +156,73 @@ func TestThinkingRoundTripsAsReturned(t *testing.T) {
 	}
 }
 
+// TestThinkingResetStopsEarlierReplay: a reply that carries thinkingResetKey
+// answered a request resent without the thinking before it, so requests
+// leave that thinking out for good and replay what was produced from the
+// latest such reply on.
+func TestThinkingResetStopsEarlierReplay(t *testing.T) {
+	turn := func(text, signature string, reset bool) messages.ChatMessage {
+		msg := messages.ChatMessage{Role: messages.MessageRoleAssistant, Content: text, Metadata: map[string]any{}}
+		if signature != "" {
+			msg.Metadata[ThinkingBlocksKey] = []map[string]any{
+				{"type": "thinking", "thinking": "", "signature": signature},
+				{"type": "redacted_thinking", "data": "data-" + signature},
+			}
+		}
+		if reset {
+			msg.Metadata[thinkingResetKey] = true
+		}
+		return msg
+	}
+	user := messages.ChatMessage{Role: messages.MessageRoleUser, Content: "next"}
+
+	for _, tc := range []struct {
+		name    string
+		history []messages.ChatMessage
+		want    []string
+	}{
+		{"no reset", []messages.ChatMessage{user, turn("a", "one", false), user, turn("b", "two", false)}, []string{"one", "two"}},
+		{"reset", []messages.ChatMessage{user, turn("a", "one", false), user, turn("b", "two", true), user, turn("c", "three", false)}, []string{"two", "three"}},
+		{"reset without thinking of its own", []messages.ChatMessage{user, turn("a", "one", false), user, turn("b", "", true), user, turn("c", "three", false)}, []string{"three"}},
+		{"latest reset wins", []messages.ChatMessage{user, turn("a", "one", true), user, turn("b", "two", false), user, turn("c", "three", true), user}, []string{"three"}},
+		{"reset on the last reply", []messages.ChatMessage{user, turn("a", "one", false), user, turn("b", "", true), user}, nil},
+	} {
+		for _, reloaded := range []bool{false, true} {
+			name := tc.name
+			if reloaded {
+				name += " reloaded"
+			}
+			t.Run(name, func(t *testing.T) {
+				history := tc.history
+				if reloaded {
+					history = make([]messages.ChatMessage, len(tc.history))
+					for i, msg := range tc.history {
+						history[i] = reloadMessage(t, msg)
+					}
+				}
+				params, _ := messagesToParams(history, nil)
+				if len(params) != len(history) {
+					t.Fatalf("turns = %d, want %d: every turn keeps its text", len(params), len(history))
+				}
+				var got, redacted []string
+				for _, param := range params {
+					for _, block := range param.Content {
+						switch block.Type {
+						case "thinking":
+							got = append(got, block.Signature)
+						case "redacted_thinking":
+							redacted = append(redacted, strings.TrimPrefix(block.Data, "data-"))
+						}
+					}
+				}
+				if !reflect.DeepEqual(got, tc.want) || !reflect.DeepEqual(redacted, tc.want) {
+					t.Fatalf("replayed thinking %v and redacted thinking %v, want %v of each", got, redacted, tc.want)
+				}
+			})
+		}
+	}
+}
+
 func TestReplayChangedArgumentsAndFallback(t *testing.T) {
 	cache := &contract.ReplayCache{}
 	history := []messages.ChatMessage{{Role: messages.MessageRoleAssistant, ToolCalls: []messages.ChatMessageToolCall{{ID: "same", Name: "f"}}}}

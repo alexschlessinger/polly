@@ -6,6 +6,9 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -1128,4 +1131,156 @@ func TestThinkingBlockBindingFallbacks(t *testing.T) {
 			t.Fatalf("calls = %d, want 1 (mid-stream error must not retry)", calls)
 		}
 	})
+}
+
+// TestRefusedThinkingStaysOut: a request whose replayed thinking the API
+// refuses is resent without it, and the API checks later thinking against the
+// conversation as that request carried it. The reply records the strip, so
+// later requests leave the same blocks out instead of each failing once and
+// losing the thinking produced since.
+func TestRefusedThinkingStaysOut(t *testing.T) {
+	const refusedSignature = `{"type":"error","error":{"type":"invalid_request_error","message":"messages.1.content.0: Invalid ` + "`signature`" + ` in ` + "`thinking`" + ` block."}}`
+	const refusedBinding = `{"type":"error","error":{"type":"invalid_request_error","message":"thinking.block_binding: Extra inputs are not permitted"}}`
+
+	// attempt is what one request carried: the signatures of its thinking
+	// blocks, in order, and whether it set thinking.block_binding.
+	type attempt struct {
+		signatures []string
+		bound      bool
+	}
+	// writeSigned answers with a thinking block the endpoint signed and text.
+	writeSigned := func(w http.ResponseWriter, stream bool, signature string) {
+		if !stream {
+			w.Header().Set("Content-Type", "application/json")
+			w.Write([]byte(`{"id":"msg_1","role":"assistant","content":[{"type":"thinking","thinking":"","signature":"` + signature + `"},{"type":"text","text":"ok"}],"stop_reason":"end_turn","usage":{"input_tokens":5,"output_tokens":2}}`))
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.Write([]byte("data: " + strings.Join([]string{
+			`{"type":"message_start","message":{"id":"msg_1","usage":{"input_tokens":5}}}`,
+			`{"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":"","signature":""}}`,
+			`{"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"` + signature + `"}}`,
+			`{"type":"content_block_stop","index":0}`,
+			`{"type":"content_block_start","index":1,"content_block":{"type":"text","text":""}}`,
+			`{"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"ok"}}`,
+			`{"type":"content_block_stop","index":1}`,
+			`{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":2}}`,
+			`{"type":"message_stop"}`,
+		}, "\n\ndata: ") + "\n\n"))
+	}
+
+	for _, stream := range []bool{true, false} {
+		mode, streamMode := "buffered", contract.Buffered
+		if stream {
+			mode, streamMode = "streaming", contract.Streaming
+		}
+		// converse starts a session whose history holds thinking another
+		// endpoint signed. refuse returns the error body for an attempt the
+		// endpoint rejects; every other attempt gets a reply signed with the
+		// attempt's number. ask sends the history, then stores the reply and
+		// the next user turn as a session would.
+		converse := func(t *testing.T, refuse func(attempt) string) (ask func() messages.ChatMessage, attempts *[]attempt) {
+			t.Helper()
+			attempts = &[]attempt{}
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				raw, _ := io.ReadAll(r.Body)
+				var req MessageRequest
+				if err := json.Unmarshal(raw, &req); err != nil {
+					t.Errorf("decode request: %v", err)
+				}
+				got := attempt{bound: req.Thinking != nil && req.Thinking.BlockBinding != nil}
+				for _, m := range req.Messages {
+					for _, b := range m.Content {
+						if b.Type == "thinking" {
+							got.signatures = append(got.signatures, b.Signature)
+						}
+					}
+				}
+				*attempts = append(*attempts, got)
+				if body := refuse(got); body != "" {
+					w.WriteHeader(http.StatusBadRequest)
+					w.Write([]byte(body))
+					return
+				}
+				writeSigned(w, stream, "signed-"+strconv.Itoa(len(*attempts)))
+			}))
+			t.Cleanup(srv.Close)
+
+			p := NewProvider("test-key", srv.URL)
+			history := []messages.ChatMessage{
+				{Role: messages.MessageRoleUser, Content: "first"},
+				{
+					Role:    messages.MessageRoleAssistant,
+					Content: "answer",
+					Metadata: map[string]any{
+						ThinkingBlocksKey: []map[string]any{{"type": "thinking", "thinking": "chain", "signature": "foreign"}},
+					},
+				},
+				{Role: messages.MessageRoleUser, Content: "second"},
+			}
+			return func() messages.ChatMessage {
+				t.Helper()
+				reply, err := contract.Complete(context.Background(), p, &contract.CompletionRequest{
+					Model:          "claude-fable-5-2",
+					MaxTokens:      4096,
+					ThinkingEffort: contract.EffortLevel(contract.LevelMedium),
+					Messages:       history,
+					StreamMode:     streamMode,
+				})
+				if err != nil || reply.GetContent() != "ok" {
+					t.Fatalf("reply = %+v, err = %v", reply, err)
+				}
+				stored := reloadMessage(t, *reply)
+				history = append(history, stored, messages.ChatMessage{Role: messages.MessageRoleUser, Content: "next"})
+				return stored
+			}, attempts
+		}
+		isReset := func(msg messages.ChatMessage) bool {
+			reset, _ := msg.Metadata[thinkingResetKey].(bool)
+			return reset
+		}
+
+		t.Run(mode+"/refused_signature_is_recorded", func(t *testing.T) {
+			ask, attempts := converse(t, func(a attempt) string {
+				if slices.Contains(a.signatures, "foreign") {
+					return refusedSignature
+				}
+				return ""
+			})
+			first, second, third := ask(), ask(), ask()
+			want := []attempt{
+				{signatures: []string{"foreign"}, bound: true}, // refused
+				{}, // resent without thinking
+				{signatures: []string{"signed-2"}, bound: true},
+				{signatures: []string{"signed-2", "signed-3"}, bound: true},
+			}
+			if !reflect.DeepEqual(*attempts, want) {
+				t.Fatalf("attempts = %+v, want %+v", *attempts, want)
+			}
+			if !isReset(first) || isReset(second) || isReset(third) {
+				t.Fatalf("replies marked %s = %v, %v, %v, want only the one that followed the refusal", thinkingResetKey, isReset(first), isReset(second), isReset(third))
+			}
+		})
+
+		t.Run(mode+"/refused_binding_is_not", func(t *testing.T) {
+			ask, attempts := converse(t, func(a attempt) string {
+				if a.bound {
+					return refusedBinding
+				}
+				return ""
+			})
+			first, second := ask(), ask()
+			want := []attempt{
+				{signatures: []string{"foreign"}, bound: true}, // refused
+				{signatures: []string{"foreign"}},
+				{signatures: []string{"foreign", "signed-2"}},
+			}
+			if !reflect.DeepEqual(*attempts, want) {
+				t.Fatalf("attempts = %+v, want %+v", *attempts, want)
+			}
+			if isReset(first) || isReset(second) {
+				t.Fatalf("a reply was marked %s though its request kept its thinking", thinkingResetKey)
+			}
+		})
+	}
 }
