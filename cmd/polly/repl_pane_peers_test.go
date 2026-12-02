@@ -178,10 +178,11 @@ func TestPickingAHeldSessionBringsItsPollyForward(t *testing.T) {
 	if got := fake.focuses(); got[0] != "block-of-holder" || fake.opens() != 1 || asker.opening != "" {
 		t.Fatalf("picking a held session focused %q and opened %d panes", got, fake.opens())
 	}
-	// The reader has gone to the other tab; the picker does not wait here.
-	if asker.panes.floatOf(floatSessions) != nil || asker.model.modal != nil {
-		t.Fatal("the picker stayed open after the jump")
-	}
+	// The reader has gone to the other tab; the picker does not wait here. It
+	// closes when the answer reaches the event loop, which is after the focus.
+	pumpUI(t, asker, func() bool {
+		return asker.panes.floatOf(floatSessions) == nil && asker.model.modal == nil
+	})
 
 	// With nobody to answer, the row refuses as it always has.
 	asker.panes.store = "elsewhere"
