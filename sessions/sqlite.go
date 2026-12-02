@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/alexschlessinger/pollytool/internal/ids"
+	"github.com/alexschlessinger/pollytool/sessions/internal/stmtcache"
 	"modernc.org/sqlite"
 )
 
@@ -315,7 +316,7 @@ func OpenStore(config StoreConfig) (*SQLiteStore, error) {
 }
 
 func openSQLitePool(dsn string, conns int) *sql.DB {
-	db := sql.OpenDB(&statementConnector{dsn: dsn})
+	db := sql.OpenDB(stmtcache.NewConnector(dsn))
 	db.SetMaxOpenConns(conns)
 	db.SetMaxIdleConns(conns)
 	db.SetConnMaxLifetime(0)

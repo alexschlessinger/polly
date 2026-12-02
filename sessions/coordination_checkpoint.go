@@ -10,6 +10,8 @@ import (
 	"maps"
 	"slices"
 	"time"
+
+	"github.com/alexschlessinger/pollytool/sessions/internal/updatelog"
 )
 
 // logLoop writes accepted updates to the log, everything accepted since its
@@ -32,7 +34,7 @@ func (w *coordinationWriter) logLoop() {
 			<-w.wakeLog
 			continue
 		}
-		err := log.append(first, last, updates)
+		err := log.Append(first, last, updates)
 		w.mu.Lock()
 		w.spare = updates[:0]
 		if err != nil {
@@ -105,7 +107,7 @@ func (w *coordinationWriter) applyLoop() {
 			return
 		}
 		if log != nil {
-			log.release(window.last)
+			log.Release(window.last)
 		}
 	}
 }
@@ -120,7 +122,7 @@ type pendingRecord struct {
 // near checkpointRows. It outlives every caller's context: the callers have
 // already been told their updates succeeded. Writing a window twice leaves
 // the database as writing it once does.
-func (w *coordinationWriter) apply(window *pendingWindow, log *updateLog) error {
+func (w *coordinationWriter) apply(window *pendingWindow, log *updatelog.Log) error {
 	type step struct {
 		rows  int
 		write func(context.Context, *sql.Conn) error
@@ -183,7 +185,7 @@ func (w *coordinationWriter) apply(window *pendingWindow, log *updateLog) error 
 			// The mark tells whoever recovers this log which of its updates
 			// the database already holds.
 			_, err := conn.ExecContext(ctx, `INSERT INTO update_log_marks(owner, place) VALUES(?, ?)
-				ON CONFLICT(owner) DO UPDATE SET place = excluded.place`, log.owner, int64(window.last))
+				ON CONFLICT(owner) DO UPDATE SET place = excluded.place`, log.Owner(), int64(window.last))
 			return err
 		}, func() {
 			// Written, the sessions are no longer pending. A handle that
