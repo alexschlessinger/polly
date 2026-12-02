@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -912,6 +913,99 @@ func TestRemoteFollowTakesAnEndOnlyOfItsOwnTurn(t *testing.T) {
 			f.tell(control.Event{Agent: root, End: &tc.end})
 			if view.ended != tc.over || (view.endReply != nil || view.endRefused != nil) != tc.answered {
 				t.Fatalf("over %v with reply %v, refusal %v; want over %v, answered %v", view.ended, view.endReply, view.endRefused, tc.over, tc.answered)
+			}
+		})
+	}
+}
+
+// A prompt answered as its connection ends has the turn's answer, whichever
+// of the two the follower hears of first: the launch does not go back to the
+// backend for an answer it was given, which a backend that is gone, or that
+// kept none, cannot give it again.
+func TestRemoteFollowKeepsTheAnswerOfAPromptWhoseConnectionEnded(t *testing.T) {
+	rig := newBackendRig(t, controltest.Say("all done"))
+	worker, err := rig.backend.workerFor(context.Background(), rig.config.Launch.Model)
+	if err != nil {
+		t.Fatal(err)
+	}
+	asked := 0
+	for _, tc := range []struct {
+		name string
+		// late has the answer reach the follower only once it has heard of
+		// the connection's end: one the connection read just before it ended
+		// may still be on its way.
+		late bool
+		// rounds is how many turns are run: with the answer and the end both
+		// there, which of them the follower hears of first is chance.
+		rounds int
+	}{
+		{name: "both are there when the follower looks", rounds: 24},
+		{name: "the end is heard of first", late: true, rounds: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for round := range tc.rounds {
+				asked++
+				name := fmt.Sprintf("answered-%d", asked)
+				state := rig.open(t, name)
+				client, err := worker.conn(context.Background())
+				if err != nil {
+					t.Fatal(err)
+				}
+				ui := &recordingTurnUI{}
+				view := newRemoteTurnView(state, ui, false, false)
+				id := state.remote.session.ID()
+				follow := &remoteFollow{worker: worker, client: client, id: id, view: view, reach: func(context.Context) (*control.Client, error) {
+					return nil, errors.New("the backend is gone")
+				}}
+				if err := follow.watch(context.Background(), false); err != nil {
+					t.Fatal(err)
+				}
+				answered := make(chan promptAnswer, 1)
+				go func() {
+					reply, err := client.Prompt(context.Background(), control.Prompt{
+						Cwd:     worker.boot.Start.Setup.Dir,
+						Model:   rig.config.Launch.Model,
+						Session: control.Session{New: true, NewID: id, NewName: name},
+						Content: json.RawMessage(`{"role":"user","content":"go"}`),
+					})
+					answered <- promptAnswer{reply, err}
+				}()
+				controltest.Wait(t, "the prompt's answer", func() bool { return len(answered) == 1 })
+				replies := answered
+				if tc.late {
+					replies = make(chan promptAnswer, 1)
+					// Nothing is left to wake the follower but the end: what the
+					// connection brought before it is told then.
+					select {
+					case <-follow.sub.Ready():
+					default:
+					}
+				}
+				rig.srv.DropConnections(false)
+				<-client.Done()
+
+				ran := make(chan promptAnswer, 1)
+				go func() {
+					reply, err := follow.run(context.Background(), replies)
+					ran <- promptAnswer{reply, err}
+				}()
+				if tc.late {
+					controltest.Wait(t, "the follower to hear of the end", func() bool { return ui.said("all done") })
+					replies <- <-answered
+				}
+				var got promptAnswer
+				select {
+				case got = <-ran:
+				case <-time.After(10 * time.Second):
+					t.Fatalf("round %d: the follower never returned", round)
+				}
+				follow.close()
+				if got.err != nil || got.reply.Stop != control.StopEndTurn {
+					t.Fatalf("round %d: run() = stop %q, %v, want the answer the prompt was given", round, got.reply.Stop, got.err)
+				}
+				if text := ui.text.String(); text != "all done" {
+					t.Fatalf("round %d: text = %q, want what the connection brought before it ended", round, text)
+				}
 			}
 		})
 	}

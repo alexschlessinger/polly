@@ -458,13 +458,22 @@ func (f *remoteFollow) run(ctx context.Context, replies <-chan promptAnswer) (co
 			}
 		case <-client.Done():
 			f.drain()
+			if replies != nil {
+				// The prompt was asked on this connection, so the connection's
+				// end answers it. An answer that came before the end is the
+				// turn's, though the end was heard of first here; a failure is
+				// that end itself.
+				if a := <-replies; a.err == nil {
+					return a.reply, nil
+				}
+				replies = nil
+			}
 			if err := f.rejoin(ctx); err != nil {
 				return control.Reply{}, err
 			}
-			// The old connection's answer is gone with it: what ends the turn
-			// now is its end event, or the watch that reached the backend
-			// again, where the root no longer runs the turn.
-			replies = nil
+			// The old connection gave no answer: what ends the turn now is its
+			// end event, or the watch that reached the backend again, where
+			// the root no longer runs the turn.
 			if f.view.ended {
 				return f.view.endAnswer()
 			}
