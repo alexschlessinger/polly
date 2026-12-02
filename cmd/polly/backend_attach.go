@@ -40,7 +40,7 @@ func (r *commandRunner) runAttachOrStop() error {
 	if b.Stop {
 		return r.backend.stopSession(ctx, name, os.Stdout)
 	}
-	return r.backend.attachSession(signalCtx, r.config, &r.conversationOpener, name)
+	return r.backend.attachSession(signalCtx, r.config, &r.conversationOpener, name, nil)
 }
 
 // sessionBoot is a bootstrap that reaches the backend's daemon, whatever
@@ -60,7 +60,11 @@ func (b *remoteBackend) joinRunning(ctx context.Context, id control.ID) (*contro
 	if err != nil {
 		return nil, err
 	}
-	c, err := control.JoinSession(ctx, boot, id)
+	join := control.JoinSession
+	if b.joinSessionFn != nil {
+		join = b.joinSessionFn
+	}
+	c, err := join(ctx, boot, id)
 	if control.ErrNoWorker(err) {
 		return nil, nil
 	}
@@ -120,8 +124,8 @@ func (b *remoteBackend) stopSession(ctx context.Context, name string, out *os.Fi
 // attachSession follows the running turn of the session named name here:
 // its own lines from where the turn began, then what it tells, to its end.
 // Ctrl-C detaches and leaves the turn running. A session at rest says how
-// its last turn ended.
-func (b *remoteBackend) attachSession(ctx context.Context, config *Config, o *conversationOpener, name string) error {
+// its last turn ended. A nil turnUI tells the turn in lines on the terminal.
+func (b *remoteBackend) attachSession(ctx context.Context, config *Config, o *conversationOpener, name string, turnUI TurnUI) error {
 	settings := config.Launch.clone()
 	state, err := b.openRemoteState(ctx, o, name, settings, false)
 	if err != nil {
@@ -141,8 +145,12 @@ func (b *remoteBackend) attachSession(ctx context.Context, config *Config, o *co
 		fmt.Fprintf(os.Stderr, "no turn of %s runs; its last of %d lines ended %s\n", name, info.Sequence, info.Metadata.LastUsed.Format(time.DateTime))
 		return nil
 	}
-	ui := newLineTurnUIWithCapabilities(config, nil, state.outputCapabilities)
-	ui.interactive = true
+	ui := turnUI
+	if ui == nil {
+		line := newLineTurnUIWithCapabilities(config, nil, state.outputCapabilities)
+		line.interactive = true
+		ui = line
+	}
 	setTurnModel(ui, state.settings.Model, turnModelSpeed(config, state, &state.settings))
 	view := newRemoteTurnView(state, ui, false, false)
 	follow := &remoteFollow{
@@ -168,6 +176,12 @@ func (b *remoteBackend) attachSession(ctx context.Context, config *Config, o *co
 	if err := follow.watchAndCatchUp(ctx, nil); err != nil {
 		finalErr = err
 		return err
+	}
+	if row := follow.lastRow; row != nil && row.Running() {
+		// The turn that watch found running is the one followed from here on:
+		// one the session runs later, found on a connection reached again, is
+		// another's.
+		follow.found = row.From
 	}
 	var reply control.Reply
 	if view.ended {

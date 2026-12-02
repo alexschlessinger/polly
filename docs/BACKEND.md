@@ -96,7 +96,8 @@ polly --backend exec://polly-zig --stop fix-tests     # stop it
 Leave out the name and `--attach` and `--stop` use the last session. Ctrl-C
 detaches an attach and leaves the turn running. `--stop` stops that one turn,
 named by where its lines begin, so a stop that arrives late never stops the
-session's next turn.
+session's next turn. An attach that loses its connection reconnects as a
+launch does, and follows only the turn it found running.
 
 Opening a session in the TUI while its turn runs elsewhere follows that turn
 live, as if it had been asked in that tab. Esc stops it, and the composer

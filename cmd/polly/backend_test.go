@@ -681,6 +681,153 @@ func TestBackendTurnReconnectedKnowsItsOwnTurnPastAnOldCount(t *testing.T) {
 	}
 }
 
+// rejoinRunningAfter holds an attach's way back to the worker that runs its
+// session, once its connection has ended, until may is closed. The first join
+// is the attach finding the turn, and is not held.
+func (rig *backendRig) rejoinRunningAfter(may <-chan struct{}) {
+	var found atomic.Bool
+	rig.backend.joinSessionFn = func(ctx context.Context, boot control.Bootstrap, id control.ID) (*control.Client, error) {
+		if found.Swap(true) {
+			select {
+			case <-may:
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+		return control.JoinSession(ctx, boot, id)
+	}
+}
+
+// An attach tells the turn it found running from where its lines begin, and
+// ends with it, by its answer.
+func TestBackendTurnAttachFollowsTheTurnItFoundToItsEnd(t *testing.T) {
+	running := make(chan struct{})
+	end := make(chan struct{})
+	rig := newBackendRig(t, func(ctx context.Context, tt *controltest.Turn) control.Reply {
+		tt.Message(controltest.Assistant("kept before the attach"), nil, nil)
+		tt.Commit()
+		close(running)
+		<-end
+		tt.Text(control.TextAnswer, "said to the attach")
+		tt.EndText()
+		tt.Message(controltest.Assistant("said to the attach"), nil, nil)
+		tt.Commit()
+		return control.Reply{Stop: control.StopEndTurn}
+	})
+	sess := rig.srv.Add(&controltest.Session{
+		Name:  "followed",
+		Model: "openai/test-model",
+		Lines: []json.RawMessage{json.RawMessage(`{"role":"user","content":"before"}`), json.RawMessage(`{"role":"assistant","content":"done before"}`)},
+	})
+	rig.promptElsewhere(t, sess.ID, "go")
+	<-running
+	ui := &recordingTurnUI{}
+	returned := make(chan error, 1)
+	go func() {
+		returned <- rig.backend.attachSession(context.Background(), rig.config, rig.opener, "followed", ui)
+	}()
+	controltest.Wait(t, "the attach to tell the turn it found", func() bool { return ui.said("kept before the attach") })
+	close(end)
+	select {
+	case err := <-returned:
+		if err != nil {
+			t.Fatalf("attach = %v, want the turn it found followed to its end", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the attach never heard the end of the turn it found")
+	}
+	if ui.completion == nil || ui.completion.Reason != messages.StopReasonEndTurn || ui.completion.Err != nil {
+		t.Fatalf("completion = %+v, want the turn's own end", ui.completion)
+	}
+	if text := ui.text.String(); text != "kept before the attachsaid to the attach" {
+		t.Fatalf("text = %q, want the turn's lines from where they begin and none kept before it", text)
+	}
+}
+
+// An attach follows the turn it found running, and only that one. Back from
+// a connection that ended, it finds the session running a turn another launch
+// asked since: it tells that turn's lines to nobody here, and that turn's
+// answer is not the attach's.
+func TestBackendTurnAttachReconnectedFollowsOnlyTheTurnItFound(t *testing.T) {
+	var rig *backendRig
+	var turns atomic.Int32
+	foundRunning := make(chan struct{})
+	endFound := make(chan struct{})
+	laterRunning := make(chan struct{})
+	endLater := make(chan struct{})
+	mayRejoin := make(chan struct{})
+	rig = newBackendRig(t, func(ctx context.Context, tt *controltest.Turn) control.Reply {
+		if turns.Add(1) == 1 {
+			tt.Message(controltest.Assistant("kept before the attach"), nil, nil)
+			tt.Commit()
+			close(foundRunning)
+			<-endFound
+			// The attach is away: this is the store's to read once it is back.
+			tt.Message(controltest.Assistant("kept while away"), nil, nil)
+			tt.Commit()
+			return control.Reply{Stop: control.StopEndTurn}
+		}
+		tt.Text(control.TextAnswer, "said to another launch")
+		tt.EndText()
+		tt.Message(controltest.Assistant("said to another launch"), nil, nil)
+		tt.Commit()
+		close(laterRunning)
+		<-endLater
+		return control.Reply{Stop: control.StopMaxIterations, ModelCalls: 9}
+	})
+	rig.rejoinRunningAfter(mayRejoin)
+	sess := rig.srv.Add(&controltest.Session{
+		Name:  "followed",
+		Model: "openai/test-model",
+		Lines: []json.RawMessage{json.RawMessage(`{"role":"user","content":"before"}`), json.RawMessage(`{"role":"assistant","content":"done before"}`)},
+	})
+	rig.promptElsewhere(t, sess.ID, "go")
+	<-foundRunning
+	ui := &recordingTurnUI{}
+	returned := make(chan error, 1)
+	go func() {
+		returned <- rig.backend.attachSession(context.Background(), rig.config, rig.opener, "followed", ui)
+	}()
+	controltest.Wait(t, "the attach to tell the turn it found", func() bool { return ui.said("kept before the attach") })
+	rig.srv.DropConnections(false)
+	close(endFound)
+	controltest.Wait(t, "the turn the attach found to end", func() bool { return !rig.srv.Running(sess.ID) })
+	later := rig.promptElsewhere(t, sess.ID, "and then")
+	<-laterRunning
+	close(mayRejoin)
+
+	// The later turn still runs when the attach is back, and is not the one
+	// it found: that one is over, with no answer left of it.
+	var err error
+	select {
+	case err = <-returned:
+	case <-time.After(10 * time.Second):
+		close(endLater)
+		t.Fatalf("the attach followed the turn another launch asked, to its end: attach = %v", <-returned)
+	}
+	if err == nil || !strings.Contains(err.Error(), "not kept") {
+		t.Fatalf("attach = %v, want it to say the answer of the turn it found was not kept", err)
+	}
+	if ui.completion == nil || ui.completion.Err == nil {
+		t.Fatalf("completion = %+v, want the UI told why the turn failed", ui.completion)
+	}
+	if text := ui.text.String(); text != "kept before the attachkept while away" {
+		t.Fatalf("text = %q, want the lines of the turn the attach found and none of the later one's", text)
+	}
+	if stops := rig.srv.Stops(); len(stops) != 0 {
+		t.Fatalf("stops = %+v, want none: an attach stops no turn", stops)
+	}
+	close(endLater)
+	select {
+	case a := <-later:
+		if a.err != nil || a.reply.Stop != control.StopMaxIterations {
+			t.Fatalf("the later turn = %+v, %v, want it to end on its own", a.reply, a.err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the later turn never ended")
+	}
+}
+
 // A watch that asks for the root's answer comes after the turn was asked, so
 // a root that does not run that turn says it is over. The answer the backend
 // kept is the turn's only where the root rests from that turn.
@@ -691,9 +838,9 @@ func TestRemoteFollowTakesAnAnswerOnlyOfItsOwnTurn(t *testing.T) {
 	reply := &control.Reply{Stop: control.StopEndTurn}
 	refused := &control.Refusal{Kind: control.RefusedFailed, Text: "the model is gone"}
 	for _, tc := range []struct {
-		name            string
-		stopFrom, began *uint64
-		watched         control.Watched
+		name                   string
+		stopFrom, began, found *uint64
+		watched                control.Watched
 		// over is whether the turn is over; answered, whether by an answer.
 		over, answered bool
 	}{
@@ -703,6 +850,9 @@ func TestRemoteFollowTakesAnAnswerOnlyOfItsOwnTurn(t *testing.T) {
 		{name: "where the turn began is not known", watched: control.Watched{Row: running(at(9))}},
 		{name: "a later turn runs", began: at(4), watched: control.Watched{Row: running(at(9))}, over: true},
 		{name: "a later turn runs where one was followed", stopFrom: at(7), watched: control.Watched{Row: running(at(9))}, over: true},
+		{name: "the turn an attach found still runs", found: at(7), watched: control.Watched{Row: running(at(7))}},
+		{name: "a later turn runs where an attach found one", found: at(7), watched: control.Watched{Row: running(at(9))}, over: true},
+		{name: "the session rests from the turn an attach found", found: at(7), watched: control.Watched{Row: resting(at(7)), Reply: reply}, over: true, answered: true},
 		{name: "an earlier turn still runs", began: at(4), watched: control.Watched{Row: running(at(2))}, over: true},
 		{name: "the session rests from its own turn", began: at(4), watched: control.Watched{Row: resting(at(4)), Reply: reply}, over: true, answered: true},
 		{name: "its own turn was refused", began: at(4), watched: control.Watched{Row: resting(at(4)), Refused: refused}, over: true, answered: true},
@@ -715,7 +865,7 @@ func TestRemoteFollowTakesAnAnswerOnlyOfItsOwnTurn(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			view := &remoteTurnView{}
-			f := &remoteFollow{view: view, stopFrom: tc.stopFrom, began: tc.began}
+			f := &remoteFollow{view: view, stopFrom: tc.stopFrom, began: tc.began, found: tc.found}
 			f.settle(tc.watched)
 			if view.ended != tc.over || (view.endReply != nil || view.endRefused != nil) != tc.answered {
 				t.Fatalf("over %v with reply %v, refusal %v; want over %v, answered %v", view.ended, view.endReply, view.endRefused, tc.over, tc.answered)
@@ -740,10 +890,10 @@ func TestRemoteFollowTakesAnEndOnlyOfItsOwnTurn(t *testing.T) {
 	reply := &control.Reply{Stop: control.StopEndTurn}
 	refused := &control.Refusal{Kind: control.RefusedFailed, Text: "the model is gone"}
 	for _, tc := range []struct {
-		name            string
-		stopFrom, began *uint64
-		end             control.End
-		over, answered  bool
+		name                   string
+		stopFrom, began, found *uint64
+		end                    control.End
+		over, answered         bool
 	}{
 		{name: "its own turn", began: at(4), end: control.End{From: at(4), Reply: reply}, over: true, answered: true},
 		{name: "a turn followed from elsewhere", stopFrom: at(7), end: control.End{From: at(7), Reply: reply}, over: true, answered: true},
@@ -751,12 +901,14 @@ func TestRemoteFollowTakesAnEndOnlyOfItsOwnTurn(t *testing.T) {
 		{name: "where the turn began is not known", end: control.End{From: at(9), Reply: reply}, over: true, answered: true},
 		{name: "a later turn", began: at(4), end: control.End{From: at(9), Reply: reply}, over: true},
 		{name: "a later turn where one was followed", stopFrom: at(7), end: control.End{From: at(9), Reply: reply}, over: true},
+		{name: "the turn an attach found", found: at(7), end: control.End{From: at(7), Reply: reply}, over: true, answered: true},
+		{name: "a later turn where an attach found one", found: at(7), end: control.End{From: at(9), Reply: reply}, over: true},
 		{name: "an earlier turn, told late", began: at(4), end: control.End{From: at(2), Reply: reply}},
 		{name: "an earlier turn where one was followed", stopFrom: at(7), end: control.End{From: at(4), Reply: reply}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			view := &remoteTurnView{root: root}
-			f := &remoteFollow{id: root, view: view, stopFrom: tc.stopFrom, began: tc.began}
+			f := &remoteFollow{id: root, view: view, stopFrom: tc.stopFrom, began: tc.began, found: tc.found}
 			f.tell(control.Event{Agent: root, End: &tc.end})
 			if view.ended != tc.over || (view.endReply != nil || view.endRefused != nil) != tc.answered {
 				t.Fatalf("over %v with reply %v, refusal %v; want over %v, answered %v", view.ended, view.endReply, view.endRefused, tc.over, tc.answered)

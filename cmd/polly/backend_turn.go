@@ -227,14 +227,21 @@ type remoteFollow struct {
 	// not say. Its first stop names no turn, since the turn may not have
 	// begun; one asked again on a connection reached again names it by this.
 	began *uint64
+	// found is where the lines of the turn an attach follows begin, as its
+	// first watch found that turn running, or nil where the turn had not said.
+	// An attach lets go of its turn and stops none, so this names no stop.
+	found *uint64
 }
 
 // turnFrom is where the lines of the turn followed here begin: stopFrom of
-// one followed from elsewhere, began of one asked here, and nil where
-// neither is known.
+// one a tab follows from elsewhere, found of one an attach follows, began of
+// one asked here, and nil where none is known.
 func (f *remoteFollow) turnFrom() *uint64 {
-	if f.stopFrom != nil {
+	switch {
+	case f.stopFrom != nil:
 		return f.stopFrom
+	case f.found != nil:
+		return f.found
 	}
 	return f.began
 }
