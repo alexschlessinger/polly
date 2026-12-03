@@ -250,7 +250,7 @@ func (t *gotuiTurnUI) AppendToolEnd(call messages.ChatMessageToolCall, result st
 		m.refreshToolDisclosureWithAnchor(record, false)
 		// Settlement changes the activity summary even when the collapsed
 		// canonical text is unchanged. Denials receive no result callback.
-		m.visual.invalidate()
+		m.visual.invalidateRecords(nil, []int64{record.id})
 	})
 	// The disclosure stays live past the batch: an unbroken continuation's
 	// next batch folds into it. Assistant prose or turn settlement closes it.
@@ -277,7 +277,7 @@ func (t *gotuiTurnUI) AppendToolMedia(call messages.ChatMessageToolCall, images 
 		// The third Images field and its gallery are derived from
 		// inspectionImages; neither necessarily changes the canonical raw tool
 		// text.
-		m.visual.invalidate()
+		m.visual.invalidateRecords(nil, []int64{record.id})
 	})
 }
 
@@ -309,7 +309,7 @@ func (t *gotuiTurnUI) AppendToolResult(call messages.ChatMessageToolCall, result
 			row.setPresentation(pres)
 		}
 		row.output, row.outputLoading = output, false
-		m.visual.invalidate()
+		m.visual.invalidateRecords(nil, []int64{record.id})
 		m.refreshToolDisclosureWithAnchor(record, false)
 	})
 }

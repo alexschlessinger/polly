@@ -2,11 +2,15 @@ package main
 
 import (
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/markdown"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/style"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnfmt"
+	"github.com/alexschlessinger/pollytool/messages"
 )
 
 func TestAssistantMarkdownWaitsForPaint(t *testing.T) {
@@ -138,5 +142,253 @@ func BenchmarkHiddenAssistantFinalization(b *testing.B) {
 		m.hidden = true
 		m.appendAssistant(raw)
 		m.finishAssistantBlock("")
+	}
+}
+
+func buildHistoryModelForStreamBench(turns int) *replModel {
+	m := newReplModel()
+	for i := range turns {
+		m.activityTurn++
+		m.appendUserPrompt(fmt.Sprintf("Inspect component %d and explain the change.", i))
+		m.markTurnPrompt()
+		thought := m.newReasoningRecord(true)
+		m.appendReasoningTail(thought, "Check the implementation details and verify edge cases.", false)
+		thought.elapsed = time.Second
+		m.refreshReasoningRecord(thought, 100)
+		call := messages.ChatMessageToolCall{ID: fmt.Sprintf("c-%d", i), Name: "read_file", Arguments: fmt.Sprintf(`{"path":"pkg/file_%d.go"}`, i)}
+		row := toolDisclosureRow{callID: call.ID, label: toolLabel(call), settled: true, step: 0}
+		row.setCall(call)
+		row.setPresentation(newToolPresentation(toolPresentationInput{
+			call:     call,
+			result:   messages.ChatMessage{Role: messages.MessageRoleTool, ToolCallID: call.ID, ToolName: call.Name, Content: "package pkg\n"},
+			complete: true,
+		}))
+		m.appendCompletedToolDisclosure([]toolDisclosureRow{row})
+		m.appendAssistant(fmt.Sprintf("Reviewed `pkg/file_%d.go` and verified behavior.\n", i))
+		m.finishAssistantBlock("")
+		m.renderPendingMarkdown()
+		m.turnDock = turnDockState{visible: true, settled: true, elapsed: 2 * time.Second, elapsedKnown: true, outcome: turnfmt.OutcomeDone}
+		m.attachTurnDockTrailer()
+		m.appendTurnSeparator()
+	}
+	return m
+}
+
+func TestStreamingFastPathMatchesFullRebuild(t *testing.T) {
+	m := buildHistoryModelForStreamBench(8)
+	// Open the last historical activity block so the openLast boundary check
+	// immediately above the streaming block is also exercised.
+	m.depth = depthExpanded
+	m.busy = true
+	m.state = turnfmt.StateStreaming
+	m.turnStarted = time.Now()
+	m.activityTurn++
+	m.appendUserPrompt("Explain streaming")
+	m.markTurnPrompt()
+	m.transcriptRows(100)
+
+	chunks := []string{"Hello ", "**world**", "\n\nSecond paragraph ", "with `code`."}
+	for _, chunk := range chunks {
+		m.appendAssistant(chunk)
+		m.renderPendingMarkdown()
+		m.refreshStreamCursor()
+		fast := m.transcriptRows(100)
+		fastText := transcriptRowsText(fast)
+
+		m.visual.invalidate()
+		full := m.transcriptRows(100)
+		if !reflect.DeepEqual(fastText, transcriptRowsText(full)) {
+			t.Fatalf("after chunk %q: streamOnly fast path differed from full rebuild", chunk)
+		}
+		// Toggle caret frame (empty vs glyph) to exercise same-height patching.
+		if m.streamCursorFrame == "" {
+			m.streamCursorFrame = style.Styled(streamCursorGlyph, "accent", "bold")
+		} else {
+			m.streamCursorFrame = ""
+		}
+		m.visual.invalidateStream(m.currentAssistant)
+		fastBlink := transcriptRowsText(m.transcriptRows(100))
+		m.visual.invalidate()
+		fullBlink := transcriptRowsText(m.transcriptRows(100))
+		if !reflect.DeepEqual(fastBlink, fullBlink) {
+			t.Fatalf("after caret blink on %q: streamOnly fast path differed from full rebuild", chunk)
+		}
+	}
+}
+
+func TestActivityCacheMatchesFullRebuild(t *testing.T) {
+	m := buildHistoryModelForStreamBench(10)
+	_ = m.transcriptRows(100)
+
+	// Toggle one historical chunk header via setChunkOpen (uses invalidateRecords).
+	var target disclosurePlacement
+	for _, p := range m.disclosurePlacements[turnfmt.ActivityAll] {
+		target = p
+		break
+	}
+	if target.key == "" {
+		// Place disclosures first so we have a real chunk header key.
+		m.placeDisclosures(fullViewport(len(m.transcriptRows(100)), 100))
+		if len(m.disclosurePlacements[turnfmt.ActivityAll]) == 0 {
+			t.Fatal("expected at least one activity chunk placement")
+		}
+		target = m.disclosurePlacements[turnfmt.ActivityAll][0]
+	}
+	m.setChunkOpen(target.key, target.thoughtIDs, target.recordIDs, 100, true)
+	cached := transcriptRowsText(m.transcriptRows(100))
+	m.visual.invalidate()
+	full := transcriptRowsText(m.transcriptRows(100))
+	if !reflect.DeepEqual(cached, full) {
+		t.Fatal("partial activity cache differed from full rebuild after chunk toggle")
+	}
+
+	// Bulk Ctrl-O toggle uses invalidateLayout (reuses chunksCache).
+	m.toggleAllDisclosures(100)
+	bulkCached := transcriptRowsText(m.transcriptRows(100))
+	m.visual.invalidate()
+	bulkFull := transcriptRowsText(m.transcriptRows(100))
+	if !reflect.DeepEqual(bulkCached, bulkFull) {
+		t.Fatal("layout-only rebuild differed from full rebuild after Ctrl-O")
+	}
+}
+
+func TestVisualCacheReachesNoRecord(t *testing.T) {
+	records := map[reflect.Type]bool{
+		reflect.TypeFor[toolDisclosureRecord](): true,
+		reflect.TypeFor[reasoningRecord]():      true,
+	}
+	seen := map[reflect.Type]bool{}
+	var walk func(typ reflect.Type, path string)
+	walk = func(typ reflect.Type, path string) {
+		if records[typ] {
+			t.Fatalf("transcriptVisualCache reaches %s through %s", typ, path)
+		}
+		if seen[typ] {
+			return
+		}
+		seen[typ] = true
+		switch typ.Kind() {
+		case reflect.Pointer, reflect.Slice, reflect.Array:
+			walk(typ.Elem(), path)
+		case reflect.Map:
+			walk(typ.Key(), path)
+			walk(typ.Elem(), path)
+		case reflect.Struct:
+			for i := range typ.NumField() {
+				walk(typ.Field(i).Type, path+"."+typ.Field(i).Name)
+			}
+		}
+	}
+	walk(reflect.TypeFor[transcriptVisualCache](), "transcriptVisualCache")
+}
+
+func TestModalDetailsAndHelpCacheInvalidation(t *testing.T) {
+	// Details modal caches wrapped items across paints at same width, and
+	// refreshes on width change, content mutation, or theme epoch bump.
+	detailsModal := &replModal{title: "Details", details: []string{"first line of details", "second line of details"}}
+	_ = detailsModal.text(10, 40)
+	if len(detailsModal.items) == 0 {
+		t.Fatal("expected wrapped detail items")
+	}
+	firstItemPtr := &detailsModal.items[0]
+	_ = detailsModal.text(10, 40)
+	if &detailsModal.items[0] != firstItemPtr {
+		t.Fatal("details modal re-wrapped unchanged items at identical width")
+	}
+	detailsModal.details[0] = "mutated line of details"
+	_ = detailsModal.text(10, 40)
+	if !strings.Contains(detailsModal.items[0].label, "mutated") {
+		t.Fatalf("details modal did not invalidate on content mutation: %q", detailsModal.items[0].label)
+	}
+	_ = detailsModal.text(10, 14)
+	if detailsModal.detailsCacheWidth != 14 {
+		t.Fatalf("detailsCacheWidth = %d, want 14", detailsModal.detailsCacheWidth)
+	}
+
+	// Help modal caches wrapped items across unchanged paints and refreshes
+	// when the filter needle or width changes.
+	helpModal := &replModal{title: "Help", helpLines: []string{"Commands", "  /help  Show help", "  /quit  Quit polly"}}
+	_ = helpModal.text(10, 60)
+	helpPtr := &helpModal.items[0]
+	_ = helpModal.text(10, 60)
+	if &helpModal.items[0] != helpPtr {
+		t.Fatal("help modal re-wrapped unchanged lines at identical width and filter")
+	}
+	helpModal.input.SetText("quit")
+	_ = helpModal.text(10, 60)
+	if len(helpModal.items) != 1 || !strings.Contains(helpModal.items[0].label, "/quit") {
+		t.Fatalf("help filter did not invalidate cache: %+v", helpModal.items)
+	}
+}
+
+func BenchmarkStreamingOverHistory(b *testing.B) {
+	m := buildHistoryModelForStreamBench(100)
+	m.busy = true
+	m.state = turnfmt.StateStreaming
+	m.turnStarted = time.Now()
+	m.activityTurn++
+	m.appendUserPrompt("Stream a response over long history")
+	m.markTurnPrompt()
+	m.appendAssistant("Initial streamed sentence. ")
+	m.renderPendingMarkdown()
+	m.transcriptRows(100)
+
+	b.Run("caret-blink", func(b *testing.B) {
+		b.ReportAllocs()
+		caretOn := style.Styled(streamCursorGlyph, "accent", "bold")
+		for b.Loop() {
+			if m.streamCursorFrame == "" {
+				m.streamCursorFrame = caretOn
+			} else {
+				m.streamCursorFrame = ""
+			}
+			m.visual.invalidateStream(m.currentAssistant)
+			m.transcriptRows(100)
+		}
+	})
+
+	b.Run("chunk-tick", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			m.streamRaw.Reset()
+			m.streamRaw.WriteString("Streaming token chunk with `inline code` and **bold** text.")
+			m.streamShown = -1
+			m.renderAssistantStream(time.Now())
+			m.transcriptRows(100)
+		}
+	})
+}
+
+func BenchmarkHydrateLargeTurnWithToolOrder(b *testing.B) {
+	const calls = 300
+	history := readFileHistory(1, calls, "package main\n")
+	order := make([]map[string]any, 0, calls)
+	for i := range calls {
+		order = append(order, map[string]any{
+			"id":       fmt.Sprintf("call-%d", calls-1-i),
+			"name":     "read_file",
+			"response": 1,
+		})
+	}
+	history = append(history, messages.ChatMessage{
+		Role:     messages.MessageRoleInternal,
+		Metadata: map[string]any{messages.MetadataKeyDisplayToolCalls: order},
+	})
+	b.ReportAllocs()
+	for b.Loop() {
+		newReplModel().hydrateHistory(history, "ctx")
+	}
+}
+
+func BenchmarkModalHelpRepaint(b *testing.B) {
+	lines := make([]string, 0, 80)
+	for i := range 80 {
+		lines = append(lines, fmt.Sprintf("  /cmd-%02d   Describe command %d with enough text to wrap at narrow widths", i, i))
+	}
+	m := &replModal{title: "Help", helpLines: lines}
+	_ = m.text(24, 60)
+	b.ReportAllocs()
+	for b.Loop() {
+		_ = m.text(24, 60)
 	}
 }

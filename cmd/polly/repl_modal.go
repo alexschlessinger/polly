@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"image"
+	"slices"
 	"strings"
 	"time"
 
@@ -61,11 +62,20 @@ type replModal struct {
 	bodyRows int
 	// Non-nil details make a read-only popover above the status row. Plain
 	// text is wrapped into display items at the current terminal width.
-	details   []string
-	context   *contextPopover
-	todo      *todoPanel
-	sessions  *sessionsPicker
-	helpLines []string // searchable reference, centered above the composer
+	details           []string
+	detailsCacheValid bool
+	detailsCacheWidth int
+	detailsCacheEpoch uint64
+	detailsCacheLines []string
+	context           *contextPopover
+	todo              *todoPanel
+	sessions          *sessionsPicker
+	helpLines         []string // searchable reference, centered above the composer
+	helpCacheValid    bool
+	helpCacheWidth    int
+	helpCacheEpoch    uint64
+	helpCacheNeedle   string
+	helpCacheLines    []string
 	// noReturnFocus suppresses returning host focus to polly on Enter submit
 	// (for example, when picking a session that focuses another tab).
 	// keepHostOnClose keeps the surrounding host window open across Enter/Esc
@@ -274,11 +284,18 @@ func (m *replModal) text(maxRows, modalWidth int) string {
 	} else if m.context != nil {
 		m.context.refreshItems(m, modalWidth)
 	} else if m.details != nil {
-		m.items = nil
-		for _, line := range m.details {
-			for _, row := range style.VisualRows(style.Escape(line), ui.StyleClear, max(1, modalWidth-2)) {
-				m.items = append(m.items, replModalItem{label: ui.CellsToString(row)})
+		epoch := style.Epoch()
+		if !m.detailsCacheValid || m.detailsCacheWidth != modalWidth || m.detailsCacheEpoch != epoch || !slices.Equal(m.detailsCacheLines, m.details) {
+			m.items = nil
+			for _, line := range m.details {
+				for _, row := range style.VisualRows(style.Escape(line), ui.StyleClear, max(1, modalWidth-2)) {
+					m.items = append(m.items, replModalItem{label: ui.CellsToString(row)})
+				}
 			}
+			m.detailsCacheValid = true
+			m.detailsCacheWidth = modalWidth
+			m.detailsCacheEpoch = epoch
+			m.detailsCacheLines = append([]string(nil), m.details...)
 		}
 	}
 	if m.inputMode {

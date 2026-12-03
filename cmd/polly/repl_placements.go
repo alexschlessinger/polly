@@ -165,7 +165,7 @@ func (m *replModel) setChunkOpen(key string, thoughtIDs, toolIDs []int64, width 
 			m.chunkFolds = make(map[string]bool)
 		}
 		m.chunkFolds[key] = open
-		m.visual.invalidate()
+		m.visual.invalidateRecords(thoughtIDs, toolIDs)
 	})
 }
 
@@ -258,7 +258,7 @@ func (m *replModel) toggleAllDisclosures(width int) bool {
 	// all of them.
 	m.applyDisclosureToggle(width, (*transcriptVisualBlock).isActivity, func(int, bool) {
 		m.depth, m.chunkFolds = next, nil
-		m.visual.invalidate()
+		m.visual.invalidateLayout()
 	})
 	return true
 }

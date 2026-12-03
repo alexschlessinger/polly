@@ -43,9 +43,10 @@ type transcriptEntry struct {
 	// once that turn settles, is what the prompt's last text row carries at
 	// its right edge: how long the turn took and, when it did not finish,
 	// how it ended.
-	promptLines int
-	promptTurn  uint64
-	trailer     *turnDockState
+	promptLines  int
+	promptTurn   uint64
+	trailer      *turnDockState
+	trailerCache *promptTrailerCache
 }
 
 // replModel holds the state for one TUI session tab.
@@ -391,6 +392,7 @@ type transcriptVisualBlock struct {
 	turnTrailerID     int64
 	chunks            []chunkMark
 	currentActivity   bool
+	openLast          bool
 	activityFields    []turnfmt.DockPlacement // chunk headers, in display rows
 	activityLabels    []turnfmt.DockPlacement // label paint bounds, independent of hitboxes
 

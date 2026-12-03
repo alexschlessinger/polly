@@ -122,11 +122,20 @@ func childDisplayCopy(src *replModel) *replModel {
 	for i := range m.transcript {
 		m.transcript[i].images = slices.Clone(m.transcript[i].images)
 		m.transcript[i].codeCache = nil
+		m.transcript[i].trailerCache = nil
 	}
 	m.markdownPending = src.markdownPending
 	m.visual = src.visual
 	m.visual.rows = slices.Clone(src.visual.rows)
 	m.visual.blocks = slices.Clone(src.visual.blocks)
+	m.visual.dirtyReasoning = nil
+	m.visual.dirtyTools = nil
+	m.visual.activityCache = nil
+	m.visual.chunksCache = nil
+	m.visual.dirtyAll = true
+	m.visual.dirtyLayout = false
+	m.visual.streamOnly = false
+	m.visual.streamBlockValid = false
 	if src.masthead.enabled {
 		// The snapshot has no masthead; its cached rows were laid out with one.
 		m.visual.invalidate()

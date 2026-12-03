@@ -28,7 +28,8 @@ type transcriptDisplayBlock struct {
 	turnTrailerID     int64
 	activityTurn      uint64
 	chunks            []activityChunk
-	currentActivity   bool // the running turn's newest activity line
+	marks             []chunkMark // precomputed chunkMarks when hydrated from activityCache
+	currentActivity   bool        // the running turn's newest activity line
 	// activityFields are the chunk headers and activityLabels the words on
 	// them. Both count logical lines of text until the wrap pass turns them
 	// into display rows.

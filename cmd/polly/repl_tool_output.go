@@ -529,7 +529,7 @@ func (r *managedREPL) activateToolOutput(m *replModel, link toolOutputLink, targ
 			}
 		}
 		m.refreshToolDisclosureWithAnchor(record, false)
-		m.visual.invalidate()
+		m.visual.invalidateRecords(nil, []int64{record.id})
 	})
 	if state != nil {
 		state.top, state.lastRows = m.scrollAnchor, -1
@@ -696,13 +696,15 @@ func (r *managedREPL) ensureInlineToolOutputs(m *replModel, target *viewTarget, 
 		}
 		offset = end
 	}
-	for _, record := range changed {
+	changedIDs := make([]int64, 0, len(changed))
+	for id, record := range changed {
 		m.refreshToolDisclosureWithAnchor(record, false)
+		changedIDs = append(changedIDs, id)
 	}
 	if len(changed) == 0 {
 		return false
 	}
-	m.visual.invalidate()
+	m.visual.invalidateRecords(nil, changedIDs)
 	if state != nil {
 		rememberViewSections(m, state)
 	}

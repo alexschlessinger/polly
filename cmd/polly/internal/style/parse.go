@@ -8,6 +8,23 @@ import (
 	ui "github.com/metaspartan/gotui/v5"
 )
 
+// HasVisibleNonSpace reports whether text contains any non-whitespace visible
+// rune after stripping style markup, without allocating a cell buffer on flat
+// markup.
+func HasVisibleNonSpace(text string) bool {
+	for remaining := text; remaining != ""; {
+		plain, body, _, rest, ok := flatSpan(remaining)
+		if !ok {
+			return strings.TrimSpace(ui.CellsToString(ParseCells(text, ui.StyleClear))) != ""
+		}
+		if strings.TrimSpace(plain) != "" || strings.TrimSpace(body) != "" {
+			return true
+		}
+		remaining = rest
+	}
+	return false
+}
+
 // parseFlatCells handles the complete, nonnested markup emitted by Styled and
 // the Markdown renderer. Count first so even a large transcript needs only its
 // final cell buffer, without intermediate rune or styled-cell buffers. Leave

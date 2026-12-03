@@ -47,6 +47,10 @@ func (m *replModel) renderInspectionImages(images []style.Image, width int) stri
 // records out as one activity line: a header row for each chunk of the work,
 // and under an open header the chunk's rows, as the turn made them.
 func (m *replModel) layoutInlineActivityBlocks(blocks []transcriptDisplayBlock, width int, now time.Time) []transcriptDisplayBlock {
+	return m.layoutInlineActivityBlocksWithCache(blocks, width, now, false, false, false)
+}
+
+func (m *replModel) layoutInlineActivityBlocksWithCache(blocks []transcriptDisplayBlock, width int, now time.Time, populateCache, useActivityCache, useChunksCache bool) []transcriptDisplayBlock {
 	if width < 1 {
 		width = 80
 	}
@@ -69,12 +73,222 @@ func (m *replModel) layoutInlineActivityBlocks(blocks []transcriptDisplayBlock, 
 		}
 		laidOut = append(laidOut, block)
 	}
+	var nextActivityCache map[string]cachedActivityBlock
+	var nextChunksCache map[string]cachedChunksEntry
+	if populateCache {
+		nextActivityCache = make(map[string]cachedActivityBlock, max(len(m.visual.activityCache), 4))
+		nextChunksCache = make(map[string]cachedChunksEntry, max(len(m.visual.chunksCache), 4))
+	}
 	for i := range laidOut {
-		if laidOut[i].isActivity() {
-			m.layoutInlineActivityBlock(&laidOut[i], width, now)
+		block := &laidOut[i]
+		if !block.isActivity() {
+			continue
+		}
+		if !strings.HasPrefix(block.key, "section:") {
+			block.key = fmt.Sprintf("activity:r%v:t%v", block.reasoningIDs, block.toolDisclosureIDs)
+		}
+		isCurrent := m.isCurrentActivityBlock(block)
+		dirty := m.visual.hasDirtyRecord(block.reasoningIDs, block.toolDisclosureIDs)
+		if useActivityCache && !isCurrent && !dirty {
+			if cached, ok := m.visual.activityCache[block.key]; ok &&
+				cached.activityTurn == block.activityTurn &&
+				slices.Equal(cached.reasoningIDs, block.reasoningIDs) &&
+				slices.Equal(cached.toolDisclosureIDs, block.toolDisclosureIDs) &&
+				style.ImagesEqual(cached.baseImages, block.images) {
+				*block = cached.toDisplayBlock()
+				nextActivityCache[block.key] = cached
+				if ch, ok := m.visual.chunksCache[block.key]; ok {
+					nextChunksCache[block.key] = ch
+				}
+				continue
+			}
+		}
+		var precomputed []activityChunk
+		var reusedChunksEntry *cachedChunksEntry
+		if useChunksCache && !isCurrent && !dirty {
+			if ch, ok := m.visual.chunksCache[block.key]; ok &&
+				slices.Equal(ch.reasoningIDs, block.reasoningIDs) &&
+				slices.Equal(ch.toolDisclosureIDs, block.toolDisclosureIDs) {
+				if hydrated, ok := m.hydrateCachedChunks(ch.chunks); ok {
+					precomputed = hydrated
+					chCopy := ch
+					reusedChunksEntry = &chCopy
+				}
+			}
+		}
+		baseImages := block.images
+		if nextActivityCache != nil && len(baseImages) > 0 {
+			baseImages = append([]style.Image(nil), baseImages...)
+		}
+		m.layoutInlineActivityBlockWithChunks(block, width, now, isCurrent, precomputed)
+		hasLive := false
+		for j := range block.chunks {
+			if block.chunks[j].live {
+				hasLive = true
+				break
+			}
+		}
+		if nextActivityCache != nil && !isCurrent && !hasLive {
+			marks := chunkMarks(block.chunks)
+			block.marks = marks
+			nextActivityCache[block.key] = cachedActivityBlock{
+				key:               block.key,
+				text:              block.text,
+				images:            block.images,
+				baseImages:        baseImages,
+				reasoningIDs:      append([]int64(nil), block.reasoningIDs...),
+				toolDisclosureIDs: append([]int64(nil), block.toolDisclosureIDs...),
+				activityTurn:      block.activityTurn,
+				marks:             marks,
+				activityFields:    block.activityFields,
+				activityLabels:    block.activityLabels,
+				activityTargets:   block.activityTargets,
+				activityLines:     block.activityLines,
+				openFirst:         block.openFirst,
+				openLast:          block.openLast,
+				agentSections:     block.agentSections,
+			}
+		}
+		if nextChunksCache != nil && !isCurrent && !hasLive {
+			if reusedChunksEntry != nil {
+				nextChunksCache[block.key] = *reusedChunksEntry
+			} else {
+				rawChunks := block.chunks
+				if len(rawChunks) > 0 && rawChunks[0].summary {
+					rawChunks = rawChunks[1:]
+				}
+				nextChunksCache[block.key] = cachedChunksEntry{
+					chunks:            encodeCachedChunks(rawChunks),
+					reasoningIDs:      append([]int64(nil), block.reasoningIDs...),
+					toolDisclosureIDs: append([]int64(nil), block.toolDisclosureIDs...),
+				}
+			}
 		}
 	}
+	if nextActivityCache != nil {
+		m.visual.activityCache = nextActivityCache
+		m.visual.chunksCache = nextChunksCache
+	}
 	return laidOut
+}
+
+func encodeCachedChunks(raw []activityChunk) []cachedActivityChunk {
+	if len(raw) == 0 {
+		return nil
+	}
+	out := make([]cachedActivityChunk, len(raw))
+	for i, c := range raw {
+		var parts []cachedChunkPart
+		if len(c.parts) > 0 {
+			parts = make([]cachedChunkPart, len(c.parts))
+			for j, p := range c.parts {
+				var thoughtID, toolsID int64
+				if p.thought != nil {
+					thoughtID = p.thought.id
+				}
+				if p.tools != nil {
+					toolsID = p.tools.id
+				}
+				parts[j] = cachedChunkPart{
+					thoughtID: thoughtID,
+					segment:   p.segment,
+					toolsID:   toolsID,
+					row:       p.row,
+					ordinal:   p.ordinal,
+					step:      p.step,
+					launch:    p.launch,
+				}
+			}
+		}
+		out[i] = cachedActivityChunk{
+			key:     c.key,
+			group:   c.group,
+			kind:    c.kind,
+			parts:   parts,
+			calls:   c.calls,
+			latest:  c.latest,
+			label:   c.label,
+			verb:    c.verb,
+			command: c.command,
+			lead:    c.lead,
+			summary: c.summary,
+			mark:    c.mark,
+			cue:     c.cue,
+			live:    c.live,
+			failed:  c.failed,
+		}
+	}
+	return out
+}
+
+func (m *replModel) hydrateCachedChunks(cached []cachedActivityChunk) ([]activityChunk, bool) {
+	if len(cached) == 0 {
+		return nil, true
+	}
+	out := make([]activityChunk, len(cached))
+	var lastThoughtID int64
+	var lastThought *reasoningRecord
+	var lastToolsID int64
+	var lastTools *toolDisclosureRecord
+	for i, c := range cached {
+		var parts []chunkPart
+		if len(c.parts) > 0 {
+			parts = make([]chunkPart, len(c.parts))
+			for j, p := range c.parts {
+				var thought *reasoningRecord
+				if p.thoughtID != 0 {
+					if p.thoughtID == lastThoughtID {
+						thought = lastThought
+					} else {
+						thought = m.reasoningRecords.get(p.thoughtID)
+						lastThoughtID, lastThought = p.thoughtID, thought
+					}
+					if thought == nil {
+						return nil, false
+					}
+				}
+				var tools *toolDisclosureRecord
+				if p.toolsID != 0 {
+					if p.toolsID == lastToolsID {
+						tools = lastTools
+					} else {
+						tools = m.toolDisclosures.get(p.toolsID)
+						lastToolsID, lastTools = p.toolsID, tools
+					}
+					if tools == nil || p.row < 0 || p.row >= len(tools.rows) {
+						return nil, false
+					}
+				}
+				parts[j] = chunkPart{
+					thought: thought,
+					segment: p.segment,
+					tools:   tools,
+					row:     p.row,
+					ordinal: p.ordinal,
+					step:    p.step,
+					launch:  p.launch,
+				}
+			}
+		}
+		out[i] = activityChunk{
+			key:     c.key,
+			group:   c.group,
+			kind:    c.kind,
+			parts:   parts,
+			calls:   c.calls,
+			latest:  c.latest,
+			label:   c.label,
+			verb:    c.verb,
+			command: c.command,
+			lead:    c.lead,
+			summary: c.summary,
+			mark:    c.mark,
+			cue:     c.cue,
+			live:    c.live,
+			failed:  c.failed,
+		}
+	}
+	return out, true
 }
 
 // Only the newest activity block of the running turn hands a live label on
@@ -107,8 +321,16 @@ func (m *replModel) isCurrentActivityBlock(block *transcriptDisplayBlock) bool {
 // line's controls; where each one landed is recorded in logical lines of the
 // text, which the wrap pass turns into display rows.
 func (m *replModel) layoutInlineActivityBlock(block *transcriptDisplayBlock, width int, now time.Time) {
-	block.chunks = m.activityChunks(block.reasoningIDs, block.toolDisclosureIDs)
-	block.currentActivity = m.isCurrentActivityBlock(block)
+	m.layoutInlineActivityBlockWithChunks(block, width, now, m.isCurrentActivityBlock(block), nil)
+}
+
+func (m *replModel) layoutInlineActivityBlockWithChunks(block *transcriptDisplayBlock, width int, now time.Time, isCurrent bool, precomputed []activityChunk) {
+	if precomputed != nil {
+		block.chunks = precomputed
+	} else {
+		block.chunks = m.activityChunks(block.reasoningIDs, block.toolDisclosureIDs)
+	}
+	block.currentActivity = isCurrent
 	// A collapsed line keeps to its row budget: the runs past it fold under
 	// one summary header, which is the line's first chunk. Closed, it hides
 	// their headers; open, they follow it as they would without it.
@@ -324,14 +546,14 @@ func spaceExpandedActivityBlocks(blocks []transcriptDisplayBlock) {
 		if block.openFirst && i > 0 && !strings.HasPrefix(blocks[i-1].text, userGutter()) {
 			previous := blocks[i-1].text
 			previous = previous[strings.LastIndex(previous, "\n")+1:]
-			if strings.TrimSpace(ui.CellsToString(style.ParseCells(previous, ui.StyleClear))) != "" {
+			if style.HasVisibleNonSpace(previous) {
 				before = "\n"
 				block.activityShift++
 			}
 		}
 		if block.openLast && i+1 < len(blocks) {
 			next, _, _ := strings.Cut(blocks[i+1].text, "\n")
-			if strings.TrimSpace(ui.CellsToString(style.ParseCells(next, ui.StyleClear))) != "" && !strings.HasSuffix(block.text, "\n") {
+			if style.HasVisibleNonSpace(next) && !strings.HasSuffix(block.text, "\n") {
 				after = "\n"
 			}
 		}
