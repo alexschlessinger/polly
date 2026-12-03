@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/style"
-	rw "github.com/mattn/go-runewidth"
 )
 
 // State describes what the agent is currently doing for the terminal title,
@@ -286,9 +285,9 @@ func DockFieldsWidth(fields []DockField) int {
 	if len(fields) == 0 {
 		return 0
 	}
-	width := rw.StringWidth("  ") + (len(fields)-1)*rw.StringWidth(" · ")
+	width := style.StringWidth("  ") + (len(fields)-1)*style.StringWidth(" · ")
 	for _, f := range fields {
-		width += rw.StringWidth(f.Raw)
+		width += style.StringWidth(f.Raw)
 	}
 	return width
 }
@@ -323,7 +322,7 @@ func RenderActivityRow(fields []DockField, width int) (string, []DockPlacement) 
 	protected := 0
 	for _, field := range fields {
 		if field.Protected {
-			protected += rw.StringWidth(field.Raw)
+			protected += style.StringWidth(field.Raw)
 		}
 	}
 	if protected > 0 {
@@ -340,9 +339,9 @@ func RenderActivityRow(fields []DockField, width int) (string, []DockPlacement) 
 			}
 			excess := DockFieldsWidth(fields) - width
 			f := fields[pick]
-			available := rw.StringWidth(f.Raw) - excess
+			available := style.StringWidth(f.Raw) - excess
 			if available >= 3 {
-				f.Raw = rw.Truncate(f.Raw, available, "…")
+				f.Raw = style.Truncate(f.Raw, available, "…")
 				f.Rendered = style.Styled(f.Raw, "accent", "")
 				f.Kind = ActivityNone
 				fields[pick] = f
@@ -361,19 +360,19 @@ func RenderActivityRow(fields []DockField, width int) (string, []DockPlacement) 
 			raw.WriteString(separator)
 			rendered.WriteString(style.Styled(separator, "muted", ""))
 		}
-		start := rw.StringWidth(raw.String())
+		start := style.StringWidth(raw.String())
 		raw.WriteString(field.Raw)
 		rendered.WriteString(field.Rendered)
-		if field.Kind != ActivityNone && start+rw.StringWidth(field.Raw) <= width {
+		if field.Kind != ActivityNone && start+style.StringWidth(field.Raw) <= width {
 			placements = append(placements, DockPlacement{
 				Kind: field.Kind,
 				X:    start,
-				Cols: rw.StringWidth(field.Raw),
+				Cols: style.StringWidth(field.Raw),
 			})
 		}
 	}
-	if rw.StringWidth(raw.String()) > width {
-		return style.Styled(rw.Truncate(raw.String(), width, "…"), "muted", ""), clippedPlacements(placements, width)
+	if style.StringWidth(raw.String()) > width {
+		return style.Styled(style.Truncate(raw.String(), width, "…"), "muted", ""), clippedPlacements(placements, width)
 	}
 	return rendered.String(), placements
 }
@@ -381,7 +380,7 @@ func RenderActivityRow(fields []DockField, width int) (string, []DockPlacement) 
 // clippedPlacements keeps the controls that stay wholly visible on a row
 // clipped to width, whose final cell the ellipsis occupies.
 func clippedPlacements(placements []DockPlacement, width int) []DockPlacement {
-	visibleWidth := width - rw.StringWidth("…")
+	visibleWidth := width - style.StringWidth("…")
 	kept := placements[:0]
 	for _, placement := range placements {
 		if placement.X+placement.Cols <= visibleWidth {

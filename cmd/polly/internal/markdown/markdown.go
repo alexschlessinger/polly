@@ -11,7 +11,6 @@ import (
 
 	"github.com/alecthomas/chroma/v2"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/style"
-	rw "github.com/mattn/go-runewidth"
 	"github.com/yuin/goldmark"
 	"github.com/yuin/goldmark/ast"
 	"github.com/yuin/goldmark/extension"
@@ -697,7 +696,7 @@ func ExpandCodeTabs(code string) string {
 			column = 0
 		default:
 			out.WriteRune(r)
-			if width := rw.RuneWidth(r); width > 0 {
+			if width := style.RuneWidth(r); width > 0 {
 				column += width
 			}
 		}

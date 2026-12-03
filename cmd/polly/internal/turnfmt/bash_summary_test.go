@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	rw "github.com/mattn/go-runewidth"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/style"
 )
 
 func TestBashSummaryPreservesShellStructure(t *testing.T) {
@@ -65,7 +65,7 @@ func TestBashSummaryBudgetsStagesAndPaths(t *testing.T) {
 		summary := NewBashSummary(command)
 		for width := 1; width <= 150; width++ {
 			got := summary.Fit(width)
-			if rw.StringWidth(got) > width || strings.ContainsAny(got, "\n\t\r") {
+			if style.StringWidth(got) > width || strings.ContainsAny(got, "\n\t\r") {
 				t.Fatalf("width %d summary overflows: %q", width, got)
 			}
 		}
@@ -89,12 +89,12 @@ func TestBashSummaryShowsALongScriptsFirstCommands(t *testing.T) {
 	operators := regexp.MustCompile(` (;|\||\|\||&&) `)
 	for width := 1; width <= 400; width++ {
 		got := summary.Fit(width)
-		if rw.StringWidth(got) > width {
+		if style.StringWidth(got) > width {
 			t.Fatalf("width %d overflows: %q", width, got)
 		}
 		room := min(bashStageRoom, max(bashStageStub, width/3))
 		for i, stage := range operators.Split(strings.TrimSuffix(got, " …"), -1) {
-			if i > 0 && strings.HasSuffix(stage, "…") && rw.StringWidth(stage) < room {
+			if i > 0 && strings.HasSuffix(stage, "…") && style.StringWidth(stage) < room {
 				t.Fatalf("width %d: %q is a stub in %q", width, stage, got)
 			}
 		}
