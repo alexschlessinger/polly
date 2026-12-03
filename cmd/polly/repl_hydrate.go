@@ -283,14 +283,11 @@ func (h *historyHydrator) assistant(msg messages.ChatMessage) {
 		if row.agent != nil {
 			row.agent.setLocal("unknown", false)
 		}
-		idx := len(h.toolRows)
 		h.toolRows = append(h.toolRows, row)
-		if h.pendingByIdentity != nil {
-			key := makeHydratedToolKey(row.callID, row.displayID)
-			h.pendingByIdentity[key] = append(h.pendingByIdentity[key], idx)
-		}
 	}
-	if h.pendingByIdentity == nil && len(h.toolRows) > pendingIndexThreshold {
+	// foldTools above left no index behind, so one over a long run of calls
+	// is built here, whole.
+	if len(h.toolRows) > pendingIndexThreshold {
 		h.pendingByIdentity = make(map[hydratedToolKey][]int, len(h.toolRows))
 		for i := range h.toolRows {
 			if !h.toolRows[i].settled {
@@ -490,10 +487,8 @@ func (h *historyHydrator) agentLaunch(launch agentLaunch) {
 	m.refreshAgentRecord(record)
 }
 
-// foldTools moves the pending rows into the turn's disclosure, opening one
-// on first use. An open disclosure takes them without being written again:
-// its entry lists every row, so a write at each step of a run would cost the
-// square of the run's length.
+// rebuildUnsettledGroupsIndex indexes the turn's folded rows still waiting on
+// a result by display ID, in the order they were called.
 func (h *historyHydrator) rebuildUnsettledGroupsIndex() {
 	h.unsettledGroupsByDisplay = make(map[string][]hydratedGroupRowRef)
 	for _, record := range h.toolGroups {
@@ -506,6 +501,10 @@ func (h *historyHydrator) rebuildUnsettledGroupsIndex() {
 	}
 }
 
+// foldTools moves the pending rows into the turn's disclosure, opening one
+// on first use. An open disclosure takes them without being written again:
+// its entry lists every row, so a write at each step of a run would cost the
+// square of the run's length.
 func (h *historyHydrator) foldTools() {
 	if len(h.toolRows) == 0 {
 		return
