@@ -20,7 +20,7 @@ import (
 // always marked stale by the write itself rather than by each caller.
 func (m *replModel) setTranscriptText(index int, text string) {
 	m.transcript[index].text = text
-	m.visual.invalidate()
+	m.visual.invalidateEntries()
 }
 
 // setTranscriptEntry replaces entry index's text and image list together.
@@ -36,7 +36,7 @@ func (m *replModel) setTranscriptImages(index int, images []style.Image) {
 	} else {
 		m.transcript[index].images = append([]style.Image(nil), images...)
 	}
-	m.visual.invalidate()
+	m.visual.invalidateEntries()
 }
 
 func (m *replModel) deleteTranscriptEntry(index int) {
@@ -94,7 +94,7 @@ func (m *replModel) appendLine(s string) {
 // index; every transcript append goes through here.
 func (m *replModel) appendTranscriptEntry(text string) int {
 	m.transcript = append(m.transcript, transcriptEntry{text: text, activityTurn: m.activityTurn})
-	m.visual.invalidate()
+	m.visual.invalidateEntries()
 	return len(m.transcript) - 1
 }
 
@@ -225,7 +225,7 @@ func (m *replModel) finishAssistantBlock(label string) bool {
 		m.transcript[idx].markdown = content
 		m.transcript[idx].codeCache = m.streamCodeCache
 		m.markdownPending = true
-		m.visual.invalidate()
+		m.visual.invalidateEntries()
 	}
 	m.currentAssistant = -1
 	m.resetAssistantStream()
@@ -567,6 +567,17 @@ func (c *transcriptVisualCache) invalidate() {
 	c.dirtyAll = true
 	c.dirtyLayout = false
 	c.streamOnly = false
+	c.revision++
+}
+
+// invalidateEntries marks an entry appended or rewritten in place. Every
+// block is compared again, but a settled activity line is laid out from its
+// records and answers for them by ID, so a cached one that still matches its
+// line is still right. Deleting an entry or resetting the display moves
+// indices and reuses IDs, and takes the full invalidate.
+func (c *transcriptVisualCache) invalidateEntries() {
+	c.streamOnly = false
+	c.valid = false
 	c.revision++
 }
 

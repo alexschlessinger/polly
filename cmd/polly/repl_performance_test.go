@@ -276,22 +276,17 @@ func TestChunkToggleReachesEveryLineSharingItsKey(t *testing.T) {
 	}
 }
 
-// Thinking deltas and a caret pulse over a still-empty stream entry change no
-// settled activity line, so neither may drop the activity caches.
-func TestStreamAndThinkingKeepActivityCaches(t *testing.T) {
-	m := buildHistoryModelForStreamBench(6)
-	m.busy = true
-	m.state = turnfmt.StateStreaming
-	m.turnStarted = time.Now()
-	m.activityTurn++
-	m.appendUserPrompt("Explain streaming")
-	m.markTurnPrompt()
+// cachedRebuildCheck returns a check that the invalidation just made left the
+// settled activity lines cached, and that the rebuild from them paints what a
+// full rebuild does.
+func cachedRebuildCheck(t *testing.T, m *replModel) func(step string) {
+	t.Helper()
 	m.transcriptRows(100)
 	settled := len(m.visual.activityCache)
 	if settled == 0 {
 		t.Fatal("expected settled activity lines in the cache")
 	}
-	check := func(step string) {
+	return func(step string) {
 		t.Helper()
 		if m.visual.dirtyAll {
 			t.Fatalf("%s: marked the whole transcript dirty", step)
@@ -305,6 +300,52 @@ func TestStreamAndThinkingKeepActivityCaches(t *testing.T) {
 			t.Fatalf("%s: cached rebuild differed from a full rebuild\ncached: %q\nfull:   %q", step, cached, full)
 		}
 	}
+}
+
+// A new entry, or one rewritten in place, changes no settled activity line:
+// a prompt, a notice, a block of prose starting and settling, a new run of
+// calls.
+func TestTranscriptWritesKeepActivityCaches(t *testing.T) {
+	m := buildHistoryModelForStreamBench(6)
+	check := cachedRebuildCheck(t, m)
+
+	m.busy = true
+	m.state = turnfmt.StateStreaming
+	m.turnStarted = time.Now()
+	m.activityTurn++
+	m.appendUserPrompt("Explain streaming")
+	m.markTurnPrompt()
+	check("user prompt")
+	m.appendNoticeLine("context compacted")
+	check("notice")
+	m.appendAssistant("First words of the **answer**.")
+	m.renderPendingMarkdown()
+	check("first chunk of a new assistant block")
+	m.finishAssistantBlock("")
+	m.renderPendingMarkdown()
+	check("assistant block settled")
+	call := messages.ChatMessageToolCall{ID: "c-new", Name: "read_file", Arguments: `{"path":"pkg/new.go"}`}
+	row := toolDisclosureRow{callID: call.ID, label: toolLabel(call), settled: true}
+	row.setCall(call)
+	m.appendCompletedToolDisclosure([]toolDisclosureRow{row})
+	check("new run of calls")
+	m.appendAssistant("Closing words.")
+	m.renderPendingMarkdown()
+	check("prose after the run")
+}
+
+// Thinking deltas and a caret pulse over a still-empty stream entry change no
+// settled activity line, so neither may drop the activity caches.
+func TestStreamAndThinkingKeepActivityCaches(t *testing.T) {
+	m := buildHistoryModelForStreamBench(6)
+	m.busy = true
+	m.state = turnfmt.StateStreaming
+	m.turnStarted = time.Now()
+	m.activityTurn++
+	m.appendUserPrompt("Explain streaming")
+	m.markTurnPrompt()
+	m.transcriptRows(100)
+	check := cachedRebuildCheck(t, m)
 
 	thought := m.newReasoningRecord(false)
 	m.turnReasoningID = thought.id
