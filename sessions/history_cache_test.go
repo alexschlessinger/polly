@@ -1,0 +1,214 @@
+package sessions
+
+import (
+	"context"
+	"sync"
+	"testing"
+
+	"github.com/alexschlessinger/pollytool/artifacts"
+	"github.com/alexschlessinger/pollytool/messages"
+)
+
+func TestStandaloneHistoryCachePreservedAcrossAppendsAndMetaWrites(t *testing.T) {
+	ctx := context.Background()
+	store, _ := openTestStore(t, ModeMemory, nil, 0)
+	session := acquireNamed(t, store, "standalone-cache")
+	s := session.(*sqliteSession)
+
+	// Warm the cache on the first GetHistory.
+	got, err := session.GetHistory(ctx)
+	if err != nil || len(got) != 0 {
+		t.Fatalf("initial GetHistory = %d, %v", len(got), err)
+	}
+	s.coordMu.Lock()
+	if !s.coord.hist.valid || s.coord.hist.seq != 0 {
+		s.coordMu.Unlock()
+		t.Fatalf("expected warm history cache at seq 0, got %+v", s.coord.hist)
+	}
+	s.coordMu.Unlock()
+
+	// AddMessages should extend the cache via pending payloads rather than invalidating it.
+	if err := session.AddMessages(ctx, []messages.ChatMessage{
+		{Role: messages.MessageRoleUser, Content: "hello", Metadata: map[string]any{"n": 1}},
+		{Role: messages.MessageRoleAssistant, Content: "world"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	s.coordMu.Lock()
+	if !s.coord.hist.valid || s.coord.hist.seq != 2 || len(s.coord.hist.pending) != 2 {
+		hist := s.coord.hist
+		s.coordMu.Unlock()
+		t.Fatalf("expected valid cache with 2 pending payloads, got valid=%v seq=%d pending=%d", hist.valid, hist.seq, len(hist.pending))
+	}
+	s.coordMu.Unlock()
+
+	// Non-transcript writes must not invalidate the cached history.
+	if _, err := session.(TitleSession).SetTitle(ctx, "Cached Title", TitleSourceAgent); err != nil {
+		t.Fatal(err)
+	}
+	if err := session.(TodoSession).AddTodo(ctx, "keep cache warm"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := session.ArtifactStore().Put(ctx, artifacts.Blob{Kind: artifacts.KindText, Data: []byte("artifact")}); err != nil {
+		t.Fatal(err)
+	}
+	md, err := session.GetMetadata(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	md.Model = "bench/test"
+	if err := session.SetMetadata(ctx, md); err != nil {
+		t.Fatal(err)
+	}
+
+	s.coordMu.Lock()
+	if !s.coord.hist.valid || s.coord.hist.seq != 2 {
+		hist := s.coord.hist
+		s.coordMu.Unlock()
+		t.Fatalf("metadata writes invalidated history cache: valid=%v seq=%d", hist.valid, hist.seq)
+	}
+	s.coordMu.Unlock()
+
+	// Reading history decodes the pending tail and preserves JSON round-trip types (float64).
+	got, err = session.GetHistory(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || got[0].Content != "hello" || got[1].Content != "world" {
+		t.Fatalf("GetHistory = %+v", got)
+	}
+	if _, ok := got[0].Metadata["n"].(float64); !ok {
+		t.Fatalf("expected JSON-decoded float64 metadata, got %T", got[0].Metadata["n"])
+	}
+
+	// Clear must invalidate the cache and return empty history.
+	if err := session.Clear(ctx); err != nil {
+		t.Fatal(err)
+	}
+	got, err = session.GetHistory(ctx)
+	if err != nil || len(got) != 0 {
+		t.Fatalf("GetHistory after Clear = %d, %v", len(got), err)
+	}
+}
+
+func TestHistoryCacheConcurrentAppendAndRead(t *testing.T) {
+	ctx := context.Background()
+	store, _ := openTestStore(t, ModeMemory, nil, 0)
+	session := acquireNamed(t, store, "concurrent-cache")
+	if _, err := session.GetHistory(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	const writes = 40
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		for i := range writes {
+			if err := session.AddMessage(ctx, messages.ChatMessage{
+				Role:    messages.MessageRoleUser,
+				Content: "msg",
+				Metadata: map[string]any{
+					"i": i,
+				},
+			}); err != nil {
+				t.Errorf("AddMessage(%d): %v", i, err)
+				return
+			}
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		prev := 0
+		for range writes * 2 {
+			h, err := session.GetHistory(ctx)
+			if err != nil {
+				t.Errorf("GetHistory: %v", err)
+				return
+			}
+			if len(h) < prev {
+				t.Errorf("history shrank from %d to %d", prev, len(h))
+				return
+			}
+			prev = len(h)
+		}
+	}()
+	wg.Wait()
+
+	final, err := session.GetHistory(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(final) != writes {
+		t.Fatalf("final history len = %d, want %d", len(final), writes)
+	}
+}
+
+func BenchmarkGetHistoryAfterWrites(b *testing.B) {
+	ctx := context.Background()
+	store, err := OpenStore(StoreConfig{Mode: ModeMemory})
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer store.Close()
+
+	session, err := store.Acquire(ctx, "bench-history", AcquireOptions{})
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer session.Close()
+
+	seed := make([]messages.ChatMessage, 500)
+	for i := range seed {
+		role := messages.MessageRoleUser
+		if i%2 == 1 {
+			role = messages.MessageRoleAssistant
+		}
+		seed[i] = messages.ChatMessage{
+			Role:    role,
+			Content: "seed message content for history caching benchmark with realistic length and metadata",
+			Metadata: map[string]any{
+				"turn_id": "turn-seed",
+				"index":   i,
+			},
+		}
+	}
+	if err := session.AddMessages(ctx, seed); err != nil {
+		b.Fatal(err)
+	}
+	if _, err := session.GetHistory(ctx); err != nil {
+		b.Fatal(err)
+	}
+
+	b.Run("after_metadata_write", func(b *testing.B) {
+		b.ReportAllocs()
+		for i := 0; i < b.N; i++ {
+			title := "title-a"
+			if i%2 == 1 {
+				title = "title-b"
+			}
+			if _, err := session.(TitleSession).SetTitle(ctx, title, TitleSourceAgent); err != nil {
+				b.Fatal(err)
+			}
+			if _, err := session.GetHistory(ctx); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
+
+	b.Run("after_add_message", func(b *testing.B) {
+		b.ReportAllocs()
+		msg := messages.ChatMessage{
+			Role:    messages.MessageRoleUser,
+			Content: "incremental user turn appended during benchmark",
+		}
+		for i := 0; i < b.N; i++ {
+			if err := session.AddMessage(ctx, msg); err != nil {
+				b.Fatal(err)
+			}
+			if _, err := session.GetHistory(ctx); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
+}

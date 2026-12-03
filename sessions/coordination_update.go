@@ -195,6 +195,7 @@ func (s *sqliteSession) updateCoordination(ctx context.Context, known *uint64, f
 	var before map[string]map[string]json.RawMessage
 	var changed bool
 	var next int64
+	var appendedPayloads [][]byte
 	err = s.leasedUntracked(ctx, true, func(opCtx context.Context, conn *sql.Conn) error {
 		state, family, err := s.loadCoordination(opCtx, conn)
 		if err != nil {
@@ -231,13 +232,13 @@ func (s *sqliteSession) updateCoordination(ctx context.Context, known *uint64, f
 				return err
 			}
 		}
-		next, err = s.writeRest(opCtx, conn, parent, state)
+		next, appendedPayloads, err = s.writeRest(opCtx, conn, parent, state)
 		return err
 	})
 	if err != nil {
-		s.invalidateCoord()
 		if committed != nil {
 			// The commit may or may not have landed; the table decides.
+			s.invalidateCoord()
 			cache.forget(parent)
 		}
 		return err
@@ -245,7 +246,12 @@ func (s *sqliteSession) updateCoordination(ctx context.Context, known *uint64, f
 	if len(committed.Append) > 0 {
 		s.coordMu.Lock()
 		s.coord.gen++
-		s.coord.hist = historyCache{}
+		if s.coord.writers == 0 && s.coord.hist.valid && s.coord.hist.seq == committed.Sequence {
+			s.coord.hist.pending = append(s.coord.hist.pending, appendedPayloads...)
+			s.coord.hist.seq = next
+		} else {
+			s.coord.hist = historyCache{}
+		}
 		s.coordMu.Unlock()
 	}
 	s.remember(parent, next)
@@ -286,28 +292,32 @@ func (s *sqliteSession) requireUndriven(ctx context.Context, conn rowQuerier, pa
 
 // writeRest writes what an update asks for beyond its records: members, pins,
 // the transcript identity and the appended messages. It returns the
-// transcript's next sequence.
-func (s *sqliteSession) writeRest(ctx context.Context, conn *sql.Conn, parent []byte, state *CoordinationState) (int64, error) {
+// transcript's next sequence and the encoded payloads of appended messages.
+func (s *sqliteSession) writeRest(ctx context.Context, conn *sql.Conn, parent []byte, state *CoordinationState) (int64, [][]byte, error) {
 	if err := registerMembers(ctx, conn, parent, state); err != nil {
-		return 0, err
+		return 0, nil, err
 	}
 	if err := s.pinArtifacts(ctx, conn, parent, state); err != nil {
-		return 0, err
+		return 0, nil, err
 	}
 	next := state.Sequence + int64(len(state.Append))
 	if len(state.Append) == 0 {
 		if state.Transcript != nil {
-			return next, writeTranscriptIdentity(ctx, conn, s.id, state.Transcript, next)
+			return next, nil, writeTranscriptIdentity(ctx, conn, s.id, state.Transcript, next)
 		}
-		return next, nil
+		return next, nil, nil
 	}
-	if _, err := appendMessages(ctx, conn, s.id, state.Sequence, state.Append); err != nil {
-		return 0, err
+	payloads, err := encodeMessages(state.Append)
+	if err != nil {
+		return 0, nil, err
+	}
+	if _, err := insertMessages(ctx, conn, s.id, state.Sequence, payloads); err != nil {
+		return 0, nil, err
 	}
 	if state.Transcript != nil {
-		return next, recordTurnWithIdentity(ctx, conn, s.id, next, state.Transcript, next)
+		return next, payloads, recordTurnWithIdentity(ctx, conn, s.id, next, state.Transcript, next)
 	}
-	return next, recordTurn(ctx, conn, s.id, next, time.Now().UnixNano())
+	return next, payloads, recordTurn(ctx, conn, s.id, next, time.Now().UnixNano())
 }
 
 // updateRemembered is UpdateCoordinationFrom answered from memory. The
@@ -376,7 +386,7 @@ func (s *sqliteSession) updateRemembered(ctx context.Context, known uint64, fami
 			if err := writeRecordDelta(opCtx, conn, parent, state.Changes); err != nil {
 				return err
 			}
-			_, err := s.writeRest(opCtx, conn, parent, state)
+			_, appendedPayloads, err = s.writeRest(opCtx, conn, parent, state)
 			return err
 		})
 		if err != nil {
