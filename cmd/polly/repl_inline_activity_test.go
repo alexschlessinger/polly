@@ -20,24 +20,24 @@ import (
 func TestExpandedActivityBoundarySpacing(t *testing.T) {
 	for _, tc := range []struct {
 		name, before, activity, after, want string
-		first, last                         bool
 	}{
-		{"open after prose", "prompt", "header\ndetail", "answer", "prompt\n\nheader\ndetail\n\nanswer", true, true},
-		{"open after user prompt", formattedUserPrompt("check branch"), "header\ndetail", "answer", formattedUserPrompt("check branch") + "\nheader\ndetail\n\nanswer", true, true},
-		{"open after multiline user prompt", formattedUserPrompt("check\nbranch"), "header\ndetail", "answer", formattedUserPrompt("check\nbranch") + "\nheader\ndetail\n\nanswer", true, true},
-		{"collapsed", "prompt", "header", "answer", "prompt\nheader\nanswer", false, false},
-		{"only the first chunk open", "prompt", "header\ndetail\nheader", "answer", "prompt\n\nheader\ndetail\nheader\nanswer", true, false},
-		{"only the last chunk open", "prompt", "header\nheader\ndetail", "answer", "prompt\nheader\nheader\ndetail\n\nanswer", false, true},
-		{"existing spacing", "prompt\n", "header\ndetail", "\nanswer", "prompt\n\nheader\ndetail\n\nanswer", true, true},
-		{"empty neighbors", "", "header\ndetail", "", "\nheader\ndetail\n", true, true},
+		{"open after prose", "prompt", "header\ndetail", "answer", "prompt\n\nheader\ndetail\n\nanswer"},
+		{"open after user prompt", formattedUserPrompt("check branch"), "header\ndetail", "answer", formattedUserPrompt("check branch") + "\nheader\ndetail\n\nanswer"},
+		{"open after multiline user prompt", formattedUserPrompt("check\nbranch"), "header\ndetail", "answer", formattedUserPrompt("check\nbranch") + "\nheader\ndetail\n\nanswer"},
+		{"collapsed after prose", "prompt", "header", "answer", "prompt\n\nheader\n\nanswer"},
+		{"collapsed after user prompt", formattedUserPrompt("check branch"), "header", "answer", formattedUserPrompt("check branch") + "\nheader\n\nanswer"},
+		{"only the first chunk open", "prompt", "header\ndetail\nheader", "answer", "prompt\n\nheader\ndetail\nheader\n\nanswer"},
+		{"only the last chunk open", "prompt", "header\nheader\ndetail", "answer", "prompt\n\nheader\nheader\ndetail\n\nanswer"},
+		{"existing spacing", "prompt\n", "header\ndetail", "\nanswer", "prompt\n\nheader\ndetail\n\nanswer"},
+		{"empty neighbors", "", "header\ndetail", "", "\nheader\ndetail\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			blocks := []transcriptDisplayBlock{
 				{text: tc.before},
-				{text: tc.activity, reasoningIDs: []int64{1}, openFirst: tc.first, openLast: tc.last},
+				{text: tc.activity, reasoningIDs: []int64{1}},
 				{text: tc.after},
 			}
-			spaceExpandedActivityBlocks(blocks)
+			spaceActivityBlocks(blocks)
 			got := blocks[0].text + "\n" + blocks[1].text + "\n" + blocks[2].text
 			if got != tc.want {
 				t.Fatalf("spacing = %q, want %q", got, tc.want)
@@ -355,7 +355,7 @@ func TestInlineActivityAggregatesUntilAssistantProse(t *testing.T) {
 	tui.AppendToolEnd(next, "ok", 50*time.Millisecond, nil)
 	m.renderPendingMarkdown()
 	visible = strings.Join(transcriptRowsText(m.transcriptRows(100)), "\n")
-	want := "▸ Ran 2 commands\nHere is the result.\n▸ Ran a command"
+	want := "▸ Ran 2 commands\n\nHere is the result.\n\n▸ Ran a command"
 	if !strings.Contains(visible, want) || strings.Count(visible, "▸") != 2 {
 		t.Fatalf("chunks did not follow the prose boundary: %q", visible)
 	}

@@ -394,8 +394,6 @@ type transcriptVisualBlock struct {
 	turnTrailerID     int64
 	chunks            []chunkMark
 	currentActivity   bool
-	openFirst         bool
-	openLast          bool
 	activityShift     int
 	activityFields    []turnfmt.DockPlacement // chunk headers, in display rows
 	activityLabels    []turnfmt.DockPlacement // label paint bounds, independent of hitboxes

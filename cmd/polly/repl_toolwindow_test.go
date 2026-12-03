@@ -129,7 +129,7 @@ func TestToolDisclosureSplitsAtInterleavedProse(t *testing.T) {
 	}
 	// Folded, each side of the prose is one header: a run of one call names
 	// it, a longer one counts.
-	if folded := shown(m, width); folded != "▎ work\n▸ Used alpha\nthinking about it\n▸ Used 3 tools" {
+	if folded := shown(m, width); folded != "▎ work\n▸ Used alpha\n\nthinking about it\n\n▸ Used 3 tools" {
 		t.Fatalf("interleaved order failed: %q", folded)
 	}
 
@@ -300,7 +300,7 @@ func TestCompletedTurnKeepsItsRollupAsLeft(t *testing.T) {
 		t.Fatal("completed chunk did not fold by hand")
 	}
 	folded := shown(m, width)
-	if !strings.HasPrefix(folded, "▎ explain") || !strings.HasSuffix(folded, "\n▸ Used 7 tools\nDone.") || strings.Contains(folded, "tool0") {
+	if !strings.HasPrefix(folded, "▎ explain") || !strings.HasSuffix(folded, "\n▸ Used 7 tools\n\nDone.") || strings.Contains(folded, "tool0") {
 		t.Fatalf("folded chunk = %q", folded)
 	}
 
@@ -348,7 +348,7 @@ func TestSingleCallTurnFoldsUnderItsCall(t *testing.T) {
 		t.Fatalf("single-call disclosure = %#v, want one complete folded record", record)
 	}
 	folded := shown(m, width)
-	if !strings.HasSuffix(folded, "\n▸ Ran make lint\nDone.") {
+	if !strings.HasSuffix(folded, "\n▸ Ran make lint\n\nDone.") {
 		t.Fatalf("single-call folded transcript = %q", folded)
 	}
 	if !m.toggleToolDisclosure(record.id) || !m.lineOpenOf(record) {

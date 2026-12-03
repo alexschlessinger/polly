@@ -43,9 +43,6 @@ type transcriptDisplayBlock struct {
 	activityTargets []toolOutputTarget
 	activityLines   int
 	activityShift   int
-	// openFirst and openLast say the line's first and last chunk show rows
-	// under their header, which is what separates the line from prose.
-	openFirst, openLast bool
 
 	agentSections []agentSection
 }

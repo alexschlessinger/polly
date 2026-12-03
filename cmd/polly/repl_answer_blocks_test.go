@@ -71,8 +71,8 @@ func TestSecondAnswerFollowsItsThought(t *testing.T) {
 	tui.AppendAssistantText("The agent finished.")
 	tui.FinishTextTurn()
 	rows := answerRows(t, m, "The agent is running.")
-	if len(rows) != 3 || !strings.HasPrefix(rows[1], thoughtGlyph+" ") || rows[2] != "The agent finished." {
-		t.Fatalf("rows = %q, want the first answer, the thought, the second answer", rows)
+	if len(rows) != 5 || rows[1] != "" || !strings.HasPrefix(rows[2], thoughtGlyph+" ") || rows[3] != "" || rows[4] != "The agent finished." {
+		t.Fatalf("rows = %q, want the first answer, blank, the thought, blank, the second answer", rows)
 	}
 }
 

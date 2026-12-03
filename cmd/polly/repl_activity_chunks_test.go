@@ -610,7 +610,7 @@ func TestWorkedExampleFoldsToThreeRows(t *testing.T) {
 	reloaded.hydrateHistory(history, "ctx")
 	for name, model := range map[string]*replModel{"live": m, "reloaded": reloaded} {
 		rows := strings.Split(shown(model, width), "\n")
-		if got := strings.Join(rows[1:5], "\n"); got != folded || rows[5] != "Done." {
+		if got := strings.Join(rows[1:5], "\n"); got != folded || rows[5] != "" || rows[6] != "Done." {
 			t.Fatalf("%s: settled turn folds to %q", name, rows)
 		}
 		chunks := onlyChunks(t, model)
@@ -622,7 +622,7 @@ func TestWorkedExampleFoldsToThreeRows(t *testing.T) {
 		model.setChunkOpen(chunks[0].key, nil, nil, width, true)
 		rows = strings.Split(shown(model, width), "\n")
 		want := []string{"✓ read a.go", "✓ read b.go", "✓ read c.go", "✓ read d.go", thoughtGlyph + " thought", "✓ read e.go", "✓ read f.go"}
-		if len(rows) != 6+len(want) || rows[1] != "▾ Read 6 files" || rows[2+len(want)] != "▸ Edited 2 files" {
+		if len(rows) != 7+len(want) || rows[1] != "▾ Read 6 files" || rows[2+len(want)] != "▸ Edited 2 files" {
 			t.Fatalf("%s: open reads: %q", name, rows)
 		}
 		for i, prefix := range want {
