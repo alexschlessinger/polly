@@ -34,6 +34,21 @@ func TestSanitizeNoticeStripsControlRunes(t *testing.T) {
 	}
 }
 
+func TestSanitizeNoticeStripsC1ControlRunes(t *testing.T) {
+	input := "done\u0080mid\u009b31m\u009d9;spoof\u009c\u009f\x7f café — ✓"
+	got := SanitizeNotice(input)
+	for _, r := range got {
+		if r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) {
+			t.Fatalf("control rune U+%04X survived in %q", r, got)
+		}
+	}
+	for _, want := range []string{"done", "mid", "café", "—", "✓"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("printable text %q missing from %q", want, got)
+		}
+	}
+}
+
 func TestSupportsProgramStatusOSC(t *testing.T) {
 	env := func(vals map[string]string) func(string) string {
 		return func(k string) string { return vals[k] }

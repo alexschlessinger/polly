@@ -93,18 +93,24 @@ func resolveOutputCapabilities(
 	if columns <= 0 {
 		columns = 80
 	}
-	truecolor := detectTruecolor(getenv)
 	if mode == conversationModeREPL && managedREPL {
 		return outputCapabilities{
 			surface:       outputSurfaceManagedTUI,
 			imageProtocol: termimg.DetectProtocol(getenv),
 			columns:       columns,
-			truecolor:     truecolor,
+			truecolor:     detectTruecolor(getenv),
 		}
 	}
+	return resolveLineOutputCapabilities(stdoutTTY, columns, getenv)
+}
 
+func resolveLineOutputCapabilities(tty bool, columns int, getenv func(string) string) outputCapabilities {
+	if columns <= 0 {
+		columns = 80
+	}
+	truecolor := detectTruecolor(getenv)
 	termName := strings.TrimSpace(getenv("TERM"))
-	if !stdoutTTY || strings.EqualFold(termName, "dumb") {
+	if !tty || strings.EqualFold(termName, "dumb") {
 		return outputCapabilities{surface: outputSurfaceLineRaw, columns: columns, truecolor: truecolor}
 	}
 
@@ -119,4 +125,15 @@ func resolveOutputCapabilities(
 		caps.imageProtocol = termimg.ProtocolNone
 	}
 	return caps
+}
+
+func resolveStderrMediaCapabilities(stdoutCaps outputCapabilities, stderrTTY bool, getenv func(string) string) outputCapabilities {
+	if stdoutCaps.rendersLineANSI() || !stderrTTY {
+		return stdoutCaps
+	}
+	columns := stdoutCaps.columns
+	if width, _, err := term.GetSize(int(os.Stderr.Fd())); err == nil && width > 0 {
+		columns = width
+	}
+	return resolveLineOutputCapabilities(true, columns, getenv)
 }

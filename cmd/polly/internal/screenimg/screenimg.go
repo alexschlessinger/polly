@@ -153,21 +153,56 @@ func Render(src Source, fg, bg tcellcolor.Color, overlays ...Overlay) *image.RGB
 	return img
 }
 
-// SavePNG writes the capture of src to path, creating missing parent
-// directories so a caller can name a fresh output directory.
+// SavePNG writes the capture of src to path with 0600 permissions via a
+// sibling temp file and atomic rename, creating missing parent directories
+// and never following a pre-planted symlink at path.
 func SavePNG(path string, src Source, fg, bg tcellcolor.Color, overlays ...Overlay) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return fmt.Errorf("create screenshot directory: %w", err)
-	}
-	f, err := os.Create(path)
+	tmpPath, err := SavePNGTemp(filepath.Dir(path), ".polly-screenshot-*.tmp", src, fg, bg, overlays...)
 	if err != nil {
-		return fmt.Errorf("create screenshot: %w", err)
+		return err
 	}
-	defer f.Close()
-	if err := png.Encode(f, Render(src, fg, bg, overlays...)); err != nil {
-		return fmt.Errorf("encode screenshot: %w", err)
+	if err := os.Rename(tmpPath, path); err != nil {
+		_ = os.Remove(tmpPath)
+		return fmt.Errorf("write screenshot: %w", err)
 	}
 	return nil
+}
+
+// SavePNGTemp writes the capture of src to a freshly created 0600 file in dir
+// matching pattern (via os.CreateTemp, which uses O_CREATE|O_EXCL), returning
+// the absolute path of the created file.
+func SavePNGTemp(dir, pattern string, src Source, fg, bg tcellcolor.Color, overlays ...Overlay) (string, error) {
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return "", fmt.Errorf("create screenshot directory: %w", err)
+	}
+	f, err := os.CreateTemp(dir, pattern)
+	if err != nil {
+		return "", fmt.Errorf("create screenshot: %w", err)
+	}
+	path := f.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(path)
+		}
+	}()
+	if err := f.Chmod(0o600); err != nil {
+		_ = f.Close()
+		return "", fmt.Errorf("chmod screenshot: %w", err)
+	}
+	if err := png.Encode(f, Render(src, fg, bg, overlays...)); err != nil {
+		_ = f.Close()
+		return "", fmt.Errorf("encode screenshot: %w", err)
+	}
+	if err := f.Close(); err != nil {
+		return "", fmt.Errorf("close screenshot: %w", err)
+	}
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return "", fmt.Errorf("resolve screenshot path: %w", err)
+	}
+	cleanup = false
+	return abs, nil
 }
 
 // CellSize is the pixel box one screen cell occupies in a capture, measured from

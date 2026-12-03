@@ -10,7 +10,6 @@ import (
 
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/markdown"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/style"
-	rw "github.com/mattn/go-runewidth"
 	cellui "github.com/metaspartan/gotui/v5"
 	"golang.org/x/term"
 )
@@ -123,7 +122,7 @@ func lineOutputWidth(s string) int {
 		}
 		plain.WriteRune(r)
 	}
-	return rw.StringWidth(plain.String())
+	return style.StringWidth(plain.String())
 }
 
 func (ui *lineTurnUI) answerSizeLocked() (int, int) {

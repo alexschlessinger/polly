@@ -402,7 +402,7 @@ func TestPrintedImagePreviewsStayOffStdout(t *testing.T) {
 	ui, out, status := activityTestUI(t, true, &Config{})
 	path := t.TempDir() + "/image.png"
 	writeImageFixture(t, path, 8, 4)
-	ui.activity.imageCaps = outputCapabilities{surface: outputSurfaceLineANSI, imageProtocol: termimg.ProtocolKitty, columns: 80}
+	ui.stderrCaps = outputCapabilities{surface: outputSurfaceLineANSI, imageProtocol: termimg.ProtocolKitty, columns: 80}
 	ui.AppendToolMedia(messages.ChatMessageToolCall{}, []style.Image{{Path: path, Alt: "inspected", Width: 8, Height: 4, Inspection: true}})
 	if strings.Count(status.String(), "\x1b_Ga=T") != 1 {
 		t.Fatal("inspection did not display its preview")

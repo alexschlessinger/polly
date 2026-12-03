@@ -174,6 +174,38 @@ func TestSavePNGDecodesAndCreatesDirectories(t *testing.T) {
 	}
 }
 
+func TestSavePNGUses0600AndDoesNotFollowSymlink(t *testing.T) {
+	dir := t.TempDir()
+	victim := filepath.Join(dir, "victim.txt")
+	if err := os.WriteFile(victim, []byte("untouched"), 0o600); err != nil {
+		t.Fatalf("write victim: %v", err)
+	}
+	target := filepath.Join(dir, "screen.png")
+	if err := os.Symlink(victim, target); err != nil {
+		t.Fatalf("create symlink: %v", err)
+	}
+	if err := SavePNG(target, fakeSource{w: 2, h: 2}, DefaultForeground, DefaultBackground); err != nil {
+		t.Fatalf("SavePNG: %v", err)
+	}
+	gotVictim, err := os.ReadFile(victim)
+	if err != nil {
+		t.Fatalf("read victim: %v", err)
+	}
+	if string(gotVictim) != "untouched" {
+		t.Fatalf("SavePNG followed symlink and overwrote victim: %q", gotVictim)
+	}
+	info, err := os.Lstat(target)
+	if err != nil {
+		t.Fatalf("lstat target: %v", err)
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		t.Fatal("target remained a symlink after atomic rename")
+	}
+	if perm := info.Mode().Perm(); perm != 0o600 {
+		t.Fatalf("screenshot permissions = %o, want 0600", perm)
+	}
+}
+
 func TestRenderRejectsEmptyGrid(t *testing.T) {
 	img := Render(fakeSource{}, DefaultForeground, DefaultBackground)
 	if got := img.Bounds(); got != image.Rect(0, 0, 0, 0) {

@@ -32,6 +32,7 @@ type lineTurnUI struct {
 	// prompt, as a review of /sandbox-init's proposals needs.
 	input                    *bufio.Reader
 	capabilities             outputCapabilities
+	stderrCaps               outputCapabilities
 	imageBaseDir             string
 	markdownBuffer           strings.Builder
 	bufferSeparator          bool
@@ -65,13 +66,15 @@ type lineTurnUI struct {
 
 func newLineTurnUIWithCapabilities(config *Config, inputReader *bufio.Reader, capabilities outputCapabilities) *lineTurnUI {
 	baseDir, _ := os.Getwd()
+	stderrTTY := terminalFD(int(os.Stderr.Fd()))
 	ui := &lineTurnUI{
 		config:       config,
 		writer:       os.Stdout,
 		errWriter:    os.Stderr,
 		capabilities: capabilities,
+		stderrCaps:   resolveStderrMediaCapabilities(capabilities, stderrTTY, os.Getenv),
 		imageBaseDir: baseDir,
-		stderrTTY:    terminalFD(int(os.Stderr.Fd())),
+		stderrTTY:    stderrTTY,
 		stdoutTTY:    terminalFD(int(os.Stdout.Fd())),
 	}
 	// Two TTYs are one screen: /dev/tty and /dev/ttysNNN stat differently
@@ -388,12 +391,12 @@ func (ui *lineTurnUI) AppendToolMedia(_ messages.ChatMessageToolCall, images []s
 	if ui.activity != nil {
 		ui.activity.images += len(images)
 	}
-	caps := ui.capabilities
-	if ui.activity != nil {
-		caps = ui.activity.imageCaps
+	caps := ui.stderrCaps
+	if caps == (outputCapabilities{}) {
+		caps = ui.capabilities
 	}
 	for _, img := range images {
-		ui.activityLineLocked("    " + style.ImageCaptionText(img))
+		ui.activityLineLocked("    "+style.ImageCaptionText(img), false)
 		if !ui.interactive || !caps.rendersLineANSI() || !ui.stderrTTY {
 			continue
 		}
@@ -404,20 +407,20 @@ func (ui *lineTurnUI) AppendToolMedia(_ messages.ChatMessageToolCall, images []s
 }
 
 func (ui *lineTurnUI) AppendWarning(text string) {
-	ui.appendActivityLine("Warning: " + text)
+	ui.appendActivityLine("Warning: "+text, true)
 }
 
 func (ui *lineTurnUI) AppendNotice(text string) {
-	ui.appendActivityLine(text)
+	ui.appendActivityLine(text, false)
 }
 
 // appendActivityLine prints a line about the turn on stderr in interactive
 // mode, or folds it into the transient one-shot live status line.
-func (ui *lineTurnUI) appendActivityLine(text string) {
+func (ui *lineTurnUI) appendActivityLine(text string, alert bool) {
 	ui.toolMu.Lock()
 	defer ui.toolMu.Unlock()
 	if !ui.interactive {
-		ui.activityLineLocked(text)
+		ui.activityLineLocked(text, alert)
 		return
 	}
 	ui.clearActivityLocked()
@@ -430,7 +433,7 @@ func (ui *lineTurnUI) appendActivityLine(text string) {
 		fmt.Fprintln(ui.writer)
 		ui.endsWithNewline = true
 	}
-	ui.activityLineLocked(text)
+	ui.activityLineLocked(text, alert)
 }
 
 func (ui *lineTurnUI) RecordTurnTokens(in, out int, estimated bool) {
