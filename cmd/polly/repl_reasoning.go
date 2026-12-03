@@ -85,7 +85,7 @@ func (m *replModel) appendReasoningTail(record *reasoningRecord, text string, se
 	record.beginSegment(m.turnStep, m.turnStepAt, m.turnStepKnown, segmentBreak, m.followThoughts && m.busy && !m.hydrating)
 	record.trimSegments(appendReasoningTail(record, text, segmentBreak))
 	if record.tailVersion != version {
-		m.visual.invalidate()
+		m.visual.invalidateRecords([]int64{record.id}, nil)
 	}
 }
 

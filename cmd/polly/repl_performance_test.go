@@ -146,6 +146,10 @@ func BenchmarkHiddenAssistantFinalization(b *testing.B) {
 }
 
 func buildHistoryModelForStreamBench(turns int) *replModel {
+	return buildHistoryModelWithCallIDs(turns, func(i int) string { return fmt.Sprintf("c-%d", i) })
+}
+
+func buildHistoryModelWithCallIDs(turns int, callID func(int) string) *replModel {
 	m := newReplModel()
 	for i := range turns {
 		m.activityTurn++
@@ -155,7 +159,7 @@ func buildHistoryModelForStreamBench(turns int) *replModel {
 		m.appendReasoningTail(thought, "Check the implementation details and verify edge cases.", false)
 		thought.elapsed = time.Second
 		m.refreshReasoningRecord(thought, 100)
-		call := messages.ChatMessageToolCall{ID: fmt.Sprintf("c-%d", i), Name: "read_file", Arguments: fmt.Sprintf(`{"path":"pkg/file_%d.go"}`, i)}
+		call := messages.ChatMessageToolCall{ID: callID(i), Name: "read_file", Arguments: fmt.Sprintf(`{"path":"pkg/file_%d.go"}`, i)}
 		row := toolDisclosureRow{callID: call.ID, label: toolLabel(call), settled: true, step: 0}
 		row.setCall(call)
 		row.setPresentation(newToolPresentation(toolPresentationInput{
@@ -250,6 +254,86 @@ func TestActivityCacheMatchesFullRebuild(t *testing.T) {
 	if !reflect.DeepEqual(bulkCached, bulkFull) {
 		t.Fatal("layout-only rebuild differed from full rebuild after Ctrl-O")
 	}
+}
+
+// A provider that reuses call IDs gives chunks of two lines one fold key, so
+// a fold set on one line is the other line's fold too.
+func TestChunkToggleReachesEveryLineSharingItsKey(t *testing.T) {
+	m := buildHistoryModelWithCallIDs(3, func(int) string { return "call_0" })
+	m.placeDisclosures(fullViewport(len(m.transcriptRows(100)), 100))
+	placements := m.disclosurePlacements[turnfmt.ActivityAll]
+	if len(placements) < 2 || placements[0].key != placements[1].key {
+		t.Fatalf("expected the lines' chunks to share one fold key, got %+v", placements)
+	}
+	for _, open := range []bool{true, false} {
+		target := placements[0]
+		m.setChunkOpen(target.key, target.thoughtIDs, target.recordIDs, 100, open)
+		cached := transcriptRowsText(m.transcriptRows(100))
+		m.visual.invalidate()
+		if full := transcriptRowsText(m.transcriptRows(100)); !reflect.DeepEqual(cached, full) {
+			t.Fatalf("open=%v: lines sharing the fold key differed from a full rebuild\ncached: %q\nfull:   %q", open, cached, full)
+		}
+	}
+}
+
+// Thinking deltas and a caret pulse over a still-empty stream entry change no
+// settled activity line, so neither may drop the activity caches.
+func TestStreamAndThinkingKeepActivityCaches(t *testing.T) {
+	m := buildHistoryModelForStreamBench(6)
+	m.busy = true
+	m.state = turnfmt.StateStreaming
+	m.turnStarted = time.Now()
+	m.activityTurn++
+	m.appendUserPrompt("Explain streaming")
+	m.markTurnPrompt()
+	m.transcriptRows(100)
+	settled := len(m.visual.activityCache)
+	if settled == 0 {
+		t.Fatal("expected settled activity lines in the cache")
+	}
+	check := func(step string) {
+		t.Helper()
+		if m.visual.dirtyAll {
+			t.Fatalf("%s: marked the whole transcript dirty", step)
+		}
+		cached := transcriptRowsText(m.transcriptRows(100))
+		if got := len(m.visual.activityCache); got < settled {
+			t.Fatalf("%s: activity cache fell from %d lines to %d", step, settled, got)
+		}
+		m.visual.invalidate()
+		if full := transcriptRowsText(m.transcriptRows(100)); !reflect.DeepEqual(cached, full) {
+			t.Fatalf("%s: cached rebuild differed from a full rebuild\ncached: %q\nfull:   %q", step, cached, full)
+		}
+	}
+
+	thought := m.newReasoningRecord(false)
+	m.turnReasoningID = thought.id
+	m.turnReasoningIDs = append(m.turnReasoningIDs, thought.id)
+	m.transcriptRows(100)
+	for _, delta := range []string{"Weigh the options. ", "Then check the edge cases.\n", "Settle on the fast path."} {
+		m.appendReasoningTail(thought, delta, false)
+		m.refreshReasoningRecord(thought, 100)
+		check("thinking delta " + delta)
+	}
+
+	// No stream entry yet, then one that is still empty.
+	m.streamCursorFrame = style.Styled(streamCursorGlyph, "accent", "bold")
+	m.visual.invalidateStream(m.currentAssistant)
+	check("caret pulse with no stream entry")
+	// An unclosed emphasis run is held back, so the entry exists with no
+	// visible text and there is no stream block to patch.
+	m.appendAssistant("**Held")
+	m.renderPendingMarkdown()
+	m.transcriptRows(100)
+	if m.currentAssistant < 0 || m.transcript[m.currentAssistant].text != "" || m.visual.streamBlockValid {
+		t.Fatalf("expected an empty stream entry with no stream block, got %q", m.transcript[m.currentAssistant].text)
+	}
+	m.streamCursorFrame = ""
+	m.visual.invalidateStream(m.currentAssistant)
+	check("caret pulse over an empty stream entry")
+	m.appendAssistant(" back** and then shown.")
+	m.renderPendingMarkdown()
+	check("first visible chunk of the stream")
 }
 
 func TestVisualCacheReachesNoRecord(t *testing.T) {

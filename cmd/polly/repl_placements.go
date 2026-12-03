@@ -165,7 +165,7 @@ func (m *replModel) setChunkOpen(key string, thoughtIDs, toolIDs []int64, width 
 			m.chunkFolds = make(map[string]bool)
 		}
 		m.chunkFolds[key] = open
-		m.visual.invalidateRecords(thoughtIDs, toolIDs)
+		m.visual.invalidateFold(key, thoughtIDs, toolIDs)
 	})
 }
 

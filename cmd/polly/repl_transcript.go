@@ -543,8 +543,12 @@ type transcriptVisualCache struct {
 	dirtyLayout    bool
 	dirtyReasoning map[int64]bool
 	dirtyTools     map[int64]bool
-	activityCache  map[string]cachedActivityBlock
-	chunksCache    map[string]cachedChunksEntry
+	// dirtyFolds are the chunk folds set by hand since the last build. A fold
+	// is keyed by its chunk, not by its line, and two lines can hold a chunk
+	// of one key, so a cached line is checked against these as well.
+	dirtyFolds    map[string]bool
+	activityCache map[string]cachedActivityBlock
+	chunksCache   map[string]cachedChunksEntry
 
 	// epoch is the style epoch the rows were parsed under. The rows hold
 	// resolved ui.Cells, so a theme change makes them stale even though the
@@ -581,14 +585,15 @@ func (c *transcriptVisualCache) invalidateLayout() {
 	c.revision++
 }
 
+// invalidateStream marks a change to the streaming assistant entry alone. With
+// no stream block to patch (the entry is still empty, or there is none) the
+// rows are rebuilt, but no settled activity line reads the stream, so the
+// activity and chunk caches stay.
 func (c *transcriptVisualCache) invalidateStream(entryIdx int) {
 	if c.valid {
 		c.streamOnly = entryIdx >= 0 && c.streamBlockValid && c.streamBlockEntry == entryIdx && c.streamBlockIdx >= 0 && c.streamBlockIdx < len(c.blocks)
-		c.dirtyAll = !c.streamOnly
-		c.dirtyLayout = false
 	} else if c.streamOnly && (!c.streamBlockValid || c.streamBlockEntry != entryIdx) {
 		c.streamOnly = false
-		c.dirtyAll = true
 	}
 	c.valid = false
 	c.revision++
@@ -645,6 +650,29 @@ func (c *transcriptVisualCache) invalidateRecords(reasoningIDs, toolIDs []int64)
 	c.revision++
 }
 
+// invalidateFold marks the fold of the chunk named key changed, on the line
+// that carries the records given and on any other line with a chunk of that
+// key.
+func (c *transcriptVisualCache) invalidateFold(key string, reasoningIDs, toolIDs []int64) {
+	c.invalidateRecords(reasoningIDs, toolIDs)
+	if c.dirtyFolds == nil {
+		c.dirtyFolds = map[string]bool{}
+	}
+	c.dirtyFolds[key] = true
+}
+
+func (c *transcriptVisualCache) hasDirtyFold(marks []chunkMark) bool {
+	if len(c.dirtyFolds) == 0 {
+		return false
+	}
+	for i := range marks {
+		if c.dirtyFolds[marks[i].key] {
+			return true
+		}
+	}
+	return false
+}
+
 func (c *transcriptVisualCache) hasDirtyRecord(reasoningIDs, toolIDs []int64) bool {
 	for _, id := range reasoningIDs {
 		if c.dirtyReasoning[id] {
@@ -664,6 +692,7 @@ func (c *transcriptVisualCache) resetSubcaches() {
 	c.chunksCache = nil
 	c.dirtyReasoning = nil
 	c.dirtyTools = nil
+	c.dirtyFolds = nil
 	c.streamBlockValid = false
 }
 
@@ -862,6 +891,7 @@ func (m *replModel) transcriptRowsAt(width int, now time.Time) [][]ui.Cell {
 	c.streamOnly = false
 	clear(c.dirtyReasoning)
 	clear(c.dirtyTools)
+	clear(c.dirtyFolds)
 	c.valid = true
 	return c.rows
 }

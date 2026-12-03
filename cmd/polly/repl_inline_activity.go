@@ -43,13 +43,9 @@ func (m *replModel) renderInspectionImages(images []style.Image, width int) stri
 	return style.RenderInspectionImageStrips(images, cols, content)
 }
 
-// layoutInlineActivityBlocks lays adjacent thought, tool, agent, and image
-// records out as one activity line: a header row for each chunk of the work,
-// and under an open header the chunk's rows, as the turn made them.
-func (m *replModel) layoutInlineActivityBlocks(blocks []transcriptDisplayBlock, width int, now time.Time) []transcriptDisplayBlock {
-	return m.layoutInlineActivityBlocksWithCache(blocks, width, now, false, false, false)
-}
-
+// layoutInlineActivityBlocksWithCache lays adjacent thought, tool, agent, and
+// image records out as one activity line: a header row for each chunk of the
+// work, and under an open header the chunk's rows, as the turn made them.
 func (m *replModel) layoutInlineActivityBlocksWithCache(blocks []transcriptDisplayBlock, width int, now time.Time, populateCache, useActivityCache, useChunksCache bool) []transcriptDisplayBlock {
 	if width < 1 {
 		width = 80
@@ -94,7 +90,8 @@ func (m *replModel) layoutInlineActivityBlocksWithCache(blocks []transcriptDispl
 				cached.activityTurn == block.activityTurn &&
 				slices.Equal(cached.reasoningIDs, block.reasoningIDs) &&
 				slices.Equal(cached.toolDisclosureIDs, block.toolDisclosureIDs) &&
-				style.ImagesEqual(cached.baseImages, block.images) {
+				style.ImagesEqual(cached.baseImages, block.images) &&
+				!m.visual.hasDirtyFold(cached.marks) {
 				*block = cached.toDisplayBlock()
 				nextActivityCache[block.key] = cached
 				if ch, ok := m.visual.chunksCache[block.key]; ok {
@@ -311,7 +308,7 @@ func (m *replModel) isCurrentActivityBlock(block *transcriptDisplayBlock) bool {
 	return thought != nil && slices.Contains(block.reasoningIDs, thought.id)
 }
 
-// layoutInlineActivityBlock writes one activity line: its chunks in the
+// layoutInlineActivityBlockWithChunks writes one activity line: its chunks in the
 // order the work happened, each a header row, and under an open header one
 // row per call and per thought, then the chunk's agents and viewed images.
 // Folding changes how much of the work shows, never its order. A thought
@@ -320,10 +317,6 @@ func (m *replModel) isCurrentActivityBlock(block *transcriptDisplayBlock) bool {
 // earlier runs. The headers, the thought rows and the call rows are the
 // line's controls; where each one landed is recorded in logical lines of the
 // text, which the wrap pass turns into display rows.
-func (m *replModel) layoutInlineActivityBlock(block *transcriptDisplayBlock, width int, now time.Time) {
-	m.layoutInlineActivityBlockWithChunks(block, width, now, m.isCurrentActivityBlock(block), nil)
-}
-
 func (m *replModel) layoutInlineActivityBlockWithChunks(block *transcriptDisplayBlock, width int, now time.Time, isCurrent bool, precomputed []activityChunk) {
 	if precomputed != nil {
 		block.chunks = precomputed
