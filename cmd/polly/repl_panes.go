@@ -454,6 +454,14 @@ func (r *managedREPL) listenPanes() error {
 	return nil
 }
 
+func paneScreenOptions(term string) []tcell.TerminfoScreenOption {
+	opts := []tcell.TerminfoScreenOption{tcell.OptSanitizeContent(true)}
+	if term != "" {
+		opts = append(opts, tcell.OptTerm(term))
+	}
+	return opts
+}
+
 // greetPane turns a proxy's connection into a screen off the event loop,
 // since starting one waits on the terminal's answers, and hands it over.
 func (r *managedREPL) greetPane(conn net.Conn) {
@@ -490,12 +498,8 @@ func (r *managedREPL) greetPane(conn net.Conn) {
 		_ = conn.Close()
 		return
 	}
-	var opts []tcell.TerminfoScreenOption
-	if term != "" {
-		opts = append(opts, tcell.OptTerm(term))
-	}
 	ptty := panes.NewTTY(conn, size)
-	screen, err := tcell.NewTerminfoScreenFromTty(ptty, opts...)
+	screen, err := tcell.NewTerminfoScreenFromTty(ptty, paneScreenOptions(term)...)
 	if err == nil {
 		if err = screen.Init(); err != nil {
 			screen = nil
@@ -606,9 +610,10 @@ func (r *managedREPL) launch(x panes.Exec, place panes.Place, label string, done
 // syncViewPane keeps the pane in step with the visible workspace's view: open
 // while the view is, on a screen of its own. Every render starts here, so a
 // view opened, closed or left behind by a tab switch is followed within the
-// frame. Until a new pane's proxy connects the view stays in polly's frame so
-// it never vanishes during startup or failure; a pane that cannot be opened
-// hands the view back to the frame for good.
+// frame. While a new pane is opening or connecting (including during Alt-P
+// dock/float transitions), framed() stays false so polly's own TUI frame does
+// not flash on the main screen; if opening or connecting fails with no host
+// window left, failPane clears the pane and hands the view back to the frame.
 func (r *managedREPL) syncViewPane() {
 	h := &r.panes
 	want := h.hosts(floatView) && len(r.tabs) > 0 && r.workspace().inspector.open
@@ -699,22 +704,32 @@ func (r *managedREPL) openPane() {
 }
 
 // failPane gives up on the host's panes of the kind that failed for this run,
-// docked ones or floating ones: the next frame shows the view on polly's own
-// screen, where it stays. p is the pane that failed, nil when none got as far
-// as existing; a pane already replaced is not the run's failure.
+// docked ones or floating ones: when a docked pane fails while floating windows
+// remain available, it retries as a floating window; otherwise the next frame
+// shows the view on polly's own screen, where it stays. p is the pane that
+// failed, nil when none got as far as existing; a pane already replaced is not
+// the run's failure.
 func (r *managedREPL) failPane(p *satellitePane, err error) {
 	h := &r.panes
 	if p != nil && h.pane != p {
 		return
 	}
+	wasDocked := p != nil && p.docked
 	what := "pane"
-	if p != nil && !p.docked {
+	switch {
+	case p == nil:
+		h.dockless, h.floatless = true, true
+	case !p.docked:
 		h.floatless, what = true, "floating window"
-	} else {
+	default:
 		h.dockless = true
 	}
 	name := h.opener.Words().Name
 	r.closePane()
+	if wasDocked && h.hosts(floatView) && len(r.tabs) > 0 && r.workspace().inspector.open {
+		r.openPane()
+		return
+	}
 	r.model.mu.Lock()
 	r.model.appendNoticeLine(name + " " + what + " unavailable, showing the view here · " + err.Error())
 	r.model.mu.Unlock()

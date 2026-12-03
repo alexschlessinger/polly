@@ -13,6 +13,25 @@ import (
 	ui "github.com/metaspartan/gotui/v5"
 )
 
+func mainScreenOptions() []tcell.TerminfoScreenOption {
+	return []tcell.TerminfoScreenOption{tcell.OptSanitizeContent(true)}
+}
+
+// initMainScreen mirrors gotui's ui.Init() while enabling tcell content
+// sanitization so control characters passed through Put/PutStr are stripped.
+func initMainScreen() error {
+	screen, err := tcell.NewScreen(mainScreenOptions()...)
+	if err != nil {
+		return err
+	}
+	if err := screen.Init(); err != nil {
+		return err
+	}
+	ui.DefaultBackend.Screen = screen
+	ui.Screen = screen
+	return nil
+}
+
 func (r *managedREPL) Run(ctx context.Context, runTurn turnRunner) error {
 	// The screen this run paints on: the terminal's own, or an off-screen
 	// terminal emulator when a shot script supplies the input.
@@ -21,19 +40,16 @@ func (r *managedREPL) Run(ctx context.Context, runTurn turnRunner) error {
 			return err
 		}
 	} else if r.headless == nil {
-		if err := ui.Init(); err != nil {
+		if err := initMainScreen(); err != nil {
 			return err
 		}
 	} else if err := r.headless.installScreen(); err != nil {
 		return err
 	}
-	// gotui inits the tcell screen with a white default foreground, and tcell
-	// substitutes that default for any cell drawn with the zero style — which is
-	// exactly our ColorClear body text (input + LLM responses). Reset the screen
-	// default to all-defaults so unstyled text emits the terminal's own
-	// foreground (SGR 39) and follows the theme instead of being forced white.
-	// themedScreen then substitutes the theme's surface roles for those
-	// defaults; with both at inherit it is the same all-defaults style.
+	// themedScreen substitutes the theme's surface roles for zero-style cells
+	// (ColorClear body text: input + LLM responses); with both roles at inherit,
+	// syncThemeSurface() leaves the screen default at all-defaults (SGR 39/49)
+	// so unstyled text follows the terminal's own theme.
 	ui.DefaultBackend.Screen = themedScreen{r.painter.track(ui.DefaultBackend.Screen)}
 	syncThemeSurface()
 	// Motion reports route inspector navigation by pointer position and allow

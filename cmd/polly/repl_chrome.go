@@ -71,10 +71,11 @@ func (r *managedREPL) splitColumn(width int) int {
 
 // framed reports whether the inspected view is open in the frame polly paints
 // beside the conversation. Everything in this file hangs on it: a view shown
-// on a screen of its own (viewDetached) is open with no frame, and the main
-// screen is laid out, painted and clicked as if it had no inspector.
+// on a screen of its own (viewDetached), or waiting on an external host pane
+// to open or connect, is open with no frame, and the main screen is laid out,
+// painted and clicked as if it had no inspector.
 func (r *managedREPL) framed() bool {
-	return len(r.tabs) > 0 && r.workspace().inspector.open && !r.viewDetached
+	return len(r.tabs) > 0 && r.workspace().inspector.open && !r.viewDetached && r.panes.pane == nil && !r.panes.hosts(floatView)
 }
 
 // handleFramedEvent applies a main-screen event to the framed view: the keys

@@ -17,6 +17,8 @@ import (
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/panes"
 	"github.com/alexschlessinger/pollytool/internal/scratch"
 	"github.com/alexschlessinger/pollytool/swarm"
+	"github.com/gdamore/tcell/v3"
+	"github.com/gdamore/tcell/v3/vt"
 	ui "github.com/metaspartan/gotui/v5"
 )
 
@@ -93,6 +95,8 @@ type fakePanes struct {
 	tiled [][][]string
 	grown []string
 	err   error
+	// dockErr fails Dock calls alone so tests can exercise docked->float fallback.
+	dockErr error
 	// arrangeErr fails a move alone: the windows still open.
 	arrangeErr error
 	// questions are those put to the user, and lists the choices of each.
@@ -195,13 +199,17 @@ func (f *fakePanes) Dock(_ context.Context, argv []string, _, under string, shar
 	f.opened = append(f.opened, argv)
 	f.docks = append(f.docks, fakeDock{under: under, share: share})
 	id := fmt.Sprintf("pane-%d", len(f.opened))
-	if f.err == nil {
+	err := f.dockErr
+	if err == nil {
+		err = f.err
+	}
+	if err == nil {
 		if f.panes == nil {
 			f.panes = map[string]panes.DockState{}
 		}
 		f.panes[id] = panes.DockDocked
 	}
-	return id, f.err
+	return id, err
 }
 
 func (f *fakePanes) Docked(_ context.Context, ids []string) ([]panes.DockState, error) {
@@ -328,6 +336,12 @@ func (f *fakePanes) opens() int {
 func (f *fakePanes) setErr(err error) {
 	f.mu.Lock()
 	f.err = err
+	f.mu.Unlock()
+}
+
+func (f *fakePanes) setDockErr(err error) {
+	f.mu.Lock()
+	f.dockErr = err
 	f.mu.Unlock()
 }
 
@@ -633,5 +647,43 @@ func TestAHostWithoutFloatingWindowsStillDocks(t *testing.T) {
 	pumpUI(t, r, func() bool { return len(fake.docksOpened()) == 1 })
 	if p := r.panes.floatOf(floatChecklist); p == nil || p.own || !p.docked {
 		t.Fatalf("the docked checklist is not a pane of the host's: %+v", p)
+	}
+}
+
+func TestScreenOptionsEnableOptSanitizeContent(t *testing.T) {
+	cases := []struct {
+		name string
+		opts []tcell.TerminfoScreenOption
+	}{
+		{"main", append([]tcell.TerminfoScreenOption{tcell.OptTerm("xterm-256color")}, mainScreenOptions()...)},
+		{"pane", paneScreenOptions("xterm-256color")},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			term := vt.NewMockTerm(vt.MockOptSize{X: 20, Y: 4}, vt.MockOptColors(256))
+			screen, err := tcell.NewTerminfoScreenFromTty(term, tc.opts...)
+			if err != nil {
+				_ = term.Close()
+				t.Fatalf("NewTerminfoScreenFromTty: %v", err)
+			}
+			if err := screen.Init(); err != nil {
+				_ = term.Close()
+				t.Fatalf("Init: %v", err)
+			}
+			defer screen.Fini()
+
+			screen.PutStr(0, 0, "ok\x1b[31m!\x07")
+			var row strings.Builder
+			for x := range 20 {
+				text, _, _ := screen.Get(x, 0)
+				if strings.ContainsAny(text, "\x1b\x07") {
+					t.Fatalf("cell %d retained control rune: %q", x, text)
+				}
+				row.WriteString(text)
+			}
+			if !strings.HasPrefix(row.String(), "ok") {
+				t.Fatalf("printable content lost: %q", row.String())
+			}
+		})
 	}
 }

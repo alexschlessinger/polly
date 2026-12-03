@@ -14,6 +14,7 @@ import (
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/headlessscreen"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/style"
 	"github.com/alexschlessinger/pollytool/llm"
+	"github.com/alexschlessinger/pollytool/messages"
 	ui "github.com/metaspartan/gotui/v5"
 )
 
@@ -691,5 +692,93 @@ func TestDiscardDialogRunsItsCancelHook(t *testing.T) {
 	discardDialog(inner)
 	if cancelled != 1 {
 		t.Fatal("a sub-dialog's cancel hook ran with no window to return to")
+	}
+}
+
+func TestReviewAgentApprovalOpensInHostedDialogAndFallsBack(t *testing.T) {
+	store := testOpenMemoryStore(t, nil)
+	r := newTabTestREPL(t, store, "root", "agent")
+	fake := hostPanes(t, r)
+	r.panes.block = "block-of-polly"
+	root, child := r.tabs[0], r.tabs[1]
+	child.parent, child.parentName, child.workspaceRoot = root, root.name, false
+	r.showTab(0)
+	child.model.busy = true
+	defer func() { child.model.busy = false }()
+
+	target := tabViewTarget(child)
+	reply := make(chan []bool, 1)
+	child.model.approval = &approvalState{
+		calls: []messages.ChatMessageToolCall{
+			{ID: "call-1", Name: "bash", Arguments: `{"command":"echo hi"}`},
+			{ID: "call-2", Name: "bash", Arguments: `{"command":"echo bye"}`},
+		},
+		reply: reply,
+	}
+
+	// Simulate triggering approval review from a detached host view pane.
+	r.viewDetached = true
+	r.reviewAgentApproval(target)
+	r.applyTabRequests()
+
+	if r.model.modal != nil {
+		t.Fatal("agent approval opened over polly's own screen instead of hosted dialog")
+	}
+	p, screen := floatScreen(t, r, floatApproval, 88, 16)
+	if p.own || !p.panel.dialog || !p.want.center {
+		t.Fatalf("hosted approval pane flags wrong: own=%v dialog=%v center=%v", p.own, p.panel.dialog, p.want.center)
+	}
+	if labels := fake.getFloatLabels(); len(labels) != 1 || labels[0] != "polly approval" {
+		t.Fatalf("approval float labels = %v, want [polly approval]", labels)
+	}
+	if focus := fake.getFloatFocus(); len(focus) != 1 || !focus[0] {
+		t.Fatalf("approval float focus = %v, want [true]", focus)
+	}
+	if len(fake.focuses()) != 0 {
+		t.Fatalf("hosted approval called comeForward/Focus unexpectedly: %v", fake.focuses())
+	}
+	if text := screenText(t, screen); !strings.Contains(text, "Approval · agent · bash") || !strings.Contains(text, "Allow this call") {
+		t.Fatalf("hosted approval did not render expected content:\n%s", text)
+	}
+
+	// Approve the first call: second call opens in a fresh hosted dialog.
+	floatKey(r, p, "<Down>")
+	floatKey(r, p, "<Enter>")
+	for r.applyTabRequests() {
+	}
+	p2, screen2 := floatScreen(t, r, floatApproval, 88, 16)
+	if p2 == p || !strings.Contains(screenText(t, screen2), "echo bye") {
+		t.Fatalf("second approval call did not open in hosted dialog:\n%s", screenText(t, screen2))
+	}
+	floatKey(r, p2, "<Down>")
+	floatKey(r, p2, "<Enter>")
+	for r.applyTabRequests() {
+	}
+
+	select {
+	case allowed := <-reply:
+		if len(allowed) != 2 || !allowed[0] || !allowed[1] {
+			t.Fatalf("unexpected approval answers: %v", allowed)
+		}
+	default:
+		t.Fatal("agent approval answers were not delivered")
+	}
+
+	// When floating windows are unavailable, reviewAgentApproval falls back to
+	// r.openModal and calls comeForward for the detached view.
+	r.panes.floatless = true
+	reply2 := make(chan []bool, 1)
+	child.model.approval = &approvalState{
+		calls: []messages.ChatMessageToolCall{{ID: "call-3", Name: "bash"}},
+		reply: reply2,
+	}
+	beforeFocus := len(fake.focuses())
+	r.reviewAgentApproval(target)
+	r.applyTabRequests()
+	if r.model.modal == nil || !strings.Contains(r.model.modal.title, "Approval · agent · bash") {
+		t.Fatalf("floatless approval did not fall back to own modal: %v", r.model.modal)
+	}
+	if focused := fake.waitFocused(t, beforeFocus+1); focused[len(focused)-1] != "block-of-polly" {
+		t.Fatalf("fallback approval did not bring polly forward: %v", focused)
 	}
 }

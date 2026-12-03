@@ -238,3 +238,27 @@ func TestZellijArrangeAndDockedPreserveUnrelatedPlacedPanes(t *testing.T) {
 		t.Fatal("Arrange/Docked wiped an unrelated concurrently placed pane")
 	}
 }
+
+func TestProbeFallsThroughStaleZellijEnvToRex(t *testing.T) {
+	// Ensure `zellij` is unavailable so host.Home fails as with a stale env.
+	t.Setenv("PATH", t.TempDir())
+
+	opener, block, floatless := Probe(context.Background(), "", "", "3", "stale-session", "block:rex-1")
+	if opener == nil {
+		t.Fatal("Probe returned nil instead of falling through to Rex")
+	}
+	if rexHost, ok := opener.(*Rex); ok {
+		t.Cleanup(func() { _ = rexHost.CloseHost() })
+	} else {
+		t.Fatalf("Probe returned %T, want *Rex", opener)
+	}
+	if block != "block:rex-1" || floatless || opener.Words().Name != "Rex" {
+		t.Fatalf("Probe = (%q, %q, floatless=%v), want Rex at block:rex-1", opener.Words().Name, block, floatless)
+	}
+
+	// Without a Rex anchor, stale Zellij env falls back cleanly to nil.
+	opener, block, floatless = Probe(context.Background(), "", "", "3", "stale-session", "")
+	if opener != nil || block != "" || floatless {
+		t.Fatalf("Probe without Rex = (%v, %q, %v), want nil", opener, block, floatless)
+	}
+}
