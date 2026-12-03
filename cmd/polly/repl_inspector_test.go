@@ -53,7 +53,7 @@ func TestAgentInspectorShowsLaunchPromptInBody(t *testing.T) {
 	}
 	rendered := func(v *viewInstance, width int) string {
 		var rows []string
-		for _, row := range v.view.Rows(v.model, width) {
+		for _, row := range v.model.paintTranscriptRows(width) {
 			rows = append(rows, plainCells(row))
 		}
 		return strings.Join(rows, "\n")
@@ -97,7 +97,7 @@ func TestAgentInspectorShowsLaunchPromptInBody(t *testing.T) {
 				}
 			}
 			if source != nil {
-				got := rendered(&viewInstance{model: source, view: conversationView{}}, 80)
+				got := rendered(&viewInstance{model: source}, 80)
 				if !strings.Contains(got, "private launch task") {
 					t.Fatal("inspector changed the live agent transcript")
 				}
@@ -354,7 +354,7 @@ func TestInspectorSectionsAndLogicalAnchorSurviveRefreshAndEviction(t *testing.T
 		v.model.setLineOpenOf(rec, true)
 	}
 	rememberViewSections(v.model, s)
-	rows := v.view.Rows(v.model, v.geometry.width)
+	rows := v.model.paintTranscriptRows(v.geometry.width)
 	s.follow = false
 	for n, row := range rows {
 		if strings.Contains(plainCells(row), "line 060:") {
@@ -958,7 +958,7 @@ func TestParentActionClearsSearchAndWaitsForFirstRead(t *testing.T) {
 		t.Fatal("parent navigation from Agents list did not close inspector")
 	}
 	r.inspect(viewTarget{session: sessions.ViewTarget{Name: "someone-else"}})
-	i.current = &viewInstance{target: i.target, view: viewFor(i.target.kind), loading: true}
+	i.current = &viewInstance{target: i.target, loading: true}
 	r.inspectorAction("parent")
 	if !i.open {
 		t.Fatal("parent click during the first read closed the inspector")

@@ -301,7 +301,7 @@ func TestInlineActivitySmoke(t *testing.T) {
 	}
 	// The thought's own row shows its text, above the call it led.
 	clickThought(t, m, 100, settled.reasoningIDs[0], 0)
-	expanded := strings.Join(transcriptRowsText((conversationView{}).Rows(m, 100)), "\n")
+	expanded := strings.Join(transcriptRowsText(m.paintTranscriptRows(100)), "\n")
 	if !strings.Contains(expanded, "    let me think about this") || !strings.Contains(expanded, "✓ read x.go") || strings.Contains(expanded, "file contents") {
 		t.Fatalf("thought row did not show its text beside the closed call: %q", expanded)
 	}
@@ -340,7 +340,7 @@ func TestInlineActivityAggregatesUntilAssistantProse(t *testing.T) {
 	if !m.toggleDisclosureAt(p.X, p.Y, 100) {
 		t.Fatal("aggregate chunk did not open")
 	}
-	expanded := transcriptRowsText((conversationView{}).Rows(m, 100))
+	expanded := transcriptRowsText(m.paintTranscriptRows(100))
 	if len(expanded) != 6 || strings.Count(strings.Join(expanded, "\n"), thoughtGlyph+" thought") != 2 || strings.Count(strings.Join(expanded, "\n"), "✓ $ ls") != 2 {
 		t.Fatalf("open chunk wants each step's thought row above its call: %q", expanded)
 	}

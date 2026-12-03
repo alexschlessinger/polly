@@ -510,7 +510,7 @@ func TestPlanReviewPresentationAtNarrowWidth(t *testing.T) {
 	run("/plan")
 	text := "# Report\nKeep [notes] literally.\n## Steps\n- Confirm the result\n"
 	editPlanInTest(t, mustReadCommandPlan(t, c).Path, text)
-	c.replyMarkup = r.model.appendLine
+	c.managed = &testManagedCommandUI{onReplyMarkup: r.model.appendLine}
 	run("/plan review")
 	r.render()
 	frame := screenSnapshot(t, screen)

@@ -22,6 +22,7 @@ import (
 	"github.com/alexschlessinger/pollytool/messages"
 	"github.com/alexschlessinger/pollytool/schema"
 	"github.com/alexschlessinger/pollytool/sessions"
+	"github.com/alexschlessinger/pollytool/subagent"
 	"github.com/alexschlessinger/pollytool/tools"
 	"github.com/alexschlessinger/pollytool/tools/sandbox"
 	rw "github.com/mattn/go-runewidth"
@@ -31,6 +32,109 @@ import (
 type passthroughSandbox struct{}
 
 func (passthroughSandbox) Wrap(cmd *exec.Cmd) error {
+	return nil
+}
+
+// testManagedCommandUI is a lightweight managedCommandUI stub for unit tests
+// that exercise a few managed hooks without constructing a full managedREPL.
+type testManagedCommandUI struct {
+	onReplyMarkup           func(string)
+	onClearTranscript       func() error
+	onSettingsApplied       func(bool)
+	onLastTurnSummary       func() string
+	onSetContextName        func(string)
+	onPlanBusy              func() bool
+	onOpenContextPopover    func()
+	onOpenHelp              func([]string, string)
+	onPickCommandInHost     func() bool
+	onOpenKeyManager        func()
+	onOpenSetupForm         func()
+	onStartSwarmMaintenance func(label, success string, run func(context.Context) error) error
+}
+
+var _ managedCommandUI = (*testManagedCommandUI)(nil)
+
+func (u *testManagedCommandUI) replyMarkup(line string) {
+	if u.onReplyMarkup != nil {
+		u.onReplyMarkup(line)
+	}
+}
+func (u *testManagedCommandUI) clearTranscript() error {
+	if u.onClearTranscript != nil {
+		return u.onClearTranscript()
+	}
+	return nil
+}
+func (u *testManagedCommandUI) settingsApplied(resized bool) {
+	if u.onSettingsApplied != nil {
+		u.onSettingsApplied(resized)
+	}
+}
+func (u *testManagedCommandUI) lastTurnSummary() string {
+	if u.onLastTurnSummary != nil {
+		return u.onLastTurnSummary()
+	}
+	return ""
+}
+func (*testManagedCommandUI) refreshSandboxPosture()             {}
+func (*testManagedCommandUI) openSandboxTry(*sandboxTry)         {}
+func (*testManagedCommandUI) openSandboxTryPicker([]string)      {}
+func (*testManagedCommandUI) attachImage(string) (string, error) { return "", nil }
+func (u *testManagedCommandUI) setContextName(name string) {
+	if u.onSetContextName != nil {
+		u.onSetContextName(name)
+	}
+}
+func (*testManagedCommandUI) titleChanged()                                   {}
+func (*testManagedCommandUI) requestScreenshot(string)                        {}
+func (*testManagedCommandUI) themeCommand(string) []string                    { return nil }
+func (*testManagedCommandUI) planChanged(*sessions.Plan, []sessions.PlanTodo) {}
+func (u *testManagedCommandUI) planBusy() bool {
+	if u.onPlanBusy != nil {
+		return u.onPlanBusy()
+	}
+	return false
+}
+func (*testManagedCommandUI) openTodoPanel() {}
+func (u *testManagedCommandUI) openContextPopover() {
+	if u.onOpenContextPopover != nil {
+		u.onOpenContextPopover()
+	}
+}
+func (u *testManagedCommandUI) openHelp(lines []string, title string) {
+	if u.onOpenHelp != nil {
+		u.onOpenHelp(lines, title)
+	}
+}
+func (u *testManagedCommandUI) pickCommandInHost() bool {
+	if u.onPickCommandInHost != nil {
+		return u.onPickCommandInHost()
+	}
+	return false
+}
+func (*testManagedCommandUI) pickModelInHost() bool { return false }
+func (*testManagedCommandUI) editTitle()            {}
+func (u *testManagedCommandUI) openKeyManager() {
+	if u.onOpenKeyManager != nil {
+		u.onOpenKeyManager()
+	}
+}
+func (u *testManagedCommandUI) openSetupForm() {
+	if u.onOpenSetupForm != nil {
+		u.onOpenSetupForm()
+	}
+}
+func (*testManagedCommandUI) openSessionsPicker()                 {}
+func (*testManagedCommandUI) openLogin(string, bool)              {}
+func (*testManagedCommandUI) requestNewTabLocked()                {}
+func (*testManagedCommandUI) requestCloseTabLocked()              {}
+func (*testManagedCommandUI) requestSpawnLocked(subagent.Request) {}
+func (*testManagedCommandUI) toggleWall()                         {}
+func (*testManagedCommandUI) openSwarm(string)                    {}
+func (u *testManagedCommandUI) startSwarmMaintenance(label, success string, run func(context.Context) error) error {
+	if u.onStartSwarmMaintenance != nil {
+		return u.onStartSwarmMaintenance(label, success, run)
+	}
 	return nil
 }
 
@@ -668,9 +772,9 @@ func TestEffortCommand(t *testing.T) {
 	settings := &Settings{Model: "openai/gpt-5.4", ThinkingEffort: "low"}
 	applied := 0
 	ctx := &replCommandContext{
-		settings:        settings,
-		state:           &conversationState{session: session},
-		settingsApplied: func(bool) { applied++ },
+		settings: settings,
+		state:    &conversationState{session: session},
+		managed:  &testManagedCommandUI{onSettingsApplied: func(bool) { applied++ }},
 	}
 	if got := strings.Join(dispatchDefaultCommandForTest(t, "/effort", ctx), "\n"); got != "effort: low" {
 		t.Fatalf("current effort: %q", got)
@@ -697,9 +801,9 @@ func TestSetCommand(t *testing.T) {
 	settings := &Settings{Model: "anthropic/claude-sonnet-4-6"}
 	applied := 0
 	ctx := &replCommandContext{
-		settings:        settings,
-		state:           &conversationState{session: session},
-		settingsApplied: func(bool) { applied++ },
+		settings: settings,
+		state:    &conversationState{session: session},
+		managed:  &testManagedCommandUI{onSettingsApplied: func(bool) { applied++ }},
 	}
 
 	replies := dispatchDefaultCommandForTest(t, "/set temp 1.5", ctx)
@@ -775,9 +879,11 @@ func TestClearCommandOnlyClearsDisplay(t *testing.T) {
 	cleared := false
 	ctx := &replCommandContext{
 		state: &conversationState{session: session},
-		clearTranscript: func() error {
-			cleared = true
-			return nil
+		managed: &testManagedCommandUI{
+			onClearTranscript: func() error {
+				cleared = true
+				return nil
+			},
 		},
 	}
 	replies := dispatchDefaultCommandForTest(t, "/clear", ctx)
@@ -1168,5 +1274,85 @@ func TestAddDirCommandNotesSandboxOff(t *testing.T) {
 	}
 	if !slices.Equal(md.ExtraReadDirs, []string{"/opt"}) {
 		t.Fatalf("session ExtraReadDirs = %v, want the dir recorded even without a sandbox", md.ExtraReadDirs)
+	}
+}
+
+func TestManagedCommandUIWiringAndUnavailableMessages(t *testing.T) {
+	// Managed /plan review routes through managedCommandUI.replyMarkup (via
+	// newManagedReplCommandContext) and appends styled markup to the transcript.
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	store := testOpenMemoryStore(t, nil)
+	session := testAcquireSession(t, store, "plan-markup")
+	r := newManagedREPL(&Config{}, "plan-markup", 0, 0)
+	r.state = &conversationState{session: session}
+	if handled, quit := r.runCommand("/plan"); !handled || quit {
+		t.Fatalf("/plan handled=%v quit=%v", handled, quit)
+	}
+	plan, err := session.(sessions.PlanSession).GetPlan(context.Background())
+	if err != nil || plan == nil {
+		t.Fatalf("GetPlan() = %v, %v", plan, err)
+	}
+	draft := "# Plan\n## Steps\n- Verify markup wiring\n"
+	editPlanInTest(t, plan.Path, draft)
+	clearTranscriptForTest(r.model)
+	if handled, quit := r.runCommand("/plan review"); !handled || quit {
+		t.Fatalf("/plan review handled=%v quit=%v", handled, quit)
+	}
+	wantStyled := style.Styled("Plan review · "+sessions.PlanRevision(draft)[:12], "accent", "bold")
+	if raw := r.model.fullTranscript(); !strings.Contains(raw, wantStyled) {
+		t.Fatalf("managed /plan review did not emit styled markup %q in transcript: %q", wantStyled, raw)
+	}
+
+	// Managed /help routes through pickCommandInHost / openHelp; non-managed /help
+	// falls back to plain replyLines.
+	picked := false
+	var helpTitle string
+	var helpLines []string
+	managedCtx := &replCommandContext{
+		registry: defaultReplCommands,
+		managed: &testManagedCommandUI{
+			onPickCommandInHost: func() bool { return picked },
+			onOpenHelp: func(lines []string, title string) {
+				helpLines = lines
+				helpTitle = title
+			},
+		},
+	}
+	if replies := dispatchDefaultCommandForTest(t, "/help", managedCtx); len(replies) != 0 || helpTitle != "Help" || len(helpLines) == 0 {
+		t.Fatalf("managed /help without host picker: replies=%v title=%q lines=%d", replies, helpTitle, len(helpLines))
+	}
+	picked, helpTitle, helpLines = true, "", nil
+	if replies := dispatchDefaultCommandForTest(t, "/help", managedCtx); len(replies) != 0 || helpTitle != "" {
+		t.Fatalf("managed /help with host picker: replies=%v title=%q", replies, helpTitle)
+	}
+	if replies := dispatchDefaultCommandForTest(t, "/help /set", managedCtx); len(replies) != 0 || helpTitle != "Help · /set" || len(helpLines) == 0 {
+		t.Fatalf("managed /help /set: replies=%v title=%q lines=%d", replies, helpTitle, len(helpLines))
+	}
+	if replies := dispatchDefaultCommandForTest(t, "/help", &replCommandContext{}); len(replies) == 0 {
+		t.Fatal("non-managed /help produced no plain reply lines")
+	}
+
+	// Non-managed contexts preserve each uiCommand's tailored unavailable message.
+	for _, tc := range []struct {
+		cmd  string
+		want string
+	}{
+		{"/wall", "the agent wall is available only in the managed TUI"},
+		{"/model", setupFormUnavailable + "; use /set model provider/model for this session"},
+		{"/setup", setupFormUnavailable},
+		{"/keys", setupFormUnavailable},
+		{"/sessions", "session picker is available only in the managed TUI"},
+		{"/new", "multiple open sessions are available only in the managed TUI"},
+		{"/close", "multiple open sessions are available only in the managed TUI"},
+		{"/screenshot", "screenshots require the managed REPL"},
+		{"/attach a.png", "attachments require the managed REPL"},
+		{"/theme", "theme switching unavailable"},
+	} {
+		replies := dispatchDefaultCommandForTest(t, tc.cmd, &replCommandContext{})
+		if got := strings.Join(replies, "\n"); got != tc.want {
+			t.Errorf("%s unavailable reply = %q, want %q", tc.cmd, got, tc.want)
+		}
 	}
 }

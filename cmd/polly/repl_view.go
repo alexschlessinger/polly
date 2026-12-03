@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"fmt"
 	"maps"
 	"time"
@@ -20,27 +19,13 @@ const (
 	agentsViewKind
 )
 
-// View renders content. It deliberately has no execution, lease, or input API.
-// The main transcript and the inspector use the same conversationView.
-type View interface {
-	Project(context.Context, viewSource, viewState) (*replModel, error)
-	Rows(*replModel, int) [][]ui.Cell
-}
-
-type viewRenderer struct{}
-
-func (viewRenderer) Rows(m *replModel, width int) [][]ui.Cell { return m.transcriptRows(width) }
-
-type conversationView struct{ viewRenderer }
-
-// Rows paints a conversation on the event loop. Background projections may warm
-// transcriptRows, but must leave theme-dependent reasoning previews for paint.
-func (v conversationView) Rows(m *replModel, width int) [][]ui.Cell {
+// paintTranscriptRows paints a conversation on the event loop. Background
+// projections may warm transcriptRows, but must leave theme-dependent reasoning
+// previews for paint.
+func (m *replModel) paintTranscriptRows(width int) [][]ui.Cell {
 	m.refreshReasoningRecords(width)
 	return m.transcriptRows(width)
 }
-
-func viewFor(kind viewKind) View { return conversationView{} }
 
 type viewTarget struct {
 	session sessions.ViewTarget
@@ -98,7 +83,7 @@ type viewSource struct {
 	revision string
 }
 
-func (conversationView) Project(_ context.Context, source viewSource, state viewState) (*replModel, error) {
+func projectConversationView(source viewSource, state viewState) (*replModel, error) {
 	if source.model == nil {
 		return nil, fmt.Errorf("conversation unavailable")
 	}
@@ -143,7 +128,6 @@ type viewInstance struct {
 	agentsActions []string
 	bytes         int64
 	target        viewTarget
-	view          View
 	model         *replModel
 	// saved is an immutable checkpoint display. Live revisions clone it and
 	// hydrate only the bounded continuation, never all saved history per token.

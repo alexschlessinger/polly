@@ -108,7 +108,7 @@ func TestInspectorSavedCacheRewrapAndThemeDoNotRereadHistory(t *testing.T) {
 	base, histories := v.saved, counted.histories.Load()
 	style.Apply(style.Theme{Name: "epoch-test", Colors: epochTestThemeColors})
 	v = waitInspector(t, r, 200)
-	rows := v.view.Rows(v.model, r.inspectorGeometry(200).width)
+	rows := v.model.paintTranscriptRows(r.inspectorGeometry(200).width)
 	if v.saved != base || counted.histories.Load() != histories {
 		t.Fatal("geometry/theme change rehydrated saved history instead of cloning cached display")
 	}

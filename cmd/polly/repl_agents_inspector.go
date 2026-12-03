@@ -306,7 +306,7 @@ func (r *managedREPL) refreshAgentsInspector(geometry viewGeometry) {
 	model := newReplModel()
 	model.appendLine(body)
 	model.transcriptRows(width)
-	i.current = &viewInstance{target: i.target, view: conversationView{}, model: model, revision: body, geometry: geometry, agentsActions: actions}
+	i.current = &viewInstance{target: i.target, model: model, revision: body, geometry: geometry, agentsActions: actions}
 	state.follow = false
 	state.lastRows = len(rows)
 }

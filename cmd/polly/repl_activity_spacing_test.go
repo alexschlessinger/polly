@@ -32,7 +32,7 @@ func TestActivityCaretStaysFlushBelowUserPrompt(t *testing.T) {
 						r.endTurn(nil)
 					}
 					for _, open := range []bool{false, true} {
-						rows := (conversationView{}).Rows(m, width)
+						rows := m.paintTranscriptRows(width)
 						text := transcriptRowsText(rows)
 						want := "▸ Read AGENTS.md"
 						if open {

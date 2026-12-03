@@ -30,7 +30,7 @@ func TestInspectorLiveThoughtClock(t *testing.T) {
 	v := waitInspector(t, r, 140)
 	readElapsed := func() time.Duration {
 		t.Helper()
-		text := strings.Join(transcriptRowsText(v.view.Rows(v.model, 69)), "\n")
+		text := strings.Join(transcriptRowsText(v.model.paintTranscriptRows(69)), "\n")
 		_, suffix, ok := strings.Cut(text, thoughtGlyph+" Thinking… ")
 		if !ok {
 			_, suffix, ok = strings.Cut(text, thoughtGlyph+" Thought for ")

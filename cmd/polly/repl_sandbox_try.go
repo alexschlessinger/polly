@@ -28,8 +28,8 @@ func sandboxTryCommand(ctx *replCommandContext) []string {
 		if len(commands) == 0 {
 			return []string{"usage: /sandbox try <command>; this session has no failed bash command to offer"}
 		}
-		if ctx.pickSandboxTry != nil {
-			ctx.pickSandboxTry(commands)
+		if ctx.managed != nil {
+			ctx.managed.openSandboxTryPicker(commands)
 			return nil
 		}
 		if command = pickSandboxTryLine(ctx, commands); command == "" {
@@ -40,8 +40,8 @@ func sandboxTryCommand(ctx *replCommandContext) []string {
 	if err != nil {
 		return []string{"sandbox try: " + err.Error()}
 	}
-	if ctx.sandboxTry != nil {
-		ctx.sandboxTry(try)
+	if ctx.managed != nil {
+		ctx.managed.openSandboxTry(try)
 		return nil
 	}
 	return reviewSandboxTryLines(ctx, try)

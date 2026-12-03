@@ -17,6 +17,44 @@ import (
 	"github.com/alexschlessinger/pollytool/tools/sandbox"
 )
 
+// managedCommandUI is the managed-TUI surface that slash commands can invoke
+// when running inside managedREPL. Non-managed frontends (line/fallback REPL
+// and writer contexts) leave replCommandContext.managed nil.
+type managedCommandUI interface {
+	replyMarkup(line string)
+	clearTranscript() error
+	settingsApplied(resized bool)
+	lastTurnSummary() string
+	refreshSandboxPosture()
+	openSandboxTry(try *sandboxTry)
+	openSandboxTryPicker(commands []string)
+	attachImage(path string) (string, error)
+	setContextName(name string)
+	titleChanged()
+	requestScreenshot(path string)
+	themeCommand(name string) []string
+	planChanged(plan *sessions.Plan, todos []sessions.PlanTodo)
+	planBusy() bool
+	openTodoPanel()
+	openContextPopover()
+	openHelp(lines []string, title string)
+	pickCommandInHost() bool
+	pickModelInHost() bool
+	editTitle()
+	openKeyManager()
+	openSetupForm()
+	openSessionsPicker()
+	openLogin(provider string, device bool)
+	requestNewTabLocked()
+	requestCloseTabLocked()
+	requestSpawnLocked(req subagent.Request)
+	toggleWall()
+	openSwarm(section string)
+	startSwarmMaintenance(label, success string, run func(context.Context) error) error
+}
+
+var _ managedCommandUI = (*managedREPL)(nil)
+
 type replCommandContext struct {
 	ctx    context.Context
 	config *Config
@@ -26,95 +64,30 @@ type replCommandContext struct {
 	settings *Settings
 	state    *conversationState
 	registry *replCommandRegistry
-	reply    func(string) error
-	// replyMarkup, when set, appends a line that carries its own styling
-	// (two-tone help rows); the line frontend leaves it nil and gets plain text.
-	replyMarkup func(string)
-
-	// Interactive-only operations are callbacks so the command parser stays
-	// independent of the managed REPL's turn state. The fallback REPL
-	// leaves them nil; handlers report that the operation is unavailable.
-	clearTranscript     func() error
-	resetConversation   func() error
-	compactConversation func() error
-	// settingsApplied lets the interactive REPL refresh UI derived from config
-	// (e.g. the status-row model name) after /set mutates it; resized reports
-	// a change to how requests are sized (see resizesRequests).
-	settingsApplied func(resized bool)
-	// lastTurn describes the latest settled turn for the context text report: its time,
-	// tokens and cost, which the transcript no longer repeats. Nil or ""
-	// when nothing is known.
-	lastTurn func() string
-	// sandboxChanged lets it refresh the sandbox posture it shows after
-	// /sandbox changed the workspace profile.
-	sandboxChanged func()
-	// sandboxTry opens the /sandbox try dialog and runs its first trial, and
-	// pickSandboxTry opens a choice of commands to try; the managed TUI sets
-	// both, and the fallback REPL reviews a trial in text instead.
-	sandboxTry     func(*sandboxTry)
-	pickSandboxTry func(commands []string)
+	// line is the command line as typed, for a command that takes the rest
+	// of it verbatim; dispatch sets it.
+	line  string
+	reply func(string) error
 	// readInput reads a line of the user's answer to a command that asks.
 	// The fallback REPL sets it when stdin is a terminal; nil means nothing
 	// can be asked.
-	readInput func(prompt string) (string, error)
-	// line is the command line as typed, for a command that takes the rest
-	// of it verbatim; dispatch sets it.
-	line string
+	readInput           func(prompt string) (string, error)
+	resetConversation   func() error
+	compactConversation func() error
 	// startTurn starts a turn on a user message a command composed, showing
 	// display as its prompt: the managed TUI queues it, and the fallback
 	// REPL runs it before the command returns. /sandbox-init starts its turn
 	// so.
 	startTurn func(display string, msg messages.ChatMessage) error
-	// attachImage validates a local image, registers it, and inserts its
-	// "[image #N]" token into the composer, returning the token.
-	attachImage func(path string) (string, error)
-	// setContextName updates the UI's displayed context name after /rename.
-	setContextName func(name string)
-	titleChanged   func()
-	// captureScreen parks a /screenshot of the next painted frame. The managed
-	// TUI sets it; the fallback REPL has no cell grid to capture and leaves it
-	// nil, so /screenshot reports that it is unavailable.
-	captureScreen func(path string)
 	// copyResponse copies the last completed answer through the frontend's
 	// terminal clipboard support, without including live streaming text.
-	copyResponse func() error
-	// themeCommand runs /theme inside the managed TUI: with a name it switches
-	// the session's theme through the one apply path, with "" it lists what is
-	// available. The fallback/writer context leaves it nil — it has no color
-	// table to keep a switch in — and the handler then reports that /theme is
-	// unavailable instead of applying a theme it cannot hold onto.
-	themeCommand func(name string) []string
-	// Picker and inspector callbacks are managed-TUI operations. Keeping
-	// them out of command parsing lets the fallback REPL retain text reports.
-	planChanged        func(*sessions.Plan, []sessions.PlanTodo)
-	planBusy           func() bool
-	openPlanEditor     func(path string) error
-	openTodoPanel      func()
-	openContextPopover func()
-	openHelp           func([]string, string)
-	// pickCommand lists the commands where the terminal's host has a list of
-	// its own, and reports whether it did; pickModel does the same for the
-	// provider's models, and editTitle asks for the session's title.
-	pickCommand        func() bool
-	pickModel          func() bool
-	editTitle          func()
-	openKeyManager     func()
-	openSetup          func()
-	openSessionsPicker func()
-	// openLogin opens the /login dialog; the fallback REPL signs in as
-	// text instead.
-	openLogin func(provider string, device bool)
-	// Tab callbacks are managed-TUI operations too; the fallback REPL holds
-	// one session and leaves them nil.
-	newTab     func()
-	closeTab   func()
-	spawnAgent func(subagent.Request)
-	// toggleWall opens or closes the agent wall.
-	toggleWall func()
-	openSwarm  func(string)
-	// Maintenance may wait for automatic release; the TUI runs it off-screen.
-	swarmMaintenance func(label, success string, run func(context.Context) error) error
-	storageWork      func(label string, run func(context.Context) ([]string, error)) error
+	copyResponse   func() error
+	openPlanEditor func(path string) error
+	storageWork    func(label string, run func(context.Context) ([]string, error)) error
+
+	// managed holds the managed TUI's command operations, or nil outside
+	// the managed TUI (line/fallback REPL and writer contexts).
+	managed managedCommandUI
 }
 
 func (c *replCommandContext) operationContext() context.Context {
@@ -380,139 +353,144 @@ func newManagedReplCommandContext(r *managedREPL) *replCommandContext {
 	if r.config != nil {
 		cfg = r.config
 	}
-	settings := r.sessionSettings()
 	return &replCommandContext{
-		config:           cfg,
-		settings:         settings,
-		state:            r.state,
-		registry:         defaultReplCommands,
-		swarmMaintenance: r.startSwarmMaintenance,
-		storageWork:      r.startSandboxStorageWork,
-		reply: func(line string) error {
-			r.model.appendNoticeLine(line)
-			return nil
-		},
-		replyMarkup: r.model.appendLine,
-		lastTurn:    r.model.lastTurnSummary,
-		clearTranscript: func() error {
-			r.model.clearScreen()
-			return nil
-		},
-		// Commands run on the event loop with the model lock held, so this
-		// mutates the model directly like reply/clearTranscript do.
-		setContextName: func(name string) {
-			r.model.setContextName(name)
-			if i := r.visibleTabIndex(); i >= 0 {
-				r.tabs[i].name = name
-			}
-		},
-		titleChanged: func() {
-			r.refreshSessionTitle(r.visibleTab().viewID(), r.model)
-		},
-		captureScreen: r.requestScreenshot,
-		copyResponse:  r.copyLastResponse,
-		// Commands run on the event loop with the model lock held, which is why
-		// applyTheme does not render itself: the repaint rides this frame.
-		themeCommand: func(name string) []string {
-			if name == "" {
-				r.openThemePicker()
-				return nil
-			}
-			return r.switchTheme(name)
-		},
-		resetConversation: func() error {
-			if r.state == nil || r.state.session == nil {
-				return fmt.Errorf("no active session")
-			}
-			queued, err := r.model.materializeQueuedImagesForReset(r.state.session.Context())
-			if err != nil {
-				r.model.discardQueuedInputs()
-				return fmt.Errorf("preserve queued images: %w", err)
-			}
-			if err := r.state.session.Clear(r.state.session.Context()); err != nil {
-				// A queued reset is a barrier. A Clear error means the history
-				// was not cleared, so later prompts must not run against the old
-				// history. Restore the snapshot only long enough to mark it not sent.
-				r.model.queue = queued
-				r.model.discardQueuedInputs()
-				return err
-			}
-			r.state.planReview = ""
-			plan, todos, err := readChecklist(r.state.session.Context(), r.state)
-			if err != nil {
-				return err
-			}
-			r.model.setPlanProgress(plan, todos)
-			r.model.clearDisplay()
-			r.model.clearRestoredDraft()
-			r.model.lastOutcome = turnfmt.OutcomeNone
-			r.model.lastIn = 0
-			r.model.lastOut = 0
-			r.model.lastEstimated = false
-			r.model.lastCost = turnfmt.Cost{}
-			r.model.settledDock = turnDockState{}
-			// Keep the epoch moving so an inspector on a wiped item sees the change.
-			r.model.displayCatalog = displayCatalog{epoch: r.model.displayCatalog.epoch + 1}
-			// The conversation starts over; how its requests are sized
-			// does not change.
-			r.model.status.contextUsed, r.model.status.contextEstimated = 0, false
-			r.model.lastElapsed = 0
-			r.model.turnHasOutput = false
-			r.model.outcomeLabeled = false
-			if err := r.model.restoreQueuedImagesAfterReset(r.state.session.Context(), queued); err != nil {
-				r.model.discardQueuedInputs()
-				return fmt.Errorf("restore queued images: %w", err)
-			}
-			return nil
-		},
-		attachImage: func(path string) (string, error) {
-			img, ok := markdown.ResolveLocalImage(path, "", r.model.imageBaseDir)
-			if !ok {
-				return "", fmt.Errorf("not a readable local image")
-			}
-			token := r.model.registerAttachment(img.Path, filepath.Base(img.Path))
-			r.model.insertEditorText(token + " ")
-			return token, nil
-		},
-		settingsApplied: func(resized bool) {
-			if settings == nil {
-				return
-			}
-			r.model.setModelName(settings.Model)
-			r.model.status.rememberModel(settings.Model)
-			if resized {
-				r.model.status.resizeContext(r.state.currentBudget(settings))
-			}
-		},
-		sandboxChanged:      r.refreshSandboxPosture,
-		sandboxTry:          r.openSandboxTry,
-		pickSandboxTry:      r.openSandboxTryPicker,
+		config:              cfg,
+		settings:            r.sessionSettings(),
+		state:               r.state,
+		registry:            defaultReplCommands,
+		reply:               r.replyNotice,
+		resetConversation:   r.resetConversation,
 		compactConversation: r.submitCompactTurnLocked,
-		planBusy:            r.planBusy,
-		planChanged:         r.model.setPlanProgress,
-		openTodoPanel:       r.openTodoPanel,
-		openPlanEditor:      r.openEditor,
 		startTurn:           r.submitCommandTurnLocked,
-		openContextPopover:  r.openContextPopover,
-		openHelp:            r.openHelp,
-		pickCommand:         r.pickCommandInHost,
-		pickModel:           r.pickModelInHost,
-		editTitle:           r.editTitle,
-		openKeyManager:      r.openKeyManager,
-		openLogin:           r.openLogin,
-		openSetup:           r.openSetupForm,
-		openSessionsPicker:  r.openSessionsPicker,
-		newTab:              r.requestNewTabLocked,
-		closeTab:            r.requestCloseTabLocked,
-		spawnAgent:          r.requestSpawnLocked,
-		toggleWall:          func() { r.wallRequested = true },
-		openSwarm: func(section string) {
-			target := tabViewTarget(r.visibleTab())
-			target.kind = swarmViewKind
-			target.item = section
-			r.inspect(target)
-		},
+		copyResponse:        r.copyLastResponse,
+		openPlanEditor:      r.openEditor,
+		storageWork:         r.startSandboxStorageWork,
+		managed:             r,
 	}
+}
+
+func (r *managedREPL) replyNotice(line string) error {
+	r.model.appendNoticeLine(line)
+	return nil
+}
+
+func (r *managedREPL) replyMarkup(line string) {
+	r.model.appendLine(line)
+}
+
+func (r *managedREPL) lastTurnSummary() string {
+	return r.model.lastTurnSummary()
+}
+
+func (r *managedREPL) clearTranscript() error {
+	r.model.clearScreen()
+	return nil
+}
+
+// Commands run on the event loop with the model lock held, so this
+// mutates the model directly like reply/clearTranscript do.
+func (r *managedREPL) setContextName(name string) {
+	r.model.setContextName(name)
+	if i := r.visibleTabIndex(); i >= 0 {
+		r.tabs[i].name = name
+	}
+}
+
+func (r *managedREPL) titleChanged() {
+	r.refreshSessionTitle(r.visibleTab().viewID(), r.model)
+}
+
+// Commands run on the event loop with the model lock held, which is why
+// applyTheme does not render itself: the repaint rides this frame.
+func (r *managedREPL) themeCommand(name string) []string {
+	if name == "" {
+		r.openThemePicker()
+		return nil
+	}
+	return r.switchTheme(name)
+}
+
+func (r *managedREPL) resetConversation() error {
+	if r.state == nil || r.state.session == nil {
+		return fmt.Errorf("no active session")
+	}
+	queued, err := r.model.materializeQueuedImagesForReset(r.state.session.Context())
+	if err != nil {
+		r.model.discardQueuedInputs()
+		return fmt.Errorf("preserve queued images: %w", err)
+	}
+	if err := r.state.session.Clear(r.state.session.Context()); err != nil {
+		// A queued reset is a barrier. A Clear error means the history
+		// was not cleared, so later prompts must not run against the old
+		// history. Restore the snapshot only long enough to mark it not sent.
+		r.model.queue = queued
+		r.model.discardQueuedInputs()
+		return err
+	}
+	r.state.planReview = ""
+	plan, todos, err := readChecklist(r.state.session.Context(), r.state)
+	if err != nil {
+		return err
+	}
+	r.model.setPlanProgress(plan, todos)
+	r.model.clearDisplay()
+	r.model.clearRestoredDraft()
+	r.model.lastOutcome = turnfmt.OutcomeNone
+	r.model.lastIn = 0
+	r.model.lastOut = 0
+	r.model.lastEstimated = false
+	r.model.lastCost = turnfmt.Cost{}
+	r.model.settledDock = turnDockState{}
+	// Keep the epoch moving so an inspector on a wiped item sees the change.
+	r.model.displayCatalog = displayCatalog{epoch: r.model.displayCatalog.epoch + 1}
+	// The conversation starts over; how its requests are sized
+	// does not change.
+	r.model.status.contextUsed, r.model.status.contextEstimated = 0, false
+	r.model.lastElapsed = 0
+	r.model.turnHasOutput = false
+	r.model.outcomeLabeled = false
+	if err := r.model.restoreQueuedImagesAfterReset(r.state.session.Context(), queued); err != nil {
+		r.model.discardQueuedInputs()
+		return fmt.Errorf("restore queued images: %w", err)
+	}
+	return nil
+}
+
+func (r *managedREPL) attachImage(path string) (string, error) {
+	img, ok := markdown.ResolveLocalImage(path, "", r.model.imageBaseDir)
+	if !ok {
+		return "", fmt.Errorf("not a readable local image")
+	}
+	token := r.model.registerAttachment(img.Path, filepath.Base(img.Path))
+	r.model.insertEditorText(token + " ")
+	return token, nil
+}
+
+func (r *managedREPL) settingsApplied(resized bool) {
+	settings := r.sessionSettings()
+	if settings == nil {
+		return
+	}
+	r.model.setModelName(settings.Model)
+	r.model.status.rememberModel(settings.Model)
+	if resized {
+		r.model.status.resizeContext(r.state.currentBudget(settings))
+	}
+}
+
+func (r *managedREPL) planChanged(plan *sessions.Plan, todos []sessions.PlanTodo) {
+	r.model.setPlanProgress(plan, todos)
+}
+
+func (r *managedREPL) toggleWall() {
+	r.wallRequested = true
+}
+
+func (r *managedREPL) openSwarm(section string) {
+	target := tabViewTarget(r.visibleTab())
+	target.kind = swarmViewKind
+	target.item = section
+	r.inspect(target)
 }
 
 func newWriterReplCommandContext(config *Config, state *conversationState, w io.Writer) *replCommandContext {
@@ -569,25 +547,19 @@ func replHelpCommand(ctx *replCommandContext, args []string) replCommandResult {
 	if ctx == nil || ctx.registry == nil {
 		return replCommandResult{}
 	}
-	if ctx.openHelp != nil {
-		if len(args) == 1 && ctx.pickCommand != nil && ctx.pickCommand() {
+	if ctx.managed != nil {
+		if len(args) == 1 && ctx.managed.pickCommandInHost() {
 			return replCommandResult{}
 		}
 		lines, title := ctx.registry.helpLines(), "Help"
 		if len(args) > 1 {
 			lines, title = ctx.registry.helpFor(args[1]), "Help · "+args[1]
 		}
-		ctx.openHelp(lines, title)
+		ctx.managed.openHelp(lines, title)
 		return replCommandResult{}
 	}
 	if len(args) > 1 {
 		return replCommandResult{err: ctx.replyLines(ctx.registry.helpFor(args[1]))}
-	}
-	if ctx.replyMarkup != nil {
-		for _, line := range ctx.registry.helpLinesStyled(true) {
-			ctx.replyMarkup(line)
-		}
-		return replCommandResult{}
 	}
 	return replCommandResult{err: ctx.replyLines(ctx.registry.helpLines())}
 }
@@ -597,7 +569,7 @@ func replHelpCommand(ctx *replCommandContext, args []string) replCommandResult {
 // returns before any file exists. The fallback REPL has no cell grid and
 // reports that instead.
 func replScreenshotCommand(ctx *replCommandContext, args []string) replCommandResult {
-	if ctx == nil || ctx.captureScreen == nil {
+	if ctx == nil || ctx.managed == nil {
 		return replCommandResult{err: ctx.replyLine("screenshots require the managed REPL")}
 	}
 	path := ""
@@ -608,7 +580,7 @@ func replScreenshotCommand(ctx *replCommandContext, args []string) replCommandRe
 			path = paths[0]
 		}
 	}
-	ctx.captureScreen(path)
+	ctx.managed.requestScreenshot(path)
 	return replCommandResult{}
 }
 
@@ -616,7 +588,7 @@ func replAttachCommand(ctx *replCommandContext, args []string) replCommandResult
 	if len(args) < 2 {
 		return replCommandResult{err: ctx.replyLine("usage: /attach <image-path>")}
 	}
-	if ctx == nil || ctx.attachImage == nil {
+	if ctx == nil || ctx.managed == nil {
 		return replCommandResult{err: ctx.replyLine("attachments require the managed REPL")}
 	}
 	// Fields-split args lose original spacing; rejoining and reusing the
@@ -628,7 +600,7 @@ func replAttachCommand(ctx *replCommandContext, args []string) replCommandResult
 	}
 	var lines []string
 	for _, path := range paths {
-		token, err := ctx.attachImage(path)
+		token, err := ctx.managed.attachImage(path)
 		if err != nil {
 			lines = append(lines, fmt.Sprintf("attach %s: %v", path, err))
 			continue
@@ -712,10 +684,10 @@ func replClearCommand(ctx *replCommandContext, args []string) replCommandResult 
 	if len(args) != 1 {
 		return replCommandResult{err: ctx.replyLine("usage: /clear")}
 	}
-	if ctx == nil || ctx.clearTranscript == nil {
+	if ctx == nil || ctx.managed == nil {
 		return replCommandResult{err: ctx.replyLine("display clear unavailable")}
 	}
-	if err := ctx.clearTranscript(); err != nil {
+	if err := ctx.managed.clearTranscript(); err != nil {
 		return replCommandResult{err: ctx.replyLine(fmt.Sprintf("failed to clear display: %v", err))}
 	}
 	return replCommandResult{err: ctx.replyLine("display cleared")}
@@ -737,16 +709,16 @@ func replRenameCommand(ctx *replCommandContext, args []string) replCommandResult
 	if err := ctx.state.session.Rename(opCtx, newName); err != nil {
 		return replCommandResult{err: ctx.replyLine(fmt.Sprintf("rename failed: %v", err))}
 	}
-	if ctx.setContextName != nil {
-		ctx.setContextName(newName)
+	if ctx.managed != nil {
+		ctx.managed.setContextName(newName)
 	}
 	return replCommandResult{err: ctx.replyLine(fmt.Sprintf("renamed context '%s' to '%s'", oldName, newName))}
 }
 
 func replTitleCommand(ctx *replCommandContext, args []string) replCommandResult {
 	if len(args) < 2 {
-		if ctx != nil && ctx.editTitle != nil {
-			ctx.editTitle()
+		if ctx != nil && ctx.managed != nil {
+			ctx.managed.editTitle()
 			return replCommandResult{}
 		}
 		return replCommandResult{err: ctx.replyLine("usage: /title <text>")}
@@ -761,8 +733,8 @@ func replTitleCommand(ctx *replCommandContext, args []string) replCommandResult 
 	if _, err := setter.SetTitle(ctx.operationContext(), strings.Join(args[1:], " "), sessions.TitleSourceUser); err != nil {
 		return replCommandResult{err: ctx.replyLine("title update failed: " + err.Error())}
 	}
-	if ctx.titleChanged != nil {
-		ctx.titleChanged()
+	if ctx.managed != nil {
+		ctx.managed.titleChanged()
 	}
 	return replCommandResult{}
 }
@@ -780,55 +752,51 @@ func replResetCommand(ctx *replCommandContext, args []string) replCommandResult 
 	return replCommandResult{err: ctx.replyLine("conversation reset")}
 }
 
-// uiCommand runs an argument-free command that opens a TUI surface: pick
-// names the context callback, nil outside the managed TUI, and unavailable
-// is the reply then.
-func uiCommand(ctx *replCommandContext, args []string, usage, unavailable string, pick func(*replCommandContext) func()) replCommandResult {
+// uiCommand runs an argument-free command that opens a TUI surface: run
+// invokes the operation on the managed TUI, and unavailable is the reply when
+// no managed TUI is attached.
+func uiCommand(ctx *replCommandContext, args []string, usage, unavailable string, run func(managedCommandUI)) replCommandResult {
 	if len(args) != 1 {
 		return replCommandResult{err: ctx.replyLine("usage: " + usage)}
 	}
-	var open func()
-	if ctx != nil {
-		open = pick(ctx)
-	}
-	if open == nil {
+	if ctx == nil || ctx.managed == nil {
 		return replCommandResult{err: ctx.replyLine(unavailable)}
 	}
-	open()
+	run(ctx.managed)
 	return replCommandResult{}
 }
 
 func replWallCommand(ctx *replCommandContext, args []string) replCommandResult {
-	return uiCommand(ctx, args, "/wall", "the agent wall is available only in the managed TUI", func(ctx *replCommandContext) func() { return ctx.toggleWall })
+	return uiCommand(ctx, args, "/wall", "the agent wall is available only in the managed TUI", managedCommandUI.toggleWall)
 }
 
 const setupFormUnavailable = "setup form is available only in the managed TUI; edit " + userConfigDisplayPath + " or set POLLYTOOL_* variables"
 
 func replModelCommand(ctx *replCommandContext, args []string) replCommandResult {
-	if len(args) == 1 && ctx != nil && ctx.pickModel != nil && ctx.pickModel() {
+	if len(args) == 1 && ctx != nil && ctx.managed != nil && ctx.managed.pickModelInHost() {
 		return replCommandResult{}
 	}
-	return uiCommand(ctx, args, "/model", setupFormUnavailable+"; use /set model provider/model for this session", func(ctx *replCommandContext) func() { return ctx.openSetup })
+	return uiCommand(ctx, args, "/model", setupFormUnavailable+"; use /set model provider/model for this session", managedCommandUI.openSetupForm)
 }
 
 func replSetupCommand(ctx *replCommandContext, args []string) replCommandResult {
-	return uiCommand(ctx, args, "/setup", setupFormUnavailable, func(ctx *replCommandContext) func() { return ctx.openSetup })
+	return uiCommand(ctx, args, "/setup", setupFormUnavailable, managedCommandUI.openSetupForm)
 }
 
 func replKeysCommand(ctx *replCommandContext, args []string) replCommandResult {
-	return uiCommand(ctx, args, "/keys", setupFormUnavailable, func(ctx *replCommandContext) func() { return ctx.openKeyManager })
+	return uiCommand(ctx, args, "/keys", setupFormUnavailable, managedCommandUI.openKeyManager)
 }
 
 func replSessionsCommand(ctx *replCommandContext, args []string) replCommandResult {
-	return uiCommand(ctx, args, "/sessions", "session picker is available only in the managed TUI", func(ctx *replCommandContext) func() { return ctx.openSessionsPicker })
+	return uiCommand(ctx, args, "/sessions", "session picker is available only in the managed TUI", managedCommandUI.openSessionsPicker)
 }
 
 func replNewCommand(ctx *replCommandContext, args []string) replCommandResult {
-	return uiCommand(ctx, args, "/new", "multiple open sessions are available only in the managed TUI", func(ctx *replCommandContext) func() { return ctx.newTab })
+	return uiCommand(ctx, args, "/new", "multiple open sessions are available only in the managed TUI", managedCommandUI.requestNewTabLocked)
 }
 
 func replCloseCommand(ctx *replCommandContext, args []string) replCommandResult {
-	return uiCommand(ctx, args, "/close", "multiple open sessions are available only in the managed TUI", func(ctx *replCommandContext) func() { return ctx.closeTab })
+	return uiCommand(ctx, args, "/close", "multiple open sessions are available only in the managed TUI", managedCommandUI.requestCloseTabLocked)
 }
 
 func replSpawnCommand(ctx *replCommandContext, args []string) replCommandResult {
@@ -846,10 +814,10 @@ func replSpawnCommand(ctx *replCommandContext, args []string) replCommandResult 
 	if brief == "" || review && !readOnly {
 		return replCommandResult{err: ctx.replyLine("usage: /spawn [--read-only] [--review] <brief>")}
 	}
-	if ctx == nil || ctx.spawnAgent == nil {
+	if ctx == nil || ctx.managed == nil {
 		return replCommandResult{err: ctx.replyLine("agents are available only in the managed TUI")}
 	}
-	ctx.spawnAgent(subagent.Request{Task: brief, Label: spawnLabel("", brief), ReadOnly: readOnly, Review: review})
+	ctx.managed.requestSpawnLocked(subagent.Request{Task: brief, Label: spawnLabel("", brief), ReadOnly: readOnly, Review: review})
 	return replCommandResult{}
 }
 
@@ -867,8 +835,8 @@ func replContextCommand(ctx *replCommandContext, args []string) replCommandResul
 	if len(args) > 2 || len(args) == 2 && args[1] != "text" {
 		return replCommandResult{err: ctx.replyLine("usage: /context [text]")}
 	}
-	if len(args) == 1 && ctx != nil && ctx.openContextPopover != nil {
-		ctx.openContextPopover()
+	if len(args) == 1 && ctx != nil && ctx.managed != nil {
+		ctx.managed.openContextPopover()
 		return replCommandResult{}
 	}
 	return replCommandResult{err: ctx.replyLines(contextDetails(ctx))}
@@ -921,8 +889,8 @@ func contextDetails(ctx *replCommandContext) []string {
 	if size, ok := lastCountedSize(history); ok {
 		lines = append(lines, "request: "+turnfmt.HumanizeTokens(size)+" (provider count)")
 	}
-	if ctx.lastTurn != nil {
-		if turn := ctx.lastTurn(); turn != "" {
+	if ctx.managed != nil {
+		if turn := ctx.managed.lastTurnSummary(); turn != "" {
 			lines = append(lines, "last turn: "+turn)
 		}
 	}
@@ -1081,8 +1049,8 @@ func applyReplSettings(ctx *replCommandContext, candidate Settings, keys ...stri
 		}
 		resized = resized || resizesRequests(spec.key)
 	}
-	if ctx.settingsApplied != nil {
-		ctx.settingsApplied(resized)
+	if ctx.managed != nil {
+		ctx.managed.settingsApplied(resized)
 	}
 	return nil
 }

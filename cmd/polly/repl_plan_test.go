@@ -128,13 +128,13 @@ func TestPlanCommandsBusyExitAndFreshReview(t *testing.T) {
 		}
 	}
 	run("/plan review")
-	c.planBusy = func() bool { return true }
+	c.managed = &testManagedCommandUI{onPlanBusy: func() bool { return true }}
 	run("/plan accept")
 	run("/plan exit")
 	if mustReadCommandPlan(t, c).Mode != sessions.PlanDraft {
 		t.Fatal("busy transition took effect")
 	}
-	c.planBusy = nil
+	c.managed = nil
 	run("/plan exit")
 	if p := mustReadCommandPlan(t, c); p.Mode != sessions.PlanExited {
 		t.Fatal(p)

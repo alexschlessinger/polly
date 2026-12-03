@@ -38,9 +38,11 @@ func TestSwarmCleanupAndForgetUseBackgroundHook(t *testing.T) {
 			queued := false
 			ctx := &replCommandContext{
 				state: &conversationState{swarm: &swarm.Runtime{}},
-				swarmMaintenance: func(label, success string, run func(context.Context) error) error {
-					queued = label != "" && success != "" && run != nil
-					return nil // Uninitialized runtime must never be called synchronously.
+				managed: &testManagedCommandUI{
+					onStartSwarmMaintenance: func(label, success string, run func(context.Context) error) error {
+						queued = label != "" && success != "" && run != nil
+						return nil // Uninitialized runtime must never be called synchronously.
+					},
 				},
 			}
 			handled, _, err := registry.dispatch(command, ctx)

@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"errors"
 	"strings"
 	"sync"
@@ -44,7 +43,7 @@ func TestReasoningCallbacksDeferMarkdownUntilPaint(t *testing.T) {
 			if record.tailVersion != version || m.visual.revision == revision {
 				t.Fatal("callback changed source text or failed to invalidate the display revision")
 			}
-			(conversationView{}).Rows(m, 80)
+			m.paintTranscriptRows(80)
 			if record.dirty || record.previewVersion != version || record.previewActive {
 				t.Fatal("paint did not consume the paused/settled preview")
 			}
@@ -66,7 +65,7 @@ func TestReasoningPauseKeepsPaintedPreviewUntilNextPaint(t *testing.T) {
 	ui.ShowThinking("visible **unfinished")
 	record := m.currentReasoningRecord()
 	openThoughts(m, record.id) // only an open thought renders its text
-	(conversationView{}).Rows(m, 40)
+	m.paintTranscriptRows(40)
 	before := strings.Join(record.previewLines, "\n")
 	version := record.previewVersion
 	// Held viewports used to enter layout from the callback as well. All
@@ -76,7 +75,7 @@ func TestReasoningPauseKeepsPaintedPreviewUntilNextPaint(t *testing.T) {
 	if !record.dirty || !record.previewActive || record.previewVersion != version || strings.Join(record.previewLines, "\n") != before {
 		t.Fatal("pause rewrote an already-painted Markdown preview")
 	}
-	(conversationView{}).Rows(m, 40)
+	m.paintTranscriptRows(40)
 	if record.dirty || record.previewActive || record.previewVersion != version || !strings.Contains(plainStyledText(strings.Join(record.previewLines, "\n")), "**unfinished") {
 		t.Fatal("paint did not flush the held suffix without changing its source version")
 	}
@@ -99,7 +98,7 @@ func TestReasoningRetryRestorationDefersMarkdownUntilPaint(t *testing.T) {
 		}
 	}
 	openAllThoughts(m) // only an open thought renders its text
-	(conversationView{}).Rows(m, 80)
+	m.paintTranscriptRows(80)
 	if accepted.unsaved || !strings.Contains(plainStyledText(m.transcript[accepted.transcriptIndex].text), "accepted reasoning") {
 		t.Fatal("accepted prefix was not restored and painted")
 	}
@@ -117,7 +116,7 @@ func TestReasoningHistoryAndChildProjectionsDeferMarkdownUntilPaint(t *testing.T
 	}}
 	m := prepareChildDisplay(info, &Config{}, 80)
 	cached := buildCachedChildView(info, m, 0)
-	projected, err := (conversationView{}).Project(context.Background(), viewSource{model: cached.model}, viewState{})
+	projected, err := projectConversationView(viewSource{model: cached.model}, viewState{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -128,7 +127,7 @@ func TestReasoningHistoryAndChildProjectionsDeferMarkdownUntilPaint(t *testing.T
 		}
 	}
 	openAllThoughts(projected) // only an open thought renders its text
-	rows := (conversationView{}).Rows(projected, 80)
+	rows := projected.paintTranscriptRows(80)
 	text := strings.Join(transcriptRowsText(rows), "\n")
 	if !strings.Contains(text, "Plan") || !strings.Contains(text, "restored thought") || strings.Contains(text, "**restored**") {
 		t.Fatalf("child paint did not materialize the pending Markdown preview: %q", text)

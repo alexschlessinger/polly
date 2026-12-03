@@ -112,11 +112,11 @@ func TestReplRenameCommand(t *testing.T) {
 	var replies []string
 	var uiName string
 	ctx := &replCommandContext{
-		config:         &Config{},
-		state:          &conversationState{session: session},
-		registry:       defaultReplCommands,
-		reply:          func(line string) error { replies = append(replies, line); return nil },
-		setContextName: func(name string) { uiName = name },
+		config:   &Config{},
+		state:    &conversationState{session: session},
+		registry: defaultReplCommands,
+		reply:    func(line string) error { replies = append(replies, line); return nil },
+		managed:  &testManagedCommandUI{onSetContextName: func(name string) { uiName = name }},
 	}
 
 	handled, quit, err := defaultReplCommands.dispatch("/rename my-project", ctx)

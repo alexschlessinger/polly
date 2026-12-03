@@ -49,8 +49,8 @@ func replLoginCommand(ctx *replCommandContext, args []string) replCommandResult 
 	if err != nil {
 		return replCommandResult{err: ctx.replyLine(err.Error())}
 	}
-	if ctx.openLogin != nil {
-		ctx.openLogin(provider, device)
+	if ctx.managed != nil {
+		ctx.managed.openLogin(provider, device)
 		return replCommandResult{}
 	}
 	flow, err := newLoginFlow(provider)

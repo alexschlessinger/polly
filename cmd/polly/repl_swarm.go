@@ -307,8 +307,8 @@ func (m *replModel) projectSwarmAgents(s *swarm.State) {
 }
 
 func (c *replCommandContext) maintainSwarm(label, success string, run func(context.Context) error) error {
-	if c.swarmMaintenance != nil {
-		return c.swarmMaintenance(label, success, run)
+	if c.managed != nil {
+		return c.managed.startSwarmMaintenance(label, success, run)
 	}
 	if err := run(c.operationContext()); err != nil {
 		return err

@@ -42,7 +42,7 @@ func TestAgentActivityShowsOneLineWithoutOpeningChild(t *testing.T) {
 	}
 	// List rows right-align their statuses to the pane width.
 	width := r.inspectorGeometry(160).width
-	for _, row := range v.view.Rows(v.model, width) {
+	for _, row := range v.model.paintTranscriptRows(width) {
 		if style.CellsWidth(row) != width {
 			t.Fatalf("list row not right-aligned to width %d: got %d (%q)", width, style.CellsWidth(row), plainCells(row))
 		}

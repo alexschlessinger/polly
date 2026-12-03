@@ -36,9 +36,9 @@ func TestSpeedCommand(t *testing.T) {
 	settings := &Settings{Model: "openai/gpt-6.2-astra", ThinkingEffort: "low"}
 	applied := 0
 	ctx := &replCommandContext{
-		settings:        settings,
-		state:           &conversationState{session: session},
-		settingsApplied: func(bool) { applied++ },
+		settings: settings,
+		state:    &conversationState{session: session},
+		managed:  &testManagedCommandUI{onSettingsApplied: func(bool) { applied++ }},
 	}
 	run := func(command string) string {
 		t.Helper()

@@ -38,7 +38,7 @@ func TestToggleAllDisclosuresReanchorsAcrossEveryBlock(t *testing.T) {
 	}
 	m.appendLine(strings.Join(prose, "\n"))
 
-	rows := transcriptRowsText((conversationView{}).Rows(m, width))
+	rows := transcriptRowsText(m.paintTranscriptRows(width))
 	m.followBottom = false
 	m.scrollAnchor = len(rows) - 10
 	beforeTop := rows[m.scrollAnchor]
@@ -80,7 +80,7 @@ func TestToggleAllDisclosuresReanchorsAcrossEveryBlock(t *testing.T) {
 				}
 			}
 		}
-		rows = transcriptRowsText((conversationView{}).Rows(m, width))
+		rows = transcriptRowsText(m.paintTranscriptRows(width))
 		text := strings.Join(rows, "\n")
 		if strings.Contains(text, "output detail") || strings.Contains(text, "deliberation") {
 			t.Fatalf("%s: an output or a thought's text showed without a click", step.name)
