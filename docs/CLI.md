@@ -21,6 +21,7 @@ the [documentation index](README.md).
 - [Skills](#skills)
 - [Themes](#themes)
 - [Sandboxing](#sandboxing)
+- [Benchmarking the TUI](#benchmarking-the-tui)
 
 ## First run
 
@@ -1385,3 +1386,40 @@ says where the backend's tools work, and `--attach [SESSION]` and
 terminal (the last session by default). `--list`, `--show` and `--export` read
 the backend's store. A sandbox policy, `--confirm`, and the context operations
 that write polly's own store are refused. See [Control backends](BACKEND.md).
+
+## Benchmarking the TUI
+
+`polly bench` stresses the full default Polly stack — real `llm.Agent`
+execution, an in-memory SQLite `sessions.SessionStore`, real `swarm.Runtime`
+child agents, real `update_todos` / `set_session_title`, context compaction,
+and the `managedREPL.Run` event loop — driven by `BenchmarkProvider` (`llm/bench`)
+and `BenchmarkUserInput` at warp speed without external API calls or disk
+writes.
+
+```sh
+polly bench                              # interactive warp-speed TUI with UI autopilot
+polly bench --speed 4 --expanded         # 4x simulation pacing, activity expanded
+polly bench --headless --turns 25        # off-screen via tcell's terminfo encoder
+polly bench --headless --turns 50 --json # machine-readable summary report
+```
+
+Key flags:
+
+- `--duration`, `-d <dur>` / `--turns`, `-n <N>` / `--frames <N>`: stop limits (`--headless` defaults to `25` turns when no limit is given).
+- `--speed`, `-s <1-64>`: simulation pacing multiplier (default `1`).
+- `--fps <0-1000>`: target frame rate cap (`0` = uncapped warp speed).
+- `--expanded`: start with activity disclosures expanded.
+- `--no-autopilot`: disable simulated UI choreography (modals, Agents inspector, scrollback, expansions, theme preview) and only submit prompts.
+- `--headless` / `--size <WxH>` (default `120x40`): render off-screen into a byte-counting null TTY.
+- `--seed <int64>`: RNG seed for the deterministic workload (default `1`).
+- `--theme <name|path>` / `--json`: apply a theme or emit JSON telemetry.
+- `--cpuprofile <path>` / `--memprofile <path>` / `--out`, `-o <path>`: write pprof CPU/heap profiles or save the final summary to a file.
+
+Interactive keys while running: `Space` pauses/resumes, `+` / `-` / `0` adjust
+speed, `a` toggles UI autopilot (any manual key or mouse action pauses autopilot
+for 4s), `r` resets counters, `c` clears the transcript, `Ctrl-O` toggles
+disclosures, scrolling/mouse clicks work normally, typing `/` runs slash
+commands, typing a prompt submits/queues a real turn, and `q` or `Ctrl-C` quits
+and prints the summary (frames, latencies, early/late scaling, turns, child
+agents, tool calls, compactions, modals/scrolls/expansions, history messages,
+memory, and TTY output bytes).

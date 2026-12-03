@@ -282,7 +282,7 @@ func TestChunkToggleReachesEveryLineSharingItsKey(t *testing.T) {
 func cachedRebuildCheck(t *testing.T, m *replModel) func(step string) {
 	t.Helper()
 	m.transcriptRows(100)
-	settled := len(m.visual.activityCache)
+	settled := len(m.visual.activityCache[m.depth])
 	if settled == 0 {
 		t.Fatal("expected settled activity lines in the cache")
 	}
@@ -292,7 +292,7 @@ func cachedRebuildCheck(t *testing.T, m *replModel) func(step string) {
 			t.Fatalf("%s: marked the whole transcript dirty", step)
 		}
 		cached := transcriptRowsText(m.transcriptRows(100))
-		if got := len(m.visual.activityCache); got < settled {
+		if got := len(m.visual.activityCache[m.depth]); got < settled {
 			t.Fatalf("%s: activity cache fell from %d lines to %d", step, settled, got)
 		}
 		m.visual.invalidate()

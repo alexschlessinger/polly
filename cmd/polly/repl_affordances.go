@@ -121,7 +121,7 @@ func (m *replModel) endQueueFade(index int) {
 	key := transcriptBlockKey(index)
 	m.mutateAnchored(width, func(block *transcriptVisualBlock) bool { return block.key == key }, func(bool) {
 		delete(m.affordances.queued, index)
-		m.visual.invalidate()
+		m.visual.invalidateEntries()
 	})
 }
 
@@ -361,11 +361,15 @@ func (m *replModel) noteActivityHandoff(focus string, now time.Time) time.Time {
 }
 
 func (m *replModel) affordanceSpans(now time.Time, v transcriptViewport, cursor image.Point, idle bool) []affordanceSpan {
+	return m.affordanceSpansInto(nil, now, v, cursor, idle)
+}
+
+func (m *replModel) affordanceSpansInto(spans []affordanceSpan, now time.Time, v transcriptViewport, cursor image.Point, idle bool) []affordanceSpan {
+	spans = spans[:0]
 	if !m.affordancesVisible() {
 		m.noteActivityHandoff("", now)
-		return nil
+		return spans
 	}
-	var spans []affordanceSpan
 	if m.affordances.sweepAt.IsZero() {
 		m.affordances.sweepAt = now
 	}
@@ -374,16 +378,46 @@ func (m *replModel) affordanceSpans(now time.Time, v transcriptViewport, cursor 
 			spans = append(spans, affordanceSpan{x: x, y: y, cols: cols, at: at, duration: duration, color: color})
 		}
 	}
-	queuedKeys := make(map[string]int, len(m.affordances.queued))
-	for index := range m.affordances.queued {
-		queuedKeys[transcriptBlockKey(index)] = index
+	var queuedKeys map[string]int
+	if len(m.affordances.queued) > 0 {
+		for index, q := range m.affordances.queued {
+			if q.fading.IsZero() && (q.started.IsZero() || !now.Before(q.started.Add(1500*time.Millisecond))) {
+				continue
+			}
+			if queuedKeys == nil {
+				queuedKeys = make(map[string]int, len(m.affordances.queued))
+			}
+			queuedKeys[transcriptBlockKey(index)] = index
+		}
 	}
+	hasAgentFlashes := len(m.affordances.agents) > 0
 	// Work from semantic activity blocks, not arbitrary answer text: a child's
 	// completion lights the count on the launch row that owns it.
 	offset := 0
 	observedActivity := false
-	for _, block := range m.visual.blocks {
-		if len(block.rows) > 0 {
+	for i := range m.visual.blocks {
+		block := &m.visual.blocks[i]
+		blockRows := len(block.rows)
+		blockEnd := offset + blockRows
+		visibleBlock := blockEnd > v.start && offset < v.end
+		if !visibleBlock {
+			if block.currentActivity && blockRows > 0 {
+				for _, label := range block.activityLabels {
+					if label.Chunk == len(block.chunks) && label.Chunk >= 1 {
+						chunk := &block.chunks[label.Chunk-1]
+						observedActivity = true
+						focus := chunk.latest
+						if focus == "" {
+							focus = chunk.key
+						}
+						m.noteActivityHandoff(focus, now)
+					}
+				}
+			}
+			offset = blockEnd
+			continue
+		}
+		if blockRows > 0 {
 			for _, label := range block.activityLabels {
 				if label.Chunk < 1 || label.Chunk > len(block.chunks) {
 					continue
@@ -406,44 +440,62 @@ func (m *replModel) affordanceSpans(now time.Time, v transcriptViewport, cursor 
 					spans = append(spans, affordanceSpan{x: label.X, y: v.screenY(offset + label.Y), cols: label.Cols, at: m.affordances.sweepAt, sweep: true})
 				}
 			}
-			var at time.Time
-			for _, id := range block.toolDisclosureIDs {
-				if m.affordances.agents[id].After(at) {
-					at = m.affordances.agents[id]
+			if hasAgentFlashes && len(block.toolDisclosureIDs) > 0 {
+				var at time.Time
+				for _, id := range block.toolDisclosureIDs {
+					if m.affordances.agents[id].After(at) {
+						at = m.affordances.agents[id]
+					}
 				}
-			}
-			for _, field := range block.activityLabels {
-				if field.Kind == turnfmt.ActivityAgents && v.contains(offset+field.Y) && field.Y < len(block.rows) {
-					x, cols := agentCountCells(block.rows[field.Y], field)
-					add(x, v.screenY(offset+field.Y), cols, at, 1300*time.Millisecond, chromeColor("ok"))
+				if !at.IsZero() && now.Before(at.Add(1300*time.Millisecond)) {
+					for _, field := range block.activityLabels {
+						if field.Kind == turnfmt.ActivityAgents && v.contains(offset+field.Y) && field.Y < blockRows {
+							x, cols := agentCountCells(block.rows[field.Y], field)
+							add(x, v.screenY(offset+field.Y), cols, at, 1300*time.Millisecond, chromeColor("ok"))
+						}
+					}
 				}
 			}
 		}
-		if index, ok := queuedKeys[block.key]; ok {
-			q := m.affordances.queued[index]
-			rows := style.VisualRows(q.prefix+style.Styled("(queued)", "muted", ""), ui.NewStyle(ui.ColorClear), v.width)
-			remaining := len("(queued)")
-			for y := len(rows) - 1; y >= 0 && remaining > 0; y-- {
-				cells := ui.BuildCellWithXArray(rows[y])
-				// The marker's cells are counted from the row end; the user
-				// gutter repeats on wrapped rows and is never part of it.
-				for i := len(cells) - 1; i >= inputPromptWidth && remaining > 0; i-- {
-					if cells[i].Cell.Rune == ' ' {
-						continue
-					}
-					remaining--
-					if !v.contains(offset + y) {
-						continue
-					}
-					if q.fading.IsZero() {
-						add(cells[i].X, v.screenY(offset+y), 1, q.started, 1500*time.Millisecond, chromeColor("active"))
+		if queuedKeys != nil {
+			if index, ok := queuedKeys[block.key]; ok {
+				q := m.affordances.queued[index]
+				rows := style.VisualRows(q.prefix+style.Styled("(queued)", "muted", ""), ui.NewStyle(ui.ColorClear), v.width)
+				remaining := len("(queued)")
+				var stackX [256]int
+				for y := len(rows) - 1; y >= 0 && remaining > 0; y-- {
+					row := rows[y]
+					var xs []int
+					if len(row) <= len(stackX) {
+						xs = stackX[:len(row)]
 					} else {
-						spans = append(spans, affordanceSpan{x: cells[i].X, y: v.screenY(offset + y), cols: 1, at: q.fading, duration: queueFadeDuration, fade: true})
+						xs = make([]int, len(row))
+					}
+					col := 0
+					for j, c := range row {
+						xs[j] = col
+						col += style.CellWidth(c)
+					}
+					// The marker's cells are counted from the row end; the user
+					// gutter repeats on wrapped rows and is never part of it.
+					for j := len(row) - 1; j >= inputPromptWidth && remaining > 0; j-- {
+						if row[j].Rune == ' ' {
+							continue
+						}
+						remaining--
+						if !v.contains(offset + y) {
+							continue
+						}
+						if q.fading.IsZero() {
+							add(xs[j], v.screenY(offset+y), 1, q.started, 1500*time.Millisecond, chromeColor("active"))
+						} else {
+							spans = append(spans, affordanceSpan{x: xs[j], y: v.screenY(offset + y), cols: 1, at: q.fading, duration: queueFadeDuration, fade: true})
+						}
 					}
 				}
 			}
 		}
-		offset += len(block.rows)
+		offset = blockEnd
 	}
 	if !observedActivity {
 		m.noteActivityHandoff("", now)
@@ -457,9 +509,14 @@ func (m *replModel) affordanceSpans(now time.Time, v transcriptViewport, cursor 
 // Select just the completed number, or the total when no agents remain running.
 func agentCountCells(row []ui.Cell, field turnfmt.DockPlacement) (int, int) {
 	var text strings.Builder
-	for _, cx := range ui.BuildCellWithXArray(row) {
-		if cx.X >= field.X && cx.X < field.X+field.Cols {
-			text.WriteRune(cx.Cell.Rune)
+	x := 0
+	for _, cell := range row {
+		if x >= field.X && x < field.X+field.Cols {
+			text.WriteRune(cell.Rune)
+		}
+		x += style.CellWidth(cell)
+		if x >= field.X+field.Cols {
+			break
 		}
 	}
 	str := text.String()

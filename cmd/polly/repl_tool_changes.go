@@ -20,7 +20,7 @@ func (m *replModel) setWorkspaceChanges(changes *fileChanges) {
 	}
 	m.workspaceChanges = changes
 	m.displayCatalog.version++
-	m.visual.invalidate()
+	m.visual.invalidateEntries()
 }
 
 func (t *gotuiTurnUI) RecordWorkspaceChanges(report *tools.FileChanges) {
@@ -33,7 +33,14 @@ func (t *gotuiTurnUI) RecordWorkspaceChanges(report *tools.FileChanges) {
 
 func (m *replModel) changeStats() (additions, deletions, files int) {
 	if m.workspaceChanges == nil {
-		return sessionChangeStats(m.displayCatalog.tools)
+		c := &m.displayCatalog
+		if !c.statsValid || c.statsVersion != c.version || c.statsLen != len(c.tools) {
+			c.statsAdds, c.statsDels, c.statsFiles = sessionChangeStats(c.tools)
+			c.statsVersion = c.version
+			c.statsLen = len(c.tools)
+			c.statsValid = true
+		}
+		return c.statsAdds, c.statsDels, c.statsFiles
 	}
 	if !m.workspaceChanges.tracked {
 		return 0, 0, 0

@@ -595,8 +595,10 @@ func (r *managedREPL) toggleDock(kind floatKind) {
 		h.docks = map[floatKind]bool{}
 	}
 	h.docks[kind] = !h.docks[kind]
-	if err := saveDockedPanels(h.docks); err != nil {
-		r.model.appendNoticeLine("Docked panels not saved for later launches · " + err.Error())
+	if r.bench == nil {
+		if err := saveDockedPanels(h.docks); err != nil {
+			r.model.appendNoticeLine("Docked panels not saved for later launches · " + err.Error())
+		}
 	}
 }
 

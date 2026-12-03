@@ -507,12 +507,37 @@ func needsLabel(n int, noun string) string {
 // decisions the workspace's swarm needs from the parent (over the cached
 // snapshot, never a truncated page).
 func (r *managedREPL) agentCountsFor(root *replTab) (running, approvals, decisions, finished int) {
-	seen := map[string]bool{}
+	return r.agentCounts(root, true)
+}
+
+func (r *managedREPL) agentCounts(root *replTab, needDecisions bool) (running, approvals, decisions, finished int) {
+	if root == nil {
+		return
+	}
+	hasChildTabs := false
+	for _, child := range r.tabs {
+		if child != root && r.rootTab(child) == root {
+			hasChildTabs = true
+			break
+		}
+	}
+	var seen map[string]bool
 	if root.swarmSnapshot != nil {
-		decisions = swarm.StatusCounts(root.swarmSnapshot, root.viewID()).NeedsDecision
-		for id := range root.swarmSnapshot.Members {
-			p, approval, _ := r.swarmListing(id, root.viewID())
-			seen[id] = true
+		if needDecisions {
+			decisions = swarm.StatusCounts(root.swarmSnapshot, root.viewID()).NeedsDecision
+		}
+		if hasChildTabs && len(root.swarmSnapshot.Members) > 0 {
+			seen = make(map[string]bool, len(root.swarmSnapshot.Members))
+		}
+		for id, member := range root.swarmSnapshot.Members {
+			if member == nil {
+				continue
+			}
+			p := swarm.MemberState(root.swarmSnapshot, member)
+			approval := r.memberApprovalForTab(root, id)
+			if seen != nil {
+				seen[id] = true
+			}
 			switch {
 			case approval:
 				approvals++
@@ -522,6 +547,9 @@ func (r *managedREPL) agentCountsFor(root *replTab) (running, approvals, decisio
 				finished++
 			}
 		}
+	}
+	if !hasChildTabs {
+		return
 	}
 	for _, child := range r.tabs {
 		if child == root || r.rootTab(child) != root || seen[child.viewID()] {
@@ -537,6 +565,20 @@ func (r *managedREPL) agentCountsFor(root *replTab) (running, approvals, decisio
 		}
 	}
 	return
+}
+
+func (r *managedREPL) memberApprovalForTab(root *replTab, id string) bool {
+	if root == nil || root.model == nil {
+		return false
+	}
+	m := root.model
+	if m != r.model {
+		if !m.mu.TryLock() {
+			return false
+		}
+		defer m.mu.Unlock()
+	}
+	return m.memberApproval(id) != nil
 }
 
 // swarmListing projects the cached parent-owned runtime and its approval
@@ -576,8 +618,29 @@ func (r *managedREPL) swarmListing(id, swarmID string) (p swarm.AgentPresentatio
 // unfinished business, follows the counts. Empty when there is neither.
 // Runs on the event loop with the visible model lock held.
 func (r *managedREPL) agentsStatus() (text, styled string) {
-	running, approvals, _, finished := r.agentCountsFor(r.visibleTab())
-	var raw, rendered []string
+	visible := r.visibleTab()
+	running, approvals, _, finished := r.agentCounts(visible, false)
+	pausedDisplay := ""
+	if root := r.rootTab(visible); root != nil {
+		if p, ok := r.parentPresentation(root); ok && tabHasSwarm(root) && p.Lifecycle == swarm.LifecyclePaused {
+			pausedDisplay = p.Display
+		}
+	}
+	if approvals+running+finished == 0 && pausedDisplay == "" {
+		return "", ""
+	}
+	epoch := style.Epoch()
+	c := &r.agentsStatusCache
+	if c.valid &&
+		c.epoch == epoch &&
+		c.running == running &&
+		c.approvals == approvals &&
+		c.finished == finished &&
+		c.pausedDisplay == pausedDisplay {
+		return c.text, c.styled
+	}
+	var rawBuf, renderedBuf [5]string
+	raw, rendered := rawBuf[:0], renderedBuf[:0]
 	add := func(part, color string) {
 		raw = append(raw, part)
 		rendered = append(rendered, style.Styled(part, color, ""))
@@ -594,11 +657,19 @@ func (r *managedREPL) agentsStatus() (text, styled string) {
 	if finished > 0 {
 		add(fmt.Sprintf("%d finished", finished), "muted")
 	}
-	if root := r.rootTab(r.visibleTab()); root != nil {
-		if p, ok := r.parentPresentation(root); ok && tabHasSwarm(root) && p.Lifecycle == swarm.LifecyclePaused {
-			add("swarm "+p.Display, "active")
-		}
+	if pausedDisplay != "" {
+		add("swarm "+pausedDisplay, "active")
 	}
 	const sep = " · "
-	return strings.Join(raw, sep), strings.Join(rendered, style.Styled(sep, "muted", ""))
+	text = strings.Join(raw, sep)
+	styled = strings.Join(rendered, style.Styled(sep, "muted", ""))
+	c.valid = true
+	c.epoch = epoch
+	c.running = running
+	c.approvals = approvals
+	c.finished = finished
+	c.pausedDisplay = pausedDisplay
+	c.text = text
+	c.styled = styled
+	return text, styled
 }

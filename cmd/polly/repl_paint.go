@@ -36,7 +36,8 @@ type paintCellAccess interface {
 
 // draw updates the logical screen without presenting it. The caller adds
 // screen-only decorations, such as underlines, before one final Show.
-func (p *framePainter) draw(screen tcell.Screen, items ...ui.Drawable) {
+// It returns whether any screen cell changed or the screen requires a present.
+func (p *framePainter) draw(screen tcell.Screen, items ...ui.Drawable) bool {
 	w, h := screen.Size()
 	rect := image.Rect(0, 0, w, h)
 	if p.buffer == nil || p.buffer.Rectangle != rect {
@@ -60,12 +61,15 @@ func (p *framePainter) draw(screen tcell.Screen, items ...ui.Drawable) {
 	tracked, ok := target.(*trackedPaintScreen)
 	// Untracked custom screens may be changed through another reference;
 	// retain the full live-screen comparison for those callers.
-	full := !ok || tracked.painter != p || p.invalid || p.epoch != style.Epoch()
+	untracked := !ok || tracked.painter != p
+	wasInvalid := p.invalid
+	full := untracked || wasInvalid || p.epoch != style.Epoch()
 	p.changedRuns(full)
-	p.flush(screen)
+	flushed := p.flush(screen)
 	clear(p.damage)
 	p.invalid = false
 	p.epoch = style.Epoch()
+	return untracked || wasInvalid || flushed
 }
 
 // Compare fixed-size blocks before consulting the screen. Untouched blank
@@ -119,7 +123,10 @@ const paintASCII = "\x00\x01\x02\x03\x04\x05\x06\x07\x08\x09\x0a\x0b\x0c\x0d\x0e
 	"\x10\x11\x12\x13\x14\x15\x16\x17\x18\x19\x1a\x1b\x1c\x1d\x1e\x1f" +
 	" !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~\x7f"
 
-func (p *framePainter) flush(screen tcell.Screen) {
+func (p *framePainter) flush(screen tcell.Screen) bool {
+	if len(p.runs) == 0 {
+		return false
+	}
 	// Native screens expose their cell buffer and lock for bulk access. Lock
 	// once rather than taking it for each cell; never call screen methods
 	// that acquire it while here. Show handles dirty output and image locks.
@@ -145,6 +152,7 @@ func (p *framePainter) flush(screen tcell.Screen) {
 	var last ui.Style
 	var resolved tcell.Style
 	validStyle := false
+	wrote := false
 	for _, run := range p.runs {
 		y := run.y
 		if y >= h {
@@ -173,9 +181,11 @@ func (p *framePainter) flush(screen tcell.Screen) {
 			oldText, oldStyle, _ := get(x, y)
 			if text != oldText || resolved != oldStyle {
 				put(x, y, text, resolved)
+				wrote = true
 			}
 		}
 	}
+	return wrote
 }
 
 // All content writers use this screen on the UI loop, including the image

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"image"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -47,10 +48,20 @@ func (m *replModel) renderInspectionImages(images []style.Image, width int) stri
 // image records out as one activity line: a header row for each chunk of the
 // work, and under an open header the chunk's rows, as the turn made them.
 func (m *replModel) layoutInlineActivityBlocksWithCache(blocks []transcriptDisplayBlock, width int, now time.Time, populateCache, useActivityCache, useChunksCache bool) []transcriptDisplayBlock {
+	p, laidOut := m.layoutInlineActivityBlocksPooled(blocks, width, now, populateCache, useActivityCache, useChunksCache)
+	if p != nil {
+		out := append([]transcriptDisplayBlock(nil), laidOut...)
+		returnDisplayBlocks(p, laidOut)
+		return out
+	}
+	return laidOut
+}
+
+func (m *replModel) layoutInlineActivityBlocksPooled(blocks []transcriptDisplayBlock, width int, now time.Time, populateCache, useActivityCache, useChunksCache bool) (*[]transcriptDisplayBlock, []transcriptDisplayBlock) {
 	if width < 1 {
 		width = 80
 	}
-	laidOut := make([]transcriptDisplayBlock, 0, len(blocks))
+	laidOutPtr, laidOut := borrowDisplayBlocks(len(blocks))
 	for _, block := range blocks {
 		if !block.isActivity() {
 			laidOut = append(laidOut, block)
@@ -69,35 +80,45 @@ func (m *replModel) layoutInlineActivityBlocksWithCache(blocks []transcriptDispl
 		}
 		laidOut = append(laidOut, block)
 	}
-	var nextActivityCache map[string]cachedActivityBlock
-	var nextChunksCache map[string]cachedChunksEntry
+	depth := m.depth
+	otherDepth := depth.other()
 	if populateCache {
-		nextActivityCache = make(map[string]cachedActivityBlock, max(len(m.visual.activityCache), 4))
-		nextChunksCache = make(map[string]cachedChunksEntry, max(len(m.visual.chunksCache), 4))
+		if m.visual.activityCache[depth] == nil {
+			m.visual.activityCache[depth] = make(map[string]cachedActivityBlock, max(len(blocks), 4))
+		}
+		if m.visual.chunksCache == nil {
+			m.visual.chunksCache = make(map[string]cachedChunksEntry, max(len(blocks), 4))
+		}
 	}
+	depthCache := m.visual.activityCache[depth]
+	otherCache := m.visual.activityCache[otherDepth]
 	for i := range laidOut {
 		block := &laidOut[i]
 		if !block.isActivity() {
 			continue
 		}
 		if !strings.HasPrefix(block.key, "section:") {
-			block.key = fmt.Sprintf("activity:r%v:t%v", block.reasoningIDs, block.toolDisclosureIDs)
+			block.key = formatActivityKey(block.reasoningIDs, block.toolDisclosureIDs)
 		}
 		isCurrent := m.isCurrentActivityBlock(block)
 		dirty := m.visual.hasDirtyRecord(block.reasoningIDs, block.toolDisclosureIDs)
 		if useActivityCache && !isCurrent && !dirty {
-			if cached, ok := m.visual.activityCache[block.key]; ok &&
+			if cached, ok := depthCache[block.key]; ok &&
 				cached.activityTurn == block.activityTurn &&
 				slices.Equal(cached.reasoningIDs, block.reasoningIDs) &&
 				slices.Equal(cached.toolDisclosureIDs, block.toolDisclosureIDs) &&
 				style.ImagesEqual(cached.baseImages, block.images) &&
 				!m.visual.hasDirtyFold(cached.marks) {
 				*block = cached.toDisplayBlock()
-				nextActivityCache[block.key] = cached
-				if ch, ok := m.visual.chunksCache[block.key]; ok {
-					nextChunksCache[block.key] = ch
-				}
 				continue
+			}
+		}
+		if dirty || isCurrent {
+			delete(depthCache, block.key)
+			delete(otherCache, block.key)
+		} else if len(m.visual.dirtyFolds) > 0 {
+			if cached, ok := otherCache[block.key]; ok && m.visual.hasDirtyFold(cached.marks) {
+				delete(otherCache, block.key)
 			}
 		}
 		var precomputed []activityChunk
@@ -114,21 +135,26 @@ func (m *replModel) layoutInlineActivityBlocksWithCache(blocks []transcriptDispl
 			}
 		}
 		baseImages := block.images
-		if nextActivityCache != nil && len(baseImages) > 0 {
+		if populateCache && len(baseImages) > 0 {
 			baseImages = append([]style.Image(nil), baseImages...)
 		}
 		m.layoutInlineActivityBlockWithChunks(block, width, now, isCurrent, precomputed)
 		hasLive := false
+		hasFoldOverride := false
 		for j := range block.chunks {
 			if block.chunks[j].live {
 				hasLive = true
-				break
+			}
+			if len(m.chunkFolds) > 0 {
+				if _, ok := m.chunkFolds[block.chunks[j].key]; ok {
+					hasFoldOverride = true
+				}
 			}
 		}
-		if nextActivityCache != nil && !isCurrent && !hasLive {
+		if populateCache && !isCurrent && !hasLive {
 			marks := chunkMarks(block.chunks)
 			block.marks = marks
-			nextActivityCache[block.key] = cachedActivityBlock{
+			depthCache[block.key] = cachedActivityBlock{
 				key:               block.key,
 				text:              block.text,
 				images:            block.images,
@@ -144,17 +170,18 @@ func (m *replModel) layoutInlineActivityBlocksWithCache(blocks []transcriptDispl
 				openFirst:         block.openFirst,
 				openLast:          block.openLast,
 				agentSections:     block.agentSections,
+				hasFoldOverride:   hasFoldOverride,
 			}
 		}
-		if nextChunksCache != nil && !isCurrent && !hasLive {
+		if populateCache && !isCurrent && !hasLive {
 			if reusedChunksEntry != nil {
-				nextChunksCache[block.key] = *reusedChunksEntry
+				m.visual.chunksCache[block.key] = *reusedChunksEntry
 			} else {
 				rawChunks := block.chunks
 				if len(rawChunks) > 0 && rawChunks[0].summary {
 					rawChunks = rawChunks[1:]
 				}
-				nextChunksCache[block.key] = cachedChunksEntry{
+				m.visual.chunksCache[block.key] = cachedChunksEntry{
 					chunks:            encodeCachedChunks(rawChunks),
 					reasoningIDs:      append([]int64(nil), block.reasoningIDs...),
 					toolDisclosureIDs: append([]int64(nil), block.toolDisclosureIDs...),
@@ -162,11 +189,48 @@ func (m *replModel) layoutInlineActivityBlocksWithCache(blocks []transcriptDispl
 			}
 		}
 	}
-	if nextActivityCache != nil {
-		m.visual.activityCache = nextActivityCache
-		m.visual.chunksCache = nextChunksCache
+	if populateCache && len(m.visual.activityCache[0])+len(m.visual.activityCache[1]) > len(laidOut)*4+64 {
+		liveKeys := make(map[string]struct{}, len(laidOut))
+		for i := range laidOut {
+			if laidOut[i].isActivity() {
+				liveKeys[laidOut[i].key] = struct{}{}
+			}
+		}
+		for d := range m.visual.activityCache {
+			for k := range m.visual.activityCache[d] {
+				if _, ok := liveKeys[k]; !ok {
+					delete(m.visual.activityCache[d], k)
+				}
+			}
+		}
+		for k := range m.visual.chunksCache {
+			if _, ok := liveKeys[k]; !ok {
+				delete(m.visual.chunksCache, k)
+			}
+		}
 	}
-	return laidOut
+	return laidOutPtr, laidOut
+}
+
+func formatActivityKey(reasoningIDs, toolIDs []int64) string {
+	var stack [96]byte
+	b := stack[:0]
+	b = append(b, "activity:r["...)
+	for i, id := range reasoningIDs {
+		if i > 0 {
+			b = append(b, ' ')
+		}
+		b = strconv.AppendInt(b, id, 10)
+	}
+	b = append(b, "]:t["...)
+	for i, id := range toolIDs {
+		if i > 0 {
+			b = append(b, ' ')
+		}
+		b = strconv.AppendInt(b, id, 10)
+	}
+	b = append(b, ']')
+	return string(b)
 }
 
 func encodeCachedChunks(raw []activityChunk) []cachedActivityChunk {
@@ -530,6 +594,10 @@ func activityDisplayRows(starts []int, shift int, placements []turnfmt.DockPlace
 // directly. Keep boundary rows inside the activity block so viewport
 // anchoring measures the full height change when a fold opens or closes.
 func spaceExpandedActivityBlocks(blocks []transcriptDisplayBlock) {
+	spaceExpandedActivityBlocksWithCache(blocks, nil)
+}
+
+func spaceExpandedActivityBlocksWithCache(blocks []transcriptDisplayBlock, depthCache map[string]cachedActivityBlock) {
 	for i := range blocks {
 		block := &blocks[i]
 		if !block.isActivity() || (!block.openFirst && !block.openLast) {
@@ -551,6 +619,22 @@ func spaceExpandedActivityBlocks(blocks []transcriptDisplayBlock) {
 			}
 		}
 		if before != "" || after != "" {
+			wantBefore, wantAfter := before != "", after != ""
+			if depthCache != nil {
+				if cached, ok := depthCache[block.key]; ok && cached.text == block.text {
+					if cached.spacedText != "" && cached.spacedBefore == wantBefore && cached.spacedAfter == wantAfter {
+						block.text = cached.spacedText
+						continue
+					}
+					spaced := before + block.text + after
+					cached.spacedBefore = wantBefore
+					cached.spacedAfter = wantAfter
+					cached.spacedText = spaced
+					depthCache[block.key] = cached
+					block.text = spaced
+					continue
+				}
+			}
 			block.text = before + block.text + after
 		}
 	}
@@ -633,11 +717,12 @@ func (l toolOutputLink) keyboardKey() string {
 }
 
 func (r *managedREPL) selectedInlineAction() (inspectorKeyboardAction, bool) {
-	if !r.inspectorFocused() {
-		for _, action := range r.inlineKeyboardActions() {
-			if action.key == r.model.inlineKeyboardAction {
-				return action, true
-			}
+	if r.model.inlineKeyboardAction == "" || r.inspectorFocused() {
+		return inspectorKeyboardAction{}, false
+	}
+	for _, action := range r.inlineKeyboardActions() {
+		if action.key == r.model.inlineKeyboardAction {
+			return action, true
 		}
 	}
 	return inspectorKeyboardAction{}, false

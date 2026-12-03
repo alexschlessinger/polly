@@ -6,6 +6,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/style"
@@ -272,14 +273,20 @@ func (m *replModel) decorateReferencePrompt(index int, msg messages.ChatMessage)
 	m.setTranscriptText(index, m.transcript[index].text+"\n  "+style.Styled(style.Escape("Files: "+strings.Join(labels, ", ")+" · click to inspect"), "muted", ""))
 }
 func (m *replModel) placeReferenceFiles(v transcriptViewport) {
-	m.referenceFilePlacements = nil
+	m.referenceFilePlacements = m.referenceFilePlacements[:0]
+	start, end := m.visual.visibleBlockRange(v)
 	row := 0
-	for _, block := range m.visual.blocks {
-		var index int
-		if _, err := fmt.Sscanf(block.key, "transcript:%d", &index); err == nil && index >= 0 && index < len(m.transcript) && len(m.transcript[index].contextFiles) > 0 {
-			for j := range block.rows {
-				if v.contains(row + j) {
-					m.referenceFilePlacements = append(m.referenceFilePlacements, referenceFilePlacement{index: index, y: v.screenY(row + j), width: v.width})
+	if start < len(m.visual.blocks) {
+		row = m.visual.blocks[start].startRow
+	}
+	for i := start; i < end; i++ {
+		block := &m.visual.blocks[i]
+		if rest, ok := strings.CutPrefix(block.key, "transcript:"); ok {
+			if index, err := strconv.Atoi(rest); err == nil && index >= 0 && index < len(m.transcript) && len(m.transcript[index].contextFiles) > 0 {
+				for j := range block.rows {
+					if v.contains(row + j) {
+						m.referenceFilePlacements = append(m.referenceFilePlacements, referenceFilePlacement{index: index, y: v.screenY(row + j), width: v.width})
+					}
 				}
 			}
 		}

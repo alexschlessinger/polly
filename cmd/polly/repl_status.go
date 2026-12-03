@@ -65,6 +65,44 @@ type sessionStatus struct {
 	// spend is the session's cost since this process opened it, members
 	// included; nil for views that do not run the session.
 	spend *turnfmt.SessionSpend
+
+	changesCache struct {
+		valid bool
+		epoch uint64
+		adds  int
+		dels  int
+		files int
+		ws    *fileChanges
+	}
+
+	rowCache statusRowCache
+}
+
+type statusRowCache struct {
+	valid         bool
+	width         int
+	epoch         uint64
+	leftRaw       string
+	leftStyled    string
+	leftExtraRaw  string
+	modelName     string
+	modelSpeed    string
+	displayLabel  string
+	agents        string
+	agentsStyled  string
+	changes       string
+	changesStyled string
+	costKnown     bool
+	costEstimated bool
+	costUSD       float64
+	contextUsed   int
+	contextLimit  int
+	contextEst    bool
+	row           string
+	modelField    statusSessionPlacement
+	sessionField  statusSessionPlacement
+	agentsField   statusSessionPlacement
+	contextField  statusSessionPlacement
 }
 
 func newSessionStatus(settings *Settings, contextName string, toolCount, skillCount int) sessionStatus {
@@ -200,6 +238,76 @@ func (m *replModel) statusRow(width int) string {
 		// no turn owns the slot.
 		leftRaw, leftStyled = m.hoverHint, style.Styled(m.hoverHint, "muted", "")
 	}
+	// The session's cumulative diff, summed from every tool result that
+	// reported one.
+	epoch := style.Epoch()
+	additions, deletions, files := m.changeStats()
+	if !m.status.changesCache.valid ||
+		m.status.changesCache.epoch != epoch ||
+		m.status.changesCache.adds != additions ||
+		m.status.changesCache.dels != deletions ||
+		m.status.changesCache.files != files ||
+		m.status.changesCache.ws != m.workspaceChanges {
+		m.status.changes, m.status.changesStyled = changeTotalsText(additions, deletions)
+		if m.status.changes == "" && files > 0 {
+			m.status.changes = fmt.Sprintf("%d files", files)
+			if files == 1 {
+				m.status.changes = "1 file"
+			}
+			m.status.changesStyled = style.Styled(m.status.changes, "muted", "")
+		}
+		if m.workspaceChanges != nil {
+			partial := m.workspaceChanges.omitted > 0
+			for _, c := range m.workspaceChanges.changes {
+				partial = partial || c.countsUnknown
+			}
+			if partial {
+				m.status.changes += " · partial"
+				m.status.changesStyled += style.Styled(" · partial", "muted", "")
+			}
+			if !m.workspaceChanges.tracked {
+				m.status.changes = "changes unavailable"
+				m.status.changesStyled = style.Styled(m.status.changes, "muted", "")
+			}
+		}
+		m.status.changesCache.valid = true
+		m.status.changesCache.epoch = epoch
+		m.status.changesCache.adds = additions
+		m.status.changesCache.dels = deletions
+		m.status.changesCache.files = files
+		m.status.changesCache.ws = m.workspaceChanges
+	}
+
+	inLeftRaw, inLeftStyled := leftRaw, leftStyled
+	displayLabel := m.status.displayLabel()
+	cost := m.status.spend.Total()
+	rc := &m.status.rowCache
+	if rc.valid &&
+		rc.width == width &&
+		rc.epoch == epoch &&
+		rc.leftRaw == inLeftRaw &&
+		rc.leftStyled == inLeftStyled &&
+		rc.leftExtraRaw == leftExtraRaw &&
+		rc.modelName == m.status.modelName &&
+		rc.modelSpeed == m.status.modelSpeed &&
+		rc.displayLabel == displayLabel &&
+		rc.agents == m.status.agents &&
+		rc.agentsStyled == m.status.agentsStyled &&
+		rc.changes == m.status.changes &&
+		rc.changesStyled == m.status.changesStyled &&
+		rc.costKnown == cost.Known &&
+		rc.costEstimated == cost.Estimated &&
+		rc.costUSD == cost.USD &&
+		rc.contextUsed == m.status.contextUsed &&
+		rc.contextLimit == m.status.contextLimit &&
+		rc.contextEst == m.status.contextEstimated {
+		m.status.modelField = rc.modelField
+		m.status.sessionField = rc.sessionField
+		m.status.agentsField = rc.agentsField
+		m.status.contextField = rc.contextField
+		return rc.row
+	}
+
 	// A field drops in order of drop when the row is too narrow (0 never
 	// drops), and records where it landed in place for its mouse target,
 	// when it has one.
@@ -210,7 +318,8 @@ func (m *replModel) statusRow(width int) string {
 		color    string
 		place    *statusSessionPlacement
 	}
-	fields := []field{}
+	var fieldBuf [8]field
+	fields := fieldBuf[:0]
 	if m.status.modelName != "" {
 		// Show the bare model name; the provider prefix is redundant once
 		// you know which model you're talking to ("gpt-5.4", not
@@ -221,39 +330,14 @@ func (m *replModel) statusRow(width int) string {
 		}
 		fields = append(fields, field{drop: 3, text: model, color: "muted", place: &m.status.modelField})
 	}
-	fields = append(fields, field{text: m.status.displayLabel(), color: "accent", place: &m.status.sessionField})
+	fields = append(fields, field{text: displayLabel, color: "accent", place: &m.status.sessionField})
 	if m.status.agents != "" {
 		fields = append(fields, field{drop: 2, text: m.status.agents, rendered: m.status.agentsStyled, color: "muted", place: &m.status.agentsField})
-	}
-	// The session's cumulative diff, summed from every tool result that
-	// reported one.
-	additions, deletions, files := m.changeStats()
-	m.status.changes, m.status.changesStyled = changeTotalsText(additions, deletions)
-	if m.status.changes == "" && files > 0 {
-		m.status.changes = fmt.Sprintf("%d files", files)
-		if files == 1 {
-			m.status.changes = "1 file"
-		}
-		m.status.changesStyled = style.Styled(m.status.changes, "muted", "")
-	}
-	if m.workspaceChanges != nil {
-		partial := m.workspaceChanges.omitted > 0
-		for _, c := range m.workspaceChanges.changes {
-			partial = partial || c.countsUnknown
-		}
-		if partial {
-			m.status.changes += " · partial"
-			m.status.changesStyled += style.Styled(" · partial", "muted", "")
-		}
-		if !m.workspaceChanges.tracked {
-			m.status.changes = "changes unavailable"
-			m.status.changesStyled = style.Styled(m.status.changes, "muted", "")
-		}
 	}
 	if m.status.changes != "" {
 		fields = append(fields, field{drop: 1, text: m.status.changes, rendered: m.status.changesStyled, color: "muted"})
 	}
-	if cost := m.status.spend.Total(); cost.Known {
+	if cost.Known {
 		// Keep cents and a slot for the estimate mark so precision changes
 		// and settling an estimate do not shift the other status fields.
 		text := fmt.Sprintf("%1s$%.2f", turnfmt.EstimateMark(cost.Estimated), cost.USD)
@@ -263,15 +347,20 @@ func (m *replModel) statusRow(width int) string {
 		fields = append(fields, field{drop: 1, text: context, rendered: m.status.contextUsageStyled(), color: "muted", place: &m.status.contextField})
 	}
 
+	sepWidth := rw.StringWidth(sep)
+	leftWidth := rw.StringWidth(leftRaw)
 	fieldWidth := func(fs []field) int {
-		parts := make([]string, len(fs))
-		for i, f := range fs {
-			parts[i] = f.text
+		if len(fs) == 0 {
+			return 0
 		}
-		return rw.StringWidth(strings.Join(parts, sep))
+		w := (len(fs) - 1) * sepWidth
+		for _, f := range fs {
+			w += rw.StringWidth(f.text)
+		}
+		return w
 	}
 	needed := func() int {
-		n := rw.StringWidth(leftRaw) + fieldWidth(fields)
+		n := leftWidth + fieldWidth(fields)
 		if leftRaw != "" && len(fields) > 0 {
 			n++
 		}
@@ -294,7 +383,7 @@ func (m *replModel) statusRow(width int) string {
 
 	// Truncate the session name when it is the only remaining field.
 	if needed() > width && len(fields) == 1 {
-		budget := width - rw.StringWidth(leftRaw)
+		budget := width - leftWidth
 		if leftRaw != "" {
 			budget--
 		}
@@ -305,20 +394,24 @@ func (m *replModel) statusRow(width int) string {
 		}
 	}
 
-	rightRawParts := make([]string, len(fields))
-	rightStyledParts := make([]string, len(fields))
+	var rightRawBuf, rightStyledBuf strings.Builder
+	styledSep := style.Styled(sep, "muted", "")
 	for i, f := range fields {
-		rightRawParts[i] = f.text
-		if f.rendered != "" && !strings.HasPrefix(f.text, "…") {
-			rightStyledParts[i] = f.rendered
-			continue
+		if i > 0 {
+			rightRawBuf.WriteString(sep)
+			rightStyledBuf.WriteString(styledSep)
 		}
-		rightStyledParts[i] = style.Styled(f.text, f.color, "")
+		rightRawBuf.WriteString(f.text)
+		if f.rendered != "" && !strings.HasPrefix(f.text, "…") {
+			rightStyledBuf.WriteString(f.rendered)
+		} else {
+			rightStyledBuf.WriteString(style.Styled(f.text, f.color, ""))
+		}
 	}
-	rightRaw := strings.Join(rightRawParts, sep)
-	rightStyled := strings.Join(rightStyledParts, style.Styled(sep, "muted", ""))
+	rightRaw := rightRawBuf.String()
+	rightStyled := rightStyledBuf.String()
 
-	rightWidth := rw.StringWidth(rightRaw)
+	rightWidth := fieldWidth(fields)
 	leftBudget := width - rightWidth
 	if leftRaw != "" && rightRaw != "" {
 		leftBudget--
@@ -326,17 +419,17 @@ func (m *replModel) statusRow(width int) string {
 	if leftBudget < 0 {
 		leftBudget = 0
 	}
-	if rw.StringWidth(leftRaw) > leftBudget {
+	if leftWidth > leftBudget {
 		if leftBudget == 0 {
-			leftRaw, leftStyled = "", ""
+			leftRaw, leftStyled, leftWidth = "", "", 0
 		} else {
 			leftRaw = rw.Truncate(leftRaw, leftBudget, "…")
 			leftStyled = style.Styled(leftRaw, "muted", "")
+			leftWidth = rw.StringWidth(leftRaw)
 		}
 	}
 
 	x := width - rightWidth
-	sepWidth := rw.StringWidth(sep)
 	for i, f := range fields {
 		fieldCols := rw.StringWidth(f.text)
 		if fieldCols > 0 && f.place != nil {
@@ -350,7 +443,7 @@ func (m *replModel) statusRow(width int) string {
 	// Right-align: pad the left edge so the field block ends at the
 	// terminal's right margin. Append optional live tok/s beside elapsed only
 	// when spare room remains, so right-side fields stay anchored.
-	pad := width - rw.StringWidth(leftRaw) - rightWidth
+	pad := width - leftWidth - rightWidth
 	if leftExtraRaw != "" && pad >= rw.StringWidth(leftExtraRaw)+1 {
 		leftRaw += leftExtraRaw
 		leftStyled += leftExtraStyled
@@ -359,7 +452,34 @@ func (m *replModel) statusRow(width int) string {
 	if pad < 0 {
 		pad = 0
 	}
-	return leftStyled + strings.Repeat(" ", pad) + rightStyled
+	row := leftStyled + strings.Repeat(" ", pad) + rightStyled
+	*rc = statusRowCache{
+		valid:         true,
+		width:         width,
+		epoch:         epoch,
+		leftRaw:       inLeftRaw,
+		leftStyled:    inLeftStyled,
+		leftExtraRaw:  leftExtraRaw,
+		modelName:     m.status.modelName,
+		modelSpeed:    m.status.modelSpeed,
+		displayLabel:  displayLabel,
+		agents:        m.status.agents,
+		agentsStyled:  m.status.agentsStyled,
+		changes:       m.status.changes,
+		changesStyled: m.status.changesStyled,
+		costKnown:     cost.Known,
+		costEstimated: cost.Estimated,
+		costUSD:       cost.USD,
+		contextUsed:   m.status.contextUsed,
+		contextLimit:  m.status.contextLimit,
+		contextEst:    m.status.contextEstimated,
+		row:           row,
+		modelField:    m.status.modelField,
+		sessionField:  m.status.sessionField,
+		agentsField:   m.status.agentsField,
+		contextField:  m.status.contextField,
+	}
+	return row
 }
 
 // activityTicker is the pinned bottom-row notice shown while the user is
@@ -477,8 +597,19 @@ func (m *replModel) frameProgramStatus() termfx.ProgramStatusSnapshot {
 	}
 
 	var ids []int64
-	for id := range m.toolDisclosures.all() {
-		ids = append(ids, id)
+	for id, rec := range m.toolDisclosures.all() {
+		if rec == nil {
+			continue
+		}
+		for i := range rec.rows {
+			if a := rec.rows[i].agent; a != nil && !agentSettled(a) {
+				ids = append(ids, id)
+				break
+			}
+		}
+	}
+	if len(ids) == 0 {
+		return termfx.ProgramStatusSnapshot{Root: root}
 	}
 	slices.Sort(ids)
 

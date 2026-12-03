@@ -130,7 +130,7 @@ func childDisplayCopy(src *replModel) *replModel {
 	m.visual.blocks = slices.Clone(src.visual.blocks)
 	m.visual.dirtyReasoning = nil
 	m.visual.dirtyTools = nil
-	m.visual.activityCache = nil
+	m.visual.activityCache = [2]map[string]cachedActivityBlock{}
 	m.visual.chunksCache = nil
 	m.visual.dirtyAll = true
 	m.visual.dirtyLayout = false

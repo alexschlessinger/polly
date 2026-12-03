@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"runtime"
 	"sync"
 	"time"
 
@@ -15,7 +16,11 @@ import (
 func (r *managedREPL) Run(ctx context.Context, runTurn turnRunner) error {
 	// The screen this run paints on: the terminal's own, or an off-screen
 	// terminal emulator when a shot script supplies the input.
-	if r.headless == nil {
+	if r.bench != nil && r.headless == nil && r.bench.opts.Headless {
+		if err := ui.DefaultBackend.Screen.Init(); err != nil {
+			return err
+		}
+	} else if r.headless == nil {
 		if err := ui.Init(); err != nil {
 			return err
 		}
@@ -39,20 +44,22 @@ func (r *managedREPL) Run(ctx context.Context, runTurn turnRunner) error {
 	// known to be elsewhere); terminals without focus reporting simply never
 	// flip the gate open.
 	ui.DefaultBackend.Screen.EnableFocus()
-	r.fx = termfx.NewScreenFX(ui.DefaultBackend.Screen)
-	r.startPanes()
 	r.affordanceW = &affordanceLayer{}
-	if r.headless == nil {
-		r.images = termimg.NewManager(ui.DefaultBackend.Screen)
-	} else {
-		// Nothing off-screen speaks kitty or sixel, so the images a frame would
-		// have drawn are tracked as pixels instead (see termimg.Placements) and
-		// painted into each capture by repl_screenshot.go. The cell pixel size
-		// is the capture's own, so placements land on the same pixels the PNG
-		// draws.
-		width, height := ui.DefaultBackend.Screen.Size()
-		cellWidth, cellHeight := screenimg.CellSize()
-		r.images = termimg.NewRenderManager(ui.DefaultBackend.Screen, width, height, cellWidth, cellHeight)
+	if r.bench == nil {
+		r.fx = termfx.NewScreenFX(ui.DefaultBackend.Screen)
+		r.startPanes()
+		if r.headless == nil {
+			r.images = termimg.NewManager(ui.DefaultBackend.Screen)
+		} else {
+			// Nothing off-screen speaks kitty or sixel, so the images a frame would
+			// have drawn are tracked as pixels instead (see termimg.Placements) and
+			// painted into each capture by repl_screenshot.go. The cell pixel size
+			// is the capture's own, so placements land on the same pixels the PNG
+			// draws.
+			width, height := ui.DefaultBackend.Screen.Size()
+			cellWidth, cellHeight := screenimg.CellSize()
+			r.images = termimg.NewRenderManager(ui.DefaultBackend.Screen, width, height, cellWidth, cellHeight)
+		}
 	}
 	r.model.mu.Lock()
 	r.model.affordances.enabled = ui.DefaultBackend.Screen.Colors() > 0
@@ -85,22 +92,31 @@ func (r *managedREPL) Run(ctx context.Context, runTurn turnRunner) error {
 	r.runTurn = runTurn
 	defer r.drainOpen()
 
-	r.initHistory()
-	defer r.closeHistory()
+	if r.bench == nil {
+		r.initHistory()
+		defer r.closeHistory()
 
-	// Clipboard captures and materialized prepared-payload previews share this
-	// cache; once their transcripts are gone, stale files serve no one.
-	go func() {
-		if dir, err := attachmentCacheDir(); err == nil {
-			sweepAttachmentCache(dir, time.Now())
-		}
-	}()
+		// Clipboard captures and materialized prepared-payload previews share this
+		// cache; once their transcripts are gone, stale files serve no one.
+		go func() {
+			if dir, err := attachmentCacheDir(); err == nil {
+				sweepAttachmentCache(dir, time.Now())
+			}
+		}()
+	}
 
 	r.setupWidgets()
 	r.model.mu.Lock()
 	// The sandbox posture reads from the masthead, exceptional or not; the
 	// line frontends keep their startup notice.
-	r.model.masthead = mastheadState{enabled: true, sandbox: mastheadPosture(r.config, r.state)}
+	if r.bench != nil {
+		r.model.masthead = mastheadState{enabled: true, sandbox: "benchmark · simulated session"}
+		if r.bench.opts.Expanded {
+			r.model.depth = depthExpanded
+		}
+	} else {
+		r.model.masthead = mastheadState{enabled: true, sandbox: mastheadPosture(r.config, r.state)}
+	}
 	r.model.visual.invalidate()
 	r.appendPendingSandboxWarningsLocked()
 	if r.config.Setup {
@@ -112,40 +128,169 @@ func (r *managedREPL) Run(ctx context.Context, runTurn turnRunner) error {
 	r.model.mu.Unlock()
 	r.render()
 
-	// Input comes from the terminal's event queue, or from a shot script that
-	// plays on its own goroutine: its keys arrive here as the events a terminal
-	// would deliver, and its other steps ride uiTasks (see repl_headless.go).
+	// Input comes from the terminal's event queue, from a shot script, or from
+	// BenchmarkUserInput (multiplexed with real TTY input when live).
 	var events <-chan ui.Event
+	var simEvents <-chan ui.Event
 	eventsDone := make(chan struct{})
 	defer close(eventsDone)
-	if r.headless == nil {
+
+	var benchStopC <-chan time.Time
+	tickInterval := 50 * time.Millisecond
+	if r.bench != nil {
+		w, h := ui.TerminalDimensions()
+		r.bench.stats.lastWidth, r.bench.stats.lastHeight = w, h
+		r.bench.beginMeasurement()
+		if !r.bench.opts.Headless {
+			events = pollManagedEvents(ui.DefaultBackend.Screen, eventsDone)
+		}
+		simEvents = r.bench.user.events
+		go r.bench.user.run(ctx, r)
+		if r.bench.opts.Duration > 0 {
+			timer := time.NewTimer(r.bench.opts.Duration)
+			defer timer.Stop()
+			benchStopC = timer.C
+		}
+		if r.bench.opts.FPS > 0 {
+			tickInterval = max(time.Millisecond, time.Second/time.Duration(r.bench.opts.FPS))
+		} else {
+			tickInterval = 16 * time.Millisecond
+		}
+	} else if r.headless == nil {
 		events = pollManagedEvents(ui.DefaultBackend.Screen, eventsDone)
 	} else {
 		events = r.headless.keys
 		go r.headless.play(ctx, r)
 	}
-	ticker := time.NewTicker(50 * time.Millisecond)
+	ticker := time.NewTicker(tickInterval)
 	defer ticker.Stop()
 	defer r.cancelWheelPaint()
 
+	renderPaced := func() {
+		if r.bench != nil && r.bench.opts.FPS > 0 {
+			return
+		}
+		r.render()
+	}
+
+	handleEventLoop := func(ev ui.Event) bool {
+		if r.handlePaintEvent(ev) {
+			if r.bench != nil {
+				r.bench.stop()
+			}
+			if r.beginQuit() {
+				return true
+			}
+			renderPaced()
+			return false
+		}
+		r.applyTabRequests()
+		r.startPendingTurn(ctx, runTurn)
+		if tab := r.visibleTab(); tab.turnDone == nil {
+			r.startQueued(ctx, tab, runTurn)
+		}
+		if r.bench != nil && r.bench.opts.FPS > 0 {
+			// Process input state immediately; ticker.C paces frame paints to --fps.
+			return false
+		}
+		r.paintAfterEvent(ev)
+		return false
+	}
+
 	for {
+		if r.bench != nil && r.bench.opts.FPS == 0 && !r.bench.isPaused() && !r.quitting {
+			select {
+			case <-ctx.Done():
+				r.bench.stop()
+				r.cancelTurns()
+				return context.Cause(ctx)
+			case <-benchStopC:
+				r.bench.stop()
+				if r.beginQuit() {
+					return nil
+				}
+			case <-r.quit:
+				r.bench.stop()
+				if r.beginQuit() {
+					return nil
+				}
+			case <-r.tabEvents:
+				if err := r.settleTabs(ctx, runTurn); err != nil {
+					r.bench.stop()
+					r.cancelTurns()
+					return err
+				}
+				if r.quitSettled() {
+					return nil
+				}
+				r.render()
+			case ev, ok := <-events:
+				if !ok {
+					events = nil
+					continue
+				}
+				r.bench.noteHumanInput(ev)
+				if handleEventLoop(ev) {
+					return nil
+				}
+			case ev, ok := <-simEvents:
+				if !ok {
+					simEvents = nil
+					continue
+				}
+				r.bench.handlingSim = true
+				quit := handleEventLoop(ev)
+				r.bench.handlingSim = false
+				if quit {
+					return nil
+				}
+			case p := <-r.pending:
+				r.startManagedTurn(ctx, r.tabForModel(p.model), p.turn, runTurn)
+				r.render()
+			case task := <-r.uiTasks:
+				task()
+				r.render()
+			default:
+				r.render()
+				runtime.Gosched()
+			}
+			if r.applyTabRequests() {
+				r.render()
+			}
+			continue
+		}
+
 		select {
 		case <-ctx.Done():
+			if r.bench != nil {
+				r.bench.stop()
+			}
 			r.cancelTurns()
 			return context.Cause(ctx)
+		case <-benchStopC:
+			if r.bench != nil {
+				r.bench.stop()
+			}
+			if r.beginQuit() {
+				return nil
+			}
+			r.render()
 		case <-r.tabEvents:
 			// A turn settled, a lease ended, or a cancel grace ran out on
 			// some tab. A lost lease that leaves nothing to show ends the
 			// run with its typed cause, as it did when the run context was
 			// parented on the session.
 			if err := r.settleTabs(ctx, runTurn); err != nil {
+				if r.bench != nil {
+					r.bench.stop()
+				}
 				r.cancelTurns()
 				return err
 			}
 			if r.quitSettled() {
 				return nil
 			}
-			r.render()
+			renderPaced()
 		case <-r.quitDeadline:
 			// The grace for running turns is up; they are cut off.
 			r.quitTimedOut = true
@@ -154,6 +299,9 @@ func (r *managedREPL) Run(ctx context.Context, runTurn turnRunner) error {
 			r.finishOpen(res)
 			r.render()
 		case <-r.quit:
+			if r.bench != nil {
+				r.bench.stop()
+			}
 			if r.beginQuit() {
 				return nil
 			}
@@ -190,7 +338,8 @@ func (r *managedREPL) Run(ctx context.Context, runTurn turnRunner) error {
 			// or the new colors would wait for the next keystroke.
 			now := time.Now()
 			themed := r.pollTheme(now)
-			if visibleWarned || themed || workspaceChanged || r.needsTick() {
+			benchPaint := r.bench != nil && !r.bench.isPaused()
+			if benchPaint || visibleWarned || themed || workspaceChanged || r.needsTick() {
 				r.render()
 			} else {
 				r.tickAffordances(now)
@@ -202,25 +351,29 @@ func (r *managedREPL) Run(ctx context.Context, runTurn turnRunner) error {
 				events = nil
 				continue
 			}
-			if r.handlePaintEvent(ev) {
-				if r.beginQuit() {
-					return nil
-				}
-				r.render()
+			if r.bench != nil {
+				r.bench.noteHumanInput(ev)
+			}
+			if handleEventLoop(ev) {
+				return nil
+			}
+		case ev, ok := <-simEvents:
+			if !ok {
+				simEvents = nil
 				continue
 			}
-			r.applyTabRequests()
-			r.startPendingTurn(ctx, runTurn)
-			if tab := r.visibleTab(); tab.turnDone == nil {
-				r.startQueued(ctx, tab, runTurn)
+			r.bench.handlingSim = true
+			quit := handleEventLoop(ev)
+			r.bench.handlingSim = false
+			if quit {
+				return nil
 			}
-			r.paintAfterEvent(ev)
 		case p := <-r.pending:
 			r.startManagedTurn(ctx, r.tabForModel(p.model), p.turn, runTurn)
-			r.render()
+			renderPaced()
 		case task := <-r.uiTasks:
 			task()
-			r.render()
+			renderPaced()
 		case ev := <-r.panes.events:
 			// The pane shows this process's state, so its events repaint like
 			// the main screen's: wheel turns coalesce, the rest paint at once.
@@ -237,7 +390,7 @@ func (r *managedREPL) Run(ctx context.Context, runTurn turnRunner) error {
 		// session), so the loop applies them once per iteration rather than
 		// trusting each arm to remember.
 		if r.applyTabRequests() {
-			r.render()
+			renderPaced()
 		}
 	}
 }

@@ -408,9 +408,18 @@ func (l toolOutputLink) rect() image.Rectangle {
 }
 
 func (m *replModel) visibleToolOutputLinks(v transcriptViewport, x int) []toolOutputLink {
-	var links []toolOutputLink
+	return m.visibleToolOutputLinksInto(nil, v, x)
+}
+
+func (m *replModel) visibleToolOutputLinksInto(links []toolOutputLink, v transcriptViewport, x int) []toolOutputLink {
+	links = links[:0]
+	startIdx, endIdx := m.visual.visibleBlockRange(v)
 	offset := 0
-	for _, block := range m.visual.blocks {
+	if startIdx < len(m.visual.blocks) {
+		offset = m.visual.blocks[startIdx].startRow
+	}
+	for i := startIdx; i < endIdx; i++ {
+		block := &m.visual.blocks[i]
 		for _, link := range block.toolOutputLinks {
 			if link.X >= v.width {
 				continue

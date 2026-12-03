@@ -132,6 +132,10 @@ func (t *gotuiTurnUI) AppendAssistantText(content string) {
 	t.model.mu.Unlock()
 }
 
+func (t *gotuiTurnUI) toolDisplayEnabled() bool {
+	return toolDisplayEnabled(t.config) || (t.repl != nil && t.repl.bench != nil && (t.config == nil || !t.config.Quiet))
+}
+
 func (t *gotuiTurnUI) AppendToolStart(calls []messages.ChatMessageToolCall) {
 	t.model.mu.Lock()
 	defer t.model.mu.Unlock()
@@ -150,7 +154,7 @@ func (t *gotuiTurnUI) AppendToolStart(calls []messages.ChatMessageToolCall) {
 		t.model.state = turnfmt.StateTool
 		t.model.toolName = calls[0].Name
 	}
-	if !toolDisplayEnabled(t.config) {
+	if !t.toolDisplayEnabled() {
 		for _, call := range calls {
 			t.model.displayCatalog.startTool(call)
 		}
@@ -230,7 +234,7 @@ func (t *gotuiTurnUI) AppendToolEnd(call messages.ChatMessageToolCall, result st
 		m.state = turnfmt.StateWaiting
 		m.toolName = ""
 	}
-	if !toolDisplayEnabled(t.config) {
+	if !t.toolDisplayEnabled() {
 		return
 	}
 	// Freeze the final line over its running disclosure row. Fall back to a new
@@ -290,7 +294,7 @@ func (t *gotuiTurnUI) AppendToolResult(call messages.ChatMessageToolCall, result
 	}
 	m := t.model
 	m.displayCatalog.setResult(call, result)
-	if !toolDisplayEnabled(t.config) || !t.acceptingLocked() {
+	if !t.toolDisplayEnabled() || !t.acceptingLocked() {
 		return
 	}
 	// The result message carries what AppendToolEnd's string could not: the

@@ -121,7 +121,8 @@ func WrapCellRows(cells []ui.Cell, width int) ([][]ui.Cell, []int) {
 // and returns the terminal rows ready for drawing or visual-row scroll math.
 func VisualRows(text string, style ui.Style, width int) [][]ui.Cell {
 	cells := ParseCells(text, style)
-	return ui.SplitCells(WrapCells(cells, width), '\n')
+	rows, _ := WrapCellRows(cells, width)
+	return rows
 }
 
 // walkTranscriptLine yields borrowed row segments. A hanging prefix is separate
@@ -286,7 +287,35 @@ func transcriptFitIndex(cells []ui.Cell, width int) int {
 // markup: markup syntax, zero-width escapes, and private literal-bracket runes
 // all measure as the cells they render to.
 func TextWidth(s string) int {
-	return CellsWidth(ParseCells(s, ui.StyleClear))
+	width := 0
+	for remaining := s; remaining != ""; {
+		plain, body, _, rest, ok := flatSpan(remaining)
+		if !ok {
+			return CellsWidth(ParseCells(s, ui.StyleClear))
+		}
+		for _, r := range plain {
+			if r >= 0x20 && r < 0x7f {
+				width++
+				continue
+			}
+			r, _ = styledLiteralRune(r)
+			if w := rw.RuneWidth(r); w > 0 {
+				width += w
+			}
+		}
+		for _, r := range body {
+			if r >= 0x20 && r < 0x7f {
+				width++
+				continue
+			}
+			r, _ = styledLiteralRune(r)
+			if w := rw.RuneWidth(r); w > 0 {
+				width += w
+			}
+		}
+		remaining = rest
+	}
+	return width
 }
 
 func CellsWidth(cells []ui.Cell) int {
@@ -298,6 +327,9 @@ func CellsWidth(cells []ui.Cell) int {
 }
 
 func CellWidth(cell ui.Cell) int {
+	if cell.Rune >= 0x20 && cell.Rune < 0x7f {
+		return 1
+	}
 	width := rw.RuneWidth(cell.Rune)
 	if width < 0 {
 		return 0

@@ -41,12 +41,13 @@ func getCommand() *cli.Command {
 	return &cli.Command{
 		Name:                   "polly",
 		Usage:                  "Chat with LLMs using various providers",
-		UsageText:              "polly [options]\n   polly ask <prompt> [options]\n   polly embed [options]",
+		UsageText:              "polly [options]\n   polly ask <prompt> [options]\n   polly bench [options]\n   polly embed [options]",
 		Flags:                  flags,
 		MutuallyExclusiveFlags: mutuallyExclusiveGroups,
 		Metadata:               tracker.metadata(),
 		Action:                 runCommand,
 		Commands: []*cli.Command{
+			benchCommand(),
 			embedCommand(),
 			paneCommand(),
 		},

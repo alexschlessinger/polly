@@ -12,7 +12,6 @@ import (
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnfmt"
 	rw "github.com/mattn/go-runewidth"
 	ui "github.com/metaspartan/gotui/v5"
-	"github.com/metaspartan/gotui/v5/widgets"
 )
 
 type replModalItem struct {
@@ -428,18 +427,18 @@ func centeredModalHelper(text string, modalWidth int) string {
 // modalParagraph clears its complete rectangle before drawing. This makes a
 // ColorClear modal opaque while still honoring the terminal's own background.
 type modalParagraph struct {
-	*widgets.Paragraph
+	*style.LiteralParagraph
 	scrollbar       scrollbar
 	titleNotice     string
 	titleNoticeRole string
 }
 
 func newModalParagraph() *modalParagraph {
-	p := widgets.NewParagraph()
+	p := style.NewLiteralParagraph()
 	p.TextStyle = ui.NewStyle(ui.ColorClear)
 	p.WrapText = false
 	p.BorderRounded = true
-	m := &modalParagraph{Paragraph: p}
+	m := &modalParagraph{LiteralParagraph: p}
 	m.refreshRoles()
 	return m
 }
@@ -458,13 +457,12 @@ func (p *modalParagraph) Draw(buf *ui.Buffer) {
 			buf.SetCell(ui.Cell{Rune: ' ', Style: ui.StyleClear}, image.Pt(x, y))
 		}
 	}
-	p.Paragraph.Draw(buf)
+	p.LiteralParagraph.Draw(buf)
 	if p.titleNotice != "" {
 		x := p.Min.X + 2 + rw.StringWidth(p.Title)
 		notice := rw.Truncate(" "+p.titleNotice, max(0, p.Max.X-x-1), "…")
 		buf.SetString(notice, ui.NewStyle(chromeColor(p.titleNoticeRole)), image.Pt(x, p.Min.Y))
 	}
-	style.RestoreLiterals(buf, p.Inner)
 	p.scrollbar.draw(buf)
 }
 

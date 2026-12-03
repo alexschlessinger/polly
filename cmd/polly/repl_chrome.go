@@ -480,6 +480,20 @@ func (m *replModel) composerBoundaryRule(x, cols int, inspectorFocused bool) str
 		style.Styled(strings.Repeat("─", cols-accent), "muted", "")
 }
 
+type dividerRowCache struct {
+	valid           bool
+	width           int
+	y               int
+	epoch           uint64
+	boundaryRole    string
+	parentName      string
+	joinedEmptyMain bool
+	todoLabel       string
+	row             string
+	parentLink      image.Rectangle
+	todoLink        image.Rectangle
+}
+
 // dividerRow is the rule above the composer. It carries the caller link on
 // the left and the compact checklist on the right when present. Hitboxes
 // follow the rule through resizes and multiline input. Caller holds m.mu.
@@ -489,32 +503,76 @@ func (m *replModel) dividerRow(l frameLayout, inspectorFocused ...bool) string {
 		return ""
 	}
 	inactive := len(inspectorFocused) > 0 && inspectorFocused[0]
-	rule := func(x, cols int) string { return m.composerBoundaryRule(x, cols, inactive) }
 	y := l.composerRow(0) - 1
-	row, x := "", 0
+	joinedEmptyMain := l.chrome.joined && l.chrome.main.Empty()
+	boundaryRole := m.composerBoundaryRole(inactive)
+	epoch := style.Epoch()
+	// Compute todo label budget using the caller link width (if any) so we can
+	// check the cache before allocating any rule strings.
+	x := 0
+	var callerLabel string
+	col := 0
 	if m.status.parentName != "" {
-		// Inside a full-width frame the link sits past the corner glyphs.
-		col := 0
-		if l.chrome.joined && l.chrome.main.Empty() {
+		if joinedEmptyMain {
 			col = min(2, l.width-1)
 		}
-		label := rw.Truncate("← Back to caller", l.width-col, "…")
-		x = col + rw.StringWidth(label)
-		m.parentLink = image.Rect(col, y, x, y+1)
-		row = rule(0, col) + style.Styled(label, "accent", "")
+		callerLabel = rw.Truncate("← Back to caller", l.width-col, "…")
+		x = col + rw.StringWidth(callerLabel)
 		if x < l.width {
-			row += " "
 			x++
+		}
+	}
+	end := l.width - 2
+	todoLabel := m.planProgress.dividerLabel(end - max(x, composerBoundaryAccentCols) - 1)
+	dc := &m.dividerCache
+	if dc.valid &&
+		dc.width == l.width &&
+		dc.y == y &&
+		dc.epoch == epoch &&
+		dc.boundaryRole == boundaryRole &&
+		dc.parentName == m.status.parentName &&
+		dc.joinedEmptyMain == joinedEmptyMain &&
+		dc.todoLabel == todoLabel {
+		m.parentLink = dc.parentLink
+		m.todoLink = dc.todoLink
+		return dc.row
+	}
+
+	rule := func(rx, cols int) string { return m.composerBoundaryRule(rx, cols, inactive) }
+	row := ""
+	rx := 0
+	if m.status.parentName != "" {
+		// Inside a full-width frame the link sits past the corner glyphs.
+		rx = col + rw.StringWidth(callerLabel)
+		m.parentLink = image.Rect(col, y, rx, y+1)
+		row = rule(0, col) + style.Styled(callerLabel, "accent", "")
+		if rx < l.width {
+			row += " "
+			rx++
 		}
 	}
 	// Keep the prompt-edge cue, a space on each side of the label, and
 	// the rightmost rule cell (the frame corner with an open inspector).
-	end := l.width - 2
-	label := m.planProgress.dividerLabel(end - max(x, composerBoundaryAccentCols) - 1)
-	if label == "" {
-		return row + rule(x, l.width-x)
+	var rendered string
+	if todoLabel == "" {
+		rendered = row + rule(rx, l.width-rx)
+	} else {
+		start := end - rw.StringWidth(todoLabel)
+		m.todoLink = image.Rect(start, y, end, y+1)
+		rendered = row + rule(rx, start-rx-1) + " " + style.Styled(todoLabel, "muted", "") + " " + rule(end+1, 1)
 	}
-	start := end - rw.StringWidth(label)
-	m.todoLink = image.Rect(start, y, end, y+1)
-	return row + rule(x, start-x-1) + " " + style.Styled(label, "muted", "") + " " + rule(end+1, 1)
+	*dc = dividerRowCache{
+		valid:           true,
+		width:           l.width,
+		y:               y,
+		epoch:           epoch,
+		boundaryRole:    boundaryRole,
+		parentName:      m.status.parentName,
+		joinedEmptyMain: joinedEmptyMain,
+		todoLabel:       todoLabel,
+		row:             rendered,
+		parentLink:      m.parentLink,
+		todoLink:        m.todoLink,
+	}
+	return rendered
 }

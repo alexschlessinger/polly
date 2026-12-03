@@ -186,9 +186,9 @@ func modelHoverTarget(m *replModel, p image.Point, disclosureX, right int) hover
 // its first to its last non-blank cell, and clears the cells it underlined
 // last time. This also restores underlines left by tick paths between frames.
 // The caller presents the completed frame after these screen-only decorations.
-func (r *managedREPL) paintHover(screen tcell.Screen) {
+func (r *managedREPL) paintHover(screen tcell.Screen) bool {
 	if screen == nil {
-		return
+		return false
 	}
 	rect := r.hover.rect
 	if r.model.modal == nil && r.focusedOwnWindow() == nil {
@@ -199,16 +199,32 @@ func (r *managedREPL) paintHover(screen tcell.Screen) {
 			rect = action.mark
 		}
 	}
-	r.hoverCells = underlineRect(screen, r.hoverCells, rect)
+	var changed bool
+	r.hoverCells, changed = underlineRectChanged(screen, r.hoverCells, rect)
+	return changed
 }
 
 // underlineRect moves a screen's underline from the cells it marked last
 // time to rect, and returns the cells now marked.
 func underlineRect(screen tcell.Screen, cells []image.Point, rect image.Rectangle) []image.Point {
+	next, _ := underlineRectChanged(screen, cells, rect)
+	return next
+}
+
+func underlineRectChanged(screen tcell.Screen, cells []image.Point, rect image.Rectangle) ([]image.Point, bool) {
+	if len(cells) == 0 && rect.Empty() {
+		return cells[:0], false
+	}
+	changed := false
 	for _, pt := range cells {
-		setScreenUnderline(screen, pt, false)
+		if setScreenUnderline(screen, pt, false) {
+			changed = true
+		}
 	}
 	cells = cells[:0]
+	if rect.Empty() {
+		return cells, changed
+	}
 	width, height := screen.Size()
 	for y := max(0, rect.Min.Y); y < min(height, rect.Max.Y); y++ {
 		first, last := -1, -1
@@ -222,26 +238,33 @@ func underlineRect(screen tcell.Screen, cells []image.Point, rect image.Rectangl
 		}
 		for x := first; first >= 0 && x <= last; x++ {
 			pt := image.Pt(x, y)
-			setScreenUnderline(screen, pt, true)
+			if setScreenUnderline(screen, pt, true) {
+				changed = true
+			}
 			cells = append(cells, pt)
 		}
 	}
-	return cells
+	return cells, changed
 }
 
 func (r *managedREPL) hovered(pt image.Point) bool {
 	return slices.Contains(r.hoverCells, pt)
 }
 
-func setScreenUnderline(screen tcell.Screen, pt image.Point, on bool) {
-	str, style, _ := screen.Get(pt.X, pt.Y)
+func setScreenUnderline(screen tcell.Screen, pt image.Point, on bool) bool {
+	str, st, _ := screen.Get(pt.X, pt.Y)
 	if str == "" {
-		return
+		return false
 	}
+	var next tcell.Style
 	if on {
-		style = style.Underline(true, hoverUnderlineColor())
+		next = st.Underline(true, hoverUnderlineColor())
 	} else {
-		style = style.Underline(false)
+		next = st.Underline(false)
 	}
-	screen.Put(pt.X, pt.Y, str, style)
+	if next == st {
+		return false
+	}
+	screen.Put(pt.X, pt.Y, str, next)
+	return true
 }

@@ -408,9 +408,18 @@ func (m *replModel) toggleSettledAgents(recordID int64, workflow string) {
 }
 
 func (m *replModel) visibleAgentLinks(v transcriptViewport) []agentLink {
-	var links []agentLink
+	return m.visibleAgentLinksInto(nil, v)
+}
+
+func (m *replModel) visibleAgentLinksInto(links []agentLink, v transcriptViewport) []agentLink {
+	links = links[:0]
+	startIdx, endIdx := m.visual.visibleBlockRange(v)
 	offset := 0
-	for _, block := range m.visual.blocks {
+	if startIdx < len(m.visual.blocks) {
+		offset = m.visual.blocks[startIdx].startRow
+	}
+	for i := startIdx; i < endIdx; i++ {
+		block := &m.visual.blocks[i]
 		for _, link := range block.agentLinks {
 			row := offset + link.Y
 			if v.contains(row) {
