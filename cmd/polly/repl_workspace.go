@@ -226,6 +226,7 @@ func (r *managedREPL) beginWorkspaceTarget(target sessions.ViewTarget) bool {
 	ctx, cancel := context.WithCancel(r.runCtx)
 	r.openCancel = cancel
 	opener := r.opener
+	cfg := r.config.backgroundSnapshot()
 	// Snapshot the local runtime IDs before leaving the event loop.
 	local := make(map[string]bool)
 	for _, tab := range r.tabs {
@@ -247,13 +248,13 @@ func (r *managedREPL) beginWorkspaceTarget(target sessions.ViewTarget) bool {
 		}
 		if res.err == nil && !local[e.Root.ID] {
 			if res.state != nil {
-				res.name, res.display, res.err = r.newTabModelContext(ctx, res.state)
+				res.name, res.display, res.err = newTabModelContextWithConfig(ctx, cfg, res.state)
 				if res.err != nil {
 					_ = res.state.Close()
 					res.state = nil
 				}
 			} else {
-				res.display = prepareChildDisplay(e.Root, r.config, 80)
+				res.display = prepareChildDisplay(e.Root, cfg, 80)
 			}
 		}
 		r.openDone <- res

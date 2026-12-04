@@ -68,6 +68,10 @@ func runManagedREPL(ctx context.Context, config *Config, first openResult, opene
 // returns the session's name alongside. May run off the UI goroutine, before
 // the tab is published.
 func (r *managedREPL) newTabModelContext(ctx context.Context, state *conversationState) (string, *replModel, error) {
+	return newTabModelContextWithConfig(ctx, r.config, state)
+}
+
+func newTabModelContextWithConfig(ctx context.Context, cfg *Config, state *conversationState) (string, *replModel, error) {
 	name, err := state.session.GetName(ctx)
 	if err != nil {
 		return "", nil, fmt.Errorf("read session name: %w", err)
@@ -90,9 +94,9 @@ func (r *managedREPL) newTabModelContext(ctx context.Context, state *conversatio
 		m.status.title, m.status.titleSource = md.Title, md.TitleSource
 		root = md.Parent == ""
 	}
-	m.quiet = r.config.Quiet
+	m.quiet = cfg.Quiet
 	if root {
-		m.masthead = mastheadState{enabled: true, sandbox: mastheadPosture(r.config, state)}
+		m.masthead = mastheadState{enabled: true, sandbox: mastheadPosture(cfg, state)}
 	}
 	m.artifactStore = state.artifactStore
 	m.hydrateHistory(history, name)

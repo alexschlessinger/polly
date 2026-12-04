@@ -138,3 +138,21 @@ type Config struct {
 	// backend_config.go); its zero value is the in-process engine.
 	Backend backendConfig
 }
+
+// backgroundSnapshot returns an isolated shallow copy of Config with cloned
+// Launch settings and slices so background workers never race with event-loop
+// mutations (e.g. BaseURL, Launch defaults, or activeTheme).
+func (c *Config) backgroundSnapshot() *Config {
+	if c == nil {
+		return &Config{}
+	}
+	cp := *c
+	cp.Launch = c.Launch.clone()
+	cp.DenyPaths = append([]string(nil), c.DenyPaths...)
+	cp.WritePaths = append([]string(nil), c.WritePaths...)
+	cp.ReadPaths = append([]string(nil), c.ReadPaths...)
+	cp.AddDirs = append([]string(nil), c.AddDirs...)
+	cp.Tools = append([]string(nil), c.Tools...)
+	cp.Skills = append([]string(nil), c.Skills...)
+	return &cp
+}

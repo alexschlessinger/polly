@@ -132,7 +132,7 @@ func (r *managedREPL) prepareComposerAsyncLocked(prompt string) {
 	root := m.imageBaseDir
 	m.referencePreparing = true
 	ctx := state.sessionContext()
-	r.background(func() {
+	if !r.background(func() {
 		turn, err := prepareReferenceTurn(ctx, state, root, prompt, attachments, snapshots)
 		r.postUI(r.work.ctx, func() {
 			m.mu.Lock()
@@ -170,7 +170,9 @@ func (r *managedREPL) prepareComposerAsyncLocked(prompt string) {
 				}
 			}
 		})
-	})
+	}) {
+		m.referencePreparing = false
+	}
 }
 
 // Path-only bracketed pastes are recognized before conversion. A mixed batch
@@ -202,7 +204,7 @@ func (r *managedREPL) flushReferencePasteLocked() {
 	m.referencePasting = true
 	m.referencePasteSeq++
 	pasteSeq := m.referencePasteSeq
-	r.background(func() {
+	if !r.background(func() {
 		replacement, recognized, err := preparePathPaste(ctx, state, root, paths)
 		r.postUI(r.work.ctx, func() {
 			m.mu.Lock()
@@ -224,7 +226,9 @@ func (r *managedREPL) flushReferencePasteLocked() {
 			}
 			m.referencesPopup = nil
 		})
-	})
+	}) {
+		m.referencePasting = false
+	}
 }
 func preparePathPaste(ctx context.Context, state *conversationState, root string, paths []string) (string, bool, error) {
 	for _, path := range paths {
@@ -247,8 +251,17 @@ func preparePathPaste(ctx context.Context, state *conversationState, root string
 		tokens = append(tokens, fileReference(path))
 	}
 	replacement := strings.Join(tokens, " ") + " "
-	_, err := prepareReferenceTurn(ctx, state, root, replacement, nil, nil)
-	return replacement, true, err
+	// Validate pasted files without persisting image artifacts yet; submission
+	// externalizes the accepted prompt's images once.
+	msg, err := buildREPLUserMessage(replacement, nil)
+	if err != nil {
+		return replacement, true, err
+	}
+	msg, err = prepareComposerReferences(ctx, replacement, root, state.effectiveTools(), state.skillCatalog, msg, nil)
+	if err != nil {
+		return replacement, true, err
+	}
+	return replacement, true, messages.ValidateImageMessage(msg)
 }
 
 // Attachment summaries keep the submitted payload inspectable without
