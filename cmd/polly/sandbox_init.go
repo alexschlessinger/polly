@@ -254,16 +254,25 @@ func (s *sandboxInit) runPropose(ctx context.Context, args tools.Args) (string, 
 	if !s.openProposal() {
 		return "", tools.NewToolError("another proposal is open; wait for the user's answer", sandboxInitProposalOpen)
 	}
+	closed := false
+	defer func() {
+		if !closed {
+			s.closeProposal(false)
+		}
+	}()
 	if !slices.ContainsFunc(try.rows, func(p *sandboxProposal) bool { return p.refused == "" }) {
+		closed = true
 		s.closeProposal(false)
 		return sandboxProposalReportJSON(try, sandboxReview{outcome: sandboxReviewRefused}, false)
 	}
 	reviewer, ok := parentTurnUIFrom(ctx).(sandboxReviewer)
 	if !ok {
+		closed = true
 		s.closeProposal(false)
 		return "", tools.NewToolError("the user cannot be asked from here", sandboxInitNoUser)
 	}
 	review := reviewer.ReviewSandboxProposal(ctx, try)
+	closed = true
 	ended := s.closeProposal(review.outcome == sandboxReviewCancelled)
 	return sandboxProposalReportJSON(try, review, ended)
 }

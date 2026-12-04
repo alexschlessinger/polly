@@ -1,16 +1,25 @@
 package main
 
 import (
+	"bufio"
+	"bytes"
 	"context"
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/headlessscreen"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/style"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/termimg"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnfmt"
 	"github.com/alexschlessinger/pollytool/control"
+	"github.com/alexschlessinger/pollytool/messages"
 	"github.com/alexschlessinger/pollytool/sessions"
 	"github.com/alexschlessinger/pollytool/tools"
 	"github.com/alexschlessinger/pollytool/tools/sandbox"
@@ -238,4 +247,153 @@ func TestBeginWorkspaceTargetOpeningSentinelUsesID(t *testing.T) {
 	if res.state != nil {
 		_ = res.state.Close()
 	}
+}
+
+func TestHasStdinDataHandlesClosedStdin(t *testing.T) {
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = w.Close()
+	_ = r.Close()
+	prev := os.Stdin
+	os.Stdin = r
+	defer func() { os.Stdin = prev }()
+
+	if hasStdinData() {
+		t.Fatal("hasStdinData() = true on closed stdin, want false")
+	}
+}
+
+func TestRefreshWorkspaceChangesPreservesReportAfterCancel(t *testing.T) {
+	store := testOpenMemoryStore(t, nil)
+	session := testAcquireSession(t, store, "ws-cancel")
+	ready := make(chan struct{})
+	close(ready)
+	state := &conversationState{
+		session:       session,
+		artifactStore: session.ArtifactStore(),
+		workspaceChanges: &workspaceChangeState{
+			ready:  ready,
+			reason: "baseline unavailable",
+		},
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	for i := range 25 {
+		report := state.refreshWorkspaceChanges(ctx)
+		if report == nil || report.Reason != "baseline unavailable" {
+			t.Fatalf("iteration %d: refreshWorkspaceChanges(canceled) = %+v, want non-nil report", i, report)
+		}
+	}
+}
+
+func TestWriteUserConfigRejectsNewlines(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config")
+	if err := writeUserConfig(path, map[string]string{"POLLYTOOL_MODEL": "openai/gpt-5.4\nPOLLYTOOL_THEME=evil"}); err == nil {
+		t.Fatal("expected error for config value containing newline")
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("rejected write should not create file: err=%v", err)
+	}
+}
+
+func TestFallbackLineReaderSerializesCanceledReads(t *testing.T) {
+	pr, pw := io.Pipe()
+	defer pr.Close()
+	defer pw.Close()
+
+	lr := newFallbackLineReader(bufio.NewReader(pr))
+
+	ctx1, cancel1 := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		_, err := lr.read(ctx1)
+		done <- err
+	}()
+	time.Sleep(15 * time.Millisecond)
+	cancel1()
+	if err := <-done; !errors.Is(err, context.Canceled) {
+		t.Fatalf("first read err = %v, want context.Canceled", err)
+	}
+
+	// Second read reuses the pending reader goroutine without racing *bufio.Reader.
+	go func() {
+		_, _ = io.WriteString(pw, "next command\n")
+	}()
+	line, err := lr.read(context.Background())
+	if err != nil {
+		t.Fatalf("second read err = %v", err)
+	}
+	if line != "next command" {
+		t.Fatalf("second read = %q, want %q", line, "next command")
+	}
+}
+
+func TestLineChildActivityIgnoresLateEventsAfterComplete(t *testing.T) {
+	var errBuf bytes.Buffer
+	ui := &lineTurnUI{
+		config:      &Config{},
+		interactive: true,
+		writer:      io.Discard,
+		errWriter:   &errBuf,
+		activity: &lineActivity{
+			started: time.Now(),
+		},
+	}
+	launch := &lineAgentProgress{label: "worker", active: true}
+	ui.activity.launches = []*lineAgentProgress{launch}
+	child := &lineChildActivity{
+		ui:     ui,
+		scope:  "child-1",
+		prefix: "worker: ",
+		label:  "worker",
+		launch: launch,
+	}
+
+	child.complete(turnfmt.Completion{})
+	child.tools([]messages.ChatMessageToolCall{{ID: "c1", Name: "bash"}})
+	child.toolEnd(messages.ChatMessageToolCall{ID: "c1", Name: "bash"}, "ok", time.Millisecond, nil)
+	child.media([]style.Image{{Path: "x.png"}})
+
+	if len(ui.activity.active) != 0 {
+		t.Fatalf("late tools added active items after complete: %+v", ui.activity.active)
+	}
+	if launch.images != 0 {
+		t.Fatalf("late media incremented images to %d after complete", launch.images)
+	}
+}
+
+type panickingSandboxReviewer struct{ *lineTurnUI }
+
+func (panickingSandboxReviewer) ReviewSandboxProposal(context.Context, *sandboxTry) sandboxReview {
+	panic("boom")
+}
+
+func TestSandboxInitProposalReleasesLockOnPanic(t *testing.T) {
+	home, _ := profileTestHome(t)
+	if err := os.MkdirAll(filepath.Join(home, ".cache", "tool"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	r := sandboxCommandREPL(t, &Config{})
+	startSandboxInit(r.state)
+	si := r.state.sandboxInit
+	ctx := withParentTurnUI(context.Background(), panickingSandboxReviewer{&lineTurnUI{config: &Config{}}})
+
+	var recovered any
+	func() {
+		defer func() { recovered = recover() }()
+		_, _ = si.runPropose(ctx, tools.Args{
+			"command": "true",
+			"items":   []any{map[string]any{"item": "write ~/.cache/tool", "reason": "test"}},
+		})
+	}()
+	if recovered != "boom" {
+		t.Fatalf("expected panic %q, got %v", "boom", recovered)
+	}
+	if !si.openProposal() {
+		t.Fatal("proposing lock stayed wedged after ReviewSandboxProposal panic")
+	}
+	si.closeProposal(false)
 }
