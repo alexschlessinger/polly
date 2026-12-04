@@ -86,6 +86,13 @@ func (s *sqliteSession) leaseFresh() bool {
 	return leaseExpiryFresh(s.leaseExpiry.Load())
 }
 
+// canCacheHistory reports whether this handle holds a fresh exclusive lease
+// with a healthy background writer, so decoded transcript messages cached in
+// memory remain authoritative across reads and appends.
+func (s *sqliteSession) canCacheHistory() bool {
+	return s.leaseFresh() && s.store.writer.healthy()
+}
+
 // drivenFamily reports this session's family root and root handle when this
 // store currently drives the family in memory under a fresh lease.
 func (s *sqliteSession) drivenFamily() (string, *sqliteSession, bool) {
@@ -216,6 +223,74 @@ func (s *sqliteSession) leasedWrite(ctx context.Context, write, settle bool, fn 
 	if !write || settle {
 		return s.leasedUntracked(ctx, write, fn)
 	}
+	return s.execLeasedWrite(ctx, fn)
+}
+
+// leasedMeta runs a leased write that does not modify messages or
+// next_sequence (metadata, title, todos, plan, artifacts, rename, spawn
+// outcome). It still flushes any pending updates before running fn, while
+// leaving the session's remembered sequence and decoded history cache intact.
+func (s *sqliteSession) leasedMeta(ctx context.Context, fn func(context.Context, *sql.Conn) error) error {
+	s.usedCoord.Store(true)
+	if s.closed.Load() {
+		return s.closedErr(ctx)
+	}
+	s.coordMu.Lock()
+	parent := s.coord.parent
+	s.coordMu.Unlock()
+	if parent != nil {
+		release, err := s.store.coordination.holdFamily(ctx, string(parent))
+		if err != nil {
+			return err
+		}
+		release()
+	}
+	return s.execLeasedWrite(ctx, fn)
+}
+
+// leasedAppend runs a leased transcript append (AddMessages). Unlike
+// leasedWrite, it keeps the decoded history cache across the commit when no
+// other writer overlapped; after runs under s.coordMu before writers drops.
+func (s *sqliteSession) leasedAppend(ctx context.Context, fn func(context.Context, *sql.Conn) error, after func(err error, soleWriter bool)) error {
+	s.usedCoord.Store(true)
+	if s.closed.Load() {
+		return s.closedErr(ctx)
+	}
+	s.coordMu.Lock()
+	parent := s.coord.parent
+	var myGen uint64
+	if parent == nil {
+		s.coord.writers++
+		s.coord.known = false
+		s.coord.gen++
+		myGen = s.coord.gen
+		s.coordMu.Unlock()
+	} else {
+		s.coordMu.Unlock()
+		release, err := s.store.coordination.holdFamily(ctx, string(parent))
+		if err != nil {
+			return err
+		}
+		s.coordMu.Lock()
+		s.coord.writers++
+		s.coord.known = false
+		s.coord.gen++
+		myGen = s.coord.gen
+		s.coordMu.Unlock()
+		release()
+	}
+	var err error
+	defer func() {
+		s.coordMu.Lock()
+		after(err, s.coord.writers == 1 && s.coord.gen == myGen)
+		s.coord.writers--
+		s.coordMu.Unlock()
+	}()
+	err = s.execLeasedWrite(ctx, fn)
+	return err
+}
+
+func (s *sqliteSession) execLeasedWrite(ctx context.Context, fn func(context.Context, *sql.Conn) error) error {
 	opCtx, cleanup, err := s.operationContext(ctx)
 	if err != nil {
 		return err
@@ -360,9 +435,7 @@ func (s *sqliteSession) storeSettings(ctx context.Context, info *Metadata, repla
 	now := time.Now().UTC()
 	transaction := s.leasedSettled
 	if !replace {
-		transaction = func(ctx context.Context, fn func(context.Context, *sql.Conn) error) error {
-			return s.leased(ctx, true, fn)
-		}
+		transaction = s.leasedMeta
 	}
 	err := transaction(ctx, func(ctx context.Context, conn *sql.Conn) error {
 		snap, current, err := loadMetadata(ctx, conn, s.id)
@@ -472,7 +545,7 @@ func (s *sqliteSession) Rename(ctx context.Context, newName string) error {
 	// a concurrent Rename or Promote invalidates it so a stale name cannot win.
 	pending := new(string)
 	s.name.Store(pending)
-	err := s.leased(ctx, true, func(ctx context.Context, conn *sql.Conn) error {
+	err := s.leasedMeta(ctx, func(ctx context.Context, conn *sql.Conn) error {
 		snap, metadata, err := loadMetadata(ctx, conn, s.id)
 		if err != nil {
 			return err
@@ -629,7 +702,7 @@ func (s *sqliteSession) close(cause error) error {
 	s.coordMu.Lock()
 	known := s.coord.known && s.coord.writers == 0
 	var hist historyCache
-	if known && s.coord.hist.valid {
+	if known && s.coord.hist.valid && s.coord.hist.seq == s.coord.sequence {
 		// The next handle gets no room to spare in either array, so it
 		// appends to arrays of its own: a read still under way on this
 		// handle may yet append what it decoded to these.
@@ -683,7 +756,7 @@ func (s *sqliteSession) RecordSpawnOutcome(ctx context.Context, outcome ReportSt
 	if queued || err != nil {
 		return err
 	}
-	return s.leased(ctx, true, func(ctx context.Context, conn *sql.Conn) error {
+	return s.leasedMeta(ctx, func(ctx context.Context, conn *sql.Conn) error {
 		return writeSpawnOutcome(ctx, conn, s.id, outcome, nowNS)
 	})
 }

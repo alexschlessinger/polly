@@ -35,7 +35,7 @@ func (s *sqliteArtifactStore) Put(ctx context.Context, blob artifacts.Blob) (art
 		return artifacts.Ref{}, err
 	}
 	chunkCount := chunkCountFor(int64(len(blob.Data)))
-	err = s.session.leased(ctx, true, func(ctx context.Context, conn *sql.Conn) error {
+	err = s.session.leasedMeta(ctx, func(ctx context.Context, conn *sql.Conn) error {
 		var storedBytes, storedChunks int64
 		err := conn.QueryRowContext(ctx,
 			"SELECT byte_count,chunk_count FROM artifact_blobs WHERE digest = ?", digest).Scan(&storedBytes, &storedChunks)
@@ -180,7 +180,7 @@ func (s *sqliteArtifactStore) RemoveAll(ctx context.Context) error {
 	if s.readOnly {
 		return ErrReadOnlyView
 	}
-	err := s.session.leased(ctx, true, func(ctx context.Context, conn *sql.Conn) error {
+	err := s.session.leasedMeta(ctx, func(ctx context.Context, conn *sql.Conn) error {
 		if _, err := conn.ExecContext(ctx,
 			"DELETE FROM session_artifacts WHERE session_id = ?", s.session.id); err != nil {
 			return err
@@ -371,7 +371,7 @@ func (s *sqliteSession) OpenPublishedArtifact(ctx context.Context, id string) (a
 		return artifacts.Ref{}, nil, err
 	}
 	ref := artifacts.Ref{ID: id}
-	err = s.leased(ctx, true, func(ctx context.Context, conn *sql.Conn) error {
+	err = s.leasedMeta(ctx, func(ctx context.Context, conn *sql.Conn) error {
 		err := conn.QueryRowContext(ctx, `SELECT b.byte_count FROM artifact_blobs b
 			JOIN swarm_artifacts a ON a.digest=b.digest
 			WHERE a.digest=? AND a.parent_id=(SELECT coalesce(parent_id,id) FROM sessions WHERE id=?)`, digest, s.id).Scan(&ref.Bytes)
