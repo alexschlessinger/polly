@@ -568,3 +568,116 @@ func BenchmarkAgentRunBuild(b *testing.B) {
 		})
 	}
 }
+
+func TestContextViewCompactedBoundsAndPrefixCache(t *testing.T) {
+	p := builtinProjectionTools(true)
+	history := make([]messages.ChatMessage, 0, 1200)
+	history = append(history, messages.ChatMessage{Role: messages.MessageRoleSystem, Content: "rules"})
+	for i := range 500 {
+		id := fmt.Sprintf("old-%d", i)
+		history = append(history,
+			messages.ChatMessage{Role: messages.MessageRoleUser, Content: fmt.Sprintf("old user %d", i)},
+			messages.ChatMessage{
+				Role:       messages.MessageRoleAssistant,
+				StopReason: messages.StopReasonToolUse,
+				ToolCalls:  []messages.ChatMessageToolCall{{ID: id, Name: "read_file", Arguments: `{}`}},
+			},
+			messages.ChatMessage{Role: messages.MessageRoleTool, ToolCallID: id, ToolName: "read_file", Content: "old body"},
+			messages.ChatMessage{Role: messages.MessageRoleInternal, Metadata: map[string]any{messages.MetadataKeyUsageOnly: true}},
+		)
+	}
+	history = append(history,
+		(messages.Compaction{ClearThrough: "old-400"}).Message(),
+		(messages.Compaction{Summary: "compacted summary"}).Message(),
+		messages.ChatMessage{Role: messages.MessageRoleUser, Content: "new question"},
+		messages.ChatMessage{
+			Role:       messages.MessageRoleAssistant,
+			StopReason: messages.StopReasonToolUse,
+			ToolCalls:  []messages.ChatMessageToolCall{{ID: "new-1", Name: "read_file", Arguments: `{}`}},
+		},
+		messages.ChatMessage{Role: messages.MessageRoleTool, ToolCallID: "new-1", ToolName: "read_file", Content: "new body"},
+		(messages.Compaction{ClearThrough: "new-1"}).Message(),
+		messages.ChatMessage{Role: messages.MessageRoleAssistant, Content: "new answer"},
+	)
+
+	var cache summaryPrefixCache
+	first := contextViewWithCache(history, p, 2, &cache)
+	if !cache.valid {
+		t.Fatal("expected summaryPrefixCache to populate after compacted view")
+	}
+	if cap(first) > 32 {
+		t.Fatalf("compacted contextView over-allocated capacity: cap=%d len=%d (history=%d)", cap(first), len(first), len(history))
+	}
+	uncached := contextViewWithExtra(history, p, 2)
+	if !reflect.DeepEqual(first, uncached) {
+		t.Fatalf("cached view diverged from uncached view:\ngot:  %+v\nwant: %+v", first, uncached)
+	}
+	second := contextViewWithCache(history, p, 2, &cache)
+	if !reflect.DeepEqual(second, uncached) {
+		t.Fatalf("warm cached view diverged from uncached view:\ngot:  %+v\nwant: %+v", second, uncached)
+	}
+}
+
+func TestAgentImmutableHistoryPreservesCallerAndMatchesDefault(t *testing.T) {
+	makeHistory := func() []messages.ChatMessage {
+		return []messages.ChatMessage{
+			{Role: messages.MessageRoleSystem, Content: "rules", Metadata: map[string]any{"k": "v"}},
+			{Role: messages.MessageRoleUser, Content: "earlier"},
+			(messages.Compaction{Summary: "prior summary"}).Message(),
+			{Role: messages.MessageRoleUser, Content: "latest", Metadata: map[string]any{"nested": map[string]any{"x": 1}}},
+		}
+	}
+	runWith := func(immutable bool) ([]messages.ChatMessage, []messages.ChatMessage) {
+		model := &promptCacheRecordingLLM{responses: []messages.ChatMessage{
+			{
+				Role:       messages.MessageRoleAssistant,
+				StopReason: messages.StopReasonToolUse,
+				ToolCalls:  []messages.ChatMessageToolCall{{ID: "c1", Name: "work", Arguments: `{}`}},
+			},
+			{Role: messages.MessageRoleAssistant, Content: "done", StopReason: messages.StopReasonEndTurn},
+		}}
+		registry := tools.NewToolRegistry([]tools.Tool{&tools.Func{
+			Name: "work",
+			Run:  func(context.Context, tools.Args) (string, error) { return "ok", nil },
+		}})
+		defer registry.Close()
+		agent := NewAgent(model, registry, AgentConfig{MaxIterations: 4})
+		defer agent.Close()
+
+		history := makeHistory()
+		original := cloneMessages(history)
+		_, err := agent.Run(context.Background(), &CompletionRequest{
+			Model:            "openai/gpt-5",
+			Messages:         history,
+			ImmutableHistory: immutable,
+		}, nil)
+		if err != nil {
+			t.Fatalf("immutable=%v Run: %v", immutable, err)
+		}
+		if !reflect.DeepEqual(history, original) {
+			t.Fatalf("immutable=%v mutated caller history:\ngot:  %+v\nwant: %+v", immutable, history, original)
+		}
+		if len(model.requests) != 2 {
+			t.Fatalf("immutable=%v requests = %d, want 2", immutable, len(model.requests))
+		}
+		return model.requests[0].Messages, model.requests[1].Messages
+	}
+
+	stripRunIDs := func(msgs []messages.ChatMessage) []messages.ChatMessage {
+		out := cloneMessages(msgs)
+		for i := range out {
+			delete(out[i].Metadata, messages.MetadataKeyDisplayID)
+			delete(out[i].Metadata, "tool_ms")
+			for j := range out[i].ToolCalls {
+				out[i].ToolCalls[j].DisplayID = ""
+			}
+		}
+		return out
+	}
+
+	def0, def1 := runWith(false)
+	imm0, imm1 := runWith(true)
+	if !reflect.DeepEqual(stripRunIDs(imm0), stripRunIDs(def0)) || !reflect.DeepEqual(stripRunIDs(imm1), stripRunIDs(def1)) {
+		t.Fatalf("ImmutableHistory requests diverged from default:\nreq0 got=%+v want=%+v\nreq1 got=%+v want=%+v", imm0, def0, imm1, def1)
+	}
+}

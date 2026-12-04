@@ -105,6 +105,23 @@ type Session interface {
 	ArtifactStore() artifacts.Store
 }
 
+// HistorySnapshotSession is an optional Session capability that returns a
+// read-only snapshot of the session's decoded history without deep-cloning
+// immutable messages. Callers must not mutate the returned slice or any nested
+// slices, maps, or pointers within its elements.
+type HistorySnapshotSession interface {
+	HistorySnapshot(context.Context) ([]messages.ChatMessage, error)
+}
+
+// HistorySnapshot returns a read-only history snapshot when session supports
+// HistorySnapshotSession, falling back to GetHistory otherwise.
+func HistorySnapshot(ctx context.Context, session Session) ([]messages.ChatMessage, error) {
+	if snap, ok := session.(HistorySnapshotSession); ok {
+		return snap.HistorySnapshot(ctx)
+	}
+	return session.GetHistory(ctx)
+}
+
 // ReportStatus says how a child agent's delegated run ended; see
 // Metadata.SpawnOutcome.
 type ReportStatus string

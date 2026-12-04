@@ -48,43 +48,103 @@ func contextView(history []messages.ChatMessage, p projectionTools) []messages.C
 	return contextViewWithExtra(history, p, 1)
 }
 
+// summaryPrefixCache memoizes the scanned system messages and covered image
+// parts before a compaction summary within one agentRun so repeated iterations
+// avoid re-scanning immutable pre-compaction history.
+type summaryPrefixCache struct {
+	valid            bool
+	summary          int
+	start            int
+	systems          []messages.ChatMessage
+	images           []messages.ContentPart
+	hasVisibleImages bool
+}
+
 func contextViewWithExtra(history []messages.ChatMessage, p projectionTools, extra int) []messages.ChatMessage {
+	return contextViewWithCache(history, p, extra, nil)
+}
+
+func contextViewWithCache(history []messages.ChatMessage, p projectionTools, extra int, cache *summaryPrefixCache) []messages.ChatMessage {
 	summary := lastSummary(history, len(history))
-	cleared := clearedThrough(history)
-	out := make([]messages.ChatMessage, 0, len(history)+extra)
 	start := 0
 	if summary >= 0 {
-		c, _ := history[summary].Compaction()
 		start = summaryStart(history, summary)
-		// Only model-visible images may become part of the summary. Internal
-		// messages can hold private media that must never become referable.
-		covered := messages.ModelVisible(history[:start])
+	}
+	cleared := clearedThroughFrom(history, start)
+	outCap := max(len(history)-start, 0) + max(extra, 0) + 4
+	out := make([]messages.ChatMessage, 0, outCap)
+	if summary >= 0 {
+		c, _ := history[summary].Compaction()
 		// While the summary covers the request in progress (no real user
 		// message follows it), keep its selected images, including historical
 		// attachments named by the latest user, not just direct attachments.
-		current, reply := -1, len(covered)
-		var selection imgproj.Selection
-		if start == summary+1 && lastIndex(history[summary+1:], isRealUser) < 0 {
-			var err error
-			selection, err = imgproj.Select(covered)
+		needWorking := start == summary+1 && lastIndex(history[summary+1:], isRealUser) < 0
+		var images, working []messages.ContentPart
+		hasVisibleImages := false
+		if cache != nil && cache.valid && cache.summary == summary && cache.start == start {
+			out = append(out, cache.systems...)
+			hasVisibleImages = cache.hasVisibleImages
+			if !needWorking {
+				images = cache.images
+			}
+		} else {
+			var systems []messages.ChatMessage
+			var coveredImages []messages.ContentPart
+			for i := 0; i < start; i++ {
+				msg := history[i]
+				if msg.Role == messages.MessageRoleInternal {
+					continue
+				}
+				if msg.Role == messages.MessageRoleSystem {
+					out = append(out, msg)
+					if cache != nil {
+						systems = append(systems, msg)
+					}
+				}
+				for _, part := range msg.Parts {
+					if imgproj.IsImagePart(part) {
+						hasVisibleImages = true
+						if !needWorking || cache != nil {
+							coveredImages = append(coveredImages, part)
+						}
+					}
+				}
+			}
+			if !needWorking {
+				images = coveredImages
+			}
+			if cache != nil {
+				*cache = summaryPrefixCache{
+					valid:            true,
+					summary:          summary,
+					start:            start,
+					systems:          systems,
+					images:           coveredImages,
+					hasVisibleImages: hasVisibleImages,
+				}
+			}
+		}
+		if needWorking && hasVisibleImages {
+			// Only model-visible images may become part of the summary.
+			// Internal messages can hold private media that must never become
+			// referable.
+			covered := messages.ModelVisible(history[:start])
+			current, reply := -1, len(covered)
+			selection, err := imgproj.Select(covered)
 			if err != nil {
 				// Invalid references cannot select historical images; direct
 				// attachments remain available as they were before compaction.
 				current, reply = lastIndex(covered, isRealUser), lastIndex(covered, isAssistant)
 			}
-		}
-		var images, working []messages.ContentPart
-		for i, msg := range covered {
-			if msg.Role == messages.MessageRoleSystem {
-				out = append(out, msg)
-			}
-			for j, part := range msg.Parts {
-				switch {
-				case !imgproj.IsImagePart(part):
-				case selection.Selected[[2]int{i, j}] || current >= 0 && (i == current || msg.Role == messages.MessageRoleTool && i > reply):
-					working = append(working, part)
-				default:
-					images = append(images, part)
+			for i, msg := range covered {
+				for j, part := range msg.Parts {
+					switch {
+					case !imgproj.IsImagePart(part):
+					case selection.Selected[[2]int{i, j}] || current >= 0 && (i == current || msg.Role == messages.MessageRoleTool && i > reply):
+						working = append(working, part)
+					default:
+						images = append(images, part)
+					}
 				}
 			}
 		}
@@ -163,8 +223,14 @@ func summaryStart(history []messages.ChatMessage, summary int) int {
 // covers, or -1. A marker names the last result with its tool call id
 // before it.
 func clearedThrough(history []messages.ChatMessage) int {
-	through := -1
-	for m := range history {
+	return clearedThroughFrom(history, 0)
+}
+
+// clearedThroughFrom computes the newest tool result at or after start covered
+// by a clear marker at or after start (or start-1 when none applies).
+func clearedThroughFrom(history []messages.ChatMessage, start int) int {
+	through := start - 1
+	for m := start; m < len(history); m++ {
 		if history[m].Role != messages.MessageRoleInternal {
 			continue
 		}

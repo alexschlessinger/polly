@@ -308,10 +308,13 @@ func PortableImageRequest(history []ChatMessage) ([]ChatMessage, error) {
 }
 
 func normalizeImages(history []ChatMessage, strict bool) ([]ChatMessage, map[[2]int]bool, error) {
-	normalized := make([]ChatMessage, len(history))
+	var normalized []ChatMessage
 	var validated map[[2]int]bool
-	for i, msg := range history {
-		normalized[i] = msg
+	for i := range history {
+		msg := history[i]
+		if len(msg.Parts) == 0 {
+			continue
+		}
 		cloned := false
 		for j, part := range msg.Parts {
 			upgraded, changed, err := portableImagePart(part)
@@ -330,11 +333,17 @@ func normalizeImages(history []ChatMessage, strict bool) ([]ChatMessage, map[[2]
 				}
 				continue
 			}
+			if normalized == nil {
+				normalized = slices.Clone(history)
+			}
 			if !cloned {
 				normalized[i], cloned = msg.Clone(), true
 			}
 			normalized[i].Parts[j] = upgraded
 		}
+	}
+	if normalized == nil {
+		return history, validated, nil
 	}
 	return normalized, validated, nil
 }
@@ -342,6 +351,9 @@ func normalizeImages(history []ChatMessage, strict bool) ([]ChatMessage, map[[2]
 // ValidateImageMessage checks one prepared message against the portable
 // contract, counting stored image artifacts toward its per-message cap.
 func ValidateImageMessage(msg ChatMessage) error {
+	if len(msg.Parts) == 0 {
+		return nil
+	}
 	if _, err := PortableImageRequest([]ChatMessage{msg}); err != nil {
 		return err
 	}

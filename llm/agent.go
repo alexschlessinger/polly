@@ -138,9 +138,19 @@ func (a *Agent) commitToolChanges() {
 }
 
 func (a *Agent) setTranscript(history []messages.ChatMessage) {
-	snapshot := slices.Clone(history)
 	a.transcriptMu.Lock()
-	a.transcript = snapshot
+	if cap(a.transcript) >= len(history) {
+		prevLen := len(a.transcript)
+		a.transcript = a.transcript[:len(history)]
+		copy(a.transcript, history)
+		if prevLen > len(history) {
+			clear(a.transcript[len(history):prevLen])
+		}
+	} else {
+		next := make([]messages.ChatMessage, len(history), max(len(history)+32, cap(a.transcript)*2))
+		copy(next, history)
+		a.transcript = next
+	}
 	a.transcriptMu.Unlock()
 }
 
@@ -175,8 +185,9 @@ func (a *Agent) SetToolTimeout(d time.Duration) {
 // request shape for prompt-cache keys and the images its requests hydrate.
 // Requests never carry it; Run passes it to projection explicitly.
 type runState struct {
-	shape  *requestShapeCache
-	images *imgproj.Cache
+	shape      *requestShapeCache
+	images     *imgproj.Cache
+	compaction summaryPrefixCache
 	// notes are the cleared notes the run's requests carry.
 	notes map[clearedKey]string
 }
@@ -228,9 +239,16 @@ type agentRun struct {
 }
 
 func (a *Agent) newRun(req *CompletionRequest, cb *AgentCallbacks) *agentRun {
-	// Own the history's nested containers once. Projection can then share the
-	// immutable prefix between iterations without exposing caller-owned slices.
-	msgs := cloneMessages(req.Messages)
+	// Own the history's nested containers once unless the caller already
+	// guarantees req.Messages and its nested containers stay immutable for
+	// the duration of Run. Clipping ensures appends never touch caller backing
+	// arrays.
+	var msgs []messages.ChatMessage
+	if req.ImmutableHistory {
+		msgs = slices.Clip(req.Messages)
+	} else {
+		msgs = cloneMessages(req.Messages)
+	}
 	// Resolve skills once before the loop to avoid double-augmentation
 	// on subsequent iterations (where msgs[0] already has the augmented prompt).
 	loopReq := *req
@@ -296,6 +314,17 @@ func (r *agentRun) append(msgs ...messages.ChatMessage) {
 		return
 	}
 	start := len(r.msgs)
+	if need := start + len(msgs); need > cap(r.msgs) {
+		// Avoid doubling a large historical prefix just to append one turn's
+		// messages; allocate modest spare capacity for the turn's iterations.
+		growCap := max(need+32, cap(r.msgs)+len(msgs)+32)
+		if cap(r.msgs) < 64 {
+			growCap = max(need, cap(r.msgs)*2)
+		}
+		next := make([]messages.ChatMessage, start, growCap)
+		copy(next, r.msgs)
+		r.msgs = next
+	}
 	for _, msg := range msgs {
 		ensureDisplayID(&msg)
 		r.msgs = append(r.msgs, msg)
@@ -360,7 +389,7 @@ func (r *agentRun) syncCheckpointSnapshots() {
 // withdraw takes back the last message the run appended, from its history,
 // its result and the transcript.
 func (r *agentRun) withdraw() {
-	r.msgs = r.msgs[:len(r.msgs)-1]
+	r.msgs = slices.Clip(r.msgs[:len(r.msgs)-1])
 	r.generated = r.generated[:len(r.generated)-1]
 	if len(r.generatedSnapshots) > len(r.generated) {
 		// Clip so a future append cannot overwrite a prefix slice retained by
@@ -370,7 +399,7 @@ func (r *agentRun) withdraw() {
 	a := r.agent
 	a.transcriptMu.Lock()
 	defer a.transcriptMu.Unlock()
-	a.transcript = a.transcript[:len(a.transcript)-1]
+	a.transcript = slices.Clip(a.transcript[:len(a.transcript)-1])
 }
 
 // firstNote reports whether note is the first of its message for model, and

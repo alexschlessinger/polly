@@ -153,6 +153,49 @@ func TestModelVisibleFastPathAndFiltering(t *testing.T) {
 	}
 }
 
+func TestNormalizeImagesCopyOnWriteZeroAlloc(t *testing.T) {
+	history := []ChatMessage{
+		{Role: MessageRoleSystem, Content: "rules"},
+		{Role: MessageRoleUser, Content: "hello"},
+		{Role: MessageRoleAssistant, Content: "world"},
+	}
+	got := NormalizeImages(history)
+	if len(got) != len(history) || &got[0] != &history[0] {
+		t.Fatal("NormalizeImages copied history when no legacy images needed upgrading")
+	}
+	allocs := testing.AllocsPerRun(20, func() {
+		if out := NormalizeImages(history); len(out) != len(history) {
+			t.Fatalf("unexpected len %d", len(out))
+		}
+	})
+	if allocs != 0 {
+		t.Fatalf("NormalizeImages without legacy images allocated %.1f allocs/run, want 0", allocs)
+	}
+
+	// PortableImageRequest must also avoid copying when no legacy image changes.
+	portable, err := PortableImageRequest(history)
+	if err != nil {
+		t.Fatalf("PortableImageRequest: %v", err)
+	}
+	if len(portable) != len(history) || &portable[0] != &history[0] {
+		t.Fatal("PortableImageRequest copied history when no legacy images changed")
+	}
+
+	// ValidateImageMessage fast path with no parts must allocate nothing.
+	msg := ChatMessage{Role: MessageRoleUser, Content: "plain text"}
+	if err := ValidateImageMessage(msg); err != nil {
+		t.Fatalf("ValidateImageMessage: %v", err)
+	}
+	validateAllocs := testing.AllocsPerRun(20, func() {
+		if err := ValidateImageMessage(msg); err != nil {
+			t.Fatalf("ValidateImageMessage: %v", err)
+		}
+	})
+	if validateAllocs != 0 {
+		t.Fatalf("ValidateImageMessage on plain text allocated %.1f allocs/run, want 0", validateAllocs)
+	}
+}
+
 func BenchmarkModelVisible(b *testing.B) {
 	makeHistory := func(n int, withInternal bool) []ChatMessage {
 		out := make([]ChatMessage, 0, n+2)

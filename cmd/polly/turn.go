@@ -45,10 +45,11 @@ type turnExecution struct {
 
 	// settledOutput is the non-interactive one-shot without --stream: every
 	// answer block prints once, after the run, instead of streaming.
-	settledOutput bool
-	stats         turnToolStats
-	usage         turnfmt.Usage
-	agg           *turnfmt.Aggregate
+	settledOutput        bool
+	stats                turnToolStats
+	usage                turnfmt.Usage
+	agg                  *turnfmt.Aggregate
+	requestMessagesOwned bool
 	// wroteWorkspace records that a call in this turn may have changed the
 	// workspace. The turn-end report costs a full snapshot, so a turn made
 	// only of reads skips it; a tool that does not declare ReadsOnly counts
@@ -66,7 +67,7 @@ func (t *turnExecution) prepareRequest() ([]messages.ChatMessage, []string, erro
 	// the store later recovers, rewriting only the restored candidate to an
 	// artifact would make it look like a different user turn and persist a
 	// duplicate.
-	history, err := t.state.session.GetHistory(t.ctx)
+	history, err := sessions.HistorySnapshot(t.ctx, t.state.session)
 	if err != nil {
 		return nil, nil, fmt.Errorf("read session history: %w", err)
 	}
@@ -90,14 +91,22 @@ func (t *turnExecution) prepareRequest() ([]messages.ChatMessage, []string, erro
 	if err != nil {
 		return nil, nil, err
 	}
+	t.requestMessagesOwned = !t.reusingPersistedUser
 	// Structured output is machine-facing: display guidance is irrelevant
 	// there, "plain text only" could fight the schema on providers whose
 	// structured output is prompt-based, and the context-mechanics guidance
 	// (put findings in replies) is moot when the reply is a schema payload.
 	var warnings []string
 	if t.schema == nil {
+		beforePtr := (*messages.ChatMessage)(nil)
+		if len(requestMessages) > 0 {
+			beforePtr = &requestMessages[0]
+		}
 		if requestMessages, warnings, err = t.applyContracts(requestMessages); err != nil {
 			return nil, nil, err
+		}
+		if len(requestMessages) > 0 && &requestMessages[0] != beforePtr {
+			t.requestMessagesOwned = true
 		}
 	}
 	// The agent validates references after capability adaptation, before persisting input.
@@ -108,7 +117,7 @@ func (t *turnExecution) prepareRequest() ([]messages.ChatMessage, []string, erro
 // guidance, the coding contract and repository instructions when no custom
 // system prompt replaces them, and session title guidance.
 func (t *turnExecution) applyContracts(requestMessages []messages.ChatMessage) ([]messages.ChatMessage, []string, error) {
-	msgs, warnings, err := composeSessionContracts(t.ctx, t.state, t.settings, requestMessages)
+	msgs, warnings, err := composeSessionContractsOwned(t.ctx, t.state, t.settings, requestMessages, !t.reusingPersistedUser)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -121,6 +130,10 @@ func (t *turnExecution) applyContracts(requestMessages []messages.ChatMessage) (
 // composeSessionContracts also serves the read-only context inspector. Warning
 // delivery belongs to the turn, so opening the inspector cannot consume it.
 func composeSessionContracts(ctx context.Context, state *conversationState, settings *Settings, requestMessages []messages.ChatMessage) ([]messages.ChatMessage, []string, error) {
+	return composeSessionContractsOwned(ctx, state, settings, requestMessages, false)
+}
+
+func composeSessionContractsOwned(ctx context.Context, state *conversationState, settings *Settings, requestMessages []messages.ChatMessage, owned bool) ([]messages.ChatMessage, []string, error) {
 	contract := sendTimeContracts(state.displayContract)
 	if authorship := authorshipGuidance(settings); authorship != "" {
 		contract = authorship + "\n\n" + contract
@@ -162,7 +175,7 @@ func composeSessionContracts(ctx context.Context, state *conversationState, sett
 	if titleGuidance != "" {
 		contract += "\n\n" + titleGuidance
 	}
-	return applyDisplayContract(requestMessages, contract), warnings, nil
+	return applyDisplayContractOwned(requestMessages, contract, owned), warnings, nil
 }
 
 // completionRequest resolves the session's request settings, model capacity,
@@ -175,8 +188,9 @@ func (t *turnExecution) completionRequest(history []messages.ChatMessage) (*llm.
 	if t.drafting() {
 		catalog = nil
 	}
-	history = applyDisplayContract(history, t.planContract())
+	history = applyDisplayContractOwned(history, t.planContract(), t.requestMessagesOwned)
 	req := createCompletionRequest(t.config, t.settings, history, registry, catalog, t.schema)
+	req.ImmutableHistory = true
 	window := 0
 	if info, host, ok := t.state.modelInfoFor(t.ctx, t.settings.Model, t.settings.ModelHost); ok {
 		window = info.EffectiveCapabilities(host).ContextWindow()

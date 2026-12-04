@@ -271,7 +271,7 @@ func (r *Runtime) executeMemberSlice(ctx context.Context, i *invocation, s *Stat
 			return AgentResult{}, err
 		}
 	}
-	history, err := session.GetHistory(ctx)
+	history, err := sessions.HistorySnapshot(ctx, session)
 	if err != nil {
 		return AgentResult{}, err
 	}
@@ -362,6 +362,7 @@ func (r *Runtime) executeMemberSlice(ctx context.Context, i *invocation, s *Stat
 	}
 	req := defaults.request
 	req.Messages = history
+	req.ImmutableHistory = true
 	req.Model = m.Model
 	req.ModelHost = m.ModelHost
 	req.Capabilities = nil

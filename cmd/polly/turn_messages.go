@@ -359,7 +359,10 @@ func prepareSessionImageRequest(history []messages.ChatMessage, userMsg messages
 	}
 	reusingTerminalUser := reuseUser && historyEndsWithEquivalentUserMessage(history, userMsg)
 	if !reusingTerminalUser {
-		history = append(history[:len(history):len(history)], userMsg)
+		out := make([]messages.ChatMessage, len(history)+1)
+		copy(out, history)
+		out[len(history)] = userMsg
+		history = out
 	}
 	return messages.NormalizeImages(history), nil
 }

@@ -13,6 +13,7 @@ import (
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/termimg"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnfmt"
 	"github.com/alexschlessinger/pollytool/llm"
+	"github.com/alexschlessinger/pollytool/sessions"
 	rw "github.com/mattn/go-runewidth"
 	ui "github.com/metaspartan/gotui/v5"
 )
@@ -79,7 +80,7 @@ func (r *managedREPL) newContextModal() *replModal {
 		m.context = d
 		// The initial read retains the inspector's immediate snapshot. Subsequent
 		// reads run off-thread and are throttled independently of animation.
-		history, err := r.state.session.GetHistory(ctx)
+		history, err := sessions.HistorySnapshot(ctx, r.state.session)
 		if err == nil {
 			d.snapshot, err = collectContextSnapshot(ctx, r.config, r.state, history)
 		}
@@ -134,7 +135,7 @@ func (r *managedREPL) refreshContext(m *replModal, now time.Time, native bool) {
 			result := make(chan contextSnapshotResult, 1)
 			ctx := d.ctx
 			if r.background(func() {
-				history, err := view.session.GetHistory(ctx)
+				history, err := sessions.HistorySnapshot(ctx, view.session)
 				var snapshot contextSnapshot
 				if err == nil {
 					snapshot, err = collectContextSnapshot(ctx, config, view, history)
