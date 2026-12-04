@@ -403,7 +403,7 @@ func (m *replModel) toggleSettledAgents(recordID int64, workflow string) {
 			m.settledAgentsShown = map[string]bool{}
 		}
 		m.settledAgentsShown[workflow] = !m.settledAgentsShown[workflow]
-		m.visual.invalidateLayout()
+		m.visual.invalidateRecords(nil, []int64{recordID})
 	})
 }
 

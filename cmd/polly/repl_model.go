@@ -158,12 +158,13 @@ type replStreamState struct {
 	// prefix renders at most once per frame, reusing code highlighting, while unclosed inline
 	// markup near the tail is held back (safeVisibleLen) so text lands on
 	// screen already styled instead of visibly transforming.
-	streamRaw        strings.Builder
-	streamShown      int
-	streamTypewriter typewriter.Assistant
-	streamCodeCache  *markdown.CodeCache
-	markdownPending  bool
-	markdownWidth    int
+	streamRaw           strings.Builder
+	streamShown         int
+	streamTypewriter    typewriter.Assistant
+	streamCodeCache     *markdown.CodeCache
+	markdownPending     bool
+	markdownPendingFrom int
+	markdownWidth       int
 
 	// streamCursorFrame is the styled caret currently appended to the
 	// streaming assistant block ("" when hidden). Tracked like the breathing
@@ -272,6 +273,8 @@ type replActivityState struct {
 	// hydrate it back into a fresh bounded record after restart.
 	reasoningRecords     transcriptRegistry[*reasoningRecord]
 	reasoningOrder       []int64 // creation order, newest last
+	dirtyReasoningIDs    map[int64]struct{}
+	reasoningSweepAll    bool
 	turnReasoningID      int64
 	turnReasoningIDs     []int64 // every reasoning record opened this turn
 	thinkingSegmentOpen  bool
@@ -384,17 +387,22 @@ type replViewState struct {
 
 type transcriptVisualBlock struct {
 	key               string
+	firstEntry        int // index in m.transcript, or -1 for masthead
+	lastEntry         int // exclusive end index in m.transcript, or -1 for masthead
 	text              string
 	cells             []ui.Cell
 	followed          bool
 	startRow          int
+	rowCount          int // display row count (exact len(rows) when fresh; estimate when stale)
 	rows              [][]ui.Cell
 	lineStarts        []int // logical-line offsets from the same wrap pass as rows
 	images            []style.Image
+	baseImages        []style.Image
 	imageSpans        []transcriptImageSpan
 	reasoningIDs      []int64
 	toolDisclosureIDs []int64
 	turnTrailerID     int64
+	activityTurn      uint64
 	chunks            []chunkMark
 	currentActivity   bool
 	activityShift     int
@@ -403,11 +411,41 @@ type transcriptVisualBlock struct {
 
 	agentLinks      []agentLink
 	toolOutputLinks []toolOutputLink
+
+	renderedWidth     int
+	renderedEpoch     uint64
+	renderedDepth     disclosureDepth
+	renderedNative    bool
+	renderedCellW     int
+	renderedCellH     int
+	renderedLayoutGen uint64
+	dirty             bool
 }
 
 // isActivity reports whether the block owns a thought or tool record.
 func (b *transcriptVisualBlock) isActivity() bool {
 	return len(b.reasoningIDs)+len(b.toolDisclosureIDs) > 0
+}
+
+// rowHeight returns the block's height in display rows.
+func (b *transcriptVisualBlock) rowHeight() int {
+	if b.rowCount > 0 {
+		return b.rowCount
+	}
+	return len(b.rows)
+}
+
+// isFresh reports whether the block's rendered rows match the target layout
+// geometry, style epoch, disclosure depth, and layout generation.
+func (b *transcriptVisualBlock) isFresh(width int, epoch uint64, depth disclosureDepth, native bool, cellW, cellH int, layoutGen uint64) bool {
+	if b.dirty || b.renderedWidth != width || b.renderedEpoch != epoch ||
+		b.renderedNative != native || b.renderedCellW != cellW || b.renderedCellH != cellH {
+		return false
+	}
+	if b.isActivity() && (b.renderedDepth != depth || b.renderedLayoutGen != layoutGen) {
+		return false
+	}
+	return true
 }
 
 // reasoningRecord is the display projection of one user turn's provider

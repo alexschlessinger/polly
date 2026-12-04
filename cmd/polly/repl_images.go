@@ -20,9 +20,12 @@ import (
 // several IDs.
 type transcriptDisplayBlock struct {
 	key               string
+	firstEntry        int // index in m.transcript, or -1 for masthead
+	lastEntry         int // exclusive end index in m.transcript, or -1 for masthead
 	text              string
 	cells             []ui.Cell // optional formatted streaming prefix
 	images            []style.Image
+	baseImages        []style.Image
 	reasoningIDs      []int64
 	toolDisclosureIDs []int64
 	turnTrailerID     int64
@@ -234,9 +237,14 @@ func (m *replModel) visibleImagePlacements(v transcriptViewport) []termimg.Place
 	if !m.nativeImages || v.width < style.MinimumThumbnailCols {
 		return nil
 	}
+	startIdx, endIdx := m.visual.visibleBlockRange(v)
+	if startIdx >= endIdx {
+		return nil
+	}
 	var placements []termimg.Placement
-	rowOffset := 0
-	for _, block := range m.visual.blocks {
+	rowOffset := m.visual.blocks[startIdx].startRow
+	for i := startIdx; i < endIdx; i++ {
+		block := &m.visual.blocks[i]
 		for _, span := range block.imageSpans {
 			if span.imageIndex < 0 || span.imageIndex >= len(block.images) || span.rows <= 0 {
 				continue

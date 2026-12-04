@@ -121,7 +121,7 @@ func (m *replModel) endQueueFade(index int) {
 	key := transcriptBlockKey(index)
 	m.mutateAnchored(width, func(block *transcriptVisualBlock) bool { return block.key == key }, func(bool) {
 		delete(m.affordances.queued, index)
-		m.visual.invalidateEntries()
+		m.visual.invalidateEntriesFrom(index)
 	})
 }
 
@@ -393,27 +393,17 @@ func (m *replModel) affordanceSpansInto(spans []affordanceSpan, now time.Time, v
 	hasAgentFlashes := len(m.affordances.agents) > 0
 	// Work from semantic activity blocks, not arbitrary answer text: a child's
 	// completion lights the count on the launch row that owns it.
+	startIdx, endIdx := m.visual.visibleBlockRange(v)
 	offset := 0
+	if startIdx < len(m.visual.blocks) {
+		offset = m.visual.blocks[startIdx].startRow
+	}
 	observedActivity := false
-	for i := range m.visual.blocks {
+	for i := startIdx; i < endIdx; i++ {
 		block := &m.visual.blocks[i]
 		blockRows := len(block.rows)
 		blockEnd := offset + blockRows
-		visibleBlock := blockEnd > v.start && offset < v.end
-		if !visibleBlock {
-			if block.currentActivity && blockRows > 0 {
-				for _, label := range block.activityLabels {
-					if label.Chunk == len(block.chunks) && label.Chunk >= 1 {
-						chunk := &block.chunks[label.Chunk-1]
-						observedActivity = true
-						focus := chunk.latest
-						if focus == "" {
-							focus = chunk.key
-						}
-						m.noteActivityHandoff(focus, now)
-					}
-				}
-			}
+		if blockEnd <= v.start || offset >= v.end {
 			offset = blockEnd
 			continue
 		}
@@ -496,6 +486,21 @@ func (m *replModel) affordanceSpansInto(spans []affordanceSpan, now time.Time, v
 			}
 		}
 		offset = blockEnd
+	}
+	if !observedActivity {
+		if block := m.visual.currentActivityBlock(); block != nil && len(block.rows) > 0 {
+			for _, label := range block.activityLabels {
+				if label.Chunk == len(block.chunks) && label.Chunk >= 1 {
+					chunk := &block.chunks[label.Chunk-1]
+					observedActivity = true
+					focus := chunk.latest
+					if focus == "" {
+						focus = chunk.key
+					}
+					m.noteActivityHandoff(focus, now)
+				}
+			}
+		}
 	}
 	if !observedActivity {
 		m.noteActivityHandoff("", now)

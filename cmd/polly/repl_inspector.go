@@ -199,7 +199,7 @@ func (r *managedREPL) refreshInspector(width int) {
 			// A hidden live stream has not materialized Markdown into its entry.
 			if m.currentAssistant >= 0 && m.currentAssistant < len(source.model.transcript) {
 				source.model.transcript[m.currentAssistant].markdown = m.streamRaw.String()
-				source.model.markdownPending = true
+				source.model.markMarkdownPending(m.currentAssistant)
 			}
 			source.model.workspaceChanges = m.workspaceChanges
 			source.model.toolBaseDir = m.toolBaseDir

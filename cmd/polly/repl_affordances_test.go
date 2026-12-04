@@ -61,9 +61,9 @@ func TestAffordancePaintPreservesTranscriptAndClickGeometry(t *testing.T) {
 		}
 	}
 	canonical := strings.Join(transcriptTexts(m), "\n")
-	rows := make([][]ui.Cell, len(m.visual.rows))
+	rows := make([][]ui.Cell, len(m.visual.viewportRows))
 	for i := range rows {
-		rows[i] = slices.Clone(m.visual.rows[i])
+		rows[i] = slices.Clone(m.visual.viewportRows[i])
 	}
 	placements := append([]disclosurePlacement(nil), m.disclosurePlacements[turnfmt.ActivityAll]...)
 	// The control flips its glyph and nothing else: a click is not an event
@@ -78,7 +78,7 @@ func TestAffordancePaintPreservesTranscriptAndClickGeometry(t *testing.T) {
 			t.Fatalf("tick at %v lit the clicked control: glyph=%q idle=%v got=%v", delay, glyph, idle, got)
 		}
 	}
-	if !reflect.DeepEqual(rows, m.visual.rows) || !reflect.DeepEqual(placements, m.disclosurePlacements[turnfmt.ActivityAll]) || canonical != strings.Join(transcriptTexts(m), "\n") {
+	if !reflect.DeepEqual(rows, m.visual.viewportRows) || !reflect.DeepEqual(placements, m.disclosurePlacements[turnfmt.ActivityAll]) || canonical != strings.Join(transcriptTexts(m), "\n") {
 		t.Fatal("style-only tick changed transcript/cache/click geometry")
 	}
 }

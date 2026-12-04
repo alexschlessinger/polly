@@ -20,7 +20,7 @@ func (m *replModel) setWorkspaceChanges(changes *fileChanges) {
 	}
 	m.workspaceChanges = changes
 	m.displayCatalog.version++
-	m.visual.invalidateEntries()
+	m.visual.bumpRevision()
 }
 
 func (t *gotuiTurnUI) RecordWorkspaceChanges(report *tools.FileChanges) {
@@ -35,7 +35,7 @@ func (m *replModel) changeStats() (additions, deletions, files int) {
 	if m.workspaceChanges == nil {
 		c := &m.displayCatalog
 		if !c.statsValid || c.statsVersion != c.version || c.statsLen != len(c.tools) {
-			c.statsAdds, c.statsDels, c.statsFiles = sessionChangeStats(c.tools)
+			c.statsAdds, c.statsDels, c.statsFiles, c.statsSeen = sessionChangeStatsSeen(c.tools)
 			c.statsVersion = c.version
 			c.statsLen = len(c.tools)
 			c.statsValid = true
@@ -86,7 +86,11 @@ func (c *fileChanges) countText() string {
 // sessionChangeStats totals the tracked file changes every tool result in a
 // session reported: line additions, deletions, and distinct file paths.
 func sessionChangeStats(tools []displayTool) (additions, deletions, files int) {
-	seen := make(map[string]bool)
+	additions, deletions, files, _ = sessionChangeStatsSeen(tools)
+	return additions, deletions, files
+}
+
+func sessionChangeStatsSeen(tools []displayTool) (additions, deletions, files int, seen map[string]struct{}) {
 	for _, tool := range tools {
 		changes := tool.pres.changes
 		if changes == nil || !changes.tracked {
@@ -95,13 +99,16 @@ func sessionChangeStats(tools []displayTool) (additions, deletions, files int) {
 		for _, change := range changes.changes {
 			additions += change.additions
 			deletions += change.deletions
-			if !seen[change.path] {
-				seen[change.path] = true
+			if seen == nil {
+				seen = make(map[string]struct{}, 8)
+			}
+			if _, ok := seen[change.path]; !ok {
+				seen[change.path] = struct{}{}
 				files++
 			}
 		}
 	}
-	return additions, deletions, files
+	return additions, deletions, files, seen
 }
 
 // changeTotalsText renders cumulative line counts the way one call's are

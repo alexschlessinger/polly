@@ -672,15 +672,20 @@ func (r *managedREPL) ensureInlineToolOutputs(m *replModel, target *viewTarget, 
 	}
 	// Index each intersecting record once rather than searching its rows for
 	// every link. Dense batches must stay linear in their number of outputs.
-	rowsByRecord := make(map[int64]map[string]*toolDisclosureRow)
-	changed := make(map[int64]*toolDisclosureRecord)
-	offset := 0
-	for _, block := range m.visual.blocks {
+	startIdx, endIdx := m.visual.visibleBlockRange(viewport)
+	if startIdx >= endIdx {
+		return false
+	}
+	var rowsByRecord map[int64]map[string]*toolDisclosureRow
+	var changed map[int64]*toolDisclosureRecord
+	offset := m.visual.blocks[startIdx].startRow
+	for i := startIdx; i < endIdx; i++ {
+		block := &m.visual.blocks[i]
 		end := offset + len(block.rows)
 		if offset >= viewport.end {
 			break
 		}
-		if end <= viewport.start {
+		if end <= viewport.start || len(block.toolOutputLinks) == 0 {
 			offset = end
 			continue
 		}
@@ -693,11 +698,14 @@ func (r *managedREPL) ensureInlineToolOutputs(m *replModel, target *viewTarget, 
 			if record == nil {
 				continue
 			}
+			if rowsByRecord == nil {
+				rowsByRecord = make(map[int64]map[string]*toolDisclosureRow)
+			}
 			rows, ok := rowsByRecord[record.id]
 			if !ok {
 				rows = make(map[string]*toolDisclosureRow, len(record.rows))
-				for i := range record.rows {
-					row := &record.rows[i]
+				for j := range record.rows {
+					row := &record.rows[j]
 					if !row.isAgent() {
 						rows[row.sectionKey] = row
 					}
@@ -711,18 +719,21 @@ func (r *managedREPL) ensureInlineToolOutputs(m *replModel, target *viewTarget, 
 			source := row.output
 			r.loadInlineToolOutput(m, link, row, state, 0)
 			if row.outputLoading || row.output != source {
+				if changed == nil {
+					changed = make(map[int64]*toolDisclosureRecord)
+				}
 				changed[record.id] = record
 			}
 		}
 		offset = end
 	}
+	if len(changed) == 0 {
+		return false
+	}
 	changedIDs := make([]int64, 0, len(changed))
 	for id, record := range changed {
 		m.refreshToolDisclosureWithAnchor(record, false)
 		changedIDs = append(changedIDs, id)
-	}
-	if len(changed) == 0 {
-		return false
 	}
 	m.visual.invalidateRecords(nil, changedIDs)
 	if state != nil {

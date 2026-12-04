@@ -48,7 +48,7 @@ func (m *replModel) renderInspectionImages(images []style.Image, width int) stri
 // image records out as one activity line: a header row for each chunk of the
 // work, and under an open header the chunk's rows, as the turn made them.
 func (m *replModel) layoutInlineActivityBlocksWithCache(blocks []transcriptDisplayBlock, width int, now time.Time, populateCache, useActivityCache, useChunksCache bool) []transcriptDisplayBlock {
-	p, laidOut := m.layoutInlineActivityBlocksPooled(blocks, width, now, populateCache, useActivityCache, useChunksCache)
+	p, laidOut := m.layoutInlineActivityBlocksPooled(blocks, width, now, populateCache, useActivityCache, useChunksCache, true)
 	if p != nil {
 		out := append([]transcriptDisplayBlock(nil), laidOut...)
 		returnDisplayBlocks(p, laidOut)
@@ -57,7 +57,7 @@ func (m *replModel) layoutInlineActivityBlocksWithCache(blocks []transcriptDispl
 	return laidOut
 }
 
-func (m *replModel) layoutInlineActivityBlocksPooled(blocks []transcriptDisplayBlock, width int, now time.Time, populateCache, useActivityCache, useChunksCache bool) (*[]transcriptDisplayBlock, []transcriptDisplayBlock) {
+func (m *replModel) layoutInlineActivityBlocksPooled(blocks []transcriptDisplayBlock, width int, now time.Time, populateCache, useActivityCache, useChunksCache, pruneCache bool) (*[]transcriptDisplayBlock, []transcriptDisplayBlock) {
 	if width < 1 {
 		width = 80
 	}
@@ -75,6 +75,8 @@ func (m *replModel) layoutInlineActivityBlocksPooled(blocks []transcriptDisplayB
 				previous.reasoningIDs = append(previous.reasoningIDs, block.reasoningIDs...)
 				previous.toolDisclosureIDs = append(previous.toolDisclosureIDs, block.toolDisclosureIDs...)
 				previous.images = append(previous.images, block.images...)
+				previous.baseImages = append(previous.baseImages, block.baseImages...)
+				previous.lastEntry = block.lastEntry
 				continue
 			}
 		}
@@ -109,7 +111,9 @@ func (m *replModel) layoutInlineActivityBlocksPooled(blocks []transcriptDisplayB
 				slices.Equal(cached.toolDisclosureIDs, block.toolDisclosureIDs) &&
 				style.ImagesEqual(cached.baseImages, block.images) &&
 				!m.visual.hasDirtyFold(cached.marks) {
+				firstEntry, lastEntry := block.firstEntry, block.lastEntry
 				*block = cached.toDisplayBlock()
+				block.firstEntry, block.lastEntry = firstEntry, lastEntry
 				continue
 			}
 		}
@@ -135,9 +139,10 @@ func (m *replModel) layoutInlineActivityBlocksPooled(blocks []transcriptDisplayB
 			}
 		}
 		baseImages := block.images
-		if populateCache && len(baseImages) > 0 {
+		if len(baseImages) > 0 {
 			baseImages = append([]style.Image(nil), baseImages...)
 		}
+		block.baseImages = baseImages
 		m.layoutInlineActivityBlockWithChunks(block, width, now, isCurrent, precomputed)
 		hasLive := false
 		hasFoldOverride := false
@@ -187,7 +192,7 @@ func (m *replModel) layoutInlineActivityBlocksPooled(blocks []transcriptDisplayB
 			}
 		}
 	}
-	if populateCache && len(m.visual.activityCache[0])+len(m.visual.activityCache[1]) > len(laidOut)*4+64 {
+	if populateCache && pruneCache && len(m.visual.activityCache[0])+len(m.visual.activityCache[1]) > len(laidOut)*4+64 {
 		liveKeys := make(map[string]struct{}, len(laidOut))
 		for i := range laidOut {
 			if laidOut[i].isActivity() {
@@ -353,6 +358,10 @@ func (m *replModel) hydrateCachedChunks(cached []cachedActivityChunk) ([]activit
 // Only the newest activity block of the running turn hands a live label on
 // from call to call. Activity separated from it by assistant prose is past.
 func (m *replModel) isCurrentActivityBlock(block *transcriptDisplayBlock) bool {
+	return m.isCurrentActivityIDs(block.reasoningIDs, block.toolDisclosureIDs)
+}
+
+func (m *replModel) isCurrentActivityIDs(reasoningIDs, toolDisclosureIDs []int64) bool {
 	if !m.busy {
 		return false
 	}
@@ -365,9 +374,9 @@ func (m *replModel) isCurrentActivityBlock(block *transcriptDisplayBlock) bool {
 		thought = m.reasoningRecords.get(m.turnReasoningIDs[n-1])
 	}
 	if tool != nil && (thought == nil || tool.transcriptIndex >= thought.transcriptIndex) {
-		return slices.Contains(block.toolDisclosureIDs, tool.id)
+		return slices.Contains(toolDisclosureIDs, tool.id)
 	}
-	return thought != nil && slices.Contains(block.reasoningIDs, thought.id)
+	return thought != nil && slices.Contains(reasoningIDs, thought.id)
 }
 
 // layoutInlineActivityBlockWithChunks writes one activity line: its chunks in the
@@ -603,13 +612,22 @@ func spaceActivityBlocks(blocks []transcriptDisplayBlock) {
 }
 
 func spaceActivityBlocksWithCache(blocks []transcriptDisplayBlock, depthCache map[string]cachedActivityBlock) {
+	spaceActivityBlocksWithPrev(blocks, "", false, depthCache)
+}
+
+func spaceActivityBlocksWithPrev(blocks []transcriptDisplayBlock, prevText string, hasPrev bool, depthCache map[string]cachedActivityBlock) {
 	for i := range blocks {
 		block := &blocks[i]
 		if !block.isActivity() || block.text == "" {
 			continue
 		}
 		before, after := "", ""
-		if i > 0 && activityNeedsLeadingSpace(blocks[i-1].text) {
+		if i > 0 {
+			if activityNeedsLeadingSpace(blocks[i-1].text) {
+				before = "\n"
+				block.activityShift++
+			}
+		} else if hasPrev && activityNeedsLeadingSpace(prevText) {
 			before = "\n"
 			block.activityShift++
 		}

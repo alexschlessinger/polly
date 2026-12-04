@@ -391,7 +391,8 @@ func applyViewSections(m *replModel, s viewState) {
 				// The bounded tail lives in the transcript entry; the dirty
 				// sweep renders it at the pane's width before the view
 				// paints, so the row never opens with nothing under it.
-				r.segments[i].open, r.dirty, changed = want, true, true
+				r.segments[i].open, changed = want, true
+				m.noteReasoningDirty(r)
 			}
 		}
 	}
