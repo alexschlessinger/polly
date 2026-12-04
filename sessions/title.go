@@ -88,7 +88,7 @@ func (s *sqliteSession) SetTitle(ctx context.Context, title string, source Title
 	if err != nil {
 		return "", err
 	}
-	err = s.leased(ctx, true, func(ctx context.Context, conn *sql.Conn) error {
+	err = s.leasedMeta(ctx, func(ctx context.Context, conn *sql.Conn) error {
 		_, md, err := loadMetadata(ctx, conn, s.id)
 		if err != nil {
 			return err

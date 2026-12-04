@@ -102,7 +102,7 @@ func (r *managedREPL) refreshReferenceCompletionLocked() {
 		m.referenceFilesLoading = true
 		registry, root := r.state.effectiveTools(), m.imageBaseDir
 		ctx, cancel := context.WithTimeout(r.state.sessionContext(), 10*time.Second)
-		r.background(func() {
+		if !r.background(func() {
 			defer cancel()
 			paths, err := registry.ContextFilePaths(ctx, root)
 			r.postUI(r.work.ctx, func() {
@@ -124,7 +124,10 @@ func (r *managedREPL) refreshReferenceCompletionLocked() {
 					r.refreshReferenceCompletionLocked()
 				}
 			})
-		})
+		}) {
+			cancel()
+			m.referenceFilesLoading = false
+		}
 	}
 	prefix := string(m.ed.Runes()[ref.start:m.ed.Cursor()])
 	query := strings.TrimPrefix(prefix, ref.kind)

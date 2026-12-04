@@ -23,6 +23,13 @@ import (
 const inlineOutputBytes = 256 << 10
 const inlineOutputLines = 500
 
+type renderedQuestionCache struct {
+	mu    sync.Mutex
+	ok    bool
+	width int
+	rows  []string
+}
+
 // Output snapshots are immutable, so a cached agent projection can share them
 // with its source without sharing expansion or in-flight load state.
 type inlineToolOutput struct {
@@ -35,11 +42,7 @@ type inlineToolOutput struct {
 	// reflow on resize.
 	question string
 	answer   string
-	rendered struct {
-		ok    bool
-		width int
-		rows  []string
-	}
+	rendered *renderedQuestionCache
 	// Only one bounded page is retained. Offsets refer to the recorded bytes,
 	// before display cleanup or JSON formatting; previous holds page starts.
 	offset, end int64
@@ -58,6 +61,9 @@ func newInlineToolOutput(call messages.ChatMessageToolCall, result messages.Chat
 	o := &inlineToolOutput{body: result.GetContent(), loaded: true}
 	if call.Name == askUserToolName {
 		o.question = askUserQuestionOf(call.Arguments)
+		if o.question != "" {
+			o.rendered = &renderedQuestionCache{}
+		}
 		o.answer = askUserAnswerLine(result.GetContent())
 	}
 	if call.Name == "read_file" || call.Name == "read" {
@@ -355,6 +361,11 @@ func (o *inlineToolOutput) questionBody(width int) string {
 	if o.question == "" || width <= 0 {
 		return ""
 	}
+	if o.rendered == nil {
+		return strings.Join(markdown.RenderMutedRows(o.question, width, nil), "\n")
+	}
+	o.rendered.mu.Lock()
+	defer o.rendered.mu.Unlock()
 	if !o.rendered.ok || o.rendered.width != width {
 		o.rendered.width, o.rendered.rows = width, markdown.RenderMutedRows(o.question, width, nil)
 		o.rendered.ok = true

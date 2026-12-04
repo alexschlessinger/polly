@@ -321,7 +321,7 @@ func (r *managedREPL) reloadTheme(name string) bool {
 // /theme does: the picker's Escape restores it rather than the theme the tool
 // replaced, and the reload watcher follows the file this name would load.
 func (t *gotuiTurnUI) ThemeChanged(selection themeSelection) {
-	if t == nil || t.repl == nil || t.repl.model == nil {
+	if t == nil || t.repl == nil {
 		return
 	}
 	r := t.repl
@@ -331,6 +331,9 @@ func (t *gotuiTurnUI) ThemeChanged(selection themeSelection) {
 	// reload watcher. A slash command reaches the same apply with the lock
 	// already held, which is why the apply never takes it itself.
 	r.postUI(r.work.ctx, func() {
+		if r.model == nil {
+			return
+		}
 		r.model.mu.Lock()
 		defer r.model.mu.Unlock()
 		r.applyTheme(selection.theme)

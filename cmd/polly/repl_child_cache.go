@@ -121,8 +121,13 @@ func childDisplayCopy(src *replModel) *replModel {
 	m.assignment, m.showCommentary = src.assignment, src.showCommentary
 	for i := range m.transcript {
 		m.transcript[i].images = slices.Clone(m.transcript[i].images)
+		m.transcript[i].contextFiles = slices.Clone(m.transcript[i].contextFiles)
 		m.transcript[i].codeCache = nil
 		m.transcript[i].trailerCache = nil
+		if tr := m.transcript[i].trailer; tr != nil {
+			cp := cloneViewDock(*tr)
+			m.transcript[i].trailer = &cp
+		}
 	}
 	m.markdownPending = src.markdownPending
 	m.visual = src.visual
@@ -142,6 +147,11 @@ func childDisplayCopy(src *replModel) *replModel {
 	}
 	m.followBottom, m.scrollAnchor = src.followBottom, src.scrollAnchor
 	m.status = src.status
+	m.status.spend = nil
+	if b := src.status.contextBudget; b != nil {
+		cp := *b
+		m.status.contextBudget = &cp
+	}
 	m.status.recentModels = slices.Clone(src.status.recentModels)
 	// Durable image token descriptions belong to history, not to a draft.
 	// Keep their numbering without retaining unsubmitted local attachments.
@@ -232,8 +242,15 @@ type viewAllocation struct {
 	pointer uintptr
 }
 
+var renderedQuestionCachePtrType = reflect.TypeFor[*renderedQuestionCache]()
+
 func retainedViewBytesPath(v reflect.Value, path map[viewAllocation]bool) int64 {
 	if !v.IsValid() {
+		return 0
+	}
+	if v.Type() == renderedQuestionCachePtrType {
+		// Volatile mutex-guarded cache on shared inlineToolOutput snapshots;
+		// skip reflecting its fields so concurrent renders never race sizing.
 		return 0
 	}
 	// Metadata and standard-library structs can contain cycles (for example

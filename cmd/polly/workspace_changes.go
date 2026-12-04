@@ -49,37 +49,47 @@ func (s *conversationState) startWorkspaceChanges(ctx context.Context, tracker *
 	go func() {
 		defer cancel()
 		defer func() {
+			state.mu.Lock()
 			state.startupErr = context.Cause(ctx)
+			state.mu.Unlock()
 			close(state.startupDone)
 		}()
 		s.prepareWorkspaceBaseline(ctx, tracker)
 		if ctx.Err() != nil {
 			return
 		}
-		report := tools.FileChanges{Reason: state.reason}
-		if state.reason == "" && state.baseline != nil {
+		state.mu.Lock()
+		reason, baseline := state.reason, state.baseline
+		state.mu.Unlock()
+		report := tools.FileChanges{Reason: reason}
+		if reason == "" && baseline != nil {
 			var err error
-			report, err = tracker.WorkspaceChanges(ctx, state.baseline.Root, state.baseline.Tree)
+			report, err = tracker.WorkspaceChanges(ctx, baseline.Root, baseline.Tree)
 			if err != nil {
-				report = tools.FileChanges{Root: state.baseline.Root, Reason: err.Error()}
+				report = tools.FileChanges{Root: baseline.Root, Reason: err.Error()}
 			}
 		}
-		state.lastData, _ = json.Marshal(report)
+		lastData, _ := json.Marshal(report)
 		report.ObservedAt = time.Now().UTC()
 		data, err := json.Marshal(report)
+		var initialReport *artifacts.Ref
 		if err == nil {
 			var ref artifacts.Ref
 			ref, err = s.artifactStore.Put(ctx, artifacts.Blob{Kind: artifacts.KindBinary, MIMEType: "application/json", Name: "workspace-changes.json", Data: data})
 			if err == nil {
-				state.initialReport = &ref
+				initialReport = &ref
 			}
 		}
 		if err != nil {
-			state.lastData = nil
+			lastData = nil
 			report.Reason = "could not save workspace changes: " + err.Error()
 			report.Tracked = false
 		}
+		state.mu.Lock()
+		state.lastData = lastData
+		state.initialReport = initialReport
 		state.lastReport = &report
+		state.mu.Unlock()
 	}()
 }
 
@@ -100,6 +110,13 @@ func (s *conversationState) waitWorkspaceChanges(ctx context.Context) error {
 		return nil
 	}
 	state := s.workspaceChanges
+	select {
+	case <-state.ready:
+		state.mu.Lock()
+		defer state.mu.Unlock()
+		return state.startupErr
+	default:
+	}
 	select {
 	case <-state.ready:
 		state.mu.Lock()
@@ -159,7 +176,9 @@ func (s *conversationState) prepareWorkspaceBaseline(ctx context.Context, tracke
 		if root == "" {
 			root, _ = os.Getwd()
 		}
-		root, _ = filepath.EvalSymlinks(root)
+		if resolved, err := filepath.EvalSymlinks(root); err == nil {
+			root = resolved
+		}
 		if !sandbox.PathWithin(root, state.baseline.Root) {
 			state.reason = "session baseline belongs to another workspace: " + state.baseline.Root
 			return
@@ -212,7 +231,9 @@ func (s *conversationState) refreshWorkspaceChanges(ctx context.Context) *tools.
 	if state == nil {
 		return nil
 	}
-	if err := s.waitWorkspaceChanges(ctx); err != nil {
+	refreshCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+	defer cancel()
+	if err := s.waitWorkspaceChanges(refreshCtx); err != nil {
 		return nil
 	}
 	state.mu.Lock()
@@ -220,8 +241,7 @@ func (s *conversationState) refreshWorkspaceChanges(ctx context.Context) *tools.
 	if state.closed {
 		return nil
 	}
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
-	defer cancel()
+	ctx = refreshCtx
 	if state.baseline == nil && state.reason == worktree.ChangeReasonNotRepository {
 		s.adoptWorkspaceBaseline(ctx)
 	}

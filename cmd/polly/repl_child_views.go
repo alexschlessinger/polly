@@ -101,14 +101,17 @@ func prepareChildDisplay(info *sessions.SessionView, cfg *Config, width int) *re
 func (r *managedREPL) refreshChildView(tab *replTab, activity *agentActivity, owner *replModel) {
 	store := tab.state.sessionStore.(sessions.ViewStore)
 	target, revision := tab.viewTarget, tab.childView.Revision
+	tab.model.mu.Lock()
 	width := max(80, tab.model.visual.width)
+	tab.model.mu.Unlock()
 	used := tab.viewUsed
+	cfg := r.config.backgroundSnapshot()
 	r.background(func() {
 		info, err := store.ReadView(r.work.ctx, target, revision)
 		var next *replModel
 		var cached *cachedChildView
 		if err == nil && !info.Unchanged {
-			next = prepareChildDisplay(info, r.config, width)
+			next = prepareChildDisplay(info, cfg, width)
 			resolveToolBaseDir(r.work.ctx, store, info, next)
 			if next.hasAgentRows() {
 				if summaries, e := store.(sessions.SessionStore).ListSummaries(r.work.ctx); e == nil {
@@ -342,6 +345,7 @@ func (r *managedREPL) activateChildViewLocked(tab *replTab) {
 	tab.viewOpening = true
 	info, sessionStore, opener := tab.childView, tab.state.sessionStore, r.opener
 	store := sessionStore.(sessions.ViewStore)
+	cfg := r.config.backgroundSnapshot()
 	draft := tab.model.ed.Text()
 	tab.model.appendNoticeLine("Preparing conversation…")
 	if !r.background(func() {
@@ -353,10 +357,10 @@ func (r *managedREPL) activateChildViewLocked(tab *replTab) {
 		}
 		if err == nil {
 			ctx := context.WithValue(r.work.ctx, childViewIdentityKey{}, fresh.ID)
-			settings := r.childViewState(sessionStore, fresh).settings
+			settings := readOnlyConversationState(cfg, sessionStore, fresh).settings
 			state, err = opener.open(ctx, fresh.Metadata.Name, settings, false)
 			if err == nil {
-				_, next, err = r.newTabModelContext(ctx, state)
+				_, next, err = newTabModelContextWithConfig(ctx, cfg, state)
 			}
 		}
 		// Ownership transfers only when the event loop accepts this runtime.

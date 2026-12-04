@@ -85,8 +85,8 @@ func (r *managedREPL) syncHostAsks() {
 	if now.Before(retryAt) {
 		// The host has no list to ask in for now (see askHost): wake an idle
 		// REPL when the backoff expires if a question is still waiting.
-		if h.waking == nil && r.hasUnhostedAsk() {
-			h.waking = time.AfterFunc(retryAt.Sub(now), func() { r.postUI(r.work.ctx, func() { h.waking = nil }) })
+		if r.hasUnhostedAsk() {
+			r.scheduleHostAskWake(now, retryAt)
 		}
 		return
 	}
@@ -175,10 +175,34 @@ func (r *managedREPL) syncHostAsks() {
 			return
 		}
 	}
-	if soonest > 0 && h.waking == nil {
+	if soonest > 0 {
 		// Nothing else may paint before the question is due.
-		h.waking = time.AfterFunc(soonest, func() { r.postUI(r.work.ctx, func() { h.waking = nil }) })
+		r.scheduleHostAskWake(now, now.Add(soonest))
 	}
+}
+
+// scheduleHostAskWake arms or shortens h.waking so an earlier newly-arrived
+// approval/question deadline is never delayed behind a longer armed timer.
+func (r *managedREPL) scheduleHostAskWake(now, target time.Time) {
+	h := &r.panes
+	if h.waking != nil {
+		if !target.Before(h.wakingAt) {
+			return
+		}
+		h.waking.Stop()
+	}
+	delay := max(time.Duration(0), target.Sub(now))
+	h.wakingAt = target
+	var timer *time.Timer
+	timer = time.AfterFunc(delay, func() {
+		r.postUI(r.work.ctx, func() {
+			if h.waking == timer {
+				h.waking = nil
+				h.wakingAt = time.Time{}
+			}
+		})
+	})
+	h.waking = timer
 }
 
 // hasUnhostedAsk reports whether any tab holds an approval or model question

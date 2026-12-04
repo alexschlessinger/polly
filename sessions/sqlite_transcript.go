@@ -162,30 +162,28 @@ func (s *sqliteSession) GetHistory(ctx context.Context) ([]messages.ChatMessage,
 	if err != nil {
 		return nil, err
 	}
-	if !resetChanged {
-		if _, _, ok := s.drivenFamily(); ok {
-			s.coordMu.Lock()
-			if s.coord.known && s.coord.writers == 0 && s.coord.gen == coordGen && s.coord.sequence == int64(len(history)) {
-				s.coord.hist = historyCache{valid: true, seq: s.coord.sequence, msgs: cloneHistory(history)}
-			}
-			s.coordMu.Unlock()
+	if !resetChanged && s.canCacheHistory() {
+		s.coordMu.Lock()
+		if s.coord.writers == 0 && s.coord.gen == coordGen && (!s.coord.known || s.coord.sequence == int64(len(history))) {
+			s.coord.hist = historyCache{valid: true, seq: int64(len(history)), msgs: cloneHistory(history)}
 		}
+		s.coordMu.Unlock()
 	}
 	return history, nil
 }
 
 // cachedHistory answers GetHistory from the session's in-memory decoded cache
-// when this store drives the session's family and holds a fresh lease, decoding
-// only newly appended payloads since the previous GetHistory call.
+// while this handle holds a fresh exclusive lease, decoding only newly
+// appended payloads since the previous GetHistory call.
 func (s *sqliteSession) cachedHistory(ctx context.Context) ([]messages.ChatMessage, bool, error) {
-	if _, _, ok := s.drivenFamily(); !ok {
+	if !s.canCacheHistory() {
 		return nil, false, nil
 	}
 	if err := s.alive(ctx); err != nil {
 		return nil, false, err
 	}
 	s.coordMu.Lock()
-	if !s.coord.known || s.coord.writers != 0 || !s.coord.hist.valid || s.coord.hist.seq != s.coord.sequence {
+	if s.coord.writers != 0 || !s.coord.hist.valid || (s.coord.known && s.coord.hist.seq != s.coord.sequence) {
 		s.coordMu.Unlock()
 		return nil, false, nil
 	}
@@ -204,7 +202,7 @@ func (s *sqliteSession) cachedHistory(ctx context.Context) ([]messages.ChatMessa
 		return nil, false, err
 	}
 	s.coordMu.Lock()
-	if !s.coord.known || s.coord.writers != 0 || s.coord.gen != gen || !s.coord.hist.valid || len(s.coord.hist.msgs) != baseLen || len(s.coord.hist.pending) < len(pending) {
+	if s.coord.writers != 0 || s.coord.gen != gen || !s.coord.hist.valid || len(s.coord.hist.msgs) != baseLen || len(s.coord.hist.pending) < len(pending) {
 		s.coordMu.Unlock()
 		return nil, false, nil
 	}
@@ -217,7 +215,7 @@ func (s *sqliteSession) cachedHistory(ctx context.Context) ([]messages.ChatMessa
 	} else {
 		s.coord.hist.pending = slices.Clone(rem)
 	}
-	if len(s.coord.hist.pending) == 0 && s.coord.hist.seq == s.coord.sequence {
+	if len(s.coord.hist.pending) == 0 && (!s.coord.known || s.coord.hist.seq == s.coord.sequence) {
 		snap := s.coord.hist.msgs[:len(s.coord.hist.msgs):len(s.coord.hist.msgs)]
 		s.coordMu.Unlock()
 		return cloneHistory(snap), true, nil
@@ -295,17 +293,35 @@ func (s *sqliteSession) AddMessages(ctx context.Context, messagesToAdd []message
 	if len(messagesToAdd) == 0 {
 		return s.alive(ctx)
 	}
-
+	payloads, err := encodeMessages(messagesToAdd)
+	if err != nil {
+		return err
+	}
 	nowNS := time.Now().UTC().UnixNano()
-	return s.leased(ctx, true, func(ctx context.Context, conn *sql.Conn) error {
-		next, err := nextSequence(ctx, conn, s.id)
+	var prevSeq, newSeq int64
+	return s.leasedAppend(ctx, func(ctx context.Context, conn *sql.Conn) error {
+		var err error
+		prevSeq, err = nextSequence(ctx, conn, s.id)
 		if err != nil {
 			return err
 		}
-		if next, err = appendMessages(ctx, conn, s.id, next, messagesToAdd); err != nil {
+		if newSeq, err = insertMessages(ctx, conn, s.id, prevSeq, payloads); err != nil {
 			return err
 		}
-		return recordTurn(ctx, conn, s.id, next, nowNS)
+		return recordTurn(ctx, conn, s.id, newSeq, nowNS)
+	}, func(commitErr error, soleWriter bool) {
+		if commitErr != nil || !soleWriter {
+			s.coord.known = false
+			s.coord.gen++
+			s.coord.hist = historyCache{}
+			return
+		}
+		if s.coord.hist.valid && s.coord.hist.seq == prevSeq {
+			s.coord.hist.pending = append(s.coord.hist.pending, payloads...)
+			s.coord.hist.seq = newSeq
+		} else {
+			s.coord.hist = historyCache{}
+		}
 	})
 }
 

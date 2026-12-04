@@ -8,19 +8,47 @@ import (
 	"io"
 	"os"
 	"strings"
+	"sync"
 
 	"github.com/alexschlessinger/pollytool/messages"
 	"github.com/alexschlessinger/pollytool/sessions"
 )
 
+type syncLineWriter struct {
+	mu sync.Mutex
+	w  io.Writer
+}
+
+func (s *syncLineWriter) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.w.Write(p)
+}
+
 func runFallbackREPL(ctx context.Context, config *Config, state *conversationState) error {
 	storageWork := newREPLWork()
 	defer storageWork.close()
 	reader := bufio.NewReader(os.Stdin)
-	drainSandboxWarningsToWriter(os.Stderr, state)
-	writeFallbackSandboxNotice(os.Stderr, config, state)
-	commandCtx := newWriterReplCommandContext(config, state, os.Stderr)
+	lineReader := newFallbackLineReader(reader)
+	errWriter := &syncLineWriter{w: os.Stderr}
+	drainSandboxWarningsToWriter(errWriter, state)
+	writeFallbackSandboxNotice(errWriter, config, state)
+	commandCtx := newWriterReplCommandContext(config, state, errWriter)
 	commandCtx.ctx = ctx
+
+	var activeUIMu sync.Mutex
+	var activeUI *lineTurnUI
+	writeStorageLine := func(line string) {
+		activeUIMu.Lock()
+		ui := activeUI
+		activeUIMu.Unlock()
+		if ui != nil {
+			ui.AppendNotice(line)
+			return
+		}
+		_ = commandCtx.replyLine(line)
+	}
+
 	commandCtx.storageWork = func(label string, run func(context.Context) ([]string, error)) error {
 		if !storageWork.begin() {
 			return errors.New("workspace is closing")
@@ -35,20 +63,22 @@ func runFallbackREPL(ctx context.Context, config *Config, state *conversationSta
 			defer stop()
 			lines, err := run(workCtx)
 			if err != nil {
-				_ = commandCtx.replyLine(label + ": " + err.Error())
+				writeStorageLine(label + ": " + err.Error())
 				return
 			}
-			_ = commandCtx.replyLines(lines)
+			for _, line := range lines {
+				writeStorageLine(line)
+			}
 		}()
 		_ = commandCtx.replyLine(label + " started")
 		return nil
 	}
 	if canPromptOnStdin() {
 		commandCtx.readInput = func(prompt string) (string, error) {
-			if _, err := fmt.Fprint(os.Stderr, prompt); err != nil {
+			if _, err := fmt.Fprint(errWriter, prompt); err != nil {
 				return "", err
 			}
-			return readFallbackLine(ctx, reader)
+			return lineReader.read(ctx)
 		}
 	}
 	runTurn := func(execute func(turnCtx context.Context, ui *lineTurnUI) error) error {
@@ -56,8 +86,20 @@ func runFallbackREPL(ctx context.Context, config *Config, state *conversationSta
 		defer cancel()
 		ui := newLineTurnUIWithCapabilities(config, reader, state.outputCapabilities)
 		ui.interactive = true
+		ui.errWriter = errWriter
+		if ui.input != nil {
+			ui.lineReader = lineReader
+		}
+		activeUIMu.Lock()
+		activeUI = ui
+		activeUIMu.Unlock()
+		defer func() {
+			activeUIMu.Lock()
+			activeUI = nil
+			activeUIMu.Unlock()
+		}()
 		err := execute(turnCtx, ui)
-		drainSandboxWarningsToWriter(os.Stderr, state)
+		drainSandboxWarningsToWriter(errWriter, state)
 		// If the turn was cancelled but the parent context is still alive
 		// (not a shutdown signal), treat it as a recoverable per-turn
 		// cancellation and let the loop continue.
@@ -84,7 +126,7 @@ func runFallbackREPL(ctx context.Context, config *Config, state *conversationSta
 			return err
 		})
 	}
-	return runREPLLoopWithCommands(ctx, reader, os.Stderr, commandCtx, func(prompt string) error {
+	return runREPLLoopWithLineReader(ctx, lineReader, errWriter, commandCtx, func(prompt string) error {
 		return runTurn(func(turnCtx context.Context, ui *lineTurnUI) error {
 			// The exit code is a one-shot concern; the REPL already rendered
 			// any warning.
@@ -117,19 +159,46 @@ type fallbackLineResult struct {
 	err  error
 }
 
-// readFallbackLine starts at most one blocked read while the fallback REPL is
-// idle. Cancellation can therefore release the session/store promptly without
-// racing a background stdin consumer against confirmation reads during turns.
-func readFallbackLine(ctx context.Context, reader *bufio.Reader) (string, error) {
-	result := make(chan fallbackLineResult, 1)
-	go func() {
-		line, err := readLine(reader)
-		result <- fallbackLineResult{line: line, err: err}
-	}()
+// fallbackLineReader serializes line reads on a shared *bufio.Reader so a
+// canceled per-turn prompt never leaves an orphaned goroutine racing the next
+// REPL read on the same buffered reader.
+type fallbackLineReader struct {
+	mu      sync.Mutex
+	reader  *bufio.Reader
+	pending chan fallbackLineResult
+}
+
+func newFallbackLineReader(reader *bufio.Reader) *fallbackLineReader {
+	return &fallbackLineReader{reader: reader}
+}
+
+func (r *fallbackLineReader) read(ctx context.Context) (string, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := context.Cause(ctx); err != nil {
+		return "", err
+	}
+	r.mu.Lock()
+	ch := r.pending
+	if ch == nil {
+		ch = make(chan fallbackLineResult, 1)
+		r.pending = ch
+		go func(reader *bufio.Reader, out chan fallbackLineResult) {
+			line, err := readLine(reader)
+			out <- fallbackLineResult{line: line, err: err}
+		}(r.reader, ch)
+	}
+	r.mu.Unlock()
 	select {
 	case <-ctx.Done():
 		return "", context.Cause(ctx)
-	case read := <-result:
+	case read := <-ch:
+		r.mu.Lock()
+		if r.pending == ch {
+			r.pending = nil
+		}
+		r.mu.Unlock()
 		if err := context.Cause(ctx); err != nil {
 			return "", err
 		}
@@ -137,11 +206,22 @@ func readFallbackLine(ctx context.Context, reader *bufio.Reader) (string, error)
 	}
 }
 
+// readFallbackLine starts at most one blocked read while the fallback REPL is
+// idle. Cancellation can therefore release the session/store promptly without
+// racing a background stdin consumer against confirmation reads during turns.
+func readFallbackLine(ctx context.Context, reader *bufio.Reader) (string, error) {
+	return newFallbackLineReader(reader).read(ctx)
+}
+
 func terminalSessionError(err error) bool {
 	return errors.Is(err, sessions.ErrSessionLeaseLost) || errors.Is(err, sessions.ErrStoreClosed)
 }
 
 func runREPLLoopWithCommands(ctx context.Context, reader *bufio.Reader, promptWriter io.Writer, commandCtx *replCommandContext, runTurn func(string) error) error {
+	return runREPLLoopWithLineReader(ctx, newFallbackLineReader(reader), promptWriter, commandCtx, runTurn)
+}
+
+func runREPLLoopWithLineReader(ctx context.Context, lineReader *fallbackLineReader, promptWriter io.Writer, commandCtx *replCommandContext, runTurn func(string) error) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -156,7 +236,7 @@ func runREPLLoopWithCommands(ctx context.Context, reader *bufio.Reader, promptWr
 		if _, err := fmt.Fprint(promptWriter, prompt); err != nil {
 			return err
 		}
-		line, err := readFallbackLine(ctx, reader)
+		line, err := lineReader.read(ctx)
 		if err == io.EOF {
 			return nil
 		}

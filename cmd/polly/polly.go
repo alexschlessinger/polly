@@ -128,24 +128,32 @@ func newCommandRunner(ctx context.Context, cmd *cli.Command) (*commandRunner, er
 		return nil, fmt.Errorf("failed to create context store: %w", err)
 	}
 
+	closeStartup := func(err error) error {
+		err = closeAfterError(sessionStore, "context store", err)
+		if backend != nil {
+			err = closeAfterError(backend, "backend", err)
+		}
+		return err
+	}
+
 	if config.UseLastContext {
 		contextID, err = sessionStore.GetLast(ctx)
 		if err != nil {
-			return nil, closeAfterError(sessionStore, "context store", fmt.Errorf("failed to find last context: %w", err))
+			return nil, closeStartup(fmt.Errorf("failed to find last context: %w", err))
 		}
 		if contextID == "" {
-			return nil, closeAfterError(sessionStore, "context store", fmt.Errorf("no last context found"))
+			return nil, closeStartup(fmt.Errorf("no last context found"))
 		}
 	}
 	if autoContext {
 		contextID, err = generateSessionName(ctx, sessionStore)
 		if err != nil {
-			return nil, closeAfterError(sessionStore, "context store", err)
+			return nil, closeStartup(err)
 		}
 	}
 	if config.shotFixture != nil {
 		if err := seedShotFixture(ctx, sessionStore, config); err != nil {
-			return nil, closeAfterError(sessionStore, "context store", err)
+			return nil, closeStartup(err)
 		}
 	}
 
