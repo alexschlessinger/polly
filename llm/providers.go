@@ -10,6 +10,7 @@ import (
 	"sync"
 
 	"github.com/alexschlessinger/pollytool/llm/anthropic"
+	"github.com/alexschlessinger/pollytool/llm/bench"
 	"github.com/alexschlessinger/pollytool/llm/codex"
 	"github.com/alexschlessinger/pollytool/llm/deepseek"
 	"github.com/alexschlessinger/pollytool/llm/gemini"
@@ -670,6 +671,19 @@ func defaultProviderEntries(deps providerDeps) []providerEntry {
 				internal:       true,
 				metadata:       replay.ListModels,
 				new:            func(apiKey, baseURL string) (LLM, error) { return replay.NewProvider(), nil },
+				nativeEndpoint: true,
+				keyless:        alwaysKeyless,
+				keylessCatalog: true,
+			},
+		},
+		// bench drives live and headless TUI benchmarks with synthetic multi-round,
+		// swarm, and compaction responses without touching external APIs.
+		{
+			name: "bench",
+			spec: providerSpec{
+				internal:       true,
+				metadata:       bench.ListModels,
+				new:            func(apiKey, baseURL string) (LLM, error) { return bench.NewProvider(), nil },
 				nativeEndpoint: true,
 				keyless:        alwaysKeyless,
 				keylessCatalog: true,

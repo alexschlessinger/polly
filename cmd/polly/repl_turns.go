@@ -42,6 +42,13 @@ func (r *managedREPL) settleTabs(ctx context.Context, runTurn turnRunner) error 
 		case err := <-tab.turnDone:
 			r.settleTurn(tab, err)
 			r.afterSettle(ctx, tab, err, runTurn)
+			if r.bench != nil && tab.workspaceRoot {
+				r.bench.notifyIdle()
+				if err == nil && !r.quitting && r.bench.recordTurnCompleted() {
+					r.bench.stop()
+					r.requestQuit()
+				}
+			}
 		default:
 			if !tab.cancelDetachAt.IsZero() && !now.Before(tab.cancelDetachAt) && r.cancelPending(tab) {
 				r.abandonCanceledTurn(tab)

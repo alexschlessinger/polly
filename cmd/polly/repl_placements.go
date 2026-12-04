@@ -114,8 +114,13 @@ func (m *replModel) visibleDisclosurePlacements(v transcriptViewport, kind turnf
 	// Only a header is a fold target. Truncation may leave none fully
 	// visible; a call row never stands in for one.
 	var placements []disclosurePlacement
+	startIdx, endIdx := m.visual.visibleBlockRange(v)
 	rowOffset := 0
-	for _, block := range m.visual.blocks {
+	if startIdx < len(m.visual.blocks) {
+		rowOffset = m.visual.blocks[startIdx].startRow
+	}
+	for i := startIdx; i < endIdx; i++ {
+		block := &m.visual.blocks[i]
 		row := rowOffset
 		rowOffset += len(block.rows)
 		if !block.isActivity() || len(block.rows) == 0 {
@@ -165,7 +170,7 @@ func (m *replModel) setChunkOpen(key string, thoughtIDs, toolIDs []int64, width 
 			m.chunkFolds = make(map[string]bool)
 		}
 		m.chunkFolds[key] = open
-		m.visual.invalidate()
+		m.visual.invalidateFold(key, thoughtIDs, toolIDs)
 	})
 }
 
@@ -257,8 +262,9 @@ func (m *replModel) toggleAllDisclosures(width int) bool {
 	// A bulk change resizes every activity block at once, so anchor across
 	// all of them.
 	m.applyDisclosureToggle(width, (*transcriptVisualBlock).isActivity, func(int, bool) {
+		cleared := m.chunkFolds
 		m.depth, m.chunkFolds = next, nil
-		m.visual.invalidate()
+		m.visual.invalidateDepthToggle(cleared)
 	})
 	return true
 }

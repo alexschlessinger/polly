@@ -132,6 +132,10 @@ func (t *gotuiTurnUI) AppendAssistantText(content string) {
 	t.model.mu.Unlock()
 }
 
+func (t *gotuiTurnUI) toolDisplayEnabled() bool {
+	return toolDisplayEnabled(t.config) || (t.repl != nil && t.repl.bench != nil && (t.config == nil || !t.config.Quiet))
+}
+
 func (t *gotuiTurnUI) AppendToolStart(calls []messages.ChatMessageToolCall) {
 	t.model.mu.Lock()
 	defer t.model.mu.Unlock()
@@ -150,7 +154,7 @@ func (t *gotuiTurnUI) AppendToolStart(calls []messages.ChatMessageToolCall) {
 		t.model.state = turnfmt.StateTool
 		t.model.toolName = calls[0].Name
 	}
-	if !toolDisplayEnabled(t.config) {
+	if !t.toolDisplayEnabled() {
 		for _, call := range calls {
 			t.model.displayCatalog.startTool(call)
 		}
@@ -230,7 +234,7 @@ func (t *gotuiTurnUI) AppendToolEnd(call messages.ChatMessageToolCall, result st
 		m.state = turnfmt.StateWaiting
 		m.toolName = ""
 	}
-	if !toolDisplayEnabled(t.config) {
+	if !t.toolDisplayEnabled() {
 		return
 	}
 	// Freeze the final line over its running disclosure row. Fall back to a new
@@ -250,7 +254,7 @@ func (t *gotuiTurnUI) AppendToolEnd(call messages.ChatMessageToolCall, result st
 		m.refreshToolDisclosureWithAnchor(record, false)
 		// Settlement changes the activity summary even when the collapsed
 		// canonical text is unchanged. Denials receive no result callback.
-		m.visual.invalidate()
+		m.visual.invalidateRecords(nil, []int64{record.id})
 	})
 	// The disclosure stays live past the batch: an unbroken continuation's
 	// next batch folds into it. Assistant prose or turn settlement closes it.
@@ -277,7 +281,7 @@ func (t *gotuiTurnUI) AppendToolMedia(call messages.ChatMessageToolCall, images 
 		// The third Images field and its gallery are derived from
 		// inspectionImages; neither necessarily changes the canonical raw tool
 		// text.
-		m.visual.invalidate()
+		m.visual.invalidateRecords(nil, []int64{record.id})
 	})
 }
 
@@ -290,7 +294,7 @@ func (t *gotuiTurnUI) AppendToolResult(call messages.ChatMessageToolCall, result
 	}
 	m := t.model
 	m.displayCatalog.setResult(call, result)
-	if !toolDisplayEnabled(t.config) || !t.acceptingLocked() {
+	if !t.toolDisplayEnabled() || !t.acceptingLocked() {
 		return
 	}
 	// The result message carries what AppendToolEnd's string could not: the
@@ -309,7 +313,7 @@ func (t *gotuiTurnUI) AppendToolResult(call messages.ChatMessageToolCall, result
 			row.setPresentation(pres)
 		}
 		row.output, row.outputLoading = output, false
-		m.visual.invalidate()
+		m.visual.invalidateRecords(nil, []int64{record.id})
 		m.refreshToolDisclosureWithAnchor(record, false)
 	})
 }

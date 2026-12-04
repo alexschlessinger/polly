@@ -85,7 +85,7 @@ func (m *replModel) appendReasoningTail(record *reasoningRecord, text string, se
 	record.beginSegment(m.turnStep, m.turnStepAt, m.turnStepKnown, segmentBreak, m.followThoughts && m.busy && !m.hydrating)
 	record.trimSegments(appendReasoningTail(record, text, segmentBreak))
 	if record.tailVersion != version {
-		m.visual.invalidate()
+		m.visual.invalidateRecords([]int64{record.id}, nil)
 	}
 }
 
@@ -228,7 +228,7 @@ func (m *replModel) clearReasoningRecords() {
 // and retry changes even when that tab has never painted its preview.
 func (m *replModel) markReasoningDirty(record *reasoningRecord) {
 	record.dirty = true
-	m.visual.invalidate()
+	m.visual.invalidateRecords([]int64{record.id}, nil)
 }
 
 // refreshReasoningRecords renders pending previews on the event-loop paint.
@@ -285,11 +285,13 @@ func (m *replModel) refreshReasoningRecordWithAnchor(record *reasoningRecord, wi
 	// Reasoning renders inline in the transcript, so growth re-anchors a held
 	// viewport like any other transcript mutation.
 	if !reanchor {
-		m.setTranscriptText(record.transcriptIndex, next)
+		m.transcript[record.transcriptIndex].text = next
+		m.visual.invalidateRecords([]int64{record.id}, nil)
 		return
 	}
 	m.mutateAnchored(width, matchReasoningGroup([]int64{record.id}), func(bool) {
-		m.setTranscriptText(record.transcriptIndex, next)
+		m.transcript[record.transcriptIndex].text = next
+		m.visual.invalidateRecords([]int64{record.id}, nil)
 	})
 }
 
@@ -322,7 +324,7 @@ func (m *replModel) renderReasoningPreview(record *reasoningRecord, width int) {
 			record.previewSegments[i] = len(rows)
 		}
 		if !slices.Equal(previous, record.previewLines) {
-			m.visual.invalidate()
+			m.visual.invalidateRecords([]int64{record.id}, nil)
 		}
 		record.previewWidth = contentWidth
 		record.previewVersion = record.tailVersion

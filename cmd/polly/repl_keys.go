@@ -25,6 +25,7 @@ func (r *managedREPL) handleEvent(e ui.Event) bool {
 	if e.Type == ui.ResizeEvent {
 		// The floating windows sit over polly's pane, wherever that is now,
 		// and a window docked beside polly is what resizes polly most.
+		r.painter.invalid = true
 		r.panes.reflow = true
 		r.locateWindows()
 		return false
@@ -223,6 +224,12 @@ func (r *managedREPL) handleEventLocked(e ui.Event) bool {
 	if m.hist.Searching() {
 		r.handleSearchKey(e)
 		return false
+	}
+
+	if r.bench != nil {
+		if handled, quit := r.handleBenchEventLocked(e); handled {
+			return quit
+		}
 	}
 
 	// Ctrl-C warns before canceling a turn, then confirms on a second press.

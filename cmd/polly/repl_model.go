@@ -43,9 +43,10 @@ type transcriptEntry struct {
 	// once that turn settles, is what the prompt's last text row carries at
 	// its right edge: how long the turn took and, when it did not finish,
 	// how it ended.
-	promptLines int
-	promptTurn  uint64
-	trailer     *turnDockState
+	promptLines  int
+	promptTurn   uint64
+	trailer      *turnDockState
+	trailerCache *promptTrailerCache
 }
 
 // replModel holds the state for one TUI session tab.
@@ -353,8 +354,9 @@ type replViewState struct {
 	inlineKeyboardAction string
 	agentLinkPlacements  []agentLink
 
-	parentLink image.Rectangle
-	todoLink   image.Rectangle
+	parentLink   image.Rectangle
+	todoLink     image.Rectangle
+	dividerCache dividerRowCache
 	// masthead heads the transcript flow in root sessions; see mastheadBlock.
 	masthead mastheadState
 	// hoverHint names the wordless target under the pointer in the status
@@ -385,6 +387,7 @@ type transcriptVisualBlock struct {
 	text              string
 	cells             []ui.Cell
 	followed          bool
+	startRow          int
 	rows              [][]ui.Cell
 	lineStarts        []int // logical-line offsets from the same wrap pass as rows
 	images            []style.Image
@@ -394,6 +397,9 @@ type transcriptVisualBlock struct {
 	turnTrailerID     int64
 	chunks            []chunkMark
 	currentActivity   bool
+	openFirst         bool
+	openLast          bool
+	activityShift     int
 	activityFields    []turnfmt.DockPlacement // chunk headers, in display rows
 	activityLabels    []turnfmt.DockPlacement // label paint bounds, independent of hitboxes
 

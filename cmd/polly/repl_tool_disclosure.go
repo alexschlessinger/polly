@@ -167,7 +167,9 @@ func (m *replModel) refreshToolDisclosureWithAnchor(record *toolDisclosureRecord
 	}
 	// Tool activity renders inline, so text updates re-anchor a held viewport.
 	apply := func(bool) {
-		m.setTranscriptEntry(index, text, nil)
+		m.transcript[index].text = text
+		m.transcript[index].images = nil
+		m.visual.invalidateRecords(nil, []int64{record.id})
 	}
 	if !reanchor {
 		apply(false)

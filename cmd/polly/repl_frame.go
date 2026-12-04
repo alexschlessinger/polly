@@ -7,8 +7,8 @@ import (
 	"time"
 
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/style"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/termfx"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/termimg"
-	rw "github.com/mattn/go-runewidth"
 	ui "github.com/metaspartan/gotui/v5"
 )
 
@@ -84,12 +84,7 @@ func (p *transcriptParagraph) drawRows(buf *ui.Buffer, rows [][]ui.Cell) {
 		if y >= height {
 			break
 		}
-		for _, cx := range ui.BuildCellWithXArray(row) {
-			if rw.RuneWidth(cx.Cell.Rune) == 0 || cx.X+rw.RuneWidth(cx.Cell.Rune) > p.Inner.Dx() {
-				continue
-			}
-			buf.SetCell(cx.Cell, image.Pt(cx.X, y).Add(p.Inner.Min))
-		}
+		style.DrawCellRow(buf, p.Inner.Min.X, p.Inner.Min.Y+y, p.Inner.Dx(), row)
 	}
 
 	overlay := p.OverlayBottom
@@ -101,12 +96,7 @@ func (p *transcriptParagraph) drawRows(buf *ui.Buffer, rows [][]ui.Cell) {
 		for x := 0; x < p.Inner.Dx(); x++ {
 			buf.SetCell(ui.Cell{Rune: ' ', Style: ui.StyleClear}, image.Pt(x, y).Add(p.Inner.Min))
 		}
-		for _, cx := range ui.BuildCellWithXArray(row) {
-			if cx.X >= p.Inner.Dx() || rw.RuneWidth(cx.Cell.Rune) == 0 {
-				continue
-			}
-			buf.SetCell(cx.Cell, image.Pt(cx.X, y).Add(p.Inner.Min))
-		}
+		style.DrawCellRow(buf, p.Inner.Min.X, p.Inner.Min.Y+y, p.Inner.Dx(), row)
 	}
 }
 
@@ -261,8 +251,15 @@ func (r *managedREPL) refreshWidgetRoles() {
 // coordinates stay local to content.
 func (r *managedREPL) layout(l frameLayout) {
 	g := l.chrome
-	group := &frameGroup{Block: *ui.NewBlock()}
-	noBorder(&group.Block)
+	group := r.rootGroup
+	if group == nil {
+		group = &frameGroup{Block: *ui.NewBlock()}
+		noBorder(&group.Block)
+		r.rootGroup = group
+	} else {
+		clear(group.items)
+		group.items = group.items[:0]
+	}
 	group.SetRect(0, 0, l.width, l.height)
 	add := func(w ui.Drawable, rect image.Rectangle) {
 		if !rect.Empty() {
@@ -333,6 +330,10 @@ func (r *managedREPL) codeHighlightPending() bool {
 }
 
 func (r *managedREPL) render() {
+	var renderStart time.Time
+	if r.bench != nil && r.bench.measuring() && !r.bench.isPaused() && !r.quitting {
+		renderStart = time.Now()
+	}
 	r.cancelWheelPaint()
 	w, h := ui.TerminalDimensions()
 	if w < 1 || h < 2 {
@@ -359,7 +360,11 @@ func (r *managedREPL) render() {
 	r.model.status.agents, r.model.status.agentsStyled = r.agentsStatus()
 	now := time.Now()
 	r.model.expireAffordances(now)
+	if r.bench != nil {
+		r.model.streamTypewriter.SnapNext()
+	}
 	r.model.renderPendingMarkdownAt(now)
+	transcriptEntries := len(r.model.transcript)
 	r.highlightStreamCode(r.model)
 	if r.model.imageCellWidth != imageCellWidth || r.model.imageCellHeight != imageCellHeight {
 		r.model.imageCellWidth = imageCellWidth
@@ -377,6 +382,9 @@ func (r *managedREPL) render() {
 	r.hover = r.hoverTargetAt(r.mousePosition)
 	r.model.hoverHint = r.hover.hint
 	input, curRow, curCol, editable := r.model.renderInputForTerminal(l.inputRows, w)
+	if r.bench != nil && r.model.ed.Empty() && !r.model.hist.Searching() && r.model.approval == nil && r.model.cancelKey == "" {
+		input, curRow, curCol, editable = r.bench.hudRow(w), 0, 0, false
+	}
 	var transcriptRows, overlay [][]ui.Cell
 	var topRow int
 	var pinTranscriptBottom bool
@@ -435,22 +443,26 @@ func (r *managedREPL) render() {
 		modalTitle = r.model.modal.title
 		modalHeight = min(h, max(3, strings.Count(modalText, "\n")+3))
 	}
-	title := r.model.frameTitle()
+	var title, progress string
+	var programStatus termfx.ProgramStatusSnapshot
+	if r.fx != nil {
+		title = r.model.frameTitle()
+		progress = r.model.frameProgress()
+		programStatus = r.model.frameProgramStatus()
+	}
 	tabLabel, tabName := r.model.status.displayLabel(), r.model.status.contextName
-	progress := r.model.frameProgress()
-	programStatus := r.model.frameProgramStatus()
 	notices := r.model.takeNotices()
 	focusKnown, focused := r.model.focusKnown, r.model.focused
 	imagePlacements := r.model.visibleImagePlacements(viewport)
 	r.model.imagePlacements = imagePlacements
 	r.model.placeDisclosures(viewport)
 	r.model.placeReferenceFiles(viewport)
-	r.model.agentLinkPlacements = r.model.visibleAgentLinks(viewport)
-	r.model.toolOutputLinks = r.model.visibleToolOutputLinks(viewport, 0)
+	r.model.agentLinkPlacements = r.model.visibleAgentLinksInto(r.model.agentLinkPlacements[:0], viewport)
+	r.model.toolOutputLinks = r.model.visibleToolOutputLinksInto(r.model.toolOutputLinks[:0], viewport, 0)
 	var affordanceSpans []affordanceSpan
 	idleCursor := r.affordanceW != nil && editable && !r.frameSearching() && !r.inspectorFocused() && r.model.idleAffordanceCursor(now)
 	if r.affordanceW != nil {
-		affordanceSpans = r.model.affordanceSpans(now, viewport, image.Pt(min(curCol, w-1), l.composerRow(curRow)), idleCursor)
+		affordanceSpans = r.model.affordanceSpansInto(r.affordanceW.spans[:0], now, viewport, image.Pt(min(curCol, w-1), l.composerRow(curRow)), idleCursor)
 	}
 	referencePopup := r.model.referencePopupWidget(w, curCol, l.composerRow(curRow))
 	windows, windowRects, windowImages := r.frameOwnWindows(imageCellWidth, imageCellHeight)
@@ -571,7 +583,7 @@ func (r *managedREPL) render() {
 	}
 	syncThemeSurface()
 	r.refreshWidgetRoles()
-	r.placeCursor(editable && !keysAway && !idleCursor, curCol, l.composerRow(curRow), w)
+	cursorChanged := r.placeCursor(editable && !keysAway && !idleCursor, curCol, l.composerRow(curRow), w)
 	var drawable ui.Drawable = r.rootFlex
 	if modalOpen {
 		if r.affordanceW != nil {
@@ -596,11 +608,13 @@ func (r *managedREPL) render() {
 	} else if referencePopup != nil {
 		layers = append(layers, referencePopup)
 	}
-	r.painter.draw(ui.DefaultBackend.Screen, layers...)
-	r.paintHover(ui.DefaultBackend.Screen)
+	painted := r.painter.draw(ui.DefaultBackend.Screen, layers...)
+	hoverChanged := r.paintHover(ui.DefaultBackend.Screen)
 	// Present the widget styles and underline together. Flushing the plain
 	// frame first briefly erases the mark on every inspector refresh.
-	ui.DefaultBackend.Screen.Show()
+	if painted || cursorChanged || hoverChanged || imagesChanged {
+		ui.DefaultBackend.Screen.Show()
+	}
 	if r.images != nil {
 		r.images.Commit(imagesChanged)
 	}
@@ -620,6 +634,12 @@ func (r *managedREPL) render() {
 	// A parked /screenshot captures this frame — the first one painted after the
 	// command, which the composer has already left and its notice has not.
 	r.finishPendingScreenshot()
+	if r.bench != nil && !renderStart.IsZero() {
+		if r.bench.recordRenderedFrame(renderStart, time.Since(renderStart), transcriptEntries, len(r.transcriptW.Rows), w, h) {
+			r.bench.stop()
+			r.requestQuit()
+		}
+	}
 }
 
 func modalWidthForTerminal(terminalWidth, preferred int) int {
@@ -639,14 +659,19 @@ func modalWidthForTerminal(terminalWidth, preferred int) int {
 // placeCursor positions (or hides) the hardware terminal cursor on the input
 // row. The completed render flushes with Show(), which also emits the cursor
 // state set here, so this must run before presenting the frame.
-func (r *managedREPL) placeCursor(editable bool, cursorCol, rowY, width int) {
+func (r *managedREPL) placeCursor(editable bool, cursorCol, rowY, width int) bool {
 	screen := ui.DefaultBackend.Screen
 	if screen == nil {
-		return
+		return false
 	}
 	if !editable {
+		if !r.painter.invalid && r.lastCursor.known && !r.lastCursor.visible {
+			return false
+		}
+		r.lastCursor.known = true
+		r.lastCursor.visible = false
 		screen.HideCursor()
-		return
+		return true
 	}
 	x := cursorCol
 	if x > width-1 {
@@ -659,5 +684,13 @@ func (r *managedREPL) placeCursor(editable bool, cursorCol, rowY, width int) {
 	if height > 0 && rowY > height-1 {
 		rowY = height - 1
 	}
+	if !r.painter.invalid && r.lastCursor.known && r.lastCursor.visible && r.lastCursor.x == x && r.lastCursor.y == rowY {
+		return false
+	}
+	r.lastCursor.known = true
+	r.lastCursor.visible = true
+	r.lastCursor.x = x
+	r.lastCursor.y = rowY
 	screen.ShowCursor(x, rowY)
+	return true
 }

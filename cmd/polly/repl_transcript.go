@@ -1,9 +1,11 @@
 package main
 
 import (
-	"fmt"
 	"slices"
+	"sort"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/markdown"
@@ -20,7 +22,7 @@ import (
 // always marked stale by the write itself rather than by each caller.
 func (m *replModel) setTranscriptText(index int, text string) {
 	m.transcript[index].text = text
-	m.visual.invalidate()
+	m.visual.invalidateEntries()
 }
 
 // setTranscriptEntry replaces entry index's text and image list together.
@@ -36,7 +38,7 @@ func (m *replModel) setTranscriptImages(index int, images []style.Image) {
 	} else {
 		m.transcript[index].images = append([]style.Image(nil), images...)
 	}
-	m.visual.invalidate()
+	m.visual.invalidateEntries()
 }
 
 func (m *replModel) deleteTranscriptEntry(index int) {
@@ -94,7 +96,7 @@ func (m *replModel) appendLine(s string) {
 // index; every transcript append goes through here.
 func (m *replModel) appendTranscriptEntry(text string) int {
 	m.transcript = append(m.transcript, transcriptEntry{text: text, activityTurn: m.activityTurn})
-	m.visual.invalidate()
+	m.visual.invalidateEntries()
 	return len(m.transcript) - 1
 }
 
@@ -178,14 +180,21 @@ func (m *replModel) renderAssistantStream(now time.Time) {
 			m.streamCodeCache = &markdown.CodeCache{Background: true}
 		}
 		rendered, images, _, _ := markdown.RenderWithWidth(visible, m.imageBaseDir, true, m.streamCodeCache, m.markdownWidth)
-		m.transcript[m.currentAssistant].markdownWidth = m.markdownWidth
-		m.setTranscriptEntry(m.currentAssistant, rendered, images)
+		entry := &m.transcript[m.currentAssistant]
+		entry.markdownWidth = m.markdownWidth
+		entry.text = rendered
+		if len(images) == 0 {
+			entry.images = nil
+		} else {
+			entry.images = append([]style.Image(nil), images...)
+		}
+		m.visual.invalidateStream(m.currentAssistant)
 	}
 	entry := &m.transcript[m.currentAssistant]
 	// Captions and reserved thumbnail rows arrive as a unit, never as a
 	// growing partial image slot beneath the typing caret.
 	if m.streamTypewriter.Update(entry.text, now, m.typewriterVisible() && len(entry.images) == 0) {
-		m.visual.invalidate()
+		m.visual.invalidateStream(m.currentAssistant)
 	}
 }
 
@@ -218,7 +227,7 @@ func (m *replModel) finishAssistantBlock(label string) bool {
 		m.transcript[idx].markdown = content
 		m.transcript[idx].codeCache = m.streamCodeCache
 		m.markdownPending = true
-		m.visual.invalidate()
+		m.visual.invalidateEntries()
 	}
 	m.currentAssistant = -1
 	m.resetAssistantStream()
@@ -240,8 +249,10 @@ func (m *replModel) labelTurnOutcome(label string) {
 	m.outcomeLabeled = true
 }
 
+var cachedUserGutter = style.Styled(string(style.UserGutterGlyph)+" ", "accent", "bold")
+
 func userGutter() string {
-	return style.Styled(string(style.UserGutterGlyph)+" ", "accent", "bold")
+	return cachedUserGutter
 }
 
 func formattedUserPrompt(p string) string {
@@ -275,6 +286,14 @@ func (m *replModel) markTurnPrompt() {
 	m.pendingPrompt = 0
 }
 
+type promptTrailerCache struct {
+	text        string
+	width       int
+	promptLines int
+	field       turnfmt.DockField
+	rendered    string
+}
+
 // promptWithTrailer puts a settled turn's time at the right edge of the
 // prompt's last text row, two columns clear of the words. A row with no room
 // for it is left as the reader wrote it: the time is dropped before a prompt
@@ -283,6 +302,9 @@ func (m *replModel) promptWithTrailer(entry *transcriptEntry, text string, width
 	field := m.promptTrailerField(*entry.trailer)
 	if field.Raw == "" || entry.promptLines < 1 || width < 1 {
 		return text
+	}
+	if c := entry.trailerCache; c != nil && c.width == width && c.promptLines == entry.promptLines && c.text == text && c.field == field {
+		return c.rendered
 	}
 	lines := strings.Split(text, "\n")
 	last := entry.promptLines - 1
@@ -294,16 +316,20 @@ func (m *replModel) promptWithTrailer(entry *transcriptEntry, text string, width
 	if n := len(rows); n > 0 {
 		used = style.CellsWidth(rows[n-1])
 	}
+	applied := field
 	if used+2+style.TextWidth(field.Raw) > width {
 		// The transcript says how an unfinished turn ended on a row of its
 		// own; here the word goes before the time does.
 		if field.Elapsed == "" || field.Elapsed == field.Raw || used+2+style.TextWidth(field.Elapsed) > width {
+			entry.trailerCache = &promptTrailerCache{text: text, width: width, promptLines: entry.promptLines, field: field, rendered: text}
 			return text
 		}
-		field = turnfmt.DockField{Raw: field.Elapsed, Rendered: style.Styled(field.Elapsed, "muted", "")}
+		applied = turnfmt.DockField{Raw: field.Elapsed, Rendered: style.Styled(field.Elapsed, "muted", "")}
 	}
-	lines[last] += strings.Repeat(" ", width-used-style.TextWidth(field.Raw)) + field.Rendered
-	return strings.Join(lines, "\n")
+	lines[last] += strings.Repeat(" ", width-used-style.TextWidth(applied.Raw)) + applied.Rendered
+	rendered := strings.Join(lines, "\n")
+	entry.trailerCache = &promptTrailerCache{text: text, width: width, promptLines: entry.promptLines, field: field, rendered: rendered}
+	return rendered
 }
 
 // userPromptBlankRow reports whether the echoed user prompt at entry index
@@ -363,7 +389,7 @@ func (m *replModel) refreshStreamCursor() {
 	next := m.streamCursorNow()
 	if next != m.streamCursorFrame {
 		m.streamCursorFrame = next
-		m.visual.invalidate()
+		m.visual.invalidateStream(m.currentAssistant)
 	}
 }
 
@@ -415,7 +441,103 @@ func (m *replModel) clearDisplay() {
 	m.resetAssistantStream()
 	m.scrollAnchor = 0
 	m.followBottom = true
+	m.visual.resetSubcaches()
 	m.visual.invalidate()
+}
+
+// cachedActivityBlock keeps the pointer-free layout of a settled activity
+// block so subsequent paints skip re-laying out unchanged history without
+// retaining pointers to live reasoningRecord or toolDisclosureRecord values.
+type cachedActivityBlock struct {
+	key               string
+	text              string
+	images            []style.Image
+	baseImages        []style.Image
+	reasoningIDs      []int64
+	toolDisclosureIDs []int64
+	activityTurn      uint64
+	marks             []chunkMark
+	activityFields    []turnfmt.DockPlacement
+	activityLabels    []turnfmt.DockPlacement
+	activityTargets   []toolOutputTarget
+	activityLines     int
+	openFirst         bool
+	openLast          bool
+	agentSections     []agentSection
+	hasFoldOverride   bool
+
+	// Cached spaced text for spaceExpandedActivityBlocks so unchanged expanded
+	// blocks skip re-concatenating leading/trailing newlines on every rebuild.
+	spacedBefore bool
+	spacedAfter  bool
+	spacedText   string
+
+	// Cached wrapped cells and screen-relative placements for the current
+	// transcriptVisualCache geometry/epoch. Cleared whenever activityCache is
+	// dropped on resize, theme change, or dirtyAll/dirtyLayout.
+	wrappedText       string
+	wrappedFollowed   bool
+	wrappedShift      int
+	wrappedRows       [][]ui.Cell
+	wrappedLineStarts []int
+	wrappedImageSpans []transcriptImageSpan
+	wrappedFields     []turnfmt.DockPlacement
+	wrappedLabels     []turnfmt.DockPlacement
+	wrappedAgentLinks []agentLink
+	wrappedToolLinks  []toolOutputLink
+}
+
+func (c cachedActivityBlock) toDisplayBlock() transcriptDisplayBlock {
+	return transcriptDisplayBlock{
+		key:               c.key,
+		text:              c.text,
+		images:            c.images,
+		reasoningIDs:      c.reasoningIDs,
+		toolDisclosureIDs: c.toolDisclosureIDs,
+		activityTurn:      c.activityTurn,
+		marks:             c.marks,
+		activityFields:    c.activityFields,
+		activityLabels:    c.activityLabels,
+		activityTargets:   c.activityTargets,
+		activityLines:     c.activityLines,
+		openFirst:         c.openFirst,
+		openLast:          c.openLast,
+		agentSections:     c.agentSections,
+	}
+}
+
+type cachedChunkPart struct {
+	thoughtID int64
+	segment   int
+	toolsID   int64
+	row       int
+	ordinal   int
+	step      int
+	launch    bool
+}
+
+type cachedActivityChunk struct {
+	key     string
+	group   chunkGroup
+	kind    turnfmt.ActivityKind
+	parts   []cachedChunkPart
+	calls   int
+	latest  string
+	label   string
+	verb    string
+	command *turnfmt.BashSummary
+	lead    string
+	summary bool
+	mark    string
+	cue     string
+	live    bool
+	failed  bool
+}
+
+type cachedChunksEntry struct {
+	chunks            []cachedActivityChunk
+	reasoningIDs      []int64
+	toolDisclosureIDs []int64
 }
 
 // transcriptVisualCache keeps the styled, wrapped transcript for the current
@@ -429,6 +551,33 @@ type transcriptVisualCache struct {
 	blocks   []transcriptVisualBlock
 	valid    bool
 
+	// streamOnly is set when every invalidation since the last valid build
+	// touched only the live currentAssistant entry (typewriter tick, streaming
+	// Markdown prefix, or caret pulse). When fits && streamOnly, transcriptRowsAt
+	// re-wraps only that single block in O(1) without touching historical blocks.
+	streamOnly        bool
+	streamBlockValid  bool
+	streamBlockIdx    int
+	streamBlockEntry  int
+	streamBlockOffset int
+
+	recordOnly        bool
+	lastTranscriptLen int
+
+	// dirtyAll marks a full invalidation (structural change, theme switch,
+	// or direct m.visual.invalidate() from tests). dirtyLayout marks a bulk
+	// fold/depth toggle (Ctrl-O) where chunks stay valid while layout rebuilds.
+	dirtyAll       bool
+	dirtyLayout    bool
+	dirtyReasoning map[int64]bool
+	dirtyTools     map[int64]bool
+	// dirtyFolds are the chunk folds set by hand since the last build. A fold
+	// is keyed by its chunk, not by its line, and two lines can hold a chunk
+	// of one key, so a cached line is checked against these as well.
+	dirtyFolds    map[string]bool
+	activityCache [2]map[string]cachedActivityBlock
+	chunksCache   map[string]cachedChunksEntry
+
 	// epoch is the style epoch the rows were parsed under. The rows hold
 	// resolved ui.Cells, so a theme change makes them stale even though the
 	// source text, the geometry, and every block key are unchanged.
@@ -441,7 +590,186 @@ type transcriptVisualCache struct {
 	cellHeight   int
 }
 
-func (c *transcriptVisualCache) invalidate() { c.valid = false; c.revision++ }
+func (c *transcriptVisualCache) invalidate() {
+	c.valid = false
+	c.dirtyAll = true
+	c.dirtyLayout = false
+	c.streamOnly = false
+	c.recordOnly = false
+	c.revision++
+}
+
+// invalidateEntries marks an entry appended or rewritten in place. Every
+// block is compared again, but a settled activity line is laid out from its
+// records and answers for them by ID, so a cached one that still matches its
+// line is still right. Deleting an entry or resetting the display moves
+// indices and reuses IDs, and takes the full invalidate.
+func (c *transcriptVisualCache) invalidateEntries() {
+	c.streamOnly = false
+	c.recordOnly = false
+	c.valid = false
+	c.revision++
+}
+
+func (c *transcriptVisualCache) invalidateLayout() {
+	if c.valid {
+		c.dirtyAll = false
+		c.dirtyLayout = true
+		c.streamOnly = false
+	} else {
+		c.streamOnly = false
+		if !c.dirtyAll {
+			c.dirtyLayout = true
+		}
+	}
+	c.recordOnly = false
+	c.valid = false
+	c.revision++
+}
+
+// invalidateDepthToggle marks a bulk Ctrl-O depth flip. Settled activity blocks
+// stay warm in activityCache[depth] across toggles; any cached block that
+// carried a hand-fold override before chunkFolds was cleared is evicted from
+// both depth caches.
+func (c *transcriptVisualCache) invalidateDepthToggle(clearedFolds map[string]bool) {
+	if len(clearedFolds) > 0 {
+		for d := range c.activityCache {
+			for k, cached := range c.activityCache[d] {
+				if cached.hasFoldOverride || marksContainAny(cached.marks, clearedFolds) {
+					delete(c.activityCache[d], k)
+				}
+			}
+		}
+	}
+	c.streamOnly = false
+	c.recordOnly = false
+	c.valid = false
+	c.revision++
+}
+
+func marksContainAny(marks []chunkMark, keys map[string]bool) bool {
+	for i := range marks {
+		if keys[marks[i].key] {
+			return true
+		}
+	}
+	return false
+}
+
+// invalidateStream marks a change to the streaming assistant entry alone. With
+// no stream block to patch (the entry is still empty, or there is none) the
+// rows are rebuilt, but no settled activity line reads the stream, so the
+// activity and chunk caches stay.
+func (c *transcriptVisualCache) invalidateStream(entryIdx int) {
+	if c.valid {
+		c.streamOnly = entryIdx >= 0 && c.streamBlockValid && c.streamBlockEntry == entryIdx && c.streamBlockIdx >= 0 && c.streamBlockIdx < len(c.blocks)
+	} else if c.streamOnly && (!c.streamBlockValid || c.streamBlockEntry != entryIdx) {
+		c.streamOnly = false
+	}
+	c.recordOnly = false
+	c.valid = false
+	c.revision++
+}
+
+func (c *transcriptVisualCache) invalidateRecords(reasoningIDs, toolIDs []int64) {
+	hasID := false
+	for _, id := range reasoningIDs {
+		if id != 0 {
+			hasID = true
+			break
+		}
+	}
+	if !hasID {
+		for _, id := range toolIDs {
+			if id != 0 {
+				hasID = true
+				break
+			}
+		}
+	}
+	if !hasID {
+		c.invalidateLayout()
+		return
+	}
+	if c.valid {
+		c.dirtyAll = false
+		c.dirtyLayout = false
+		c.streamOnly = false
+		c.recordOnly = true
+	} else if c.streamOnly {
+		c.streamOnly = false
+		c.recordOnly = false
+	}
+	if !c.dirtyAll {
+		for _, id := range reasoningIDs {
+			if id == 0 {
+				continue
+			}
+			if c.dirtyReasoning == nil {
+				c.dirtyReasoning = map[int64]bool{}
+			}
+			c.dirtyReasoning[id] = true
+		}
+		for _, id := range toolIDs {
+			if id == 0 {
+				continue
+			}
+			if c.dirtyTools == nil {
+				c.dirtyTools = map[int64]bool{}
+			}
+			c.dirtyTools[id] = true
+		}
+	}
+	c.valid = false
+	c.revision++
+}
+
+// invalidateFold marks the fold of the chunk named key changed, on the line
+// that carries the records given and on any other line with a chunk of that
+// key.
+func (c *transcriptVisualCache) invalidateFold(key string, reasoningIDs, toolIDs []int64) {
+	c.invalidateRecords(reasoningIDs, toolIDs)
+	c.recordOnly = false
+	if c.dirtyFolds == nil {
+		c.dirtyFolds = map[string]bool{}
+	}
+	c.dirtyFolds[key] = true
+}
+
+func (c *transcriptVisualCache) hasDirtyFold(marks []chunkMark) bool {
+	if len(c.dirtyFolds) == 0 {
+		return false
+	}
+	for i := range marks {
+		if c.dirtyFolds[marks[i].key] {
+			return true
+		}
+	}
+	return false
+}
+
+func (c *transcriptVisualCache) hasDirtyRecord(reasoningIDs, toolIDs []int64) bool {
+	for _, id := range reasoningIDs {
+		if c.dirtyReasoning[id] {
+			return true
+		}
+	}
+	for _, id := range toolIDs {
+		if c.dirtyTools[id] {
+			return true
+		}
+	}
+	return false
+}
+
+func (c *transcriptVisualCache) resetSubcaches() {
+	c.activityCache = [2]map[string]cachedActivityBlock{}
+	c.chunksCache = nil
+	c.dirtyReasoning = nil
+	c.dirtyTools = nil
+	c.dirtyFolds = nil
+	c.streamBlockValid = false
+}
 
 // fits reports whether the cache was built for this geometry and this style
 // epoch. The epoch belongs in the reuse decision, not only in invalidate():
@@ -452,6 +780,29 @@ func (c *transcriptVisualCache) invalidate() { c.valid = false; c.revision++ }
 func (c *transcriptVisualCache) fits(width int, nativeImages bool, cellWidth, cellHeight int) bool {
 	return c.epoch == style.Epoch() && c.width == width && c.nativeImages == nativeImages &&
 		c.cellWidth == cellWidth && c.cellHeight == cellHeight
+}
+
+// visibleBlockRange returns the half-open [start, end) range of blocks that
+// intersect v. Falls back to the full slice if synthetic test blocks omitted
+// startRow.
+func (c *transcriptVisualCache) visibleBlockRange(v transcriptViewport) (start, end int) {
+	n := len(c.blocks)
+	if n == 0 || v.end <= v.start {
+		return 0, 0
+	}
+	if n > 1 && c.blocks[n-1].startRow == 0 && len(c.blocks[0].rows) > 0 {
+		return 0, n
+	}
+	start = sort.Search(n, func(i int) bool {
+		return c.blocks[i].startRow+len(c.blocks[i].rows) > v.start
+	})
+	if start >= n {
+		return n, n
+	}
+	end = start + sort.Search(n-start, func(i int) bool {
+		return c.blocks[start+i].startRow >= v.end
+	})
+	return start, end
 }
 
 // renderMarkdownAtWidth materializes retained sources only when the pane
@@ -496,7 +847,14 @@ func (m *replModel) transcriptRowsAt(width int, now time.Time) [][]ui.Cell {
 	fits := c.fits(width, m.nativeImages, m.imageCellWidth, m.imageCellHeight)
 	hold := &m.activityHold
 	if hold.pending && (!m.busy || hold.turn != m.activityTurn || !now.Before(hold.until)) {
-		c.invalidate()
+		c.invalidateEntries()
+		for d := range c.activityCache {
+			for k, cached := range c.activityCache[d] {
+				if cached.activityTurn == hold.turn {
+					delete(c.activityCache[d], k)
+				}
+			}
+		}
 	}
 	if !m.busy || hold.turn != m.activityTurn {
 		*hold = collapsedActivityHold{}
@@ -505,16 +863,55 @@ func (m *replModel) transcriptRowsAt(width int, now time.Time) [][]ui.Cell {
 		return c.rows
 	}
 
+	// O(1) streaming fast path: when only the live streaming assistant entry
+	// changed (typewriter tick, stream markdown prefix, or caret blink) and
+	// geometry/epoch still fit, re-wrap just that block and patch c.rows.
+	if fits && c.streamOnly && !c.dirtyAll && !c.dirtyLayout && c.streamBlockValid &&
+		m.currentAssistant >= 0 && m.currentAssistant == c.streamBlockEntry &&
+		c.streamBlockIdx >= 0 && c.streamBlockIdx < len(c.blocks) {
+		if rows, ok := m.patchStreamingBlock(width); ok {
+			return rows
+		}
+	}
+
+	// O(1) tail-activity fast path: when only records on the final activity
+	// block changed (tool start/end, reasoning chunk, spinner tick), rebuild
+	// only that single block instead of scanning all historical blocks.
+	if fits && c.recordOnly && !c.dirtyAll && !c.dirtyLayout && len(c.dirtyFolds) == 0 &&
+		len(c.blocks) > 0 && c.lastTranscriptLen == len(m.transcript) {
+		if rows, ok := m.patchTailActivityBlock(width, now); ok {
+			return rows
+		}
+	}
+
 	hold.pending = false
-	sources := m.transcriptDisplayEntriesAt(width, now)
-	spaceExpandedActivityBlocks(sources)
+	useActivityCache := fits && !c.dirtyAll && !c.dirtyLayout
+	useChunksCache := !c.dirtyAll
+	if c.dirtyAll {
+		c.activityCache = [2]map[string]cachedActivityBlock{}
+		c.chunksCache = nil
+	} else if !fits || c.dirtyLayout {
+		c.activityCache = [2]map[string]cachedActivityBlock{}
+	}
+	sourcesPtr, sources := m.transcriptDisplayEntriesPooled(width, now, true, useActivityCache, useChunksCache)
+	defer returnDisplayBlocks(sourcesPtr, sources)
+	spaceExpandedActivityBlocksWithCache(sources, c.activityCache[m.depth])
 	oldBlocks := c.blocks
 	canPatch := fits && len(oldBlocks) == len(sources)
 	if len(oldBlocks) != len(sources) {
 		c.blocks = make([]transcriptVisualBlock, len(sources))
 	}
 
+	streamKey := ""
+	if m.currentAssistant >= 0 && m.currentAssistant < len(m.transcript) {
+		streamKey = m.entryBlockKey(m.currentAssistant)
+	}
+	c.streamBlockValid = false
+
+	depthCache := c.activityCache[m.depth]
 	offset := 0
+	newOffset := 0
+	firstChanged := len(sources)
 	for i, source := range sources {
 		followed := i < len(sources)-1
 		var old transcriptVisualBlock
@@ -531,7 +928,37 @@ func (m *replModel) transcriptRowsAt(width int, now time.Time) [][]ui.Cell {
 			!slices.Equal(old.toolDisclosureIDs, source.toolDisclosureIDs) ||
 			old.turnTrailerID != source.turnTrailerID ||
 			!style.ImagesEqual(old.images, source.images)
-		if changed {
+		imagesCopy := old.images
+		reasoningCopy := old.reasoningIDs
+		toolsCopy := old.toolDisclosureIDs
+		marks := old.chunks
+		fields := old.activityFields
+		labels := old.activityLabels
+		aLinks := old.agentLinks
+		tLinks := old.toolOutputLinks
+		reusedWrapped := false
+		if changed && fits && source.cells == nil && source.isActivity() {
+			if cached, ok := depthCache[source.key]; ok &&
+				cached.wrappedRows != nil &&
+				cached.wrappedText == source.text &&
+				cached.wrappedFollowed == followed &&
+				cached.wrappedShift == source.activityShift &&
+				style.ImagesEqual(cached.images, source.images) {
+				rows = cached.wrappedRows
+				lineStarts = cached.wrappedLineStarts
+				imageSpans = cached.wrappedImageSpans
+				imagesCopy = cached.images
+				reasoningCopy = cached.reasoningIDs
+				toolsCopy = cached.toolDisclosureIDs
+				marks = cached.marks
+				fields = cached.wrappedFields
+				labels = cached.wrappedLabels
+				aLinks = cached.wrappedAgentLinks
+				tLinks = cached.wrappedToolLinks
+				reusedWrapped = true
+			}
+		}
+		if changed && !reusedWrapped {
 			nativeSlots := m.nativeImages && width >= style.MinimumThumbnailCols
 			cells := source.cells
 			if cells == nil {
@@ -543,25 +970,53 @@ func (m *replModel) transcriptRowsAt(width int, now time.Time) [][]ui.Cell {
 				m.imageCellWidth, m.imageCellHeight,
 			)
 		}
+		if i >= len(oldBlocks) || changed || len(rows) != len(old.rows) {
+			if i < firstChanged {
+				firstChanged = i
+			}
+		}
 		if canPatch && len(rows) != len(old.rows) {
 			canPatch = false
 		}
 		if canPatch && changed {
 			copy(c.rows[offset:offset+len(rows)], rows)
 		}
-		imagesCopy := old.images
-		reasoningCopy := old.reasoningIDs
-		toolsCopy := old.toolDisclosureIDs
-		if changed {
-			imagesCopy = append([]style.Image(nil), source.images...)
-			reasoningCopy = append([]int64(nil), source.reasoningIDs...)
-			toolsCopy = append([]int64(nil), source.toolDisclosureIDs...)
+		if !reusedWrapped && (changed || old.activityShift != source.activityShift || i >= len(oldBlocks)) {
+			if changed {
+				imagesCopy = append([]style.Image(nil), source.images...)
+				reasoningCopy = append([]int64(nil), source.reasoningIDs...)
+				toolsCopy = append([]int64(nil), source.toolDisclosureIDs...)
+			}
+			marks = source.marks
+			if marks == nil {
+				marks = chunkMarks(source.chunks)
+			}
+			fields = activityDisplayRows(lineStarts, source.activityShift, source.activityFields)
+			labels = activityDisplayRows(lineStarts, source.activityShift, source.activityLabels)
+			aLinks = layoutAgentLinks(lineStarts, source.activityShift, source.agentSections)
+			tLinks = layoutToolOutputLinks(lineStarts, source.activityShift, source.activityShift+source.activityLines, source.activityTargets, width)
+			if source.cells == nil && source.isActivity() {
+				if cached, ok := depthCache[source.key]; ok {
+					cached.wrappedText = source.text
+					cached.wrappedFollowed = followed
+					cached.wrappedShift = source.activityShift
+					cached.wrappedRows = rows
+					cached.wrappedLineStarts = lineStarts
+					cached.wrappedImageSpans = imageSpans
+					cached.wrappedFields = fields
+					cached.wrappedLabels = labels
+					cached.wrappedAgentLinks = aLinks
+					cached.wrappedToolLinks = tLinks
+					depthCache[source.key] = cached
+				}
+			}
 		}
 		c.blocks[i] = transcriptVisualBlock{
 			key:               source.key,
 			text:              source.text,
 			cells:             source.cells,
 			followed:          followed,
+			startRow:          newOffset,
 			rows:              rows,
 			lineStarts:        lineStarts,
 			images:            imagesCopy,
@@ -569,58 +1024,280 @@ func (m *replModel) transcriptRowsAt(width int, now time.Time) [][]ui.Cell {
 			reasoningIDs:      reasoningCopy,
 			toolDisclosureIDs: toolsCopy,
 			turnTrailerID:     source.turnTrailerID,
-			chunks:            chunkMarks(source.chunks),
+			chunks:            marks,
 			currentActivity:   source.currentActivity,
-			activityFields:    activityDisplayRows(lineStarts, source.activityShift, source.activityFields),
-			activityLabels:    activityDisplayRows(lineStarts, source.activityShift, source.activityLabels),
-			agentLinks:        layoutAgentLinks(lineStarts, source.activityShift, source.agentSections),
-			toolOutputLinks:   layoutToolOutputLinks(lineStarts, source.activityShift, source.activityShift+source.activityLines, source.activityTargets, width),
+			openFirst:         source.openFirst,
+			openLast:          source.openLast,
+			activityShift:     source.activityShift,
+			activityFields:    fields,
+			activityLabels:    labels,
+			agentLinks:        aLinks,
+			toolOutputLinks:   tLinks,
+		}
+		if streamKey != "" && source.key == streamKey {
+			c.streamBlockValid = true
+			c.streamBlockIdx = i
+			c.streamBlockEntry = m.currentAssistant
+			c.streamBlockOffset = newOffset
 		}
 		offset += len(old.rows)
+		newOffset += len(rows)
 	}
 
 	if !canPatch {
-		total := 0
-		for _, block := range c.blocks {
-			total += len(block.rows)
+		if fits && firstChanged > 0 && firstChanged <= len(oldBlocks) && c.blocks[firstChanged-1].startRow+len(c.blocks[firstChanged-1].rows) <= len(c.rows) {
+			prefixRows := c.blocks[firstChanged-1].startRow + len(c.blocks[firstChanged-1].rows)
+			rows := c.rows[:prefixRows]
+			for _, block := range c.blocks[firstChanged:] {
+				rows = append(rows, block.rows...)
+			}
+			c.rows = rows
+		} else {
+			total := 0
+			for _, block := range c.blocks {
+				total += len(block.rows)
+			}
+			rows := make([][]ui.Cell, 0, total)
+			for _, block := range c.blocks {
+				rows = append(rows, block.rows...)
+			}
+			c.rows = rows
 		}
-		rows := make([][]ui.Cell, 0, total)
-		for _, block := range c.blocks {
-			rows = append(rows, block.rows...)
-		}
-		c.rows = rows
 	}
 	c.width = width
 	c.nativeImages = m.nativeImages
 	c.cellWidth = m.imageCellWidth
 	c.cellHeight = m.imageCellHeight
 	c.epoch = style.Epoch()
+	c.lastTranscriptLen = len(m.transcript)
+	c.dirtyAll = false
+	c.dirtyLayout = false
+	c.streamOnly = false
+	c.recordOnly = false
+	clear(c.dirtyReasoning)
+	clear(c.dirtyTools)
+	clear(c.dirtyFolds)
 	c.valid = true
 	return c.rows
+}
+
+// patchStreamingBlock updates only the live streaming assistant block in place
+// when no other transcript entry or activity block changed.
+func (m *replModel) patchStreamingBlock(width int) ([][]ui.Cell, bool) {
+	c := &m.visual
+	bi := c.streamBlockIdx
+	old := c.blocks[bi]
+	source, ok := m.streamingAssistantBlock(m.currentAssistant)
+	if !ok || source.key != old.key {
+		return nil, false
+	}
+	// If an open-last activity block sits immediately above the stream and our
+	// first line flipped between blank and non-blank, fall back to a full pass
+	// so spaceExpandedActivityBlocks adjusts the boundary row.
+	if bi > 0 && c.blocks[bi-1].isActivity() && c.blocks[bi-1].openLast {
+		oldFirst, _, _ := strings.Cut(old.text, "\n")
+		newFirst, _, _ := strings.Cut(source.text, "\n")
+		if style.HasVisibleNonSpace(oldFirst) != style.HasVisibleNonSpace(newFirst) {
+			return nil, false
+		}
+	}
+	followed := bi < len(c.blocks)-1
+	changed := old.text != source.text || old.followed != followed ||
+		!slices.Equal(old.cells, source.cells) ||
+		!style.ImagesEqual(old.images, source.images)
+	if changed {
+		nativeSlots := m.nativeImages && width >= style.MinimumThumbnailCols
+		cells := source.cells
+		if cells == nil {
+			cells = style.ParseCells(source.text, ui.StyleClear)
+		}
+		rows, lineStarts := style.WrapCellRows(cells, width)
+		rows, imageSpans := transcriptRowImages(
+			rows, lineStarts, followed && (len(cells) == 0 || cells[len(cells)-1].Rune == '\n'), width, source.images, nativeSlots,
+			m.imageCellWidth, m.imageCellHeight,
+		)
+		oldLen := len(old.rows)
+		c.blocks[bi] = transcriptVisualBlock{
+			key:        source.key,
+			text:       source.text,
+			cells:      source.cells,
+			followed:   followed,
+			startRow:   c.streamBlockOffset,
+			rows:       rows,
+			lineStarts: lineStarts,
+			images:     append([]style.Image(nil), source.images...),
+			imageSpans: imageSpans,
+		}
+		offset := c.streamBlockOffset
+		switch {
+		case len(rows) == oldLen && offset+len(rows) <= len(c.rows):
+			copy(c.rows[offset:offset+len(rows)], rows)
+		case bi == len(c.blocks)-1 && offset <= len(c.rows):
+			c.rows = append(c.rows[:offset], rows...)
+		default:
+			total := 0
+			for _, block := range c.blocks {
+				total += len(block.rows)
+			}
+			next := make([][]ui.Cell, 0, total)
+			for _, block := range c.blocks {
+				next = append(next, block.rows...)
+			}
+			c.rows = next
+		}
+	}
+	c.streamOnly = false
+	c.recordOnly = false
+	c.valid = true
+	return c.rows, true
+}
+
+func (m *replModel) patchTailActivityBlock(width int, now time.Time) ([][]ui.Cell, bool) {
+	c := &m.visual
+	lastIdx := len(c.blocks) - 1
+	old := c.blocks[lastIdx]
+	if !old.isActivity() || old.followed {
+		return nil, false
+	}
+	for id := range c.dirtyReasoning {
+		if !slices.Contains(old.reasoningIDs, id) {
+			return nil, false
+		}
+	}
+	for id := range c.dirtyTools {
+		if !slices.Contains(old.toolDisclosureIDs, id) {
+			return nil, false
+		}
+	}
+	source := transcriptDisplayBlock{
+		key:               old.key,
+		reasoningIDs:      append([]int64(nil), old.reasoningIDs...),
+		toolDisclosureIDs: append([]int64(nil), old.toolDisclosureIDs...),
+	}
+	for i := range m.transcript {
+		rid := m.reasoningRecords.idAt(i)
+		tid := m.toolDisclosures.idAt(i)
+		if (rid != 0 && slices.Contains(old.reasoningIDs, rid)) || (tid != 0 && slices.Contains(old.toolDisclosureIDs, tid)) {
+			source.activityTurn = m.transcript[i].activityTurn
+			if len(m.transcript[i].images) > 0 {
+				source.images = append(source.images, m.transcript[i].images...)
+			}
+		}
+	}
+	isCurrent := m.isCurrentActivityBlock(&source)
+	m.layoutInlineActivityBlockWithChunks(&source, width, now, isCurrent, nil)
+	if lastIdx > 0 && source.openFirst != old.openFirst {
+		return nil, false
+	}
+	if lastIdx > 0 && c.blocks[lastIdx-1].isActivity() && c.blocks[lastIdx-1].openLast && source.openFirst {
+		source.text = "\n" + source.text
+		source.activityShift++
+	}
+	rows := old.rows
+	lineStarts := old.lineStarts
+	imageSpans := old.imageSpans
+	changed := old.text != source.text || !style.ImagesEqual(old.images, source.images)
+	if changed {
+		nativeSlots := m.nativeImages && width >= style.MinimumThumbnailCols
+		cells := style.ParseCells(source.text, ui.StyleClear)
+		rows, lineStarts = style.WrapCellRows(cells, width)
+		rows, imageSpans = transcriptRowImages(
+			rows, lineStarts, false, width, source.images, nativeSlots,
+			m.imageCellWidth, m.imageCellHeight,
+		)
+	}
+	marks := chunkMarks(source.chunks)
+	c.blocks[lastIdx] = transcriptVisualBlock{
+		key:               source.key,
+		text:              source.text,
+		followed:          false,
+		startRow:          old.startRow,
+		rows:              rows,
+		lineStarts:        lineStarts,
+		images:            append([]style.Image(nil), source.images...),
+		imageSpans:        imageSpans,
+		reasoningIDs:      source.reasoningIDs,
+		toolDisclosureIDs: source.toolDisclosureIDs,
+		chunks:            marks,
+		currentActivity:   source.currentActivity,
+		openFirst:         source.openFirst,
+		openLast:          source.openLast,
+		activityShift:     source.activityShift,
+		activityFields:    activityDisplayRows(lineStarts, source.activityShift, source.activityFields),
+		activityLabels:    activityDisplayRows(lineStarts, source.activityShift, source.activityLabels),
+		agentLinks:        layoutAgentLinks(lineStarts, source.activityShift, source.agentSections),
+		toolOutputLinks:   layoutToolOutputLinks(lineStarts, source.activityShift, source.activityShift+source.activityLines, source.activityTargets, width),
+	}
+	if old.startRow <= len(c.rows) {
+		c.rows = append(c.rows[:old.startRow], rows...)
+	} else {
+		return nil, false
+	}
+	delete(c.activityCache[0], old.key)
+	delete(c.activityCache[1], old.key)
+	c.recordOnly = false
+	clear(c.dirtyReasoning)
+	clear(c.dirtyTools)
+	c.valid = true
+	return c.rows, true
+}
+
+func (m *replModel) streamingAssistantBlock(i int) (transcriptDisplayBlock, bool) {
+	if i < 0 || i >= len(m.transcript) {
+		return transcriptDisplayBlock{}, false
+	}
+	entry := strings.TrimRight(m.transcript[i].text, "\r\n")
+	if entry == "" {
+		return transcriptDisplayBlock{}, false
+	}
+	var cells []ui.Cell
+	images := m.transcript[i].images
+	if prefix := m.streamTypewriter.Prefix(); prefix != nil {
+		cells = append([]ui.Cell{}, prefix...)
+		entry = ui.CellsToString(prefix)
+	}
+	caret := m.streamCursorFrame
+	if len(images) > 0 && strings.HasSuffix(entry, string(style.ImageMarker(len(images)-1))) {
+		// Keep the pulsing stream caret out of the final reserved image
+		// row. The newline is stable even on the caret's hidden frame, so
+		// follow-bottom does not oscillate by one row.
+		caret = "\n" + caret
+	}
+	entry += caret
+	if cells != nil {
+		cells = append(cells, style.ParseCells(caret, ui.StyleClear)...)
+	}
+	return transcriptDisplayBlock{
+		key:          m.entryBlockKey(i),
+		text:         entry,
+		cells:        cells,
+		images:       images,
+		activityTurn: m.transcript[i].activityTurn,
+	}, true
 }
 
 // entryBlockKey names entry i's visual block: by its host message identity or
 // position, or by the activity record or turn trailer it carries.
 func (m *replModel) entryBlockKey(i int) string {
 	if turnTrailerID := m.turnTrailers.idAt(i); turnTrailerID != 0 {
-		return fmt.Sprintf("turn-trailer:%d", turnTrailerID)
+		return "turn-trailer:" + strconv.FormatInt(turnTrailerID, 10)
 	}
 	if reasoningID := m.reasoningRecords.idAt(i); reasoningID != 0 {
 		if section := m.reasoningRecords.get(reasoningID).sectionKey; section != "" {
 			return "section:" + section
 		}
-		return fmt.Sprintf("reasoning:%d", reasoningID)
+		return "reasoning:" + strconv.FormatInt(reasoningID, 10)
 	}
 	if toolDisclosureID := m.toolDisclosures.idAt(i); toolDisclosureID != 0 {
 		if section := toolSectionKey(m.toolDisclosures.get(toolDisclosureID)); section != "" {
 			return "section:" + section
 		}
-		return fmt.Sprintf("tools:%d", toolDisclosureID)
+		return "tools:" + strconv.FormatInt(toolDisclosureID, 10)
 	}
 	if id := m.transcript[i].displayID; id != "" {
 		return "message:" + id
 	}
-	return fmt.Sprintf("transcript:%d", i)
+	return "transcript:" + strconv.Itoa(i)
 }
 
 func (m *replModel) transcriptDisplayEntries(width int) []transcriptDisplayBlock {
@@ -628,13 +1305,48 @@ func (m *replModel) transcriptDisplayEntries(width int) []transcriptDisplayBlock
 }
 
 func (m *replModel) transcriptDisplayEntriesAt(width int, now time.Time) []transcriptDisplayBlock {
-	blocks := make([]transcriptDisplayBlock, 0, len(m.transcript)+2)
+	return m.transcriptDisplayEntriesAtWithCache(width, now, false, false, false)
+}
+
+var displayBlockPool sync.Pool
+
+func borrowDisplayBlocks(minCap int) (*[]transcriptDisplayBlock, []transcriptDisplayBlock) {
+	if p, ok := displayBlockPool.Get().(*[]transcriptDisplayBlock); ok {
+		s := *p
+		if cap(s) >= minCap {
+			return p, s[:0]
+		}
+	}
+	s := make([]transcriptDisplayBlock, 0, minCap)
+	return &s, s
+}
+
+func returnDisplayBlocks(p *[]transcriptDisplayBlock, s []transcriptDisplayBlock) {
+	if p == nil {
+		return
+	}
+	clear(s)
+	*p = s[:0]
+	displayBlockPool.Put(p)
+}
+
+func (m *replModel) transcriptDisplayEntriesAtWithCache(width int, now time.Time, populateCache, useActivityCache, useChunksCache bool) []transcriptDisplayBlock {
+	p, laidOut := m.transcriptDisplayEntriesPooled(width, now, populateCache, useActivityCache, useChunksCache)
+	if p != nil {
+		out := append([]transcriptDisplayBlock(nil), laidOut...)
+		returnDisplayBlocks(p, laidOut)
+		return out
+	}
+	return laidOut
+}
+
+func (m *replModel) transcriptDisplayEntriesPooled(width int, now time.Time, populateCache, useActivityCache, useChunksCache bool) (*[]transcriptDisplayBlock, []transcriptDisplayBlock) {
+	blocksPtr, blocks := borrowDisplayBlocks(len(m.transcript) + 2)
 	if masthead, ok := m.mastheadBlock(width); ok {
 		blocks = append(blocks, masthead)
 	}
 	for i := range m.transcript {
 		entry := m.transcript[i].text
-		var cells []ui.Cell
 		if q, ok := m.affordances.queued[i]; ok && !q.fading.IsZero() {
 			entry = q.text
 		}
@@ -648,31 +1360,16 @@ func (m *replModel) transcriptDisplayEntriesAt(width int, now time.Time) []trans
 			continue
 		}
 		if i == m.currentAssistant {
-			entry = strings.TrimRight(entry, "\r\n")
-			if entry == "" {
+			block, ok := m.streamingAssistantBlock(i)
+			if !ok {
 				continue
 			}
-			images := m.transcript[i].images
-			if prefix := m.streamTypewriter.Prefix(); prefix != nil {
-				cells = append([]ui.Cell{}, prefix...)
-				entry = ui.CellsToString(prefix)
-			}
-			caret := m.streamCursorFrame
-			if len(images) > 0 && strings.HasSuffix(entry, string(style.ImageMarker(len(images)-1))) {
-				// Keep the pulsing stream caret out of the final reserved image
-				// row. The newline is stable even on the caret's hidden frame, so
-				// follow-bottom does not oscillate by one row.
-				caret = "\n" + caret
-			}
-			entry += caret
-			if cells != nil {
-				cells = append(cells, style.ParseCells(caret, ui.StyleClear)...)
-			}
+			blocks = append(blocks, block)
+			continue
 		}
 		block := transcriptDisplayBlock{
 			key:           m.entryBlockKey(i),
 			text:          entry,
-			cells:         cells,
 			images:        m.transcript[i].images,
 			turnTrailerID: turnTrailerID,
 			activityTurn:  m.transcript[i].activityTurn,
@@ -693,7 +1390,9 @@ func (m *replModel) transcriptDisplayEntriesAt(width int, now time.Time) []trans
 		}
 		blocks = append(blocks, block)
 	}
-	return m.layoutInlineActivityBlocks(blocks, width, now)
+	laidOutPtr, laidOut := m.layoutInlineActivityBlocksPooled(blocks, width, now, populateCache, useActivityCache, useChunksCache)
+	returnDisplayBlocks(blocksPtr, blocks)
+	return laidOutPtr, laidOut
 }
 
 func transcriptBlockRowsWithImages(text string, followed bool, width int, images []style.Image, native bool, cellWidth, cellHeight int) ([][]ui.Cell, []transcriptImageSpan) {

@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"image"
+	"slices"
 	"strings"
 	"time"
 
@@ -11,7 +12,6 @@ import (
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnfmt"
 	rw "github.com/mattn/go-runewidth"
 	ui "github.com/metaspartan/gotui/v5"
-	"github.com/metaspartan/gotui/v5/widgets"
 )
 
 type replModalItem struct {
@@ -61,11 +61,20 @@ type replModal struct {
 	bodyRows int
 	// Non-nil details make a read-only popover above the status row. Plain
 	// text is wrapped into display items at the current terminal width.
-	details   []string
-	context   *contextPopover
-	todo      *todoPanel
-	sessions  *sessionsPicker
-	helpLines []string // searchable reference, centered above the composer
+	details           []string
+	detailsCacheValid bool
+	detailsCacheWidth int
+	detailsCacheEpoch uint64
+	detailsCacheLines []string
+	context           *contextPopover
+	todo              *todoPanel
+	sessions          *sessionsPicker
+	helpLines         []string // searchable reference, centered above the composer
+	helpCacheValid    bool
+	helpCacheWidth    int
+	helpCacheEpoch    uint64
+	helpCacheNeedle   string
+	helpCacheLines    []string
 	// noReturnFocus suppresses returning host focus to polly on Enter submit
 	// (for example, when picking a session that focuses another tab).
 	// keepHostOnClose keeps the surrounding host window open across Enter/Esc
@@ -274,11 +283,18 @@ func (m *replModal) text(maxRows, modalWidth int) string {
 	} else if m.context != nil {
 		m.context.refreshItems(m, modalWidth)
 	} else if m.details != nil {
-		m.items = nil
-		for _, line := range m.details {
-			for _, row := range style.VisualRows(style.Escape(line), ui.StyleClear, max(1, modalWidth-2)) {
-				m.items = append(m.items, replModalItem{label: ui.CellsToString(row)})
+		epoch := style.Epoch()
+		if !m.detailsCacheValid || m.detailsCacheWidth != modalWidth || m.detailsCacheEpoch != epoch || !slices.Equal(m.detailsCacheLines, m.details) {
+			m.items = nil
+			for _, line := range m.details {
+				for _, row := range style.VisualRows(style.Escape(line), ui.StyleClear, max(1, modalWidth-2)) {
+					m.items = append(m.items, replModalItem{label: ui.CellsToString(row)})
+				}
 			}
+			m.detailsCacheValid = true
+			m.detailsCacheWidth = modalWidth
+			m.detailsCacheEpoch = epoch
+			m.detailsCacheLines = append([]string(nil), m.details...)
 		}
 	}
 	if m.inputMode {
@@ -411,18 +427,18 @@ func centeredModalHelper(text string, modalWidth int) string {
 // modalParagraph clears its complete rectangle before drawing. This makes a
 // ColorClear modal opaque while still honoring the terminal's own background.
 type modalParagraph struct {
-	*widgets.Paragraph
+	*style.LiteralParagraph
 	scrollbar       scrollbar
 	titleNotice     string
 	titleNoticeRole string
 }
 
 func newModalParagraph() *modalParagraph {
-	p := widgets.NewParagraph()
+	p := style.NewLiteralParagraph()
 	p.TextStyle = ui.NewStyle(ui.ColorClear)
 	p.WrapText = false
 	p.BorderRounded = true
-	m := &modalParagraph{Paragraph: p}
+	m := &modalParagraph{LiteralParagraph: p}
 	m.refreshRoles()
 	return m
 }
@@ -441,13 +457,12 @@ func (p *modalParagraph) Draw(buf *ui.Buffer) {
 			buf.SetCell(ui.Cell{Rune: ' ', Style: ui.StyleClear}, image.Pt(x, y))
 		}
 	}
-	p.Paragraph.Draw(buf)
+	p.LiteralParagraph.Draw(buf)
 	if p.titleNotice != "" {
 		x := p.Min.X + 2 + rw.StringWidth(p.Title)
 		notice := rw.Truncate(" "+p.titleNotice, max(0, p.Max.X-x-1), "…")
 		buf.SetString(notice, ui.NewStyle(chromeColor(p.titleNoticeRole)), image.Pt(x, p.Min.Y))
 	}
-	style.RestoreLiterals(buf, p.Inner)
 	p.scrollbar.draw(buf)
 }
 

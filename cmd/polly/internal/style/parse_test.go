@@ -104,6 +104,38 @@ func FuzzParseCellsMatchesGotui(f *testing.F) {
 	f.Fuzz(func(t *testing.T, text string) { checkParseCells(t, text) })
 }
 
+func TestHasVisibleNonSpaceMatchesParseCells(t *testing.T) {
+	inputs := []string{
+		"",
+		"   \t\n ",
+		Rail,
+		Rail + "   ",
+		Styled("   ", "muted", ""),
+		Styled("a", "accent", "bold"),
+		"  [x](fg:red)  ",
+		Escape("[]"),
+		"[",
+		"[unfinished",
+		"[outer [inner] text](fg:red)",
+		"[outer [   ](fg:blue) ](fg:red)",
+	}
+	for _, input := range inputs {
+		want := strings.TrimSpace(ui.CellsToString(ParseCells(input, ui.StyleClear))) != ""
+		if got := HasVisibleNonSpace(input); got != want {
+			t.Fatalf("HasVisibleNonSpace(%q) = %v, want %v", input, got, want)
+		}
+	}
+	sample := Styled("   ", "muted", "") + " " + Styled("hello", "accent", "")
+	emptySample := Styled("   ", "muted", "") + "   " + Styled("\t ", "accent", "")
+	if allocs := testing.AllocsPerRun(100, func() {
+		if !HasVisibleNonSpace(sample) || HasVisibleNonSpace(emptySample) {
+			t.Fatal("unexpected HasVisibleNonSpace result")
+		}
+	}); allocs != 0 {
+		t.Fatalf("HasVisibleNonSpace allocated %.1f times on flat markup, want 0", allocs)
+	}
+}
+
 var parsedCells []ui.Cell
 
 func BenchmarkParseCells(b *testing.B) {

@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	tcell "github.com/gdamore/tcell/v3"
+	rw "github.com/mattn/go-runewidth"
 	ui "github.com/metaspartan/gotui/v5"
 	"github.com/metaspartan/gotui/v5/widgets"
 )
@@ -150,20 +151,123 @@ func ParseCells(text string, defaultStyle ui.Style) []ui.Cell {
 	return cells
 }
 
+func cellRuneWidth(r rune) int {
+	if r >= 0x20 && r < 0x7f {
+		return 1
+	}
+	return rw.RuneWidth(r)
+}
+
+// DrawCellRow writes row directly into buf at (minX, y) clipped to maxX
+// columns, without allocating a CellWithX slice.
+func DrawCellRow(buf *ui.Buffer, minX, y, maxX int, row []ui.Cell) {
+	if maxX <= 0 {
+		return
+	}
+	x := 0
+	for _, cell := range row {
+		w := cellRuneWidth(cell.Rune)
+		if w == 0 {
+			continue
+		}
+		if x+w <= maxX {
+			buf.SetCell(cell, image.Pt(minX+x, y))
+		}
+		x += w
+		if x >= maxX {
+			break
+		}
+	}
+}
+
+// DrawCellRows writes rows into rect starting at rect.Min.
+func DrawCellRows(buf *ui.Buffer, rect image.Rectangle, rows [][]ui.Cell) {
+	height := rect.Dy()
+	width := rect.Dx()
+	if height <= 0 || width <= 0 {
+		return
+	}
+	limit := min(height, len(rows))
+	for y := 0; y < limit; y++ {
+		DrawCellRow(buf, rect.Min.X, rect.Min.Y+y, width, rows[y])
+	}
+}
+
+func splitCellLines(cells []ui.Cell) [][]ui.Cell {
+	if len(cells) == 0 {
+		return nil
+	}
+	lines := 1
+	for _, cell := range cells {
+		if cell.Rune == '\n' {
+			lines++
+		}
+	}
+	rows := make([][]ui.Cell, 0, lines)
+	start := 0
+	for i, cell := range cells {
+		if cell.Rune == '\n' {
+			rows = append(rows, cells[start:i])
+			start = i + 1
+		}
+	}
+	if start < len(cells) {
+		rows = append(rows, cells[start:])
+	}
+	return rows
+}
+
 // LiteralParagraph is a gotui Paragraph for text built with styled and
-// styleEscape. The stock widget parses its Text itself, so the substitute
-// runes would reach the screen; Draw restores them in the buffer afterwards.
-type LiteralParagraph struct{ *widgets.Paragraph }
+// styleEscape. It caches parsed/wrapped cells across frames by text, style,
+// theme epoch, and width.
+type LiteralParagraph struct {
+	*widgets.Paragraph
+	cacheValid bool
+	cacheText  string
+	cacheStyle ui.Style
+	cacheEpoch uint64
+	cacheWidth int
+	cacheWrap  bool
+	cacheRows  [][]ui.Cell
+}
 
 func NewLiteralParagraph() *LiteralParagraph {
 	return &LiteralParagraph{Paragraph: widgets.NewParagraph()}
 }
 
 func (p *LiteralParagraph) Draw(buf *ui.Buffer) {
-	colorMapMu.RLock()
-	p.Paragraph.Draw(buf)
-	colorMapMu.RUnlock()
-	RestoreLiterals(buf, p.Inner)
+	p.Block.Draw(buf)
+	width := p.Inner.Dx()
+	if width <= 0 || p.Inner.Dy() <= 0 {
+		return
+	}
+	epoch := Epoch()
+	wrapWidth := 0
+	if p.WrapText {
+		wrapWidth = width
+	}
+	if !p.cacheValid ||
+		p.cacheText != p.Text ||
+		p.cacheStyle != p.TextStyle ||
+		p.cacheEpoch != epoch ||
+		p.cacheWrap != p.WrapText ||
+		p.cacheWidth != wrapWidth {
+		cells := ParseCells(p.Text, p.TextStyle)
+		var rows [][]ui.Cell
+		if p.WrapText {
+			rows, _ = WrapCellRows(cells, width)
+		} else {
+			rows = splitCellLines(cells)
+		}
+		p.cacheValid = true
+		p.cacheText = p.Text
+		p.cacheStyle = p.TextStyle
+		p.cacheEpoch = epoch
+		p.cacheWrap = p.WrapText
+		p.cacheWidth = wrapWidth
+		p.cacheRows = rows
+	}
+	DrawCellRows(buf, p.Inner, p.cacheRows)
 }
 
 // RestoreLiterals rewrites the substitute runes within rect back to

@@ -32,14 +32,33 @@ type managedREPL struct {
 	// supplies the input (see repl_headless.go). Nil for an interactive run.
 	headless *headlessRun
 
-	transcriptW        *transcriptParagraph
-	dividerW           *style.LiteralParagraph
-	inputW             *style.LiteralParagraph
-	statusW            *style.LiteralParagraph
-	modalW             *modalParagraph
-	dockW              *modalParagraph
-	rootFlex           ui.Drawable
-	painter            framePainter
+	// bench is a warp-speed simulated session run (see repl_bench.go).
+	bench *benchRun
+
+	transcriptW       *transcriptParagraph
+	dividerW          *style.LiteralParagraph
+	inputW            *style.LiteralParagraph
+	statusW           *style.LiteralParagraph
+	modalW            *modalParagraph
+	dockW             *modalParagraph
+	rootFlex          ui.Drawable
+	rootGroup         *frameGroup
+	agentsStatusCache struct {
+		valid         bool
+		epoch         uint64
+		running       int
+		approvals     int
+		finished      int
+		pausedDisplay string
+		text          string
+		styled        string
+	}
+	painter    framePainter
+	lastCursor struct {
+		known   bool
+		visible bool
+		x, y    int
+	}
 	wheelPaintTimer    *time.Timer
 	wheelPaintC        <-chan time.Time
 	chrome             chromeGeometry

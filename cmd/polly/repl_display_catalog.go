@@ -13,10 +13,16 @@ import (
 // Tool summaries also supply change totals for legacy sessions. Full tool
 // results and reasoning text are not retained here. Access is covered by replModel.mu.
 type displayCatalog struct {
-	tools    []displayTool
-	thoughts []displayThought
-	version  uint64
-	epoch    uint64 // changes when saved history replaces a live catalogue
+	tools        []displayTool
+	thoughts     []displayThought
+	version      uint64
+	epoch        uint64 // changes when saved history replaces a live catalogue
+	statsValid   bool
+	statsVersion uint64
+	statsLen     int
+	statsAdds    int
+	statsDels    int
+	statsFiles   int
 }
 
 type displayTool struct {

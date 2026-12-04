@@ -63,6 +63,9 @@ func (m *replModel) hydrateHistory(history []messages.ChatMessage, contextName s
 	continuation.m = nil
 	continuation.lastUser = messages.ChatMessage{}
 	continuation.lastUserContent = ""
+	continuation.pendingByIdentity = nil
+	continuation.firstUnsettled = 0
+	continuation.unsettledGroupsByDisplay = nil
 	m.historyContinuation, m.historyContinuationAt = &continuation, len(m.transcript)
 	h.finish()
 	m.followBottom = true
@@ -117,6 +120,25 @@ func unshownCallIDs(history []messages.ChatMessage) map[string]bool {
 	return ids
 }
 
+type hydratedToolKey struct {
+	displayID  string
+	providerID string
+}
+
+func makeHydratedToolKey(providerID, displayID string) hydratedToolKey {
+	if displayID != "" {
+		return hydratedToolKey{displayID: displayID}
+	}
+	return hydratedToolKey{providerID: providerID}
+}
+
+type hydratedGroupRowRef struct {
+	group *toolDisclosureRecord
+	index int
+}
+
+const pendingIndexThreshold = 8
+
 // historyHydrator replays stored messages one at a time, carrying the state
 // the role cases share: tool rows waiting for their disclosure, the open
 // reasoning record, the turn's token totals, and what the last message was so
@@ -127,6 +149,10 @@ type historyHydrator struct {
 	toolRows   []toolDisclosureRow     // rows not yet folded into the turn's disclosure
 	tools      *toolDisclosureRecord   // the turn's disclosure, once one exists
 	toolGroups []*toolDisclosureRecord // prose-separated activity in this turn
+	// Transient O(1) lookup indices for unsettled rows in toolRows and toolGroups.
+	pendingByIdentity        map[hydratedToolKey][]int
+	firstUnsettled           int
+	unsettledGroupsByDisplay map[string][]hydratedGroupRowRef
 	// stale are the disclosures whose rows have changed since their
 	// transcript entry was written. flushTools writes them, so a run of
 	// steps is written once however long it is.
@@ -186,6 +212,9 @@ func (h *historyHydrator) user(msg messages.ChatMessage) {
 	m.activityTurn++
 	h.tools = nil
 	h.toolGroups = nil
+	h.pendingByIdentity = nil
+	h.firstUnsettled = 0
+	h.unsettledGroupsByDisplay = nil
 	h.reasoning, h.dockReasoning, h.reasonings = nil, nil, nil
 	h.step, h.stepIDs = 0, nil
 	m.turnStep, m.turnSteps, m.turnStepKnown = 0, 0, false
@@ -256,6 +285,17 @@ func (h *historyHydrator) assistant(msg messages.ChatMessage) {
 		}
 		h.toolRows = append(h.toolRows, row)
 	}
+	// foldTools above left no index behind, so one over a long run of calls
+	// is built here, whole.
+	if len(h.toolRows) > pendingIndexThreshold {
+		h.pendingByIdentity = make(map[hydratedToolKey][]int, len(h.toolRows))
+		for i := range h.toolRows {
+			if !h.toolRows[i].settled {
+				key := makeHydratedToolKey(h.toolRows[i].callID, h.toolRows[i].displayID)
+				h.pendingByIdentity[key] = append(h.pendingByIdentity[key], i)
+			}
+		}
+	}
 	h.lastRole = msg.Role
 }
 
@@ -263,32 +303,65 @@ func (h *historyHydrator) assistant(msg messages.ChatMessage) {
 // provider-ID/oldest-waiting fallback, but never borrow a different host identity.
 func (h *historyHydrator) tool(msg messages.ChatMessage) {
 	var row *toolDisclosureRow
-	identity := displayToolIdentity(msg.ToolCallID, msg.DisplayID())
-	for i := range h.toolRows {
-		candidate := &h.toolRows[i]
-		if candidate.settled {
-			continue
-		}
-		if displayToolIdentity(candidate.callID, candidate.displayID) == identity {
-			row = candidate
-			break
-		}
-		if row == nil && msg.DisplayID() == "" {
-			row = candidate
-		}
-	}
-	var group *toolDisclosureRecord
-	if row == nil && msg.DisplayID() != "" {
-		for _, record := range h.toolGroups {
-			for i := range record.rows {
-				candidate := &record.rows[i]
-				if !candidate.settled && candidate.displayID == msg.DisplayID() {
-					row, group = candidate, record
+	identity := makeHydratedToolKey(msg.ToolCallID, msg.DisplayID())
+	if h.pendingByIdentity != nil {
+		if queue := h.pendingByIdentity[identity]; len(queue) > 0 {
+			for len(queue) > 0 {
+				idx := queue[0]
+				queue = queue[1:]
+				if idx >= 0 && idx < len(h.toolRows) && !h.toolRows[idx].settled {
+					row = &h.toolRows[idx]
 					break
 				}
 			}
-			if row != nil {
+			if len(queue) == 0 {
+				delete(h.pendingByIdentity, identity)
+			} else {
+				h.pendingByIdentity[identity] = queue
+			}
+		}
+		if row == nil && msg.DisplayID() == "" {
+			for h.firstUnsettled < len(h.toolRows) && h.toolRows[h.firstUnsettled].settled {
+				h.firstUnsettled++
+			}
+			if h.firstUnsettled < len(h.toolRows) {
+				row = &h.toolRows[h.firstUnsettled]
+				h.firstUnsettled++
+			}
+		}
+	} else {
+		for i := range h.toolRows {
+			candidate := &h.toolRows[i]
+			if candidate.settled {
+				continue
+			}
+			if makeHydratedToolKey(candidate.callID, candidate.displayID) == identity {
+				row = candidate
 				break
+			}
+			if row == nil && msg.DisplayID() == "" {
+				row = candidate
+			}
+		}
+	}
+	var group *toolDisclosureRecord
+	if row == nil && msg.DisplayID() != "" && len(h.toolGroups) > 0 {
+		if h.unsettledGroupsByDisplay == nil {
+			h.rebuildUnsettledGroupsIndex()
+		}
+		if queue := h.unsettledGroupsByDisplay[msg.DisplayID()]; len(queue) > 0 {
+			for len(queue) > 0 {
+				ref := queue[0]
+				queue = queue[1:]
+				if ref.group != nil && ref.index >= 0 && ref.index < len(ref.group.rows) && !ref.group.rows[ref.index].settled {
+					row, group = &ref.group.rows[ref.index], ref.group
+					break
+				}
+			}
+			if len(queue) == 0 {
+				delete(h.unsettledGroupsByDisplay, msg.DisplayID())
+			} else {
+				h.unsettledGroupsByDisplay[msg.DisplayID()] = queue
 			}
 		}
 	}
@@ -414,6 +487,20 @@ func (h *historyHydrator) agentLaunch(launch agentLaunch) {
 	m.refreshAgentRecord(record)
 }
 
+// rebuildUnsettledGroupsIndex indexes the turn's folded rows still waiting on
+// a result by display ID, in the order they were called.
+func (h *historyHydrator) rebuildUnsettledGroupsIndex() {
+	h.unsettledGroupsByDisplay = make(map[string][]hydratedGroupRowRef)
+	for _, record := range h.toolGroups {
+		for i := range record.rows {
+			if !record.rows[i].settled && record.rows[i].displayID != "" {
+				id := record.rows[i].displayID
+				h.unsettledGroupsByDisplay[id] = append(h.unsettledGroupsByDisplay[id], hydratedGroupRowRef{group: record, index: i})
+			}
+		}
+	}
+}
+
 // foldTools moves the pending rows into the turn's disclosure, opening one
 // on first use. An open disclosure takes them without being written again:
 // its entry lists every row, so a write at each step of a run would cost the
@@ -422,10 +509,12 @@ func (h *historyHydrator) foldTools() {
 	if len(h.toolRows) == 0 {
 		return
 	}
+	base := 0
 	if h.tools == nil {
 		h.tools = h.m.appendCompletedToolDisclosure(h.toolRows)
 		h.toolGroups = append(h.toolGroups, h.tools)
 	} else {
+		base = len(h.tools.rows)
 		for i := range h.toolRows {
 			if h.toolRows[i].line == "" {
 				h.toolRows[i].setPresentation(toolPresentation{})
@@ -434,7 +523,17 @@ func (h *historyHydrator) foldTools() {
 		h.tools.rows = append(h.tools.rows, h.toolRows...)
 		h.deferRefresh(h.tools)
 	}
+	if h.unsettledGroupsByDisplay != nil {
+		for i := base; i < len(h.tools.rows); i++ {
+			if !h.tools.rows[i].settled && h.tools.rows[i].displayID != "" {
+				id := h.tools.rows[i].displayID
+				h.unsettledGroupsByDisplay[id] = append(h.unsettledGroupsByDisplay[id], hydratedGroupRowRef{group: h.tools, index: i})
+			}
+		}
+	}
 	h.toolRows = nil
+	h.pendingByIdentity = nil
+	h.firstUnsettled = 0
 }
 
 // deferRefresh leaves record's transcript entry and display snapshot behind
@@ -456,21 +555,98 @@ func (h *historyHydrator) flushTools() {
 	h.stale = nil
 }
 
-// isDisplayCall reports whether the row is the recorded call, by ID.
-func (row *toolDisclosureRow) isDisplayCall(call durableDisplayToolCall) bool {
-	if call.DisplayID != "" || row.displayID != "" {
-		return call.DisplayID != "" && row.displayID == call.DisplayID
-	}
-	return call.ID != "" && row.callID == call.ID
+// displayCallIndex indexes disclosure rows for O(1) durable-order matching:
+// exact match by DisplayID (when either side carries one) or by CallID, falling
+// back to tool display name only when an ID is missing on either side so two
+// calls carrying distinct IDs never alias across a stripped denial.
+type displayCallIndex struct {
+	byDisplayID       map[string][]int
+	byCallID          map[string][]int
+	byNameNoCallID    map[string][]int
+	byNameNoDisplayID map[string][]int
 }
 
-// couldBeDisplayCall reports whether the row may be the recorded call when
-// the IDs cannot decide. Only a missing ID on either side is bridged: two
-// calls that both carry IDs are different calls, so a denied call whose
-// exchange was stripped never takes a same-named sibling's row. The row's
-// label carries the argument summary, so the comparison is by tool name.
-func (row *toolDisclosureRow) couldBeDisplayCall(call durableDisplayToolCall) bool {
-	return call.DisplayID == "" && row.displayID == "" && (call.ID == "" || row.callID == "") && toolDisplayName(row.toolName) == toolDisplayName(call.Name)
+func (idx *displayCallIndex) add(pos int, row *toolDisclosureRow) {
+	if row.displayID != "" {
+		if idx.byDisplayID == nil {
+			idx.byDisplayID = map[string][]int{}
+		}
+		idx.byDisplayID[row.displayID] = append(idx.byDisplayID[row.displayID], pos)
+		return
+	}
+	name := toolDisplayName(row.toolName)
+	if idx.byNameNoDisplayID == nil {
+		idx.byNameNoDisplayID = map[string][]int{}
+	}
+	idx.byNameNoDisplayID[name] = append(idx.byNameNoDisplayID[name], pos)
+	if row.callID != "" {
+		if idx.byCallID == nil {
+			idx.byCallID = map[string][]int{}
+		}
+		idx.byCallID[row.callID] = append(idx.byCallID[row.callID], pos)
+	} else {
+		if idx.byNameNoCallID == nil {
+			idx.byNameNoCallID = map[string][]int{}
+		}
+		idx.byNameNoCallID[name] = append(idx.byNameNoCallID[name], pos)
+	}
+}
+
+func peekUnused(m map[string][]int, key string, used []bool) int {
+	q := m[key]
+	for len(q) > 0 && used[q[0]] {
+		q = q[1:]
+	}
+	if len(q) == 0 {
+		delete(m, key)
+		return -1
+	}
+	m[key] = q
+	return q[0]
+}
+
+func popUnused(m map[string][]int, key string, used []bool) int {
+	pos := peekUnused(m, key, used)
+	if pos >= 0 {
+		m[key] = m[key][1:]
+		if len(m[key]) == 0 {
+			delete(m, key)
+		}
+	}
+	return pos
+}
+
+func (idx *displayCallIndex) matchFirstOrder(call durableDisplayToolCall, used []bool) int {
+	if call.DisplayID != "" {
+		return popUnused(idx.byDisplayID, call.DisplayID, used)
+	}
+	name := toolDisplayName(call.Name)
+	if call.ID == "" {
+		return popUnused(idx.byNameNoDisplayID, name, used)
+	}
+	pExact := peekUnused(idx.byCallID, call.ID, used)
+	pFallback := peekUnused(idx.byNameNoCallID, name, used)
+	switch {
+	case pExact >= 0 && (pFallback < 0 || pExact <= pFallback):
+		return popUnused(idx.byCallID, call.ID, used)
+	case pFallback >= 0:
+		return popUnused(idx.byNameNoCallID, name, used)
+	default:
+		return -1
+	}
+}
+
+func (idx *displayCallIndex) matchPreferExact(call durableDisplayToolCall, used []bool) int {
+	if call.DisplayID != "" {
+		return popUnused(idx.byDisplayID, call.DisplayID, used)
+	}
+	if call.ID != "" {
+		if pick := popUnused(idx.byCallID, call.ID, used); pick >= 0 {
+			return pick
+		}
+		return popUnused(idx.byNameNoCallID, toolDisplayName(call.Name), used)
+	}
+	return popUnused(idx.byNameNoDisplayID, toolDisplayName(call.Name), used)
 }
 
 // applyToolOrder reorders the turn's disclosure to the durable display
@@ -482,29 +658,40 @@ func (h *historyHydrator) applyToolOrder(order []durableDisplayToolCall) {
 	if len(order) == 0 {
 		return
 	}
+	h.unsettledGroupsByDisplay = nil
 	// Safe display markers cover a whole turn. Apply known calls at their
 	// original prose-separated group. Place stripped denials alongside their
 	// response's siblings; older markers lack a response and use the latest group.
 	if len(h.toolGroups) > 0 {
 		orders := make(map[*toolDisclosureRecord][]durableDisplayToolCall)
-		used := make(map[*toolDisclosureRow]bool)
+		totalRows := 0
+		for _, group := range h.toolGroups {
+			totalRows += len(group.rows)
+		}
+		var idx displayCallIndex
+		rowGroup := make([]*toolDisclosureRecord, 0, totalRows)
+		lastGroupForStep := make(map[int]*toolDisclosureRecord)
+		for _, group := range h.toolGroups {
+			for i := range group.rows {
+				row := &group.rows[i]
+				pos := len(rowGroup)
+				rowGroup = append(rowGroup, group)
+				idx.add(pos, row)
+				lastGroupForStep[row.step] = group
+			}
+		}
+		used := make([]bool, len(rowGroup))
 		for _, call := range order {
 			target := h.tools
 			if target == nil && call.Response == 0 {
 				target = h.toolGroups[len(h.toolGroups)-1] // legacy marker: no batch position
 			}
-		search:
-			for _, group := range h.toolGroups {
-				for i := range group.rows {
-					row := &group.rows[i]
-					if call.Response > 0 && row.step == call.Response-1 {
-						target = group // a stripped call belongs with its batch siblings
-					}
-					if !used[row] && (row.isDisplayCall(call) || row.couldBeDisplayCall(call)) {
-						target = group
-						used[row] = true
-						break search
-					}
+			if pos := idx.matchFirstOrder(call, used); pos >= 0 {
+				used[pos] = true
+				target = rowGroup[pos]
+			} else if call.Response > 0 {
+				if stepGroup, ok := lastGroupForStep[call.Response-1]; ok {
+					target = stepGroup // a stripped call belongs with its batch siblings
 				}
 			}
 			orders[target] = append(orders[target], call)
@@ -525,25 +712,15 @@ func (h *historyHydrator) applyToolOrder(order []durableDisplayToolCall) {
 	if h.tools != nil {
 		existing = h.tools.rows
 	}
+	var idx displayCallIndex
+	for i := range existing {
+		idx.add(i, &existing[i])
+	}
 	used := make([]bool, len(existing))
 	ordered := make([]toolDisclosureRow, 0, max(len(order), len(existing)))
 	for _, displayCall := range order {
 		name := toolDisplayName(displayCall.Name)
-		pick := -1
-		for i := range existing {
-			if !used[i] && existing[i].isDisplayCall(displayCall) {
-				pick = i
-				break
-			}
-		}
-		if pick < 0 {
-			for i := range existing {
-				if !used[i] && existing[i].couldBeDisplayCall(displayCall) {
-					pick = i
-					break
-				}
-			}
-		}
+		pick := idx.matchPreferExact(displayCall, used)
 		step := h.step
 		if displayCall.Response > 0 {
 			step = displayCall.Response - 1

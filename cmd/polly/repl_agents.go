@@ -403,14 +403,23 @@ func (m *replModel) toggleSettledAgents(recordID int64, workflow string) {
 			m.settledAgentsShown = map[string]bool{}
 		}
 		m.settledAgentsShown[workflow] = !m.settledAgentsShown[workflow]
-		m.visual.invalidate()
+		m.visual.invalidateLayout()
 	})
 }
 
 func (m *replModel) visibleAgentLinks(v transcriptViewport) []agentLink {
-	var links []agentLink
+	return m.visibleAgentLinksInto(nil, v)
+}
+
+func (m *replModel) visibleAgentLinksInto(links []agentLink, v transcriptViewport) []agentLink {
+	links = links[:0]
+	startIdx, endIdx := m.visual.visibleBlockRange(v)
 	offset := 0
-	for _, block := range m.visual.blocks {
+	if startIdx < len(m.visual.blocks) {
+		offset = m.visual.blocks[startIdx].startRow
+	}
+	for i := startIdx; i < endIdx; i++ {
+		block := &m.visual.blocks[i]
 		for _, link := range block.agentLinks {
 			row := offset + link.Y
 			if v.contains(row) {
@@ -483,7 +492,7 @@ func (m *replModel) hydrateAgentSessions(parent string, summaries []sessions.Ses
 }
 
 func (m *replModel) refreshAgentRecord(record *toolDisclosureRecord) {
-	m.mutateAnchored(m.disclosureLayoutWidth(0), matchToolGroup([]int64{record.id}), func(bool) { m.visual.invalidate() })
+	m.mutateAnchored(m.disclosureLayoutWidth(0), matchToolGroup([]int64{record.id}), func(bool) { m.visual.invalidateRecords(nil, []int64{record.id}) })
 }
 
 // openAgentAt is called with the visible model locked. Store validation runs
