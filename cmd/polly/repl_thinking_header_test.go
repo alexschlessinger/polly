@@ -199,8 +199,8 @@ func TestThoughtThatLedNoCallClosesTheRunBeforeIt(t *testing.T) {
 	for name, model := range map[string]*replModel{"live": m, "reloaded": reloaded} {
 		rows := strings.Split(shown(model, width), "\n")
 		at := slices.Index(rows, "▸ Read a.go")
-		if at < 0 || at+1 >= len(rows) || rows[at+1] != "It is fine." {
-			t.Fatalf("%s: the answer does not follow its run directly: %q", name, rows)
+		if at < 0 || at+2 >= len(rows) || rows[at+1] != "" || rows[at+2] != "It is fine." {
+			t.Fatalf("%s: the answer does not follow its run after a blank row: %q", name, rows)
 		}
 		chunks := activityBlocks(model, width)[0].chunks
 		if len(chunks) != 1 || len(chunks[0].parts) != 2 || chunks[0].parts[1].thought == nil {
@@ -215,7 +215,7 @@ func TestThoughtThatLedNoCallClosesTheRunBeforeIt(t *testing.T) {
 		}
 	}
 	rows := strings.Split(shown(reloaded, width), "\n")
-	if at := slices.Index(rows, thoughtGlyph+" Thought"); at < 0 || at+1 >= len(rows) || rows[at+1] != "Yes." {
+	if at := slices.Index(rows, thoughtGlyph+" Thought"); at < 0 || at+2 >= len(rows) || rows[at+1] != "" || rows[at+2] != "Yes." {
 		t.Fatalf("a turn with no call lost its thought's row: %q", rows)
 	}
 }

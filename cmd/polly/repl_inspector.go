@@ -130,11 +130,11 @@ func (r *managedREPL) refreshInspector(width int) {
 		if i.current == nil && i.target.kind == conversationViewKind && i.target.session.ID != "" {
 			if cached := r.childViews.take(i.target.session.ID); cached != nil {
 				m := cached.model
-				i.current = &viewInstance{target: i.target, view: conversationView{}, model: m, info: cached.info, revision: cached.info.Revision, bytes: cached.bytes, geometry: viewGeometry{width: m.visual.width, nativeImages: m.nativeImages, cellWidth: m.imageCellWidth, cellHeight: m.imageCellHeight}}
+				i.current = &viewInstance{target: i.target, model: m, info: cached.info, revision: cached.info.Revision, bytes: cached.bytes, geometry: viewGeometry{width: m.visual.width, nativeImages: m.nativeImages, cellWidth: m.imageCellWidth, cellHeight: m.imageCellHeight}}
 			}
 		}
 		if i.current == nil {
-			i.current = &viewInstance{target: i.target, view: viewFor(i.target.kind)}
+			i.current = &viewInstance{target: i.target}
 		}
 	}
 	v := i.current
@@ -154,12 +154,9 @@ func (r *managedREPL) refreshInspector(width int) {
 	}
 	liveKey := liveToolsKey(liveTools)
 	noticeText, noticeErr := r.inspectedExecutionNotice(i.target)
-	if i.target.kind == conversationViewKind {
-		v.view = conversationView{}
-	}
 	if v.unavailable || v.failures > 0 && time.Now().Before(v.retryAt) {
 		if v.model != nil && v.geometry != geometry {
-			v.view.Rows(v.model, geometry.width)
+			v.model.paintTranscriptRows(geometry.width)
 			v.geometry = geometry
 		}
 		return
@@ -316,7 +313,7 @@ func (r *managedREPL) refreshInspector(width int) {
 				source.model.adoptLiveTools(liveTools)
 			}
 			carryInlineToolOutputs(source.model, previousOutputs)
-			model, err = v.view.Project(r.work.ctx, source, state)
+			model, err = projectConversationView(source, state)
 			if err == nil {
 				model.nativeImages, model.imageCellWidth, model.imageCellHeight = geometry.nativeImages, geometry.cellWidth, geometry.cellHeight
 				model.transcriptRows(geometry.width)

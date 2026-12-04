@@ -226,5 +226,5 @@ func activityText(t *testing.T, m *replModel, width, n int) string {
 // stands: what a reader sees.
 func shown(m *replModel, width int) string {
 	m.renderPendingMarkdown()
-	return strings.Join(transcriptRowsText((conversationView{}).Rows(m, width)), "\n")
+	return strings.Join(transcriptRowsText(m.paintTranscriptRows(width)), "\n")
 }

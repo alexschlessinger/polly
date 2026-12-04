@@ -214,11 +214,11 @@ func SanitizeProgramStatusID(id string) string {
 	return strings.Join(parts, "/")
 }
 
-// SanitizeNotice strips control runes so notification text can't terminate or
-// corrupt the OSC sequence carrying it.
+// SanitizeNotice strips C0, DEL, and C1 control runes so notification text
+// can't terminate or corrupt the OSC sequence carrying it.
 func SanitizeNotice(s string) string {
 	return strings.Map(func(r rune) rune {
-		if r < 0x20 || r == 0x7f {
+		if r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) {
 			return ' '
 		}
 		return r

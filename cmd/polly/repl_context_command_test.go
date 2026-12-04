@@ -55,9 +55,11 @@ func TestContextCommandTextAndLineFallback(t *testing.T) {
 				ctx := newWriterReplCommandContext(&Config{}, state, &output)
 				opened := false
 				if managed {
-					ctx.openContextPopover = func() { opened = true }
+					ctx.managed = &testManagedCommandUI{
+						onOpenContextPopover: func() { opened = true },
+						onLastTurnSummary:    func() string { return "1.0s · 100 in / 20 out · $0.01" },
+					}
 				}
-				ctx.lastTurn = func() string { return "1.0s · 100 in / 20 out · $0.01" }
 				want := strings.Join(contextDetails(ctx), "\n") + "\n"
 				handled, quit, err := defaultReplCommands.dispatch(command, ctx)
 				if !handled || quit || err != nil {
@@ -73,7 +75,11 @@ func TestContextCommandTextAndLineFallback(t *testing.T) {
 				case command != "/context" && command != "/context text":
 					want = "usage: /context [text]\n"
 				default:
-					for _, field := range []string{"context: context-report", "display: terminal markdown", "model: test", "last turn: 1.0s · 100 in / 20 out · $0.01", "requests carry:", "transcript: 1 msg", "tool calls: 0"} {
+					fields := []string{"context: context-report", "display: terminal markdown", "model: test", "requests carry:", "transcript: 1 msg", "tool calls: 0"}
+					if managed {
+						fields = append(fields, "last turn: 1.0s · 100 in / 20 out · $0.01")
+					}
+					for _, field := range fields {
 						if !strings.Contains(output.String(), field) {
 							t.Fatalf("report missing %q: %s", field, output.String())
 						}

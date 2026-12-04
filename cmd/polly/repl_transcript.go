@@ -461,12 +461,10 @@ type cachedActivityBlock struct {
 	activityLabels    []turnfmt.DockPlacement
 	activityTargets   []toolOutputTarget
 	activityLines     int
-	openFirst         bool
-	openLast          bool
 	agentSections     []agentSection
 	hasFoldOverride   bool
 
-	// Cached spaced text for spaceExpandedActivityBlocks so unchanged expanded
+	// Cached spaced text for spaceActivityBlocks so unchanged activity
 	// blocks skip re-concatenating leading/trailing newlines on every rebuild.
 	spacedBefore bool
 	spacedAfter  bool
@@ -500,8 +498,6 @@ func (c cachedActivityBlock) toDisplayBlock() transcriptDisplayBlock {
 		activityLabels:    c.activityLabels,
 		activityTargets:   c.activityTargets,
 		activityLines:     c.activityLines,
-		openFirst:         c.openFirst,
-		openLast:          c.openLast,
 		agentSections:     c.agentSections,
 	}
 }
@@ -895,7 +891,7 @@ func (m *replModel) transcriptRowsAt(width int, now time.Time) [][]ui.Cell {
 	}
 	sourcesPtr, sources := m.transcriptDisplayEntriesPooled(width, now, true, useActivityCache, useChunksCache)
 	defer returnDisplayBlocks(sourcesPtr, sources)
-	spaceExpandedActivityBlocksWithCache(sources, c.activityCache[m.depth])
+	spaceActivityBlocksWithCache(sources, c.activityCache[m.depth])
 	oldBlocks := c.blocks
 	canPatch := fits && len(oldBlocks) == len(sources)
 	if len(oldBlocks) != len(sources) {
@@ -1026,8 +1022,6 @@ func (m *replModel) transcriptRowsAt(width int, now time.Time) [][]ui.Cell {
 			turnTrailerID:     source.turnTrailerID,
 			chunks:            marks,
 			currentActivity:   source.currentActivity,
-			openFirst:         source.openFirst,
-			openLast:          source.openLast,
 			activityShift:     source.activityShift,
 			activityFields:    fields,
 			activityLabels:    labels,
@@ -1091,13 +1085,18 @@ func (m *replModel) patchStreamingBlock(width int) ([][]ui.Cell, bool) {
 	if !ok || source.key != old.key {
 		return nil, false
 	}
-	// If an open-last activity block sits immediately above the stream and our
-	// first line flipped between blank and non-blank, fall back to a full pass
-	// so spaceExpandedActivityBlocks adjusts the boundary row.
-	if bi > 0 && c.blocks[bi-1].isActivity() && c.blocks[bi-1].openLast {
+	// If an activity block sits immediately above the stream and our first line
+	// flipped between blank and non-blank, fall back to a full pass so
+	// spaceActivityBlocks adjusts the boundary row.
+	if bi > 0 && c.blocks[bi-1].isActivity() {
 		oldFirst, _, _ := strings.Cut(old.text, "\n")
 		newFirst, _, _ := strings.Cut(source.text, "\n")
 		if style.HasVisibleNonSpace(oldFirst) != style.HasVisibleNonSpace(newFirst) {
+			return nil, false
+		}
+	}
+	if bi+1 < len(c.blocks) && c.blocks[bi+1].isActivity() {
+		if activityNeedsLeadingSpace(old.text) != activityNeedsLeadingSpace(source.text) {
 			return nil, false
 		}
 	}
@@ -1186,10 +1185,14 @@ func (m *replModel) patchTailActivityBlock(width int, now time.Time) ([][]ui.Cel
 	}
 	isCurrent := m.isCurrentActivityBlock(&source)
 	m.layoutInlineActivityBlockWithChunks(&source, width, now, isCurrent, nil)
-	if lastIdx > 0 && source.openFirst != old.openFirst {
-		return nil, false
+	if lastIdx > 0 && c.blocks[lastIdx-1].isActivity() {
+		oldFirst, _, _ := strings.Cut(old.text, "\n")
+		newFirst, _, _ := strings.Cut(source.text, "\n")
+		if style.HasVisibleNonSpace(oldFirst) != style.HasVisibleNonSpace(newFirst) {
+			return nil, false
+		}
 	}
-	if lastIdx > 0 && c.blocks[lastIdx-1].isActivity() && c.blocks[lastIdx-1].openLast && source.openFirst {
+	if lastIdx > 0 && source.text != "" && activityNeedsLeadingSpace(c.blocks[lastIdx-1].text) {
 		source.text = "\n" + source.text
 		source.activityShift++
 	}
@@ -1220,8 +1223,6 @@ func (m *replModel) patchTailActivityBlock(width int, now time.Time) ([][]ui.Cel
 		toolDisclosureIDs: source.toolDisclosureIDs,
 		chunks:            marks,
 		currentActivity:   source.currentActivity,
-		openFirst:         source.openFirst,
-		openLast:          source.openLast,
 		activityShift:     source.activityShift,
 		activityFields:    activityDisplayRows(lineStarts, source.activityShift, source.activityFields),
 		activityLabels:    activityDisplayRows(lineStarts, source.activityShift, source.activityLabels),

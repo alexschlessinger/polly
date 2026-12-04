@@ -151,11 +151,55 @@ func ParseCells(text string, defaultStyle ui.Style) []ui.Cell {
 	return cells
 }
 
-func cellRuneWidth(r rune) int {
+// widthCondition pins terminal cell widths to non-East-Asian ambiguous width
+// regardless of ambient RUNEWIDTH_EASTASIAN or locale variables, matching the
+// single-cell box-drawing, ellipsis, and marker grid assumed by gotui and
+// polly's layout calculations.
+var widthCondition = rw.Condition{
+	EastAsianWidth:     false,
+	StrictEmojiNeutral: true,
+}
+
+// RuneWidth returns the terminal cell width of r under polly's pinned width
+// model. Printable ASCII and internal image markers always occupy one cell.
+func RuneWidth(r rune) int {
 	if r >= 0x20 && r < 0x7f {
 		return 1
 	}
-	return rw.RuneWidth(r)
+	if _, ok := ImageMarkerIndex(r); ok {
+		return 1
+	}
+	return widthCondition.RuneWidth(r)
+}
+
+// StringWidth returns the terminal cell width of s under polly's pinned width
+// model.
+func StringWidth(s string) int {
+	return widthCondition.StringWidth(s)
+}
+
+// Truncate keeps the first line of s within width terminal cells using the
+// pinned width model, appending tail (default "...") when it cuts. The
+// returned string never exceeds width cells, even when width is narrower than
+// tail.
+func Truncate(s string, width int, tail ...string) string {
+	if width <= 0 {
+		return ""
+	}
+	if i := strings.IndexByte(s, '\n'); i >= 0 {
+		s = s[:i]
+	}
+	if StringWidth(s) <= width {
+		return s
+	}
+	suffix := "..."
+	if len(tail) > 0 {
+		suffix = tail[0]
+	}
+	if StringWidth(suffix) > width {
+		return widthCondition.Truncate(s, width, "")
+	}
+	return widthCondition.Truncate(s, width, suffix)
 }
 
 // DrawCellRow writes row directly into buf at (minX, y) clipped to maxX
@@ -166,7 +210,7 @@ func DrawCellRow(buf *ui.Buffer, minX, y, maxX int, row []ui.Cell) {
 	}
 	x := 0
 	for _, cell := range row {
-		w := cellRuneWidth(cell.Rune)
+		w := RuneWidth(cell.Rune)
 		if w == 0 {
 			continue
 		}

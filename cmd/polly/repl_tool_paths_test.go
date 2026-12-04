@@ -110,7 +110,7 @@ func TestSavedAgentInspectorUsesOwnedExecutionRoot(t *testing.T) {
 			view.model.toggleToolDisclosure(record.id)
 		}
 	}
-	rows := view.view.Rows(view.model, 60)
+	rows := view.model.paintTranscriptRows(60)
 	text := strings.Join(transcriptRowsText(rows), "\n")
 	if !strings.Contains(text, "read swarm/runtime_test.go:200–419") || strings.Contains(text, root) {
 		t.Fatalf("saved child path was not relative: %s", text)

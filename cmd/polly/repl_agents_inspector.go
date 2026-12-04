@@ -306,7 +306,7 @@ func (r *managedREPL) refreshAgentsInspector(geometry viewGeometry) {
 	model := newReplModel()
 	model.appendLine(body)
 	model.transcriptRows(width)
-	i.current = &viewInstance{target: i.target, view: conversationView{}, model: model, revision: body, geometry: geometry, agentsActions: actions}
+	i.current = &viewInstance{target: i.target, model: model, revision: body, geometry: geometry, agentsActions: actions}
 	state.follow = false
 	state.lastRows = len(rows)
 }
@@ -611,8 +611,9 @@ func (r *managedREPL) reviewAgentApproval(target viewTarget) {
 	owner, scope, pane := r.visibleTab(), r.viewScope(), r.scoped != nil || r.viewDetached
 	r.workspaceActions = append(r.workspaceActions, func() {
 		if r.visibleTab() == owner {
-			scope(func() { r.openAgentApproval(target) })
-			if pane {
+			hosted := false
+			scope(func() { hosted = r.openAgentApproval(target) })
+			if pane && !hosted {
 				// The choices open on polly's own screen, which is in another tab.
 				r.comeForward()
 			}
@@ -620,7 +621,7 @@ func (r *managedREPL) reviewAgentApproval(target viewTarget) {
 	})
 }
 
-func (r *managedREPL) openAgentApproval(target viewTarget) {
+func (r *managedREPL) openAgentApproval(target viewTarget) bool {
 	scope := r.viewScope()
 	tab := r.inspectionTab(target)
 	member := r.inspectedSwarm(target) != nil
@@ -631,7 +632,7 @@ func (r *managedREPL) openAgentApproval(target viewTarget) {
 		r.model.mu.Lock()
 		r.model.appendNoticeLine("No approval pending for this agent")
 		r.model.mu.Unlock()
-		return
+		return false
 	}
 	m := tab.model
 	m.mu.Lock()
@@ -641,7 +642,7 @@ func (r *managedREPL) openAgentApproval(target viewTarget) {
 	}
 	if request == nil {
 		m.mu.Unlock()
-		return
+		return false
 	}
 	index := request.index
 	call := request.calls[index]
@@ -655,9 +656,10 @@ func (r *managedREPL) openAgentApproval(target viewTarget) {
 	if remaining > 1 {
 		items = append(items, replModalItem{label: "Allow remaining calls in this batch", value: "a"})
 	}
-	r.openModal(&replModal{
+	body := approvalCallBlock(call, strings.Split(expandToolCall(call), "\n"), width-4, approvalPromptMaxRows)
+	dialog := &replModal{
 		title: fmt.Sprintf("Approval · %s · %s", target.session.Name, call.Name), width: width,
-		body:  approvalCallBlock(call, strings.Split(expandToolCall(call), "\n"), width-4, approvalPromptMaxRows),
+		body:  body,
 		items: items,
 		onSubmit: func(answer string) {
 			r.workspaceActions = append(r.workspaceActions, func() {
@@ -674,5 +676,10 @@ func (r *managedREPL) openAgentApproval(target viewTarget) {
 				}
 			})
 		},
-	})
+	}
+	if r.openDialogPanel(floatApproval, dialog, dialogLabelFor(floatApproval, dialog), dynamicApprovalWant(len(body), len(items))) {
+		return true
+	}
+	r.openModal(dialog)
+	return false
 }

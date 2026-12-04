@@ -14,13 +14,18 @@ import (
 	ui "github.com/metaspartan/gotui/v5"
 )
 
+// defaultScreenshotSentinel marks a parked /screenshot with no explicit path
+// so writeScreenshot allocates a fresh 0600 temp file when the frame is ready.
+const defaultScreenshotSentinel = "\x00default"
+
 // requestScreenshot parks a /screenshot for the next painted frame. The capture
 // has to read the screen after the composer cleared and before the command's
 // own notice lands, which is exactly the frame the loop paints once the command
 // has run.
 func (r *managedREPL) requestScreenshot(path string) {
 	if path == "" {
-		path = defaultScreenshotPath()
+		r.shotPath = defaultScreenshotSentinel
+		return
 	}
 	r.shotPath = sandboxprofile.ExpandHome(path)
 }
@@ -35,6 +40,9 @@ func (r *managedREPL) finishPendingScreenshot() {
 		return
 	}
 	r.shotPath = ""
+	if path == defaultScreenshotSentinel {
+		path = ""
+	}
 	saved, err := r.writeScreenshot(path)
 	r.model.mu.Lock()
 	if err != nil {
@@ -72,17 +80,20 @@ func captureSource(screen tcell.Screen) (screenimg.Source, error) {
 // images polly placed painted over them, and returns the absolute path it
 // wrote. Native graphics are escape sequences rather than cells, so without
 // those overlays a capture would show empty cells where a terminal shows a
-// thumbnail.
+// thumbnail. When path is empty, a fresh 0600 file is allocated in os.TempDir.
 func (r *managedREPL) writeScreenshot(path string) (string, error) {
-	abs, err := filepath.Abs(path)
-	if err != nil {
-		return "", fmt.Errorf("resolve screenshot path: %w", err)
-	}
 	source, err := captureSource(ui.DefaultBackend.Screen)
 	if err != nil {
 		return "", err
 	}
 	fg, bg := screenshotSurface()
+	if path == "" {
+		return screenimg.SavePNGTemp(os.TempDir(), "polly-screenshot-*.png", source, fg, bg, r.images.Placements()...)
+	}
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return "", fmt.Errorf("resolve screenshot path: %w", err)
+	}
 	if err := screenimg.SavePNG(abs, source, fg, bg, r.images.Placements()...); err != nil {
 		return "", err
 	}
@@ -102,9 +113,4 @@ func screenshotSurface() (tcell.Color, tcell.Color) {
 		bg = screenimg.DefaultBackground
 	}
 	return fg, bg
-}
-
-// defaultScreenshotPath is where /screenshot writes without an argument.
-func defaultScreenshotPath() string {
-	return filepath.Join(os.TempDir(), "polly-screenshot.png")
 }

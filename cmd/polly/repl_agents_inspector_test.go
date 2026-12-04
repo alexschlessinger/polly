@@ -58,7 +58,7 @@ func TestAgentsInspectorListNavigationAndRefresh(t *testing.T) {
 		t.Fatalf("list: %s", text)
 	}
 	// Check semantic glyphs and dimming of settled rows.
-	for n, row := range v.view.Rows(v.model, r.inspectorGeometry(160).width) {
+	for n, row := range v.model.paintTranscriptRows(r.inspectorGeometry(160).width) {
 		plain := plainCells(row)
 		// Columns 0..1 are selection prefix, column 2 is glyph, column 4 is label start.
 		if len(row) < 5 {
@@ -231,7 +231,7 @@ func TestAgentsInspectorStableOrderAndWidth(t *testing.T) {
 		t.Fatal("status refresh reordered rows")
 	}
 	v := r.workspace().inspector.current
-	rows := v.view.Rows(v.model, 36)
+	rows := v.model.paintTranscriptRows(36)
 	if len(rows) != len(v.agentsActions) {
 		t.Fatalf("row hit targets lost alignment: %d/%d", len(rows), len(v.agentsActions))
 	}

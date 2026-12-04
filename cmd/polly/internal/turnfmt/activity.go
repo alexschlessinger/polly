@@ -114,9 +114,9 @@ func FormatTokPerSec(t Throughput) string {
 	}
 	mark := EstimateMark(t.Estimated)
 	switch {
-	case t.TokensPerSec < 10:
+	case t.TokensPerSec < 9.95:
 		return fmt.Sprintf("%s%.1f tok/s", mark, t.TokensPerSec)
-	case t.TokensPerSec < 1000:
+	case t.TokensPerSec < 999.5:
 		return fmt.Sprintf("%s%.0f tok/s", mark, math.Round(t.TokensPerSec))
 	default:
 		return fmt.Sprintf("%s%.1fk tok/s", mark, t.TokensPerSec/1000)

@@ -429,12 +429,12 @@ func registerSwarmCommands(r *replCommandRegistry) {
 			}
 			return replCommandResult{err: ctx.replyLine(reply)}
 		}
-		if ctx.openSwarm != nil {
+		if ctx.managed != nil {
 			section := ""
 			if len(args) == 2 {
 				section = args[1]
 			}
-			ctx.openSwarm(section)
+			ctx.managed.openSwarm(section)
 			return replCommandResult{}
 		}
 		state, err := runtime.State(opCtx)

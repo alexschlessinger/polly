@@ -478,24 +478,27 @@ func TestAWindowWhoseProxyNeverConnectsIsDrawnHere(t *testing.T) {
 	}
 }
 
-// The view stays in polly's frame until its pane has a screen to show it on,
-// and for good when none ever connects.
+// The view stays out of polly's frame while its pane connects, and falls back
+// to the frame if no proxy ever connects.
 func TestTheViewStaysInTheFrameUntilItsPaneConnects(t *testing.T) {
 	r, fake, _ := paneTestREPL(t)
 	shortConnect(t)
 	r.openAttention()
+	if r.framed() {
+		t.Fatal("the view entered polly's frame before syncViewPane asked for a pane")
+	}
 	r.render()
 	p := r.panes.pane
 	if p == nil {
 		t.Fatal("opening the view asked for no pane")
 	}
-	if r.viewDetached || !r.framed() || r.chrome.frame.Empty() {
-		t.Fatal("the view left the frame before its pane had a screen")
+	if r.viewDetached || r.framed() || !r.chrome.frame.Empty() {
+		t.Fatalf("the view flashed polly's own frame while its pane was connecting: detached=%v framed=%v chrome=%+v", r.viewDetached, r.framed(), r.chrome)
 	}
 	pumpUI(t, r, func() bool { return r.panes.pane == nil })
 	r.render()
 	if !r.panes.floatless || r.viewDetached || !r.framed() || r.chrome.frame.Empty() || !r.workspace().inspector.open {
-		t.Fatalf("the view did not stay in the frame: floatless=%v detached=%v", r.panes.floatless, r.viewDetached)
+		t.Fatalf("the view did not fall back to the frame: floatless=%v detached=%v framed=%v", r.panes.floatless, r.viewDetached, r.framed())
 	}
 	if r.panes.claim(p.token) {
 		t.Fatal("a proxy that turns up late would still be admitted")
@@ -715,5 +718,67 @@ func TestAltPDocksAWindowOfTheHosts(t *testing.T) {
 	pumpUI(t, r, func() bool { return pane.blockID != "" })
 	if !pane.docked || saved() != "agents" || len(fake.docksOpened()) != 2 || !r.workspace().inspector.open {
 		t.Fatalf("Alt-P left the view docked=%v with %q saved, in %d panes", pane.docked, saved(), len(fake.docksOpened()))
+	}
+}
+
+// Alt-P docking and re-floating the Agents view in a host must never flash
+// polly's own TUI frame while closing the old pane and waiting for the
+// replacement pane's proxy to connect.
+func TestAltPRedockViewDoesNotFlashOwnFrame(t *testing.T) {
+	r, fake, _ := paneTestREPL(t)
+	t.Cleanup(func() { _ = saveDockedPanels(nil) })
+
+	view, _ := openTestPane(t, r, fake)
+	if r.framed() || !r.chrome.frame.Empty() {
+		t.Fatalf("open hosted view unexpectedly framed: framed=%v chrome=%+v", r.framed(), r.chrome)
+	}
+
+	// Float -> dock: between closing the old pane and attaching the replacement,
+	// framed() stays false and no main-screen frame is painted.
+	paneKey(r, view, "<M-p>")
+	docked := r.panes.pane
+	if docked == nil || docked == view || !docked.docked {
+		t.Fatalf("Alt-P did not start a docked replacement pane: %+v", docked)
+	}
+	if r.framed() || !r.chrome.frame.Empty() || r.chrome.main.Dx() != 140 {
+		t.Fatalf("Alt-P float->dock flashed polly's own frame: framed=%v chrome=%+v", r.framed(), r.chrome)
+	}
+	pumpUI(t, r, func() bool { return docked.blockID != "" })
+	r.render()
+	if r.framed() || !r.chrome.frame.Empty() {
+		t.Fatalf("frame flashed before docked proxy connected: framed=%v chrome=%+v", r.framed(), r.chrome)
+	}
+	dockScreen, err := headlessscreen.New(60, 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.attachPane(docked.token, dockScreen, nil)
+	r.render()
+	if !r.viewDetached || r.framed() || !r.chrome.frame.Empty() {
+		t.Fatalf("attached docked view state wrong: detached=%v framed=%v chrome=%+v", r.viewDetached, r.framed(), r.chrome)
+	}
+
+	// Dock -> float: again no own-screen frame flash while reconnecting.
+	paneKey(r, docked, "<M-p>")
+	floated := r.panes.pane
+	if floated == nil || floated == docked || floated.docked {
+		t.Fatalf("Alt-P did not start a floating replacement pane: %+v", floated)
+	}
+	if r.framed() || !r.chrome.frame.Empty() || r.chrome.main.Dx() != 140 {
+		t.Fatalf("Alt-P dock->float flashed polly's own frame: framed=%v chrome=%+v", r.framed(), r.chrome)
+	}
+	pumpUI(t, r, func() bool { return floated.blockID != "" })
+	r.render()
+	if r.framed() || !r.chrome.frame.Empty() {
+		t.Fatalf("frame flashed before floating proxy connected: framed=%v chrome=%+v", r.framed(), r.chrome)
+	}
+	floatScreen, err := headlessscreen.New(60, 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.attachPane(floated.token, floatScreen, nil)
+	r.render()
+	if !r.viewDetached || r.framed() || !r.chrome.frame.Empty() {
+		t.Fatalf("attached floating view state wrong: detached=%v framed=%v chrome=%+v", r.viewDetached, r.framed(), r.chrome)
 	}
 }

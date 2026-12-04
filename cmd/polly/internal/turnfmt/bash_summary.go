@@ -5,7 +5,7 @@ import (
 	"strings"
 	"unicode"
 
-	rw "github.com/mattn/go-runewidth"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/style"
 	"mvdan.cc/sh/v3/syntax"
 )
 
@@ -174,7 +174,7 @@ func (s *BashSummary) Fit(width int) string {
 		parts[i] = part.text
 	}
 	joined := strings.Join(parts, " ")
-	if rw.StringWidth(joined) <= width {
+	if style.StringWidth(joined) <= width {
 		return joined
 	}
 	// Shorten only obvious path tokens; quoted values and shell expressions
@@ -193,7 +193,7 @@ func (s *BashSummary) Fit(width int) string {
 	budgets, floors := make([]int, len(parts)), make([]int, len(parts))
 	need := max(0, len(parts)-1) // spaces between parts
 	for i, part := range s.parts {
-		budgets[i] = rw.StringWidth(parts[i])
+		budgets[i] = style.StringWidth(parts[i])
 		floors[i] = budgets[i]
 		if !part.operator {
 			floors[i] = min(budgets[i], room)
@@ -264,12 +264,12 @@ func (s *BashSummary) Fit(width int) string {
 		}
 	}
 	for i := range parts {
-		parts[i] = rw.Truncate(parts[i], budgets[i], "…")
+		parts[i] = style.Truncate(parts[i], budgets[i], "…")
 	}
 	if keep < len(s.parts) {
 		parts = append(parts, "…")
 	}
-	return rw.Truncate(strings.Join(parts, " "), width, "…")
+	return style.Truncate(strings.Join(parts, " "), width, "…")
 }
 
 const (

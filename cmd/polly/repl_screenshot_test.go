@@ -137,20 +137,72 @@ func TestScreenshotCapturesTheNextPaintedFrame(t *testing.T) {
 	}
 }
 
-func TestScreenshotPathsDefaultToTheTempDirectory(t *testing.T) {
-	if got := defaultScreenshotPath(); !strings.HasPrefix(got, os.TempDir()) || !strings.HasSuffix(got, "polly-screenshot.png") {
-		t.Fatalf("default path = %q, want one under the temp directory", got)
+func TestScreenshotPathsDefaultToUniqueSafeTempFile(t *testing.T) {
+	tmpDir := t.TempDir()
+	t.Setenv("TMPDIR", tmpDir)
+
+	victim := filepath.Join(tmpDir, "victim.txt")
+	if err := os.WriteFile(victim, []byte("keep-me"), 0o600); err != nil {
+		t.Fatalf("write victim: %v", err)
+	}
+	predictable := filepath.Join(tmpDir, "polly-screenshot.png")
+	if err := os.Symlink(victim, predictable); err != nil {
+		t.Fatalf("plant symlink: %v", err)
 	}
 
 	r, _ := affordanceTestREPL(t)
 	if handled, _ := r.runCommand("/screenshot"); !handled {
 		t.Fatal("/screenshot without a path was not handled")
 	}
-	if r.shotPath != defaultScreenshotPath() {
-		t.Fatalf("parked shot = %q, want the default path", r.shotPath)
+	if r.shotPath != defaultScreenshotSentinel {
+		t.Fatalf("parked shot = %q, want default sentinel", r.shotPath)
 	}
-	// Leave nothing parked: this test never paints the frame that would write it.
-	r.shotPath = ""
+	r.render()
+	if r.shotPath != "" {
+		t.Fatal("parked screenshot survived the frame that captured it")
+	}
+
+	gotVictim, err := os.ReadFile(victim)
+	if err != nil {
+		t.Fatalf("read victim: %v", err)
+	}
+	if string(gotVictim) != "keep-me" {
+		t.Fatalf("default /screenshot overwrote symlink target: %q", gotVictim)
+	}
+	if _, err := os.Readlink(predictable); err != nil {
+		t.Fatalf("predictable symlink was modified: %v", err)
+	}
+
+	var saved string
+	for _, line := range transcriptTexts(r.model) {
+		if after, ok := strings.CutPrefix(strings.TrimSpace(plainStyledText(line)), "screenshot: "); ok {
+			saved = after
+		}
+	}
+	if saved == "" {
+		t.Fatalf("transcript missing saved path: %v", transcriptTexts(r.model))
+	}
+	if filepath.Dir(saved) != tmpDir || !strings.HasPrefix(filepath.Base(saved), "polly-screenshot-") || !strings.HasSuffix(saved, ".png") {
+		t.Fatalf("default screenshot path = %q, want polly-screenshot-*.png under %q", saved, tmpDir)
+	}
+	if saved == predictable {
+		t.Fatalf("default screenshot used predictable path %q", saved)
+	}
+	info, err := os.Lstat(saved)
+	if err != nil {
+		t.Fatalf("lstat screenshot: %v", err)
+	}
+	if perm := info.Mode().Perm(); perm != 0o600 {
+		t.Fatalf("default screenshot permissions = %o, want 0600", perm)
+	}
+	f, err := os.Open(saved)
+	if err != nil {
+		t.Fatalf("open screenshot: %v", err)
+	}
+	defer f.Close()
+	if _, err := png.Decode(f); err != nil {
+		t.Fatalf("decode default screenshot: %v", err)
+	}
 }
 
 func TestHeadlessScreenshotReadsPresentedFrame(t *testing.T) {

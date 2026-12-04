@@ -272,12 +272,12 @@ func Probe(ctx context.Context, tmuxPane, tmuxServer, zellijPane, zellijSession,
 	}
 	if zellijPane != "" && zellijSession != "" {
 		host := NewZellij(zellijPane, zellijSession)
-		// Everything asked of Zellij starts from its list of panes, which an
-		// older one does not give: polly's own screen does without it.
-		if _, _, err := host.Home(ctx); err != nil {
-			return nil, "", false
+		// Everything asked of Zellij starts from its list of panes; if Zellij
+		// is unreachable (stale env) or too old to list panes, fall through to
+		// an outer host such as Rex, or polly's own screen if none.
+		if _, _, err := host.Home(ctx); err == nil {
+			return host, host.Block(), false
 		}
-		return host, host.Block(), false
 	}
 	if rexAnchor != "" {
 		return NewRex(rexAnchor), rexAnchor, false

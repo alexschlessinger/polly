@@ -100,7 +100,7 @@ func (r *managedREPL) hostWindow(p *satellitePane, argv []string, label string, 
 	}
 	kind := h.kindOf(p)
 	canDock := p.panel == nil || !p.panel.dialog || kind == floatSessions
-	if canDock && h.docks[kind] {
+	if canDock && h.docks[kind] && !h.dockless {
 		// Beside polly, or under the closest preceding docked panel in
 		// canonical order (falling back to any docked panel to stay in one
 		// right-hand column).
@@ -130,6 +130,10 @@ func (r *managedREPL) hostWindow(p *satellitePane, argv []string, label string, 
 			r.postUI(r.work.ctx, func() { done(id, err) })
 		})
 	}
+	if h.floatless {
+		return false
+	}
+	p.docked = false
 	spot := h.spotFor(p, max(floatFooterRows, h.footerRows))
 	focus := p.focus
 	return r.background(func() {

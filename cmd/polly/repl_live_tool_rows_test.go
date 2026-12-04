@@ -32,7 +32,7 @@ func testToolEnd(m *replModel, call messages.ChatMessageToolCall, output string,
 // inspectorRowsText is the inspected transcript as the pane lays it out.
 func inspectorRowsText(v *viewInstance, width int) string {
 	var rows []string
-	for _, row := range v.view.Rows(v.model, width) {
+	for _, row := range v.model.paintTranscriptRows(width) {
 		rows = append(rows, plainCells(row))
 	}
 	return strings.Join(rows, "\n")

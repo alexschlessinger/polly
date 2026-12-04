@@ -1,6 +1,8 @@
 package main
 
 import (
+	"errors"
+	"strings"
 	"testing"
 
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/headlessscreen"
@@ -157,4 +159,117 @@ func TestAPaneClosedInTheHostIsNotOneTheUserFloated(t *testing.T) {
 	if again, _ := floatScreen(t, r, floatChecklist, 44, 10); !again.docked || fake.floated() != 1 || len(fake.docksOpened()) != 1 {
 		t.Fatalf("the checklist reopened in %d floating windows and %d panes", fake.floated(), len(fake.docksOpened()))
 	}
+}
+
+// When a panel is marked docked (POLLYTOOL_PANES) and docking fails or is
+// unavailable (dockless) while floating windows still work, both TODOs and
+// Agents fall back to floating windows instead of dropping straight into
+// polly's own TUI chrome.
+func TestDockedPanelsFallBackToFloatWhenDockless(t *testing.T) {
+	t.Run("checklist", func(t *testing.T) {
+		r, fake, _ := paneTestREPL(t)
+		plan := progressFixture()
+		r.model.setPlanProgress(plan, plan.Todos)
+		r.panes.docks = map[floatKind]bool{floatChecklist: true}
+		fake.setDockErr(errors.New("dock unsupported"))
+
+		openTodo := func() {
+			r.model.mu.Lock()
+			r.openTodoPanel()
+			r.model.mu.Unlock()
+		}
+
+		// Dock fails -> failFloat marks dockless and retries as Float without
+		// dropping to polly's own screen.
+		openTodo()
+		p := r.panes.floatOf(floatChecklist)
+		if p == nil {
+			t.Fatal("checklist did not start opening")
+		}
+		pumpUI(t, r, func() bool { return r.panes.dockless && p.blockID != "" && !p.docked })
+		if p.own || p.docked || fake.floated() != 1 || len(fake.docksOpened()) != 1 {
+			t.Fatalf("dock failure did not fall back to Float: own=%v docked=%v floats=%d docks=%d", p.own, p.docked, fake.floated(), len(fake.docksOpened()))
+		}
+		if strings.Contains(notices(r), "showing it here") {
+			t.Fatalf("unexpected own-screen fallback notice: %s", notices(r))
+		}
+		_, screen := floatScreen(t, r, floatChecklist, 44, 10)
+		if !strings.Contains(screenText(t, screen), "TODO") {
+			t.Fatalf("fallback floating checklist did not render:\n%s", screenText(t, screen))
+		}
+
+		// Closing and reopening while dockless goes directly to Float without
+		// retrying Dock.
+		openTodo()
+		openTodo()
+		p2, _ := floatScreen(t, r, floatChecklist, 44, 10)
+		if p2.own || p2.docked || fake.floated() != 2 || len(fake.docksOpened()) != 1 {
+			t.Fatalf("dockless reopen did not use Float directly: own=%v docked=%v floats=%d docks=%d", p2.own, p2.docked, fake.floated(), len(fake.docksOpened()))
+		}
+
+		// When Float also fails, it degrades cleanly to polly's own screen.
+		openTodo()
+		fake.setErr(errors.New("no floats either"))
+		openTodo()
+		pumpUI(t, r, func() bool { return r.panes.floatless })
+		if own := r.panes.floatOf(floatChecklist); own == nil || !own.own {
+			t.Fatalf("checklist did not fall back to own screen after both Dock and Float failed: %+v", own)
+		}
+	})
+
+	t.Run("view", func(t *testing.T) {
+		r, fake, _ := paneTestREPL(t)
+		r.panes.docks = map[floatKind]bool{floatView: true}
+		fake.setDockErr(errors.New("dock unsupported"))
+
+		// Dock fails -> failPane marks dockless and retries as Float without
+		// flashing polly's own frame.
+		r.openAttention()
+		r.render()
+		if r.framed() || !r.chrome.frame.Empty() {
+			t.Fatalf("docked view flashed own frame while opening: framed=%v chrome=%+v", r.framed(), r.chrome)
+		}
+		pumpUI(t, r, func() bool {
+			return r.panes.dockless && r.panes.pane != nil && !r.panes.pane.docked && r.panes.pane.blockID != ""
+		})
+		r.render()
+		p := r.panes.pane
+		if p == nil || p.docked || fake.floated() != 1 || len(fake.docksOpened()) != 1 || r.framed() || !r.chrome.frame.Empty() {
+			t.Fatalf("view dock failure did not fall back cleanly to Float: pane=%+v floats=%d docks=%d framed=%v", p, fake.floated(), len(fake.docksOpened()), r.framed())
+		}
+		if strings.Contains(notices(r), "showing the view here") {
+			t.Fatalf("unexpected own-screen fallback notice: %s", notices(r))
+		}
+		screen, err := headlessscreen.New(60, 20)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.attachPane(p.token, screen, nil)
+		r.render()
+		if !r.viewDetached || r.framed() {
+			t.Fatalf("fallback floating view did not attach cleanly: detached=%v framed=%v", r.viewDetached, r.framed())
+		}
+
+		// Reopening while dockless goes directly to Float without trying Dock.
+		r.closeInspector()
+		r.render()
+		r.openAttention()
+		r.render()
+		pumpUI(t, r, func() bool { return r.panes.pane != nil && r.panes.pane.blockID != "" })
+		if r.panes.pane.docked || fake.floated() != 2 || len(fake.docksOpened()) != 1 || r.framed() {
+			t.Fatalf("dockless view reopen did not go directly to Float: docked=%v floats=%d docks=%d framed=%v", r.panes.pane.docked, fake.floated(), len(fake.docksOpened()), r.framed())
+		}
+
+		// When Float also fails, it falls back cleanly to polly's own frame.
+		r.closeInspector()
+		r.render()
+		fake.setErr(errors.New("no floats either"))
+		r.openAttention()
+		r.render()
+		pumpUI(t, r, func() bool { return r.panes.floatless })
+		r.render()
+		if !r.framed() || r.chrome.frame.Empty() || r.panes.pane != nil {
+			t.Fatalf("view did not fall back to own frame after both Dock and Float failed: framed=%v pane=%v", r.framed(), r.panes.pane != nil)
+		}
+	})
 }

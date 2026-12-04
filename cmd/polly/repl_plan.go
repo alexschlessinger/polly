@@ -77,14 +77,14 @@ func (r *managedREPL) planBusy() bool {
 }
 
 func (c *replCommandContext) refreshChecklist(ctx context.Context) error {
-	if c.planChanged == nil {
+	if c.managed == nil {
 		return nil
 	}
 	p, todos, err := readChecklist(ctx, c.state)
 	if err != nil {
 		return err
 	}
-	c.planChanged(p, todos)
+	c.managed.planChanged(p, todos)
 	return nil
 }
 
@@ -103,11 +103,9 @@ func replTodoCommand(c *replCommandContext, args []string) replCommandResult {
 	if err != nil {
 		return c.planError(err)
 	}
-	if c.planChanged != nil {
-		c.planChanged(p, todos)
-	}
-	if c.openTodoPanel != nil {
-		c.openTodoPanel()
+	if c.managed != nil {
+		c.managed.planChanged(p, todos)
+		c.managed.openTodoPanel()
 		return replCommandResult{}
 	}
 	for _, line := range projectChecklist(p, todos).checklistLines() {
@@ -182,7 +180,7 @@ func (c *replCommandContext) planCommand(args []string) error {
 			return err
 		}
 	}
-	if c.planBusy != nil && c.planBusy() || c.state.planWork.Load() > 0 || c.state.workspaceChangesPending() || c.state.swarm != nil && c.state.swarm.HasActive() {
+	if c.managed != nil && c.managed.planBusy() || c.state.planWork.Load() > 0 || c.state.workspaceChangesPending() || c.state.swarm != nil && c.state.swarm.HasActive() {
 		return errors.New("work is still running; wait for the turn and workers to finish, then retry (nothing queued)")
 	}
 	switch action {
@@ -280,8 +278,8 @@ func allPlanOutcomesDone(items []sessions.PlanTodo) bool {
 // No table, fixed-width rule or horizontal button bar is needed on small TTYs.
 func (c *replCommandContext) displayPlanReview(text, revision string, steps []string) error {
 	line := func(text, role, modifier string) error {
-		if c.replyMarkup != nil {
-			c.replyMarkup(style.Styled(text, role, modifier))
+		if c.managed != nil {
+			c.managed.replyMarkup(style.Styled(text, role, modifier))
 			return nil
 		}
 		return c.replyLine(text)

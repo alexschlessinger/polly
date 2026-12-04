@@ -397,7 +397,7 @@ func (r *managedREPL) renderInspector(inner image.Rectangle, g viewGeometry) []t
 			// else paints an inspected display.
 			v.model.refreshActiveTools()
 		}
-		rows = v.view.Rows(v.model, g.width)
+		rows = v.model.paintTranscriptRows(g.width)
 		if agent {
 			restoreViewPosition(v.model, state)
 		}
@@ -442,7 +442,7 @@ func (r *managedREPL) renderInspector(inner image.Rectangle, g viewGeometry) []t
 	}
 	viewport := settleViewport()
 	if v != nil && v.model != nil && height > 0 && r.ensureInlineToolOutputs(v.model, &i.target, viewport) {
-		rows = v.view.Rows(v.model, g.width)
+		rows = v.model.paintTranscriptRows(g.width)
 		if agent {
 			restoreViewPosition(v.model, s)
 		}

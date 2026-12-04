@@ -390,7 +390,7 @@ func (r *managedREPL) render() {
 	var pinTranscriptBottom bool
 	var viewport transcriptViewport
 	layoutTranscript := func() {
-		transcriptRows = (conversationView{}).Rows(r.model, mainWidth)
+		transcriptRows = r.model.paintTranscriptRows(mainWidth)
 		topRow, pinTranscriptBottom = r.model.settleScroll(len(transcriptRows), l.transcriptHeight)
 		overlay = nil
 		if ticker := r.model.activityTicker(len(transcriptRows), topRow, l.transcriptHeight); ticker != "" {

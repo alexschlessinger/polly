@@ -167,8 +167,6 @@ func (m *replModel) layoutInlineActivityBlocksPooled(blocks []transcriptDisplayB
 				activityLabels:    block.activityLabels,
 				activityTargets:   block.activityTargets,
 				activityLines:     block.activityLines,
-				openFirst:         block.openFirst,
-				openLast:          block.openLast,
 				agentSections:     block.agentSections,
 				hasFoldOverride:   hasFoldOverride,
 			}
@@ -414,7 +412,7 @@ func (m *replModel) layoutInlineActivityBlockWithChunks(block *transcriptDisplay
 		}
 	}
 	block.activityFields, block.activityLabels, block.activityTargets, block.agentSections = nil, nil, nil, nil
-	block.activityShift, block.openFirst, block.openLast = 0, false, false
+	block.activityShift = 0
 	var b strings.Builder
 	lines := 0
 	// write appends whole rows and reports the line the first of them is.
@@ -436,7 +434,6 @@ func (m *replModel) layoutInlineActivityBlockWithChunks(block *transcriptDisplay
 		if i >= 1 && i <= hidden {
 			continue
 		}
-		last := i == len(block.chunks)-1
 		if air {
 			write(style.Rail)
 			air = false
@@ -454,7 +451,6 @@ func (m *replModel) layoutInlineActivityBlockWithChunks(block *transcriptDisplay
 					text[j] = reasoningBlockIndent + text[j]
 				}
 				write(indentLines(strings.Join(text, "\n")))
-				block.openFirst, block.openLast = block.openFirst || i == 0, last
 				air = true
 			}
 			continue
@@ -506,9 +502,6 @@ func (m *replModel) layoutInlineActivityBlockWithChunks(block *transcriptDisplay
 			write(style.OffsetImageMarkers(m.renderInspectionImages(images, width), len(block.images)))
 			block.images = append(block.images, images...)
 			air = true
-		}
-		if sections > 0 {
-			block.openFirst, block.openLast = block.openFirst || i == 0, last
 		}
 	}
 	block.text = b.String()
@@ -587,32 +580,40 @@ func activityDisplayRows(starts []int, shift int, placements []turnfmt.DockPlace
 	return out
 }
 
-// spaceExpandedActivityBlocks separates an activity line from the prose
-// around it where the line shows rows there: above when its first chunk is
-// open, below when its last is. A line of headers alone sits against its
-// neighbours, and none takes a row above when it follows the prompt
-// directly. Keep boundary rows inside the activity block so viewport
-// anchoring measures the full height change when a fold opens or closes.
-func spaceExpandedActivityBlocks(blocks []transcriptDisplayBlock) {
-	spaceExpandedActivityBlocksWithCache(blocks, nil)
+// activityNeedsLeadingSpace reports whether an activity block preceded by
+// prevText needs a blank line above it. Activity stays flush directly below a
+// user prompt or an existing blank line, and separates from any other non-blank
+// predecessor.
+func activityNeedsLeadingSpace(prevText string) bool {
+	if strings.HasPrefix(prevText, userGutter()) {
+		return false
+	}
+	previous := prevText[strings.LastIndex(prevText, "\n")+1:]
+	return style.HasVisibleNonSpace(previous)
 }
 
-func spaceExpandedActivityBlocksWithCache(blocks []transcriptDisplayBlock, depthCache map[string]cachedActivityBlock) {
+// spaceActivityBlocks separates every activity block (folded or expanded) from
+// surrounding non-blank content: one blank line above when preceded by
+// non-blank non-prompt content (flush directly below a user prompt), and one
+// blank line below when followed by non-blank content. Keep boundary rows
+// inside the activity block so viewport anchoring and fold toggles never shift
+// the clicked header row.
+func spaceActivityBlocks(blocks []transcriptDisplayBlock) {
+	spaceActivityBlocksWithCache(blocks, nil)
+}
+
+func spaceActivityBlocksWithCache(blocks []transcriptDisplayBlock, depthCache map[string]cachedActivityBlock) {
 	for i := range blocks {
 		block := &blocks[i]
-		if !block.isActivity() || (!block.openFirst && !block.openLast) {
+		if !block.isActivity() || block.text == "" {
 			continue
 		}
 		before, after := "", ""
-		if block.openFirst && i > 0 && !strings.HasPrefix(blocks[i-1].text, userGutter()) {
-			previous := blocks[i-1].text
-			previous = previous[strings.LastIndex(previous, "\n")+1:]
-			if style.HasVisibleNonSpace(previous) {
-				before = "\n"
-				block.activityShift++
-			}
+		if i > 0 && activityNeedsLeadingSpace(blocks[i-1].text) {
+			before = "\n"
+			block.activityShift++
 		}
-		if block.openLast && i+1 < len(blocks) {
+		if i+1 < len(blocks) {
 			next, _, _ := strings.Cut(blocks[i+1].text, "\n")
 			if style.HasVisibleNonSpace(next) && !strings.HasSuffix(block.text, "\n") {
 				after = "\n"

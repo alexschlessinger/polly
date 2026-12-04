@@ -1,20 +1,17 @@
 package main
 
 import (
-	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
 	"os"
 	"strings"
 	"time"
-	"unicode"
 
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/style"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnfmt"
 	"github.com/alexschlessinger/pollytool/llm"
 	"github.com/alexschlessinger/pollytool/messages"
-	ui "github.com/metaspartan/gotui/v5"
 	"golang.org/x/term"
 )
 
@@ -76,9 +73,9 @@ type lineActivity struct {
 	lastTPUpdated time.Time
 	loggedLabel   string
 	notice        string
+	noticeAlert   bool
 	outcome       turnfmt.Outcome
 	lastText      string
-	imageCaps     outputCapabilities
 	active        []lineActivityItem
 	tools, images int
 	launches      []*lineAgentProgress
@@ -122,7 +119,6 @@ func (ui *lineTurnUI) startActivityLocked() {
 		model:       ui.model,
 		modelSpeed:  ui.modelSpeed,
 		agg:         ui.agg,
-		imageCaps:   resolveOutputCapabilities(conversationModeOneShot, false, ui.stderrTTY, columns, os.Getenv),
 	}
 	if !ui.interactive && ui.activity.caps.live {
 		ui.fx = newLineTerminalFX(ui.errWriter, os.Getenv)
@@ -289,38 +285,40 @@ func mutedField(label string, optional bool) turnfmt.DockField {
 	return turnfmt.DockField{Raw: label, Rendered: style.Styled(label, "muted", ""), Optional: optional}
 }
 
-// statusTextLocked finishes one plain status line for stderr: the only color
-// is the alert red on a failure (a "✗" part) or a warning, so those stand out
-// from the metadata around them. Everything else prints as written.
-func (u *lineTurnUI) statusTextLocked(text string) string {
-	if u.activity == nil || !u.activity.caps.color {
+type statusSegment struct {
+	text  string
+	alert bool
+}
+
+type statusLine struct {
+	indent   string
+	segments []statusSegment
+}
+
+// paintAlertText wraps the non-space body of text in alert red, leaving any
+// leading indentation plain.
+func paintAlertText(text string) string {
+	body := strings.TrimLeft(text, " ")
+	if body == "" {
 		return text
 	}
-	return alertStatusLine(text)
+	return text[:len(text)-len(body)] + "\x1b[31m" + body + "\x1b[0m"
 }
 
-// alertStatusLine paints the failure or warning parts of a status line red,
-// leaving their indentation and the separators plain.
-func alertStatusLine(text string) string {
-	parts := strings.Split(text, " · ")
-	for i, part := range parts {
-		body := strings.TrimLeft(part, " ")
-		if !strings.Contains(body, "✗") && !strings.HasPrefix(body, "Warning:") {
-			continue
+// formatStatusLine renders one plain status line for stderr: alert segments
+// are painted red when color is enabled, while indentation, separators, and
+// non-alert segments print as written.
+func formatStatusLine(line statusLine, color bool) string {
+	var out strings.Builder
+	out.WriteString(line.indent)
+	for i, seg := range line.segments {
+		if i > 0 {
+			out.WriteString(" · ")
 		}
-		parts[i] = part[:len(part)-len(body)] + "\x1b[31m" + body + "\x1b[0m"
-	}
-	return strings.Join(parts, " · ")
-}
-
-// plainStatusText flattens gotui style markup to its text. Status rows are
-// composed with the TUI's field builders and share their fitting rules, but
-// stderr ignores the theme.
-func plainStatusText(markup string) string {
-	var out bytes.Buffer
-	for _, cell := range style.ParseCells(markup, ui.StyleClear) {
-		if !unicode.IsControl(cell.Rune) {
-			out.WriteRune(cell.Rune)
+		if color && seg.alert {
+			out.WriteString(paintAlertText(seg.text))
+		} else {
+			out.WriteString(seg.text)
 		}
 	}
 	return out.String()
@@ -354,15 +352,33 @@ func (ui *lineTurnUI) pauseActivity() {
 	}
 }
 
-func (ui *lineTurnUI) activityLineLocked(text string) {
+func (ui *lineTurnUI) activityLineLocked(text string, alert bool) {
+	ui.activitySegmentsLocked("", statusSegment{text: text, alert: alert})
+}
+
+func (ui *lineTurnUI) activitySegmentsLocked(indent string, segments ...statusSegment) {
+	cleaned := make([]statusSegment, len(segments))
+	anyAlert := false
+	for i, seg := range segments {
+		cleaned[i] = statusSegment{
+			text:  turnfmt.CleanActivityText(seg.text),
+			alert: seg.alert,
+		}
+		if seg.alert {
+			anyAlert = true
+		}
+	}
+	line := statusLine{indent: indent, segments: cleaned}
 	if !ui.interactive {
 		if a := ui.activity; a != nil && !a.stopped {
-			a.notice = turnfmt.CleanActivityText(text)
+			a.notice = formatStatusLine(line, false)
+			a.noticeAlert = anyAlert
 			ui.renderActivityLocked()
 		}
 		return
 	}
-	ui.statusLineLocked(ui.statusTextLocked(turnfmt.CleanActivityText(text)))
+	color := ui.activity != nil && ui.activity.caps.color
+	ui.statusLineLocked(formatStatusLine(line, color))
 }
 
 // statusLineLocked prints one settled, already rendered line to stderr.
@@ -401,6 +417,7 @@ func (ui *lineTurnUI) activityStateLocked(state turnfmt.State, toolName string) 
 	a.bankThinking()
 	a.state, a.toolName = state, toolName
 	a.notice = ""
+	a.noticeAlert = false
 	if state == turnfmt.StateWaiting && prevLabel != "" && a.waitingHold > 0 {
 		a.heldLabel = prevLabel
 		a.heldUntil = time.Now().Add(a.waitingHold)
@@ -430,7 +447,7 @@ func (ui *lineTurnUI) logStateLocked() {
 		return
 	}
 	a.loggedLabel = label
-	ui.activityLineLocked(label)
+	ui.activityLineLocked(label, false)
 }
 
 // bankThinking folds an open reasoning stretch into the turn's thought time.
@@ -513,7 +530,10 @@ func (ui *lineTurnUI) activityToolEndLocked(scope, prefix string, call messages.
 	// probe or retry internally and finish cleanly, while real worker failures
 	// surface in the agent summary.
 	if pres.outcome != toolOutcomeOK && (ui.interactive || scope == "") {
-		ui.activityLineLocked("  ✗ " + prefix + toolDisplayName(call.Name) + " · " + pres.meta())
+		ui.activitySegmentsLocked("  ",
+			statusSegment{text: "✗ " + prefix + toolDisplayName(call.Name), alert: true},
+			statusSegment{text: pres.meta()},
+		)
 	}
 }
 
@@ -859,7 +879,7 @@ func (c *lineChildActivity) warning(text string) {
 	if c.ui.activity.stopped || c.completed {
 		return
 	}
-	c.ui.activityLineLocked("Warning: " + c.prefix + text)
+	c.ui.activityLineLocked("Warning: "+c.prefix+text, true)
 	c.ui.renderActivityLocked()
 }
 
@@ -939,7 +959,7 @@ func (c *lineChildActivity) media(images []style.Image) {
 	}
 	c.launch.images += len(images)
 	for _, img := range images {
-		c.ui.activityLineLocked("    " + c.prefix + style.ImageCaptionText(img))
+		c.ui.activityLineLocked("    "+c.prefix+style.ImageCaptionText(img), false)
 	}
 	c.ui.renderActivityLocked()
 }
@@ -976,7 +996,10 @@ func (ui *lineTurnUI) finishActivityLocked() {
 		if child := a.scopes[item.scope]; child != nil {
 			prefix = child.prefix
 		}
-		ui.activityLineLocked("  ✗ " + prefix + toolDisplayName(item.name) + " · unfinished")
+		ui.activitySegmentsLocked("  ",
+			statusSegment{text: "✗ " + prefix + toolDisplayName(item.name), alert: true},
+			statusSegment{text: "unfinished"},
+		)
 	}
 	if a.outcome == turnfmt.OutcomeNone {
 		a.outcome = turnfmt.OutcomeFailed

@@ -6,14 +6,15 @@ import (
 	"slices"
 	"strings"
 	"unicode"
-
-	rw "github.com/mattn/go-runewidth"
 )
 
 const (
 	// Image markers live only between Markdown rendering and the transcript
 	// cell pass. They are replaced with blank cells before gotui reaches the
 	// terminal; the native renderer uses their row and column as its anchor.
+	// Although U+E000..U+E0FF sits in the East-Asian-ambiguous Private Use
+	// Area (see style.go), widthCondition pins EastAsianWidth to false and
+	// RuneWidth always measures image markers as width 1.
 	transcriptImageMarkerBase rune = '\ue000'
 	MaxImagesPerBlock              = 256
 	// The marker range must stop short of the styled-literal bracket runes
@@ -230,12 +231,12 @@ func RenderInspectionImageStrips(images []Image, cols []int, width int) string {
 		rows := 0
 		for i, img := range strip {
 			caption := stripCaption(img, slots[i])
-			captions[i], captionWidths[i] = Styled(caption, "muted", ""), rw.StringWidth(caption)
+			captions[i], captionWidths[i] = Styled(caption, "muted", ""), StringWidth(caption)
 			if img.Path == "" && img.Embedded == "" {
 				continue
 			}
 			markers[i] = string(ImageMarker(start + i))
-			markerWidths[i] = rw.StringWidth(markers[i])
+			markerWidths[i] = StringWidth(markers[i])
 			_, maxRows := ImageBounds(img)
 			rows = max(rows, maxRows)
 		}
@@ -254,7 +255,7 @@ func RenderInspectionImageStrips(images []Image, cols []int, width int) string {
 func stripCaption(img Image, cols int) string {
 	label := imageLabel(img)
 	if img.Width > 0 && img.Height > 0 {
-		if full := fmt.Sprintf("%s · %d×%d", label, img.Width, img.Height); rw.StringWidth(full) <= cols {
+		if full := fmt.Sprintf("%s · %d×%d", label, img.Width, img.Height); StringWidth(full) <= cols {
 			return full
 		}
 	}
@@ -273,12 +274,4 @@ func stripRow(cells []string, widths, slots []int) string {
 		b.WriteString(cell)
 	}
 	return b.String()
-}
-
-// Truncate keeps the first line of s within width cells, marking the cut.
-func Truncate(s string, width int) string {
-	if i := strings.IndexByte(s, '\n'); i >= 0 {
-		s = s[:i]
-	}
-	return rw.Truncate(s, width, "...")
 }

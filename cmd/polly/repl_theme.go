@@ -364,7 +364,7 @@ func replThemeCommand(ctx *replCommandContext, args []string) replCommandResult 
 	if len(args) > 2 {
 		return replCommandResult{err: ctx.replyLine("usage: /theme [name]")}
 	}
-	if ctx == nil || ctx.themeCommand == nil {
+	if ctx == nil || ctx.managed == nil {
 		// The line frontend has no color table of its own and no tick to
 		// reload on, so it must not silently apply a theme it cannot keep.
 		return replCommandResult{err: ctx.replyLine("theme switching unavailable")}
@@ -373,7 +373,7 @@ func replThemeCommand(ctx *replCommandContext, args []string) replCommandResult 
 	if len(args) == 2 {
 		name = args[1]
 	}
-	return replCommandResult{err: ctx.replyLines(ctx.themeCommand(name))}
+	return replCommandResult{err: ctx.replyLines(ctx.managed.themeCommand(name))}
 }
 
 // completeThemeCommand offers the names /theme accepts: the built-in presets

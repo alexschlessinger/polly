@@ -3,7 +3,6 @@ package style
 import (
 	"unicode"
 
-	rw "github.com/mattn/go-runewidth"
 	ui "github.com/metaspartan/gotui/v5"
 )
 
@@ -299,7 +298,7 @@ func TextWidth(s string) int {
 				continue
 			}
 			r, _ = styledLiteralRune(r)
-			if w := rw.RuneWidth(r); w > 0 {
+			if w := RuneWidth(r); w > 0 {
 				width += w
 			}
 		}
@@ -309,7 +308,7 @@ func TextWidth(s string) int {
 				continue
 			}
 			r, _ = styledLiteralRune(r)
-			if w := rw.RuneWidth(r); w > 0 {
+			if w := RuneWidth(r); w > 0 {
 				width += w
 			}
 		}
@@ -327,10 +326,7 @@ func CellsWidth(cells []ui.Cell) int {
 }
 
 func CellWidth(cell ui.Cell) int {
-	if cell.Rune >= 0x20 && cell.Rune < 0x7f {
-		return 1
-	}
-	width := rw.RuneWidth(cell.Rune)
+	width := RuneWidth(cell.Rune)
 	if width < 0 {
 		return 0
 	}

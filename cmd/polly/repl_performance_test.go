@@ -180,8 +180,8 @@ func buildHistoryModelWithCallIDs(turns int, callID func(int) string) *replModel
 
 func TestStreamingFastPathMatchesFullRebuild(t *testing.T) {
 	m := buildHistoryModelForStreamBench(8)
-	// Open the last historical activity block so the openLast boundary check
-	// immediately above the streaming block is also exercised.
+	// Expand the last historical activity block so the activity boundary check
+	// immediately above the streaming block is exercised alongside expanded rows.
 	m.depth = depthExpanded
 	m.busy = true
 	m.state = turnfmt.StateStreaming

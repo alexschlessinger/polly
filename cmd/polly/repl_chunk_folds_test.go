@@ -17,7 +17,7 @@ import (
 // paintChunks lays the transcript out at width and records the chunk headers
 // a frame holding all of it shows, as painting does.
 func paintChunks(m *replModel, width int) []disclosurePlacement {
-	rows := (conversationView{}).Rows(m, width)
+	rows := m.paintTranscriptRows(width)
 	m.disclosurePlacements[turnfmt.ActivityAll] = m.visibleDisclosurePlacements(fullViewport(len(rows), width), turnfmt.ActivityAll)
 	return m.disclosurePlacements[turnfmt.ActivityAll]
 }
@@ -287,7 +287,7 @@ func TestCtrlOAppliesTheOtherStateAndClearsHandFolds(t *testing.T) {
 	// A chunk above or below the screen does not count: with only the hand
 	// opened chunk in view, expanding would change nothing a reader can see.
 	clickHeader(t, m, width, keys[0])
-	rows := (conversationView{}).Rows(m, width)
+	rows := m.paintTranscriptRows(width)
 	header := chunkHit(t, m, func(p disclosurePlacement) bool { return p.key == keys[0] })
 	onScreen := transcriptViewport{start: header.Y, end: header.Y + 2, width: width}
 	if onScreen.end > len(rows) {
@@ -366,7 +366,7 @@ func TestHundredCallsStayBehindOneHeaderUntilAsked(t *testing.T) {
 	}
 	keys, _ := foldStates(m, width)
 	clickHeader(t, m, width, keys[0])
-	rows := (conversationView{}).Rows(m, width)
+	rows := m.paintTranscriptRows(width)
 	text := transcriptRowsText(rows)
 	if len(text) != 2+100 || text[1] != "▾ Read 100 files" {
 		t.Fatalf("open: %d rows under %q", len(text), text[1])

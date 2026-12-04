@@ -44,6 +44,7 @@ const (
 	floatTheme
 	floatHelp
 	floatLogin
+	floatApproval
 )
 
 // panelOrder is the canonical top-to-bottom column order for dockable panels
@@ -114,6 +115,7 @@ var (
 	themeWant    = floatWant{columns: 64, rows: 18, least: [2]float64{0.35, 0.30}, most: [2]float64{0.70, 0.75}, center: true}
 	helpWant     = floatWant{columns: 92, rows: 26, least: [2]float64{0.55, 0.40}, most: [2]float64{0.92, 0.85}, center: true}
 	loginWant    = floatWant{columns: 90, rows: 16, least: [2]float64{0.55, 0.30}, most: [2]float64{0.92, 0.70}, center: true}
+	approvalWant = floatWant{columns: 90, rows: 16, least: [2]float64{0.50, 0.25}, most: [2]float64{0.92, 0.80}, center: true}
 
 	panelSpecs = map[floatKind]panelSpec{
 		floatChecklist: {kind: floatChecklist, name: "todo", label: "polly todo", want: checklistWant},
@@ -142,6 +144,12 @@ func dynamicAskWant(q panes.Question) floatWant {
 	return w
 }
 
+func dynamicApprovalWant(bodyRows, itemCount int) floatWant {
+	w := approvalWant
+	w.rows = min(26, max(10, bodyRows+itemCount+5))
+	return w
+}
+
 func dialogLabelFor(kind floatKind, m *replModal) string {
 	switch kind {
 	case floatSetup:
@@ -152,6 +160,8 @@ func dialogLabelFor(kind floatKind, m *replModal) string {
 		return "polly theme"
 	case floatLogin:
 		return "polly login"
+	case floatApproval:
+		return "polly approval"
 	case floatHelp:
 		if m != nil && m.title != "" {
 			return "polly " + strings.ToLower(m.title)
@@ -700,8 +710,9 @@ func (r *managedREPL) failFloat(p *satellitePane, err error) {
 		}
 		return
 	}
+	wasDocked := p.docked
 	what := "floating window"
-	if p.docked {
+	if wasDocked {
 		r.panes.dockless, what = true, "pane"
 	} else {
 		r.panes.floatless = true
@@ -711,6 +722,15 @@ func (r *managedREPL) failFloat(p *satellitePane, err error) {
 	if p.blockID != "" {
 		r.closePaneBlock(p.blockID)
 		p.blockID = ""
+	}
+	if wasDocked && r.panes.hosts(p.panel.kind) {
+		if token, tokErr := newPaneToken(); tokErr == nil {
+			p.token = token
+			p.docked = false
+			if r.hostFloat(p, panelSpecs[p.panel.kind].label) {
+				return
+			}
+		}
 	}
 	r.model.mu.Lock()
 	defer r.model.mu.Unlock()

@@ -111,14 +111,15 @@ func (w *ownWindow) Draw(buf *ui.Buffer) {
 }
 
 // hosts reports whether a host outside polly's screen has a window to give
-// the panel kind: a pane where the user keeps that panel docked, a floating
-// window otherwise. A host may have one and not the other.
+// the panel kind: a pane where the user keeps that panel docked (falling back
+// to a floating window if docking is unavailable), or a floating window
+// otherwise. A host may have one and not the other.
 func (h *paneHost) hosts(kind floatKind) bool {
 	if _, ok := h.windows(); !ok {
 		return false
 	}
-	if h.docks[kind] {
-		return !h.dockless
+	if h.docks[kind] && !h.dockless {
+		return true
 	}
 	return !h.floatless
 }
@@ -318,7 +319,7 @@ func (r *managedREPL) syncPanels() {
 						panel.modal.sessions.current = r.visibleTab().viewID()
 					}
 				}
-				if p.own && h.docks[floatSessions] && h.hosts(floatSessions) {
+				if p.own && h.docks[floatSessions] && !h.dockless && h.hosts(floatSessions) {
 					r.model.mu.Lock()
 					m := panel.modal
 					r.endFloat(p, false)

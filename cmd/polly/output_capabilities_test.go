@@ -223,6 +223,32 @@ func TestResolveOutputCapabilitiesUsesDefaultWidth(t *testing.T) {
 	}
 }
 
+func TestResolveStderrMediaCapabilities(t *testing.T) {
+	ansi := outputCapabilities{surface: outputSurfaceLineANSI, imageProtocol: termimg.ProtocolKitty, columns: 100}
+	if got := resolveStderrMediaCapabilities(ansi, true, func(string) string {
+		t.Fatal("should reuse already-resolved ANSI capabilities without re-reading env")
+		return ""
+	}); got != ansi {
+		t.Fatalf("reused ANSI caps = %+v, want %+v", got, ansi)
+	}
+
+	raw := outputCapabilities{surface: outputSurfaceLineRaw, columns: 90}
+	if got := resolveStderrMediaCapabilities(raw, false, func(string) string {
+		t.Fatal("should not probe env when stderr is not a TTY")
+		return ""
+	}); got != raw {
+		t.Fatalf("non-TTY stderr caps = %+v, want %+v", got, raw)
+	}
+
+	got := resolveStderrMediaCapabilities(raw, true, mapGetenv(map[string]string{
+		"TERM":         "xterm-kitty",
+		"TERM_PROGRAM": "ghostty",
+	}))
+	if got.surface != outputSurfaceLineANSI || got.imageProtocol != termimg.ProtocolKitty {
+		t.Fatalf("raw stdout + kitty stderr caps = %+v", got)
+	}
+}
+
 func mapGetenv(env map[string]string) func(string) string {
 	return func(key string) string { return env[key] }
 }

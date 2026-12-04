@@ -23,12 +23,12 @@ func TestPreferenceShortcutsAreCompatibilityOnly(t *testing.T) {
 		}
 	}
 	openedKeys := false
-	dispatchDefaultCommandForTest(t, "/keys", &replCommandContext{openKeyManager: func() { openedKeys = true }})
+	dispatchDefaultCommandForTest(t, "/keys", &replCommandContext{managed: &testManagedCommandUI{onOpenKeyManager: func() { openedKeys = true }}})
 	if !openedKeys {
 		t.Fatal("/keys no longer opens the setup form at the key override")
 	}
 	openedSetup := false
-	dispatchDefaultCommandForTest(t, "/model", &replCommandContext{openSetup: func() { openedSetup = true }})
+	dispatchDefaultCommandForTest(t, "/model", &replCommandContext{managed: &testManagedCommandUI{onOpenSetupForm: func() { openedSetup = true }}})
 	if !openedSetup {
 		t.Fatal("/model no longer routes through /setup")
 	}
@@ -85,7 +85,7 @@ func TestPreferenceChangesRejectInvalidValuesAndFailedSaves(t *testing.T) {
 			r.state = &conversationState{session: testAcquireSession(t, store, "settings-failure"), settings: initial}
 			ctx := newManagedReplCommandContext(r)
 			applied := 0
-			ctx.settingsApplied = func(bool) { applied++ }
+			ctx.managed = &testManagedCommandUI{onSettingsApplied: func(bool) { applied++ }}
 			var err error
 			if viaSetup {
 				// The valid draft model must not land if the host is invalid.

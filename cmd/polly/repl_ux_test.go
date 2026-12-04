@@ -155,9 +155,9 @@ func TestInlineActivityIsTheSpaceUnderAUserPrompt(t *testing.T) {
 	m.finishAssistantBlock("")
 	m.renderPendingMarkdown()
 	got := transcriptRowsText(m.transcriptRows(80))
-	if len(got) != 3 || got[0] != "▎ explain the layout" || !strings.HasPrefix(got[1], thoughtGlyph+" Thought") ||
-		!strings.Contains(got[2], "joins blocks") {
-		t.Fatalf("rows = %#v, want the activity row between prompt and reply", got)
+	if len(got) != 4 || got[0] != "▎ explain the layout" || !strings.HasPrefix(got[1], thoughtGlyph+" Thought") ||
+		got[2] != "" || !strings.Contains(got[3], "joins blocks") {
+		t.Fatalf("rows = %#v, want the activity row flush below prompt and separated from reply", got)
 	}
 }
 
@@ -1186,7 +1186,7 @@ func TestTranscriptVisualCacheReusesUnchangedBlocks(t *testing.T) {
 	m.appendLine("a stable earlier transcript block")
 	m.appendToolStartLine("1", "bash sleep 30")
 	rows1 := m.transcriptRows(80)
-	if len(rows1) != 2 || len(m.visual.blocks[0].rows[0]) == 0 {
+	if len(rows1) != 3 || len(m.visual.blocks[0].rows[0]) == 0 {
 		t.Fatalf("cache fixture rows = %#v", rows1)
 	}
 	staticCell := &m.visual.blocks[0].rows[0][0]
@@ -1205,7 +1205,7 @@ func TestTranscriptVisualCacheReusesUnchangedBlocks(t *testing.T) {
 		t.Fatal("same-row-count tool update rebuilt the full visual row index")
 	}
 	// The folded header names the call in flight, without its row or clock.
-	if shown := strings.Join(transcriptRowsText(rows2), "\n"); shown != "a stable earlier transcript block\n▸ Using bash sleep 30" {
+	if shown := strings.Join(transcriptRowsText(rows2), "\n"); shown != "a stable earlier transcript block\n\n▸ Using bash sleep 30" {
 		t.Fatalf("folded inline tool block wrong: %q", shown)
 	}
 	record := m.currentToolDisclosure()

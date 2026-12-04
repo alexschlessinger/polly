@@ -297,7 +297,7 @@ func sandboxProfileForget(ctx *replCommandContext, args []string) string {
 // notifySandboxChanged lets the interactive REPL refresh what shows the
 // sandbox posture after /sandbox changed the profile.
 func (ctx *replCommandContext) notifySandboxChanged() {
-	if ctx != nil && ctx.sandboxChanged != nil {
-		ctx.sandboxChanged()
+	if ctx != nil && ctx.managed != nil {
+		ctx.managed.refreshSandboxPosture()
 	}
 }

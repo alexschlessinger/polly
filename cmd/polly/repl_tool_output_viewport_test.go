@@ -97,7 +97,7 @@ func newViewportOutputFixture(t *testing.T, pane string, count int, dense, detai
 func (f viewportOutputFixture) layout() (frameLayout, transcriptViewport) {
 	l := f.r.frameLayoutFor(160, 36)
 	if f.state == nil {
-		rows := (conversationView{}).Rows(f.m, l.mainWidth())
+		rows := f.m.paintTranscriptRows(l.mainWidth())
 		top, pin := f.m.settleScroll(len(rows), l.transcriptHeight)
 		overlay := 0
 		if f.m.activityTicker(len(rows), top, l.transcriptHeight) != "" {
@@ -109,7 +109,7 @@ func (f viewportOutputFixture) layout() (frameLayout, transcriptViewport) {
 	inner := l.chrome.inner
 	header := f.r.inspectorHeader(g.width, inner.Dy(), inner.Min.X, inner.Min.Y)
 	height := max(0, inner.Dy()-header.rows)
-	rows := (conversationView{}).Rows(f.m, g.width)
+	rows := f.m.paintTranscriptRows(g.width)
 	top := f.state.top
 	if f.state.follow {
 		top = max(0, len(rows)-height)

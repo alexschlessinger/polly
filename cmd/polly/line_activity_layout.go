@@ -8,7 +8,6 @@ import (
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/style"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnfmt"
 	"github.com/alexschlessinger/pollytool/llm"
-	rw "github.com/mattn/go-runewidth"
 )
 
 // formatStatusModel formats the bare model name with its paid speed badge
@@ -38,7 +37,7 @@ func renderLineActivityRows(activity, status []turnfmt.DockField, width int) []s
 				continue
 			}
 			rowWidth := width
-			withoutIndent := rw.StringWidth(field.Raw)+2 > width
+			withoutIndent := style.StringWidth(field.Raw)+2 > width
 			if withoutIndent {
 				rowWidth += 2
 			}
@@ -92,9 +91,9 @@ func liveFieldGroupWidth(fields []liveStatusField) int {
 	if len(fields) == 0 {
 		return 0
 	}
-	width := (len(fields) - 1) * rw.StringWidth(" · ")
+	width := (len(fields) - 1) * style.StringWidth(" · ")
 	for _, f := range fields {
-		width += rw.StringWidth(f.text)
+		width += style.StringWidth(f.text)
 	}
 	return width
 }
@@ -115,18 +114,24 @@ func formatLiveElapsed(d time.Duration) string {
 	return fmt.Sprintf("%5s", liveElapsed(d))
 }
 
+const liveTokPerSecWidth = 10
+
 // formatLiveTokPerSec pads live throughput to 10 columns (" ~84 tok/s",
-// "~102 tok/s", "  98 tok/s") and holds the slot with "   — tok/s" while an
-// attached turnAggregate is waiting for its first sample, keeping model and
-// elapsed columns stationary from turn start.
+// "~102 tok/s", "  98 tok/s") and holds the slot with "— tok/s" padded through
+// the same width rule while an attached turnAggregate is waiting for its first
+// sample, keeping model and elapsed columns stationary from turn start.
 func formatLiveTokPerSec(tp turnfmt.Throughput, hasAgg bool) string {
-	if s := turnfmt.FormatTokPerSec(tp); s != "" {
-		return fmt.Sprintf("%10s", s)
+	s := turnfmt.FormatTokPerSec(tp)
+	if s == "" {
+		if !hasAgg {
+			return ""
+		}
+		s = "— tok/s"
 	}
-	if hasAgg {
-		return "   — tok/s"
+	if pad := liveTokPerSecWidth - style.StringWidth(s); pad > 0 {
+		return strings.Repeat(" ", pad) + s
 	}
-	return ""
+	return s
 }
 
 // formatLiveCost keeps the live line's cost width fixed to cents with a
@@ -140,10 +145,12 @@ func formatLiveCost(cost turnfmt.Cost) string {
 	return fmt.Sprintf("%1s$%.2f", turnfmt.EstimateMark(cost.Estimated), cost.USD)
 }
 
-// dimStatusLine paints a settled status line in calm ANSI dim, breaking out to
-// alert red only for failure ("✗") or warning ("Warning:") segments.
-func dimStatusLine(text string) string {
-	parts := strings.Split(text, " · ")
+// formatDimStatusLine paints a settled status line in calm ANSI dim, breaking
+// out to alert red only for explicitly marked alert segments.
+func formatDimStatusLine(line statusLine, color bool) string {
+	if !color {
+		return formatStatusLine(line, false)
+	}
 	var out strings.Builder
 	dimOpen := false
 	openDim := func() {
@@ -158,25 +165,195 @@ func dimStatusLine(text string) string {
 			dimOpen = false
 		}
 	}
-	for i, part := range parts {
+	if line.indent != "" {
+		if len(line.segments) > 0 && line.segments[0].alert {
+			out.WriteString(line.indent)
+		} else {
+			openDim()
+			out.WriteString(line.indent)
+		}
+	}
+	for i, seg := range line.segments {
 		if i > 0 {
 			openDim()
 			out.WriteString(" · ")
 		}
-		body := strings.TrimLeft(part, " ")
-		if strings.Contains(body, "✗") || strings.HasPrefix(body, "Warning:") {
+		if seg.alert {
 			closeDim()
-			out.WriteString(part[:len(part)-len(body)])
-			out.WriteString("\x1b[31m")
-			out.WriteString(body)
-			out.WriteString("\x1b[0m")
+			out.WriteString(paintAlertText(seg.text))
 			continue
 		}
 		openDim()
-		out.WriteString(part)
+		out.WriteString(seg.text)
 	}
 	closeDim()
 	return out.String()
+}
+
+func settledFieldsWidth(fields []turnfmt.DockField, indent string) int {
+	if len(fields) == 0 {
+		return 0
+	}
+	width := style.StringWidth(indent) + (len(fields)-1)*style.StringWidth(" · ")
+	for _, f := range fields {
+		width += style.StringWidth(f.Raw)
+	}
+	return width
+}
+
+func statusLineWidth(line statusLine) int {
+	if len(line.segments) == 0 {
+		return style.StringWidth(line.indent)
+	}
+	width := style.StringWidth(line.indent) + (len(line.segments)-1)*style.StringWidth(" · ")
+	for _, seg := range line.segments {
+		width += style.StringWidth(seg.text)
+	}
+	return width
+}
+
+func clipStatusLine(line statusLine, width int) statusLine {
+	if width <= 0 {
+		return statusLine{}
+	}
+	if statusLineWidth(line) <= width {
+		return line
+	}
+	ellipsisW := style.StringWidth("…")
+	if width <= ellipsisW {
+		return statusLine{segments: []statusSegment{{text: style.Truncate("…", width, "")}}}
+	}
+	budget := width - ellipsisW
+	indentW := style.StringWidth(line.indent)
+	if indentW > budget {
+		return statusLine{indent: style.Truncate(line.indent, budget, "") + "…"}
+	}
+	used := indentW
+	sepW := style.StringWidth(" · ")
+	kept := make([]statusSegment, 0, len(line.segments))
+	for i, seg := range line.segments {
+		if i > 0 {
+			if used+sepW > budget {
+				if len(kept) > 0 {
+					kept[len(kept)-1].text += "…"
+				}
+				break
+			}
+			used += sepW
+		}
+		segW := style.StringWidth(seg.text)
+		if used+segW > budget {
+			kept = append(kept, statusSegment{
+				text:  style.Truncate(seg.text, budget-used, "") + "…",
+				alert: seg.alert,
+			})
+			break
+		}
+		kept = append(kept, seg)
+		used += segW
+	}
+	return statusLine{indent: line.indent, segments: kept}
+}
+
+func fitSettledStatusLine(fields []turnfmt.DockField, width int, indent string) statusLine {
+	if width <= 0 || len(fields) == 0 {
+		return statusLine{}
+	}
+	fields = append([]turnfmt.DockField(nil), fields...)
+	for settledFieldsWidth(fields, indent) > width {
+		removed := false
+		for i := len(fields) - 1; i >= 0; i-- {
+			if !fields[i].Optional {
+				continue
+			}
+			fields = append(fields[:i], fields[i+1:]...)
+			removed = true
+			break
+		}
+		if !removed {
+			break
+		}
+	}
+	hasProtected := false
+	for _, field := range fields {
+		if field.Protected {
+			hasProtected = true
+			break
+		}
+	}
+	if hasProtected {
+		for settledFieldsWidth(fields, indent) > width && len(fields) > 1 {
+			pick := -1
+			for i, f := range fields {
+				if !f.Protected {
+					pick = i
+					break
+				}
+			}
+			if pick < 0 {
+				break
+			}
+			excess := settledFieldsWidth(fields, indent) - width
+			f := fields[pick]
+			available := style.StringWidth(f.Raw) - excess
+			if available >= 3 {
+				f.Raw = style.Truncate(f.Raw, available, "…")
+				fields[pick] = f
+			} else {
+				fields = append(fields[:pick], fields[pick+1:]...)
+			}
+		}
+	}
+	var segments []statusSegment
+	for _, f := range fields {
+		if f.Outcome == turnfmt.OutcomeFailed {
+			segments = append(segments, statusSegment{text: "✗ failed", alert: true})
+			if f.Elapsed != "" {
+				segments = append(segments, statusSegment{text: f.Elapsed})
+			}
+			continue
+		}
+		if f.Raw != "" {
+			segments = append(segments, statusSegment{text: f.Raw})
+		}
+	}
+	return clipStatusLine(statusLine{indent: indent, segments: segments}, width)
+}
+
+func renderSettledStatusLines(activity, status []turnfmt.DockField, width int) []statusLine {
+	if len(status) > 0 && status[0].Elapsed != "" && turnfmt.DockFieldsWidth(status[:1]) > width {
+		primary := status[0]
+		var rows []statusLine
+		for _, field := range []turnfmt.DockField{lineOutcomeField(primary.Outcome, ""), mutedField(primary.Elapsed, false)} {
+			if field.Raw == "" {
+				continue
+			}
+			indent := "  "
+			if style.StringWidth(field.Raw)+style.StringWidth(indent) > width {
+				indent = ""
+			}
+			rows = append(rows, fitSettledStatusLine([]turnfmt.DockField{field}, width, indent))
+		}
+		return rows
+	}
+	all := append(append([]turnfmt.DockField(nil), activity...), status...)
+	if len(all) == 0 {
+		return nil
+	}
+	if turnfmt.DockFieldsWidth(all) <= width {
+		return []statusLine{fitSettledStatusLine(all, width, "  ")}
+	}
+	var rows []statusLine
+	for _, fields := range [][]turnfmt.DockField{activity, status} {
+		if len(fields) == 0 {
+			continue
+		}
+		row := fitSettledStatusLine(fields, width, "  ")
+		if len(row.segments) > 0 {
+			rows = append(rows, row)
+		}
+	}
+	return rows
 }
 
 // formatLiveStatusRow lays out the single live status line as a split row
@@ -193,7 +370,7 @@ func formatLiveStatusRow(left, right []liveStatusField, width int, color bool) s
 	const sep = " · "
 	const minGap = 2
 	const liveReservedLeftWidth = 22
-	indentW := rw.StringWidth(indent)
+	indentW := style.StringWidth(indent)
 
 	left = append([]liveStatusField(nil), left...)
 	right = append([]liveStatusField(nil), right...)
@@ -230,7 +407,7 @@ func formatLiveStatusRow(left, right []liveStatusField, width int, color bool) s
 	}
 	if liveFieldGroupWidth(left) > availLeft && len(left) > 0 {
 		if availLeft >= 3 && len(left) == 1 {
-			left[0].text = rw.Truncate(left[0].text, availLeft, "…")
+			left[0].text = style.Truncate(left[0].text, availLeft, "…")
 		} else if len(right) > 0 {
 			left = nil
 		}
@@ -262,12 +439,18 @@ func formatLiveStatusRow(left, right []liveStatusField, width int, color bool) s
 		}
 		plain.WriteString(f.text)
 	}
-	if rw.StringWidth(plain.String()) > width {
-		clipped := rw.Truncate(plain.String(), width, "…")
+	if style.StringWidth(plain.String()) > width {
+		clipped := style.Truncate(plain.String(), width, "…")
 		if !color {
 			return clipped
 		}
-		return alertStatusLine(clipped)
+		if len(left) > 0 && left[0].alert {
+			return paintAlertText(clipped)
+		}
+		if len(left) == 0 && len(right) > 0 {
+			return "\x1b[2m" + clipped + "\x1b[0m"
+		}
+		return clipped
 	}
 	if !color {
 		return plain.String()
@@ -275,21 +458,10 @@ func formatLiveStatusRow(left, right []liveStatusField, width int, color bool) s
 
 	var out strings.Builder
 	out.WriteString(indent)
-	isAlert := func(f liveStatusField) bool {
-		body := strings.TrimLeft(f.text, " ")
-		return f.alert || strings.Contains(body, "✗") || strings.HasPrefix(body, "Warning:")
-	}
-	paintAlert := func(text string) {
-		body := strings.TrimLeft(text, " ")
-		out.WriteString(text[:len(text)-len(body)])
-		out.WriteString("\x1b[31m")
-		out.WriteString(body)
-		out.WriteString("\x1b[0m")
-	}
 	for i, f := range left {
 		if i == 0 {
-			if isAlert(f) {
-				paintAlert(f.text)
+			if f.alert {
+				out.WriteString(paintAlertText(f.text))
 			} else {
 				out.WriteString(f.text)
 			}
@@ -297,9 +469,9 @@ func formatLiveStatusRow(left, right []liveStatusField, width int, color bool) s
 		}
 		out.WriteString("\x1b[2m")
 		out.WriteString(sep)
-		if isAlert(f) {
+		if f.alert {
 			out.WriteString("\x1b[0m")
-			paintAlert(f.text)
+			out.WriteString(paintAlertText(f.text))
 		} else {
 			out.WriteString(f.text)
 			out.WriteString("\x1b[0m")
@@ -329,7 +501,7 @@ func (a *lineActivity) liveRow(width int) string {
 		left = append(left, liveStatusField{
 			text:  notice,
 			drop:  1,
-			alert: strings.Contains(notice, "✗") || strings.HasPrefix(notice, "Warning:"),
+			alert: a.noticeAlert,
 		})
 	}
 	// Place variable-width counts on the left edge of the right-aligned block
@@ -395,14 +567,10 @@ func (ui *lineTurnUI) activityRowsLocked(settled bool) []string {
 	if field, ok := turnfmt.CostField(cost); ok {
 		status = append(status, field)
 	}
-	rows := renderLineActivityRows(activity, status, width)
-	for i := range rows {
-		plain := plainStatusText(rows[i])
-		if a.caps.color {
-			rows[i] = dimStatusLine(plain)
-		} else {
-			rows[i] = plain
-		}
+	lines := renderSettledStatusLines(activity, status, width)
+	rows := make([]string, len(lines))
+	for i, line := range lines {
+		rows[i] = formatDimStatusLine(line, a.caps.color)
 	}
 	return rows
 }

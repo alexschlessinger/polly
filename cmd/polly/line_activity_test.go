@@ -409,6 +409,111 @@ func TestLineActivityColorsOnlyFailuresAndWarnings(t *testing.T) {
 	}
 }
 
+func TestLineActivityAlertSeverityIsExplicitNotStringSniffed(t *testing.T) {
+	t.Run("interactive notices and captions containing alert glyphs stay plain", func(t *testing.T) {
+		ui, _, status := activityTestUI(t, true, &Config{})
+		ui.Stop()
+		t.Setenv("NO_COLOR", "")
+		status.Reset()
+		ui.Start()
+
+		ui.AppendNotice("check ✗ passed")
+		ui.AppendNotice("Warning: not a warning")
+		ui.AppendToolMedia(messages.ChatMessageToolCall{Name: "view_image"}, []style.Image{{Alt: "diagram ✗.png", Width: 8, Height: 4, Inspection: true}})
+		ui.AppendWarning("genuine warning")
+		call := messages.ChatMessageToolCall{ID: "1", Name: "bash"}
+		ui.AppendToolStart([]messages.ChatMessageToolCall{call})
+		ui.AppendToolEnd(call, "", time.Second, errors.New("boom"))
+		ui.SetTurnModel("provider/model-✗", "")
+		ui.SetTurnOutcome(messages.StopReasonError, errors.New("failed"))
+		ui.Stop()
+
+		got := status.String()
+		for _, nonAlert := range []string{"check ✗ passed", "Warning: not a warning", "diagram ✗.png", "model-✗"} {
+			if strings.Contains(got, "\x1b[31m"+nonAlert) {
+				t.Fatalf("non-alert text %q was painted alert red: %q", nonAlert, got)
+			}
+		}
+		if strings.Contains(got, "\x1b[31mviewed · diagram ✗.png") {
+			t.Fatalf("image caption containing ✗ was painted alert red: %q", got)
+		}
+		for _, wantAlert := range []string{
+			"\x1b[31mWarning: genuine warning\x1b[0m\n",
+			"  \x1b[31m✗ bash\x1b[0m · failed\n",
+			"\x1b[31m✗ failed\x1b[0m",
+		} {
+			if !strings.Contains(got, wantAlert) {
+				t.Fatalf("genuine alert %q missing from output: %q", wantAlert, got)
+			}
+		}
+	})
+
+	t.Run("live row respects explicit alert flag only", func(t *testing.T) {
+		plainRow := formatLiveStatusRow(
+			[]liveStatusField{
+				{text: "⠋ waiting", drop: 0, alert: false},
+				{text: "check ✗ · Warning: nope", drop: 1, alert: false},
+			},
+			[]liveStatusField{{text: "   1s", drop: 0}},
+			80,
+			true,
+		)
+		if strings.Contains(plainRow, "\x1b[31m") {
+			t.Fatalf("non-alert live row painted red: %q", plainRow)
+		}
+		alertRow := formatLiveStatusRow(
+			[]liveStatusField{
+				{text: "⠋ waiting", drop: 0, alert: false},
+				{text: "Warning: real", drop: 1, alert: true},
+			},
+			[]liveStatusField{{text: "   1s", drop: 0}},
+			80,
+			true,
+		)
+		if !strings.Contains(alertRow, "\x1b[31mWarning: real\x1b[0m") {
+			t.Fatalf("explicit alert live row missing red: %q", alertRow)
+		}
+	})
+
+	t.Run("one-shot live notice carries explicit alert severity", func(t *testing.T) {
+		t.Setenv("TERM", "xterm-256color")
+		t.Setenv("NO_COLOR", "")
+		ui := newLineTurnUIWithCapabilities(&Config{}, nil, outputCapabilities{columns: 100})
+		var answer, status bytes.Buffer
+		ui.writer, ui.errWriter = &answer, &status
+		ui.stderrTTY = true
+		ui.Start()
+		t.Cleanup(ui.Stop)
+
+		ui.AppendNotice("output contains ✗ and Warning: prefix")
+		ui.toolMu.Lock()
+		nonAlertRows := ui.activityRowsLocked(false)
+		ui.toolMu.Unlock()
+		if len(nonAlertRows) != 1 || strings.Contains(nonAlertRows[0], "\x1b[31m") {
+			t.Fatalf("one-shot non-alert notice painted red: %q", nonAlertRows)
+		}
+
+		ui.AppendWarning("disk full")
+		ui.toolMu.Lock()
+		alertRows := ui.activityRowsLocked(false)
+		ui.toolMu.Unlock()
+		if len(alertRows) != 1 || !strings.Contains(alertRows[0], "\x1b[31mWarning: disk full\x1b[0m") {
+			t.Fatalf("one-shot warning missing red: %q", alertRows)
+		}
+	})
+}
+
+func TestFormatLiveTokPerSecPlaceholderMatchesWidth(t *testing.T) {
+	placeholder := formatLiveTokPerSec(turnfmt.Throughput{}, true)
+	sample := formatLiveTokPerSec(turnfmt.Throughput{TokensPerSec: 84, Known: true, Estimated: true}, true)
+	if lineOutputWidth(placeholder) != liveTokPerSecWidth || lineOutputWidth(sample) != liveTokPerSecWidth {
+		t.Fatalf("widths placeholder=%d (%q) sample=%d (%q), want %d", lineOutputWidth(placeholder), placeholder, lineOutputWidth(sample), sample, liveTokPerSecWidth)
+	}
+	if got := formatLiveTokPerSec(turnfmt.Throughput{}, false); got != "" {
+		t.Fatalf("without aggregate got %q, want empty", got)
+	}
+}
+
 // The live row is one calm line: the busy label, optional model, counts,
 // whole-second elapsed time, aggregate tok/s, and total cost. Raw token counts
 // and the thought timer wait for the settled trailer, and a narrow terminal
