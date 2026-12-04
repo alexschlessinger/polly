@@ -27,8 +27,9 @@ type remoteBackend struct {
 	environ []string
 	cwd     string
 
-	mu      sync.Mutex
-	workers map[string]*remoteWorker
+	mu         sync.Mutex
+	workers    map[string]*remoteWorker
+	byProvider map[string]*remoteWorker
 	// store reads sessions through the worker of the launch's own model.
 	store  *control.RPCStore
 	closed bool
@@ -73,7 +74,7 @@ func newRemoteBackend(config *Config) (*remoteBackend, error) {
 	if real, err := filepath.EvalSymlinks(cwd); err == nil {
 		cwd = real
 	}
-	b := &remoteBackend{target: target, config: config, environ: os.Environ(), cwd: cwd, workers: map[string]*remoteWorker{}}
+	b := &remoteBackend{target: target, config: config, environ: os.Environ(), cwd: cwd, workers: map[string]*remoteWorker{}, byProvider: map[string]*remoteWorker{}}
 	b.store = control.NewRPCStore(b.storeClient)
 	return b, nil
 }
@@ -105,7 +106,19 @@ func (b *remoteBackend) workerFor(ctx context.Context, model string) (*remoteWor
 	if err := validateBackendModel(model); err != nil {
 		return nil, err
 	}
-	boot, err := control.Prepare(ctx, b.launchOptions(providerOf(model)))
+	provider := providerOf(model)
+	b.mu.Lock()
+	if b.closed {
+		b.mu.Unlock()
+		return nil, errBackendClosed
+	}
+	if w := b.byProvider[provider]; w != nil {
+		b.mu.Unlock()
+		return w, nil
+	}
+	b.mu.Unlock()
+
+	boot, err := control.Prepare(ctx, b.launchOptions(provider))
 	if err != nil {
 		return nil, err
 	}
@@ -116,10 +129,21 @@ func (b *remoteBackend) workerFor(ctx context.Context, model string) (*remoteWor
 	}
 	key := boot.Start.Setup.Key
 	if w := b.workers[key]; w != nil {
+		if b.byProvider == nil {
+			b.byProvider = map[string]*remoteWorker{}
+		}
+		b.byProvider[provider] = w
 		return w, nil
 	}
 	w := &remoteWorker{backend: b, boot: boot}
+	if b.workers == nil {
+		b.workers = map[string]*remoteWorker{}
+	}
+	if b.byProvider == nil {
+		b.byProvider = map[string]*remoteWorker{}
+	}
 	b.workers[key] = w
+	b.byProvider[provider] = w
 	return w, nil
 }
 
@@ -193,8 +217,11 @@ func (w *remoteWorker) publish(c *control.Client) (*control.Client, error) {
 		return nil, errBackendClosed
 	}
 	w.everConnected.Store(true)
-	w.client.Store(c)
+	prev := w.client.Swap(c)
 	w.stateMu.Unlock()
+	if prev != nil && prev != c {
+		_ = prev.Close()
+	}
 	return c, nil
 }
 
