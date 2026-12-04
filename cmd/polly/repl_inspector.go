@@ -225,6 +225,7 @@ func (r *managedREPL) refreshInspector(width int) {
 	sameLayout := v.model != nil && v.geometry == geometry && v.stateRevision == state.revision
 	v.loading = true
 	swarmState := r.state
+	cfg := r.config.backgroundSnapshot()
 	if !r.background(func() {
 		var err error
 		if target.kind == swarmViewKind {
@@ -257,7 +258,7 @@ func (r *managedREPL) refreshInspector(width int) {
 						liveStatus.identity = savedIdentity
 					}
 					if !source.info.Unchanged {
-						saved = prepareChildDisplay(source.info, r.config, geometry.width)
+						saved = prepareChildDisplay(source.info, cfg, geometry.width)
 						savedRevision = source.info.Revision
 						resolveToolBaseDir(r.work.ctx, reader, source.info, saved)
 						if saved.hasAgentRows() {

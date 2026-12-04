@@ -331,7 +331,10 @@ func (ui *lineTurnUI) statusColumnsLocked() int {
 		columns, _ := ui.size(false)
 		return columns
 	}
-	columns := ui.activity.caps.columns
+	columns := 0
+	if ui.activity != nil {
+		columns = ui.activity.caps.columns
+	}
 	if ui.stderrTTY {
 		if width, _, err := term.GetSize(int(os.Stderr.Fd())); err == nil && width > 0 {
 			columns = width
@@ -615,10 +618,6 @@ func (ui *lineTurnUI) CompleteTurn(completion turnfmt.Completion) {
 			return
 		}
 		a.completed = true
-		ui.clearActivityLocked()
-		if ui.config.SchemaPath == "" {
-			ui.flushBufferedMarkdown()
-		}
 		a.outcome, a.elapsed = completion.Outcome(), completion.Elapsed
 		a.cache = completion.Cache
 		if a.elapsed == 0 {
@@ -929,7 +928,7 @@ func (a *lineActivity) runningIn(scope string) int {
 func (c *lineChildActivity) tools(calls []messages.ChatMessageToolCall) {
 	c.ui.toolMu.Lock()
 	defer c.ui.toolMu.Unlock()
-	if c.ui.activity.stopped {
+	if c.completed || c.ui.activity == nil || c.ui.activity.stopped {
 		return
 	}
 	if len(calls) > 0 {
@@ -942,7 +941,7 @@ func (c *lineChildActivity) tools(calls []messages.ChatMessageToolCall) {
 func (c *lineChildActivity) toolEnd(call messages.ChatMessageToolCall, result string, duration time.Duration, err error) {
 	c.ui.toolMu.Lock()
 	defer c.ui.toolMu.Unlock()
-	if c.ui.activity.stopped {
+	if c.completed || c.ui.activity == nil || c.ui.activity.stopped {
 		return
 	}
 	c.ui.activityToolEndLocked(c.scope, c.prefix, call, result, duration, err)
@@ -955,7 +954,7 @@ func (c *lineChildActivity) toolEnd(call messages.ChatMessageToolCall, result st
 func (c *lineChildActivity) media(images []style.Image) {
 	c.ui.toolMu.Lock()
 	defer c.ui.toolMu.Unlock()
-	if c.ui.activity.stopped {
+	if c.completed || c.ui.activity == nil || c.ui.activity.stopped {
 		return
 	}
 	c.launch.images += len(images)

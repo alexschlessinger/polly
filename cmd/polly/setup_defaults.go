@@ -313,7 +313,11 @@ func (q *setupQuestions) signIn(provider string) error {
 	if err != nil {
 		return err
 	}
-	acct, err := runTextLogin(context.Background(), flow, false, q.readInput, func(line string) { fmt.Fprintln(q.out, line) }, browserOpener)
+	ctx := context.Background()
+	if q.runner != nil && q.runner.ctx != nil {
+		ctx = q.runner.ctx
+	}
+	acct, err := runTextLogin(ctx, flow, false, q.readInput, func(line string) { fmt.Fprintln(q.out, line) }, browserOpener)
 	if err != nil {
 		return err
 	}

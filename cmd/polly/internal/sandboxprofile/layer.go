@@ -139,18 +139,37 @@ const (
 // Listed is every item the session applies, in the order /sandbox show
 // numbers them: the file's, then this session's own.
 func (s *State) Listed() []Item {
+	if s == nil {
+		return nil
+	}
+	s.grantsMu.RLock()
+	defer s.grantsMu.RUnlock()
+	return s.listedLocked()
+}
+
+func (s *State) listedLocked() []Item {
 	return slices.Concat(s.Profile.Items, s.Session)
 }
 
 // SessionOnly reports whether the listed item at i is this session's own.
 func (s *State) SessionOnly(i int) bool {
+	if s == nil {
+		return false
+	}
+	s.grantsMu.RLock()
+	defer s.grantsMu.RUnlock()
 	return i >= len(s.Profile.Items)
 }
 
 // StateOf is the judgement of the listed item that grants what item does,
 // the zero state when none does.
 func (s *State) StateOf(item Item) ItemState {
-	listed := s.Listed()
+	if s == nil {
+		return ItemState{}
+	}
+	s.grantsMu.RLock()
+	defer s.grantsMu.RUnlock()
+	listed := s.listedLocked()
 	for i := len(listed) - 1; i >= 0; i-- {
 		if item.Kind != "" && SameItem(listed[i], item) && i < len(s.Judged) {
 			return s.Judged[i]
@@ -326,11 +345,11 @@ func (s *State) UpdateProfileContext(ctx context.Context, registry *tools.ToolRe
 	}
 	s.grantsMu.Lock()
 	s.Profile, s.Session, s.Judged, s.ApplyErr = file, session, states, nil
-	s.grantsMu.Unlock()
 	s.WS.Storage = file.Storage.Clone()
 	if apply {
 		s.Applied = applied
 	}
+	s.grantsMu.Unlock()
 	return nil
 }
 
@@ -456,8 +475,13 @@ func LayerGrants(layer tools.SandboxLayer) bool {
 // Notices are the startup warnings about the profile: why none of it
 // applies, or which items do not.
 func (s *State) Notices() []string {
+	if s == nil {
+		return nil
+	}
+	s.grantsMu.RLock()
+	defer s.grantsMu.RUnlock()
 	switch {
-	case s == nil || s.Off != "":
+	case s.Off != "":
 		return nil
 	case s.ReadErr != nil:
 		return []string{"sandbox profile not applied: " + s.ReadErr.Error()}
@@ -465,7 +489,7 @@ func (s *State) Notices() []string {
 		return []string{"sandbox profile not applied: the sandbox refused it: " + s.ApplyErr.Error()}
 	}
 	var notices []string
-	listed := s.Listed()
+	listed := s.listedLocked()
 	for i, state := range s.Judged {
 		if state.Problem != "" && state.Problem != ProblemWritesDenied && state.Problem != ProblemAlreadyReadable {
 			notices = append(notices, fmt.Sprintf("sandbox profile item %d (%s) not applied: %s", i+1, listed[i], state.Problem))
@@ -476,12 +500,16 @@ func (s *State) Notices() []string {
 
 // Summary is the profile's part of the sandbox posture.
 func (s *State) Summary() string {
-	switch {
-	case s == nil:
+	if s == nil {
 		return ""
+	}
+	s.grantsMu.RLock()
+	defer s.grantsMu.RUnlock()
+	listed := s.listedLocked()
+	switch {
 	case s.ReadErr != nil:
 		return "profile unreadable"
-	case len(s.Listed()) == 0:
+	case len(listed) == 0:
 		return ""
 	case s.Off != "":
 		return "profile off"
@@ -499,7 +527,7 @@ func (s *State) Summary() string {
 	if len(s.Session) > 0 {
 		notes = append(notes, fmt.Sprintf("%d this session only", len(s.Session)))
 	}
-	if skipped := len(s.Listed()) - applied; skipped > 0 {
+	if skipped := len(listed) - applied; skipped > 0 {
 		notes = append(notes, fmt.Sprintf("%d not applied", skipped))
 	}
 	if len(notes) > 0 {
@@ -519,7 +547,7 @@ func (s *State) GrantedPaths() (reads, writes []string) {
 	if s.ReadErr != nil || s.Off != "" || s.ApplyErr != nil {
 		return nil, nil
 	}
-	listed := s.Listed()
+	listed := s.listedLocked()
 	for i, state := range s.Judged {
 		if state.Problem != "" {
 			continue

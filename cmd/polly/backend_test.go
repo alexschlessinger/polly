@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -1689,4 +1690,128 @@ func TestBackendSessionsCarryNoSampling(t *testing.T) {
 			t.Fatalf("/set %s 1 in process: %v", key, err)
 		}
 	}
+}
+
+type recordingToolEndUI struct {
+	*lineTurnUI
+	ended []struct {
+		id  string
+		err error
+	}
+	started []string
+}
+
+func (u *recordingToolEndUI) AppendToolStart(calls []messages.ChatMessageToolCall) {
+	for _, c := range calls {
+		u.started = append(u.started, c.ID)
+	}
+}
+
+func (u *recordingToolEndUI) AppendToolEnd(call messages.ChatMessageToolCall, _ string, _ time.Duration, err error) {
+	u.ended = append(u.ended, struct {
+		id  string
+		err error
+	}{id: call.ID, err: err})
+}
+
+func TestRemoteTurnViewFinishMarksFailedAndCanceledUnfinishedToolsInOrder(t *testing.T) {
+	rec := &recordingToolEndUI{lineTurnUI: &lineTurnUI{config: &Config{}, writer: io.Discard, errWriter: io.Discard}}
+	state := &conversationState{}
+	v := newRemoteTurnView(state, rec, false, false)
+
+	v.tool(control.ToolEvent{State: "start", ID: "t1", Name: "bash"})
+	v.tool(control.ToolEvent{State: "start", ID: "t2", Name: "read_file"})
+	v.tool(control.ToolEvent{State: "end", ID: "t1", Failed: true})
+
+	code, err := v.finish(context.Background(), &Config{}, nil, control.Reply{Stop: control.StopCancelled}, func(messages.StopReason, error) {}, "openai/gpt-5.4", time.Now())
+	if code != 130 || err == nil {
+		t.Fatalf("finish = (%d, %v), want (130, non-nil)", code, err)
+	}
+	if len(rec.ended) != 2 {
+		t.Fatalf("ended = %+v, want 2 tool ends", rec.ended)
+	}
+	if rec.ended[0].id != "t1" || rec.ended[1].id != "t2" {
+		t.Fatalf("ended order = [%s, %s], want [t1, t2]", rec.ended[0].id, rec.ended[1].id)
+	}
+	if rec.ended[0].err == nil || rec.ended[1].err == nil {
+		t.Fatalf("unfinished failed/canceled tools got nil error: %+v", rec.ended)
+	}
+}
+
+func TestRemoteTurnViewCatchUpLinksSpawnAgentChildren(t *testing.T) {
+	rec := &recordingToolEndUI{lineTurnUI: &lineTurnUI{config: &Config{}, writer: io.Discard, errWriter: io.Discard}}
+	state := &conversationState{}
+	v := newRemoteTurnView(state, rec, false, false)
+
+	raw, err := json.Marshal(control.Line{
+		Role:      messages.MessageRoleAssistant,
+		ToolCalls: []control.LineToolCall{{ID: "call-spawn-1", Name: "spawn_agent", Arguments: `{"prompt":"work"}`}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	v.catchUp(0, []json.RawMessage{raw})
+
+	if v.toolCalls != 1 || v.lastTool != "spawn_agent" {
+		t.Fatalf("catchUp toolCalls=%d lastTool=%q, want 1 / spawn_agent", v.toolCalls, v.lastTool)
+	}
+	if len(v.children.calls) != 1 || v.children.calls[0].ID != "call-spawn-1" {
+		t.Fatalf("catchUp did not link spawn_agent call in v.children: %+v", v.children.calls)
+	}
+}
+
+func TestRemoteFollowRejoinHonorsDetachCancel(t *testing.T) {
+	rec := &recordingToolEndUI{lineTurnUI: &lineTurnUI{config: &Config{}, writer: io.Discard, errWriter: io.Discard}}
+	v := newRemoteTurnView(&conversationState{}, rec, false, false)
+	ctx, cancel := context.WithCancel(context.Background())
+	reached := make(chan struct{})
+	f := &remoteFollow{
+		id:     "agent-detach",
+		view:   v,
+		detach: true,
+		reach: func(rctx context.Context) (*control.Client, error) {
+			select {
+			case <-reached:
+			default:
+				close(reached)
+			}
+			<-rctx.Done()
+			return nil, rctx.Err()
+		},
+	}
+
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- f.rejoin(ctx)
+	}()
+	<-reached
+	cancel()
+	select {
+	case err := <-errCh:
+		if !errors.Is(err, errDetached) {
+			t.Fatalf("rejoin after detach cancel = %v, want errDetached", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("rejoin blocked after detach cancel")
+	}
+}
+
+func TestRemoteTurnViewUsesSettingsSnapshot(t *testing.T) {
+	rec := &recordingToolEndUI{lineTurnUI: &lineTurnUI{config: &Config{}, writer: io.Discard, errWriter: io.Discard}}
+	state := &conversationState{settings: Settings{MaxHistoryTokens: 4096}}
+	v := newRemoteTurnView(state, rec, false, false)
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for i := range 100 {
+			state.settings.MaxHistoryTokens = 1000 + i
+		}
+	}()
+	for range 100 {
+		if b := v.budget(); b.Input != 4096 {
+			t.Fatalf("budget.Input = %d, want snapshot 4096", b.Input)
+		}
+	}
+	<-done
 }

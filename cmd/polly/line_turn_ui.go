@@ -29,8 +29,11 @@ type lineTurnUI struct {
 	errWriter   io.Writer
 	approver    *toolApprover
 	// input is the reader the REPL reads, set when stdin can answer a
-	// prompt, as a review of /sandbox-init's proposals needs.
+	// prompt, as a review of /sandbox-init's proposals needs. lineReader,
+	// when set by the fallback REPL, shares a single serialized line reader
+	// across turns so canceled prompts never race subsequent REPL reads.
 	input                    *bufio.Reader
+	lineReader               *fallbackLineReader
 	capabilities             outputCapabilities
 	stderrCaps               outputCapabilities
 	imageBaseDir             string
@@ -328,6 +331,9 @@ func (ui *lineTurnUI) ReviewSandboxProposal(ctx context.Context, try *sandboxTry
 			if _, err := fmt.Fprint(ui.errWriter, prompt); err != nil {
 				return "", err
 			}
+			if ui.lineReader != nil {
+				return ui.lineReader.read(ctx)
+			}
 			return readFallbackLine(ctx, ui.input)
 		},
 	}
@@ -423,16 +429,7 @@ func (ui *lineTurnUI) appendActivityLine(text string, alert bool) {
 		ui.activityLineLocked(text, alert)
 		return
 	}
-	ui.clearActivityLocked()
 	defer ui.renderActivityLocked()
-	ui.flushBufferedMarkdown()
-	// Warnings and notices ride stderr so a captured stdout answer stays clean. Terminate
-	// any unfinished stdout line first so a shared terminal doesn't glue the
-	// warning onto the tail of the streamed answer.
-	if ui.sameTerminal && ui.contentPrinted && !ui.endsWithNewline {
-		fmt.Fprintln(ui.writer)
-		ui.endsWithNewline = true
-	}
 	ui.activityLineLocked(text, alert)
 }
 

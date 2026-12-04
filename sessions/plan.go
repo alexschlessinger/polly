@@ -102,7 +102,7 @@ func (s *sqliteSession) StartPlan(ctx context.Context, path, base string) error 
 	if strings.TrimSpace(path) == "" {
 		return fmt.Errorf("plan draft path is required")
 	}
-	return s.leased(ctx, true, func(ctx context.Context, conn *sql.Conn) error {
+	return s.leasedMeta(ctx, func(ctx context.Context, conn *sql.Conn) error {
 		n, err := execAffected(ctx, conn, `INSERT INTO session_plans(session_id,mode,path,base,revision,snapshot) VALUES(?,'draft',?,?,'','')
 			ON CONFLICT(session_id) DO UPDATE SET mode='draft' WHERE mode!='accepted' AND path=excluded.path AND base=excluded.base`, s.id, path, base)
 		if err != nil {
@@ -116,7 +116,7 @@ func (s *sqliteSession) StartPlan(ctx context.Context, path, base string) error 
 }
 
 func (s *sqliteSession) ExitPlan(ctx context.Context) error {
-	return s.leased(ctx, true, func(ctx context.Context, conn *sql.Conn) error {
+	return s.leasedMeta(ctx, func(ctx context.Context, conn *sql.Conn) error {
 		n, err := execAffected(ctx, conn, `UPDATE session_plans SET mode='exited' WHERE session_id=? AND mode IN ('draft','exited')`, s.id)
 		if err != nil {
 			return err
@@ -139,7 +139,7 @@ func (s *sqliteSession) AcceptPlan(ctx context.Context, reviewedRevision, curren
 		return false, err
 	}
 	accepted := false
-	err := s.leased(ctx, true, func(ctx context.Context, conn *sql.Conn) error {
+	err := s.leasedMeta(ctx, func(ctx context.Context, conn *sql.Conn) error {
 		var mode PlanMode
 		var revision string
 		err := conn.QueryRowContext(ctx, `SELECT mode,revision FROM session_plans WHERE session_id=?`, s.id).Scan(&mode, &revision)

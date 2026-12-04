@@ -715,7 +715,7 @@ These files define the behavior above:
 | CLI activation and presets | [config.go](../cmd/polly/config.go), [preset.go](../tools/sandbox/preset.go) |
 | Config, merging, and filters | [sandbox.go](../tools/sandbox/sandbox.go) |
 | Home visibility | [readable_home_test.go](../tools/sandbox/readable_home_test.go) |
-| Profile rules and preparation | [sandbox_profile_check.go](../cmd/polly/sandbox_profile_check.go), [sandbox_prepare_test.go](../cmd/polly/sandbox_prepare_test.go) |
+| Profile rules and preparation | [check.go](../cmd/polly/internal/sandboxprofile/check.go), [sandbox_prepare_test.go](../cmd/polly/sandbox_prepare_test.go) |
 | Storage and cleanup | [envstorage](../internal/envstorage), [repl_sandbox_storage_test.go](../cmd/polly/repl_sandbox_storage_test.go) |
 | Native enforcement | [Linux](../tools/sandbox/sandbox_linux.go), [macOS](../tools/sandbox/sandbox_darwin.go) |
 | Trial observation | [Linux](../tools/sandbox/observe_linux.go), [macOS](../tools/sandbox/observe_darwin.go) |
