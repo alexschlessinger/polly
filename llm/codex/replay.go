@@ -16,3 +16,9 @@ func replayScope(model string) string { return "codex/" + model }
 func ReplayReasoningItems(msg messages.ChatMessage, model string) []openai.ResponseInputItem {
 	return openai.ReplayReasoningItems(msg, replayScope(model))
 }
+
+// ReplayReasoningBytes sizes the reasoning items ReplayReasoningItems would
+// replay without allocating wire structs.
+func ReplayReasoningBytes(msg messages.ChatMessage, model string) int {
+	return openai.ReplayReasoningBytes(msg, replayScope(model))
+}

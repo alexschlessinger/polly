@@ -9,11 +9,12 @@ import (
 )
 
 // ReplayCache memoizes provider-side conversions of immutable message
-// sources for one run. Keys include the complete immutable source string so
+// sources across requests. Keys include the complete immutable source string so
 // loaded histories and caller edits cannot accidentally reuse stale conversions.
 // The cap bounds retained source strings and derived JSON independently of run
-// length; a full cache is discarded before admitting the next entry.
-const replayCacheLimit = 16 << 20
+// length using two-generation rotation so large contexts do not cliff-evict on
+// overflow.
+const replayCacheLimit = 32 << 20
 
 type replayKey struct {
 	kind   byte
@@ -29,9 +30,37 @@ type replayValue struct {
 // keyed by their source text. The zero value is ready to use; a nil cache
 // converts without memoizing.
 type ReplayCache struct {
-	mu    sync.Mutex
-	items map[replayKey]replayValue
-	bytes int
+	mu        sync.Mutex
+	curr      map[replayKey]replayValue
+	prev      map[replayKey]replayValue
+	currBytes int
+	prevBytes int
+	bytes     int
+}
+
+func (c *ReplayCache) insertLocked(key replayKey, value replayValue, size int) {
+	halfLimit := replayCacheLimit / 2
+	if size > halfLimit {
+		// Entry is larger than one generation: keep it alone if within total cap.
+		c.prev = nil
+		c.prevBytes = 0
+		c.curr = map[replayKey]replayValue{key: value}
+		c.currBytes = size
+		c.bytes = size
+		return
+	}
+	if c.curr == nil {
+		c.curr = make(map[replayKey]replayValue)
+	} else if c.currBytes+size > halfLimit {
+		// Rotate active generation to prev and start a fresh active generation.
+		c.prev = c.curr
+		c.prevBytes = c.currBytes
+		c.curr = make(map[replayKey]replayValue)
+		c.currBytes = 0
+	}
+	c.curr[key] = value
+	c.currBytes += size
+	c.bytes = c.currBytes + c.prevBytes
 }
 
 func (c *ReplayCache) value(kind byte, source string, build func(string) replayValue) replayValue {
@@ -40,21 +69,36 @@ func (c *ReplayCache) value(kind byte, source string, build func(string) replayV
 	}
 	key := replayKey{kind: kind, source: source}
 	c.mu.Lock()
-	defer c.mu.Unlock()
-	if value, ok := c.items[key]; ok {
+	if value, ok := c.curr[key]; ok {
+		c.mu.Unlock()
 		return value
 	}
+	if value, ok := c.prev[key]; ok {
+		size := len(source) + len(value.raw) + 64
+		if size <= replayCacheLimit {
+			delete(c.prev, key)
+			c.prevBytes -= size
+			if c.prevBytes < 0 {
+				c.prevBytes = 0
+			}
+			c.insertLocked(key, value, size)
+		}
+		c.mu.Unlock()
+		return value
+	}
+	c.mu.Unlock()
+
 	value := build(source)
 	size := len(source) + len(value.raw) + 64
 	if size > replayCacheLimit {
 		return value
 	}
-	if c.items == nil || c.bytes+size > replayCacheLimit {
-		c.items = make(map[replayKey]replayValue)
-		c.bytes = 0
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if existing, ok := c.curr[key]; ok {
+		return existing
 	}
-	c.items[key] = value
-	c.bytes += size
+	c.insertLocked(key, value, size)
 	return value
 }
 

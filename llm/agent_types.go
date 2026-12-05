@@ -88,6 +88,10 @@ type Agent struct {
 	// parameter on each request says so once, not on every iteration and turn.
 	notedMu sync.Mutex
 	noted   map[string]bool
+
+	// replay memoizes provider wire conversions across turns of this agent so
+	// multi-turn sessions at large active contexts reuse prefix encodings.
+	replay *ReplayCache
 }
 
 // AgentConfig configures agent behavior

@@ -759,6 +759,38 @@ func ReplayReasoningItems(msg messages.ChatMessage, model string) []ResponseInpu
 	return items
 }
 
+// ReplayReasoningBytes estimates the wire JSON byte size of the reasoning items
+// ReplayReasoningItems would rebuild for model, without allocating structs.
+func ReplayReasoningBytes(msg messages.ChatMessage, model string) int {
+	if msg.Metadata == nil {
+		return 0
+	}
+	if recorded, _ := msg.Metadata[ResponsesReasoningModelKey].(string); recorded != model {
+		return 0
+	}
+	n := 0
+	contract.ForEachMetadataMap(msg.Metadata[ResponsesReasoningItemsKey], func(entry map[string]any) {
+		id, _ := entry["id"].(string)
+		encrypted, _ := entry["encrypted_content"].(string)
+		if id == "" || encrypted == "" {
+			return
+		}
+		n += len(id) + len(encrypted) + 64
+		contract.ForEachMetadataMap(entry["summary"], func(m map[string]any) {
+			text, _ := m["text"].(string)
+			if text == "" {
+				return
+			}
+			partType, _ := m["type"].(string)
+			if partType == "" {
+				partType = "summary_text"
+			}
+			n += len(partType) + len(text) + 24
+		})
+	})
+	return n
+}
+
 // responsesReasoningSummary rebuilds the summary parts of a reasoning item.
 // The result is never nil: the API requires the key on a reasoning item even
 // when the model produced no summary text.

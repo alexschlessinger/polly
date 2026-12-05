@@ -268,6 +268,23 @@ func MetadataMapList(value any) []map[string]any {
 	return nil
 }
 
+// ForEachMetadataMap visits each object in a metadata list ([]map[string]any
+// in-process or []any after JSON session reload) without allocating a slice.
+func ForEachMetadataMap(value any, fn func(map[string]any)) {
+	switch v := value.(type) {
+	case []map[string]any:
+		for _, m := range v {
+			fn(m)
+		}
+	case []any:
+		for _, item := range v {
+			if m, ok := item.(map[string]any); ok {
+				fn(m)
+			}
+		}
+	}
+}
+
 // EmbeddingRequest contains parameters for creating embeddings.
 type EmbeddingRequest struct {
 	APIKey     string

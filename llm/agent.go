@@ -38,6 +38,7 @@ func newAgent(client LLM, registry *tools.ToolRegistry, config AgentConfig) *Age
 		client: client, tools: registry, sourceTools: source, config: config,
 		artifactStore: config.ArtifactStore,
 		artifactRefs:  make(map[string]artifacts.Ref),
+		replay:        &ReplayCache{},
 	}
 }
 
@@ -257,7 +258,12 @@ func (a *Agent) newRun(req *CompletionRequest, cb *AgentCallbacks) *agentRun {
 		msgs = loopReq.ResolvedMessages()
 		loopReq.Skills = nil
 	}
-	loopReq.Replay = &ReplayCache{}
+	if loopReq.Replay == nil {
+		if a.replay == nil {
+			a.replay = &ReplayCache{}
+		}
+		loopReq.Replay = a.replay
+	}
 	return &agentRun{
 		agent: a, cb: cb, loopReq: loopReq, msgs: msgs, maxIterations: a.config.MaxIterations,
 		state: &runState{shape: newRequestShapeCache(msgs), images: &imgproj.Cache{}, notes: map[clearedKey]string{}},
