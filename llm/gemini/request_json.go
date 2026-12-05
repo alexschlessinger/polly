@@ -18,6 +18,18 @@ func (r GenerateContentRequest) MarshalJSON() ([]byte, error) {
 	}{(*wireRequest)(&r), contents, contentForWire(r.SystemInstruction)})
 }
 
+// outerForWire returns the wire wrapper for r with Contents omitted so
+// contract.EncodeWithRawArray can splice cached content fragments without
+// duplicating any outer request fields.
+func (r *GenerateContentRequest) outerForWire() any {
+	type wireRequest GenerateContentRequest
+	return struct {
+		*wireRequest
+		Contents          []any `json:"contents,omitempty"`
+		SystemInstruction any   `json:"systemInstruction,omitempty"`
+	}{(*wireRequest)(r), nil, contentForWire(r.SystemInstruction)}
+}
+
 func contentForWire(content *Content) any {
 	if content == nil {
 		return nil

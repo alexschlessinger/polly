@@ -11,6 +11,7 @@ import (
 	"sync"
 
 	"github.com/alexschlessinger/pollytool/llm/internal/contract"
+	"github.com/alexschlessinger/pollytool/llm/internal/httpx"
 	"github.com/alexschlessinger/pollytool/llm/streaming"
 	"github.com/alexschlessinger/pollytool/messages"
 	"github.com/alexschlessinger/pollytool/schema"
@@ -202,10 +203,30 @@ func clampThinkingBudget(budget, maxTokens int) int {
 // would send, without sending it. It reads nothing from the Provider, so a
 // nil receiver is fine for inspecting request shapes.
 func (p *Provider) BuildRequest(req *contract.CompletionRequest) *MessageRequest {
-	// Convert messages to Anthropic format
 	anthropicMessages, systemPrompt := messagesToParams(req.Messages, req.Replay)
+	params := buildMessageRequestShell(req, systemPrompt)
+	params.Messages = anthropicMessages
 
-	// Create the request
+	// Thinking the API left out of an earlier request like this one, because
+	// the conversation before it had changed, stays out.
+	if dropped := droppedThinking(req.Messages, params); len(dropped) > 0 {
+		params.Messages = withoutThinking(params.Messages, func(block *ContentBlock) bool { return dropped[thinkingBlockID(block)] })
+	}
+
+	// Newer Claude models bind replayed thinking blocks to the request
+	// prefix (system prompt, tools, and prior messages). Ask the API to
+	// drop mismatched blocks instead of returning 400 when tools, prompts,
+	// or compacted history change between turns.
+	if params.Thinking != nil && params.Thinking.Type == ThinkingTypeAdaptive && hasReplayedThinkingBlocks(params.Messages) {
+		params.Thinking.BlockBinding = &ThinkingBlockBinding{
+			PrefixMismatchBehavior: PrefixMismatchDropBlock,
+		}
+	}
+
+	return params
+}
+
+func buildMessageRequestShell(req *contract.CompletionRequest, systemPrompt string) *MessageRequest {
 	maxTokens := req.MaxTokens
 	if maxTokens <= 0 {
 		// The Messages API has no provider default: max_tokens is required,
@@ -216,7 +237,6 @@ func (p *Provider) BuildRequest(req *contract.CompletionRequest) *MessageRequest
 	params := &MessageRequest{
 		Model:     req.Model,
 		MaxTokens: int64(maxTokens),
-		Messages:  anthropicMessages,
 	}
 	if req.CacheSessionID != "" {
 		params.CacheControl = &CacheControl{Type: "ephemeral"}
@@ -252,18 +272,12 @@ func (p *Provider) BuildRequest(req *contract.CompletionRequest) *MessageRequest
 
 	// Add tools and/or structured output support
 	var anthropicTools []*Tool
-
-	// Add structured output tool if schema is provided
 	if req.ResponseSchema != nil {
 		anthropicTools = append(anthropicTools, structuredOutputTool(req.ResponseSchema))
 	}
-
-	// Add regular tools if provided
 	for _, tool := range req.Tools {
 		anthropicTools = append(anthropicTools, toolParam(tool.GetSchema()))
 	}
-
-	// Set tools if we have any
 	if len(anthropicTools) > 0 {
 		params.Tools = anthropicTools
 
@@ -276,30 +290,81 @@ func (p *Provider) BuildRequest(req *contract.CompletionRequest) *MessageRequest
 		}
 	}
 
-	// Thinking the API left out of an earlier request like this one, because
-	// the conversation before it had changed, stays out.
-	if dropped := droppedThinking(req.Messages, params); len(dropped) > 0 {
-		params.Messages = withoutThinking(params.Messages, func(block *ContentBlock) bool { return dropped[thinkingBlockID(block)] })
-	}
+	return params
+}
 
-	// Newer Claude models bind replayed thinking blocks to the request
-	// prefix (system prompt, tools, and prior messages). Ask the API to
-	// drop mismatched blocks instead of returning 400 when tools, prompts,
-	// or compacted history change between turns.
-	if params.Thinking != nil && params.Thinking.Type == ThinkingTypeAdaptive && hasReplayedThinkingBlocks(params.Messages) {
+func hasDroppedThinkingMetadata(msgs []messages.ChatMessage) bool {
+	for i := range msgs {
+		if msgs[i].Role != messages.MessageRoleAssistant || msgs[i].Metadata == nil {
+			continue
+		}
+		if record, _ := msgs[i].Metadata[thinkingDroppedKey].(map[string]any); record != nil {
+			return true
+		}
+	}
+	return false
+}
+
+func (p *Provider) prepareRequest(req *contract.CompletionRequest) (*MessageRequest, func(), error) {
+	if req.Replay == nil || hasDroppedThinkingMetadata(req.Messages) {
+		return p.BuildRequest(req), func() {}, nil
+	}
+	reset := thinkingResetIndex(req.Messages)
+	fragsPtr, frags := httpx.GetFragmentSlice(len(req.Messages))
+	frags, metaMask, err := req.Replay.EncodeWireMessages(
+		contract.WireAnthropic,
+		req.Messages,
+		frags,
+		func(i int, _ *messages.ChatMessage) (string, uint64) {
+			if i >= reset {
+				return "", 1
+			}
+			return "", 0
+		},
+		func(i int, msg messages.ChatMessage) ([]byte, uint8, error) {
+			param, ok := messageToParam(msg, i >= reset, req.Replay)
+			if !ok {
+				return nil, 0, nil
+			}
+			raw, err := json.Marshal(param)
+			if err != nil {
+				return nil, 0, err
+			}
+			var meta uint8
+			for _, b := range param.Content {
+				if b != nil && isThinkingBlockType(b.Type) {
+					meta = 1
+					break
+				}
+			}
+			return raw, meta, nil
+		},
+	)
+	if err != nil {
+		httpx.PutFragmentSlice(fragsPtr, frags)
+		return nil, nil, err
+	}
+	params := buildMessageRequestShell(req, joinSystemPrompt(req.Messages))
+	if params.Thinking != nil && params.Thinking.Type == ThinkingTypeAdaptive && (metaMask&1) != 0 {
 		params.Thinking.BlockBinding = &ThinkingBlockBinding{
 			PrefixMismatchBehavior: PrefixMismatchDropBlock,
 		}
 	}
-
-	return params
+	params.rawMessages = frags
+	params.hasRawMessages = true
+	return params, func() { httpx.PutFragmentSlice(fragsPtr, frags) }, nil
 }
 
 // ChatCompletionStream implements the event-based streaming interface
 func (p *Provider) ChatCompletionStream(ctx context.Context, req *contract.CompletionRequest, processor contract.EventStreamProcessor) <-chan *messages.StreamEvent {
 	adapter := NewAdapter()
 	return contract.RunStream(ctx, req.Timeout, req.Deadline, processor, adapter, func(ctx context.Context, streamCore *streaming.StreamingCore) {
-		params := p.BuildRequest(req)
+		params, release, err := p.prepareRequest(req)
+		if err != nil {
+			streamCore.EmitError(err)
+			return
+		}
+		defer release()
 		if _, refused := p.bindingRefused.Load(params.Model); refused {
 			params = withoutBlockBinding(params)
 		}
@@ -314,6 +379,17 @@ func (p *Provider) ChatCompletionStream(ctx context.Context, req *contract.Compl
 	})
 }
 
+func (p *Provider) materializeIfRaw(params *MessageRequest, req *contract.CompletionRequest) *MessageRequest {
+	if !params.hasRawMessages {
+		return params
+	}
+	full := p.BuildRequest(req)
+	if _, refused := p.bindingRefused.Load(full.Model); refused {
+		full = withoutBlockBinding(full)
+	}
+	return full
+}
+
 // processStream handles the main stream processing logic
 func (p *Provider) processStream(ctx context.Context, params *MessageRequest, req *contract.CompletionRequest, streamCore *streaming.StreamingCore) {
 	for {
@@ -322,7 +398,7 @@ func (p *Provider) processStream(ctx context.Context, params *MessageRequest, re
 		for event, err := range p.client.CreateMessageStream(ctx, params) {
 			if err != nil {
 				if !sawEvent {
-					if next, reason, ok := p.nextThinkingFallback(params, err, streamCore.GetState()); ok {
+					if next, reason, ok := p.nextThinkingFallback(p.materializeIfRaw(params, req), err, streamCore.GetState()); ok {
 						slog.Debug("anthropic_thinking_fallback", "model", req.Model, "reason", reason)
 						retry = next
 						break
@@ -343,9 +419,11 @@ func (p *Provider) processStream(ctx context.Context, params *MessageRequest, re
 			// the message starts, and again as it ends when the response
 			// changed hands on the server in between.
 			switch {
-			case event.Type == EventMessageStart && event.Message != nil:
+			case event.Type == EventMessageStart && event.Message != nil && event.Message.InputTransformations != nil:
+				params = p.materializeIfRaw(params, req)
 				recordThinkingDrops(streamCore.GetState(), params, event.Message.InputTransformations)
-			case event.Type == EventMessageDelta:
+			case event.Type == EventMessageDelta && event.InputTransformations != nil:
+				params = p.materializeIfRaw(params, req)
 				recordThinkingDrops(streamCore.GetState(), params, event.InputTransformations)
 			}
 
@@ -389,7 +467,7 @@ func (p *Provider) processNonStreaming(ctx context.Context, params *MessageReque
 		if err == nil {
 			break
 		}
-		if next, reason, ok := p.nextThinkingFallback(params, err, streamCore.GetState()); ok {
+		if next, reason, ok := p.nextThinkingFallback(p.materializeIfRaw(params, req), err, streamCore.GetState()); ok {
 			slog.Debug("anthropic_thinking_fallback", "model", req.Model, "reason", reason)
 			params = next
 			continue
@@ -403,7 +481,10 @@ func (p *Provider) processNonStreaming(ctx context.Context, params *MessageReque
 		streamCore.EmitError(err)
 		return
 	}
-	recordThinkingDrops(streamCore.GetState(), params, resp.InputTransformations)
+	if resp.InputTransformations != nil {
+		params = p.materializeIfRaw(params, req)
+		recordThinkingDrops(streamCore.GetState(), params, resp.InputTransformations)
+	}
 	for _, block := range resp.Content {
 		switch block.Type {
 		case "thinking":
@@ -641,126 +722,145 @@ func textBlock(text string) *ContentBlock {
 	return &ContentBlock{Type: "text", Text: text}
 }
 
+func joinSystemPrompt(msgs []messages.ChatMessage) string {
+	var first string
+	var b strings.Builder
+	count := 0
+	for i := range msgs {
+		if msgs[i].Role != messages.MessageRoleSystem {
+			continue
+		}
+		content := strings.TrimSpace(msgs[i].GetContent())
+		if content == "" {
+			continue
+		}
+		if count == 0 {
+			first = content
+		} else {
+			if count == 1 {
+				b.WriteString(first)
+			}
+			b.WriteString("\n\n")
+			b.WriteString(content)
+		}
+		count++
+	}
+	if count <= 1 {
+		return first
+	}
+	return b.String()
+}
+
 // messagesToParams converts a transcript into Messages API turns, returning
 // the system prompt separately (the API takes it at the top level).
 func messagesToParams(msgs []messages.ChatMessage, replay *contract.ReplayCache) ([]MessageParam, string) {
 	var anthropicMessages []MessageParam
-	var systemParts []string
 	reset := thinkingResetIndex(msgs)
 
 	for i, msg := range msgs {
-		msg.FlattenAssistantText()
-		switch msg.Role {
-		case messages.MessageRoleSystem:
-			if content := strings.TrimSpace(msg.GetContent()); content != "" {
-				systemParts = append(systemParts, content)
-			}
+		if param, ok := messageToParam(msg, i >= reset, replay); ok {
+			anthropicMessages = append(anthropicMessages, param)
+		}
+	}
 
-		case messages.MessageRoleUser:
-			// Handle multimodal content
-			if len(msg.Parts) > 0 {
-				var blocks []*ContentBlock
-				hasTextPart := false
-				for _, part := range msg.Parts {
-					switch part.Type {
-					case "text":
-						hasTextPart = true
-						if strings.TrimSpace(part.Text) != "" {
-							blocks = append(blocks, textBlock(part.Text))
-						}
-					case "image_base64":
-						// Anthropic expects base64 images with media type
-						blocks = append(blocks, &ContentBlock{
-							Type: "image",
-							Source: &ImageSource{
-								Type:      "base64",
-								MediaType: part.MimeType,
-								Data:      part.ImageData,
-							},
-						})
-					case "image_url":
-						// For URL images, we'd need to download and convert to base64
-						// For now, skip URL images for Anthropic
-					}
-				}
-				if !hasTextPart && strings.TrimSpace(msg.Content) != "" {
-					blocks = append([]*ContentBlock{textBlock(msg.Content)}, blocks...)
-				}
-				if len(blocks) > 0 {
-					anthropicMessages = append(anthropicMessages, MessageParam{
-						Role: "user", Content: blocks,
-					})
-				}
-			} else if strings.TrimSpace(msg.Content) != "" {
-				// Backward compatibility: simple text content
-				anthropicMessages = append(anthropicMessages, MessageParam{
-					Role: "user", Content: []*ContentBlock{textBlock(msg.Content)},
-				})
-			}
+	return anthropicMessages, joinSystemPrompt(msgs)
+}
 
-		case messages.MessageRoleAssistant:
-			// Thinking the API refused stays out of every later request.
+func messageToParam(msg messages.ChatMessage, includeThinking bool, replay *contract.ReplayCache) (MessageParam, bool) {
+	msg.FlattenAssistantText()
+	switch msg.Role {
+	case messages.MessageRoleUser:
+		// Handle multimodal content
+		if len(msg.Parts) > 0 {
 			var blocks []*ContentBlock
-			if i >= reset {
-				blocks = ReplayThinkingBlocks(msg)
-			}
-
 			hasTextPart := false
 			for _, part := range msg.Parts {
-				if part.Type == "text" {
+				switch part.Type {
+				case "text":
 					hasTextPart = true
 					if strings.TrimSpace(part.Text) != "" {
 						blocks = append(blocks, textBlock(part.Text))
 					}
+				case "image_base64":
+					// Anthropic expects base64 images with media type
+					blocks = append(blocks, &ContentBlock{
+						Type: "image",
+						Source: &ImageSource{
+							Type:      "base64",
+							MediaType: part.MimeType,
+							Data:      part.ImageData,
+						},
+					})
+				case "image_url":
+					// For URL images, we'd need to download and convert to base64
+					// For now, skip URL images for Anthropic
 				}
 			}
 			if !hasTextPart && strings.TrimSpace(msg.Content) != "" {
-				blocks = append(blocks, textBlock(msg.Content))
-			}
-			for _, tc := range msg.ToolCalls {
-				// Anthropic requires the input field even for tools with
-				// no parameters; invalid argument JSON degrades to {}.
-				blocks = append(blocks, &ContentBlock{
-					Type:  "tool_use",
-					ID:    tc.ID,
-					Name:  tc.Name,
-					Input: replay.AnthropicInput(tc.Arguments),
-				})
+				blocks = append([]*ContentBlock{textBlock(msg.Content)}, blocks...)
 			}
 			if len(blocks) > 0 {
-				anthropicMessages = append(anthropicMessages, MessageParam{
-					Role: "assistant", Content: blocks,
-				})
+				return MessageParam{Role: "user", Content: blocks}, true
 			}
+		} else if strings.TrimSpace(msg.Content) != "" {
+			// Backward compatibility: simple text content
+			return MessageParam{Role: "user", Content: []*ContentBlock{textBlock(msg.Content)}}, true
+		}
 
-		case messages.MessageRoleTool:
-			content := msg.GetContent()
-			if strings.TrimSpace(msg.ToolCallID) != "" {
-				// A durably recorded failure travels as is_error, so the
-				// model can tell "ran and failed" from ordinary output.
-				succeeded, known := msg.ToolSucceeded()
-				isError := known && !succeeded
-				result := &ContentBlock{
-					Type:      "tool_result",
-					ToolUseID: msg.ToolCallID,
-					IsError:   &isError,
+	case messages.MessageRoleAssistant:
+		// Thinking the API refused stays out of every later request.
+		var blocks []*ContentBlock
+		if includeThinking {
+			blocks = ReplayThinkingBlocks(msg)
+		}
+
+		hasTextPart := false
+		for _, part := range msg.Parts {
+			if part.Type == "text" {
+				hasTextPart = true
+				if strings.TrimSpace(part.Text) != "" {
+					blocks = append(blocks, textBlock(part.Text))
 				}
-				// The API rejects empty text blocks; a tool that produced no
-				// output sends a bare tool_result (content is optional there).
-				if strings.TrimSpace(content) != "" {
-					result.Content = []*ContentBlock{textBlock(content)}
-				}
-				anthropicMessages = append(anthropicMessages, MessageParam{
-					Role:    "user",
-					Content: []*ContentBlock{result},
-				})
-			} else if strings.TrimSpace(content) != "" {
-				anthropicMessages = append(anthropicMessages, MessageParam{
-					Role: "user", Content: []*ContentBlock{textBlock(content)},
-				})
 			}
 		}
-	}
+		if !hasTextPart && strings.TrimSpace(msg.Content) != "" {
+			blocks = append(blocks, textBlock(msg.Content))
+		}
+		for _, tc := range msg.ToolCalls {
+			// Anthropic requires the input field even for tools with
+			// no parameters; invalid argument JSON degrades to {}.
+			blocks = append(blocks, &ContentBlock{
+				Type:  "tool_use",
+				ID:    tc.ID,
+				Name:  tc.Name,
+				Input: replay.AnthropicInput(tc.Arguments),
+			})
+		}
+		if len(blocks) > 0 {
+			return MessageParam{Role: "assistant", Content: blocks}, true
+		}
 
-	return anthropicMessages, strings.Join(systemParts, "\n\n")
+	case messages.MessageRoleTool:
+		content := msg.GetContent()
+		if strings.TrimSpace(msg.ToolCallID) != "" {
+			// A durably recorded failure travels as is_error, so the
+			// model can tell "ran and failed" from ordinary output.
+			succeeded, known := msg.ToolSucceeded()
+			isError := known && !succeeded
+			result := &ContentBlock{
+				Type:      "tool_result",
+				ToolUseID: msg.ToolCallID,
+				IsError:   &isError,
+			}
+			// The API rejects empty text blocks; a tool that produced no
+			// output sends a bare tool_result (content is optional there).
+			if strings.TrimSpace(content) != "" {
+				result.Content = []*ContentBlock{textBlock(content)}
+			}
+			return MessageParam{Role: "user", Content: []*ContentBlock{result}}, true
+		} else if strings.TrimSpace(content) != "" {
+			return MessageParam{Role: "user", Content: []*ContentBlock{textBlock(content)}}, true
+		}
+	}
+	return MessageParam{}, false
 }

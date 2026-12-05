@@ -162,6 +162,11 @@ type MessageRequest struct {
 	ToolChoice   *ToolChoice     `json:"tool_choice,omitempty"`
 	Stream       bool            `json:"stream,omitempty"`
 	CacheControl *CacheControl   `json:"cache_control,omitempty"`
+
+	// rawMessages carries cached per-message JSON fragments when prepared via
+	// contract.ReplayCache so Client.post splices them directly into the body.
+	rawMessages    [][]byte
+	hasRawMessages bool
 }
 
 // StopReason reports why the model stopped.

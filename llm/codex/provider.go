@@ -75,7 +75,7 @@ func (p *Provider) stream(ctx context.Context, req *contract.CompletionRequest, 
 		return err
 	}
 	call := &callState{onUsage: func(u Usage) { core.GetState().SetMetadata(usageStateKey, u) }}
-	body := buildRequest(req)
+	body := prepareRequest(req)
 	client := openai.NewClient("", p.baseURL, openai.WithHTTPClient(p.signing(body, req.CacheSessionID, call)), openai.WithTerminalError(isTerminal))
 	slog.Debug("codex_responses_started", "base_url", p.baseURL, "model", body.Model, "service_tier", body.ServiceTier)
 	if err := openai.StreamResponses(ctx, client, body, core); err != nil {

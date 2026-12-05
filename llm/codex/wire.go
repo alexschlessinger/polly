@@ -1,6 +1,8 @@
 package codex
 
 import (
+	"bytes"
+	"encoding/json"
 	"slices"
 
 	"github.com/alexschlessinger/pollytool/llm/internal/contract"
@@ -15,6 +17,30 @@ type request struct {
 	ToolChoice        string      `json:"tool_choice,omitempty"`
 	ParallelToolCalls *bool       `json:"parallel_tool_calls,omitempty"`
 	Text              *textConfig `json:"text,omitempty"`
+
+	// sourceReq links a prepared streaming request to req.Messages and
+	// req.Replay so EncodeWire splices cached input fragments directly.
+	sourceReq *contract.CompletionRequest
+}
+
+// EncodeWire implements httpx.WireEncoder for prepared streaming requests,
+// reusing OpenAI's unified Responses wire cache without duplicating any
+// outer request fields.
+func (r *request) EncodeWire(dst *bytes.Buffer) error {
+	if r.sourceReq == nil {
+		if err := json.NewEncoder(dst).Encode(r); err != nil {
+			return err
+		}
+		if b := dst.Bytes(); len(b) > 0 && b[len(b)-1] == '\n' {
+			dst.Truncate(len(b) - 1)
+		}
+		return nil
+	}
+	type outer request
+	return openai.EncodeResponsesWire(dst, &struct {
+		*outer
+		Input []openai.ResponseInputItem `json:"input,omitempty"`
+	}{outer: (*outer)(r)}, r.sourceReq, replayScope(r.Model), ReplayReasoningItems)
 }
 
 // textConfig is the backend's text block.
@@ -61,8 +87,15 @@ func AdaptSampling(req *contract.CompletionRequest) []contract.RequestAdaptation
 // that level goes through where api.openai.com would fold it into xhigh.
 // The selected tier is also used by the transport's routing hint.
 func buildRequest(req *contract.CompletionRequest) *request {
-	base := openai.BuildResponsesRequestWith(req, ReplayReasoningItems)
-	out := &request{ResponsesRequest: *base}
+	return applyCodexRequest(openai.BuildResponsesRequestWith(req, ReplayReasoningItems), req, nil)
+}
+
+func prepareRequest(req *contract.CompletionRequest) *request {
+	return applyCodexRequest(openai.BuildResponsesRequestShellWith(req), req, req)
+}
+
+func applyCodexRequest(base *openai.ResponsesRequest, req *contract.CompletionRequest, sourceReq *contract.CompletionRequest) *request {
+	out := &request{ResponsesRequest: *base, sourceReq: sourceReq}
 	out.ServiceTier = ""
 	if tier := req.RequestedServiceTier(); SupportsServiceTier(tier, req.KnownCapabilities()) {
 		out.ServiceTier = tier

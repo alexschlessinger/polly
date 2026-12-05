@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/alexschlessinger/pollytool/llm/internal/contract"
 	"github.com/alexschlessinger/pollytool/llm/internal/httpx"
 )
 
@@ -82,10 +83,11 @@ func (e *APIError) Retryable() bool {
 func (c *Client) CreateMessage(ctx context.Context, req *MessageRequest) (*Message, error) {
 	r := *req
 	r.Stream = false
-	resp, err := c.post(ctx, &r)
+	resp, release, err := c.post(ctx, &r)
 	if err != nil {
 		return nil, err
 	}
+	defer release()
 	defer resp.Body.Close()
 
 	out := &Message{}
@@ -104,11 +106,12 @@ func (c *Client) CreateMessageStream(ctx context.Context, req *MessageRequest) i
 	return func(yield func(*StreamEvent, error) bool) {
 		r := *req
 		r.Stream = true
-		resp, err := c.post(ctx, &r)
+		resp, release, err := c.post(ctx, &r)
 		if err != nil {
 			yield(nil, err)
 			return
 		}
+		defer release()
 		defer resp.Body.Close()
 
 		// event: lines are redundant with the payload's type field and are
@@ -139,19 +142,43 @@ func (c *Client) CreateMessageStream(ctx context.Context, req *MessageRequest) i
 	}
 }
 
-// post sends the request with retries and returns the response with its body
-// still open. Non-2xx statuses that survive the retry budget are drained and
-// returned as *APIError.
-func (c *Client) post(ctx context.Context, body *MessageRequest) (*http.Response, error) {
-	payload, err := json.Marshal(body)
-	if err != nil {
-		return nil, fmt.Errorf("anthropic: encoding request: %w", err)
+func encodeMessageRequest(body *MessageRequest) (*bytes.Buffer, error) {
+	if !body.hasRawMessages {
+		return httpx.EncodeRequestBody(body)
 	}
+	buf := httpx.GetWireBuffer(0)
+	type outer MessageRequest
+	if err := contract.EncodeWithRawArray(buf, &struct {
+		*outer
+		Messages []MessageParam `json:"messages,omitempty"`
+	}{outer: (*outer)(body)}, "messages", body.rawMessages, contract.RawArrayEmpty); err != nil {
+		httpx.PutWireBuffer(buf)
+		return nil, err
+	}
+	return buf, nil
+}
+
+// post sends the request with retries and returns the response with its body
+// still open along with a release hook for the pooled wire buffer. Non-2xx
+// statuses that survive the retry budget are drained and returned as *APIError.
+func (c *Client) post(ctx context.Context, body *MessageRequest) (*http.Response, func(), error) {
+	buf, err := encodeMessageRequest(body)
+	if err != nil {
+		return nil, nil, fmt.Errorf("anthropic: encoding request: %w", err)
+	}
+	payload := httpx.NewPooledPayload(buf)
+	contentLen := int64(len(payload.Bytes()))
 	retrier := httpx.Retrier{Client: c.httpClient, MaxRetries: c.maxRetries, Prefix: "anthropic", ErrorFromResponse: errorFromResponse}
-	return retrier.Do(ctx, func() (*http.Request, error) {
-		req, err := c.newRequest(ctx, http.MethodPost, "/messages", bytes.NewReader(payload))
+	resp, err := retrier.Do(ctx, func() (*http.Request, error) {
+		bodyReader := payload.NewBody()
+		req, err := c.newRequest(ctx, http.MethodPost, "/messages", bodyReader)
 		if err != nil {
+			_ = bodyReader.Close()
 			return nil, err
+		}
+		req.ContentLength = contentLen
+		req.GetBody = func() (io.ReadCloser, error) {
+			return payload.NewBody(), nil
 		}
 		req.Header.Set("Content-Type", "application/json")
 		if body.Thinking != nil && body.Thinking.BlockBinding != nil {
@@ -159,6 +186,11 @@ func (c *Client) post(ctx context.Context, body *MessageRequest) (*http.Response
 		}
 		return req, nil
 	})
+	if err != nil {
+		payload.Release()
+		return nil, nil, err
+	}
+	return resp, payload.Release, nil
 }
 
 // newRequest builds a request for path under the base URL with the API

@@ -36,6 +36,7 @@ type ReplayCache struct {
 	currBytes int
 	prevBytes int
 	bytes     int
+	wire      [wireNamespaceCount]any
 }
 
 func (c *ReplayCache) insertLocked(key replayKey, value replayValue, size int) {
