@@ -18,6 +18,7 @@ import (
 
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/style"
 	"github.com/alexschlessinger/pollytool/llm/bench"
+	"github.com/alexschlessinger/pollytool/sessions"
 	"github.com/gdamore/tcell/v3"
 	rw "github.com/mattn/go-runewidth"
 	ui "github.com/metaspartan/gotui/v5"
@@ -125,6 +126,11 @@ func benchCommand() *cli.Command {
 			Aliases: []string{"o"},
 			Usage:   "Also write the final benchmark summary to a file",
 		},
+		&cli.IntFlag{
+			Name:  "context-tokens",
+			Value: 0,
+			Usage: "Override simulated model context window in tokens (0 = default 48000; e.g. 1000000 for 1M-context testing)",
+		},
 	}, themeConfigFlags(tracker)...)
 
 	return &cli.Command{
@@ -137,21 +143,22 @@ func benchCommand() *cli.Command {
 
 func parseBenchOptions(cmd *cli.Command) (benchOptions, error) {
 	opts := benchOptions{
-		Duration:    cmd.Duration("duration"),
-		Turns:       int(cmd.Int("turns")),
-		Frames:      int(cmd.Int("frames")),
-		Speed:       int(cmd.Int("speed")),
-		FPS:         int(cmd.Int("fps")),
-		Expanded:    cmd.Bool("expanded"),
-		NoAutopilot: cmd.Bool("no-autopilot"),
-		Headless:    cmd.Bool("headless"),
-		Size:        cmd.String("size"),
-		Seed:        cmd.Int64("seed"),
-		JSON:        cmd.Bool("json"),
-		Theme:       cmd.String("theme"),
-		CPUProfile:  cmd.String("cpuprofile"),
-		MemProfile:  cmd.String("memprofile"),
-		Out:         cmd.String("out"),
+		Duration:      cmd.Duration("duration"),
+		Turns:         int(cmd.Int("turns")),
+		Frames:        int(cmd.Int("frames")),
+		Speed:         int(cmd.Int("speed")),
+		FPS:           int(cmd.Int("fps")),
+		Expanded:      cmd.Bool("expanded"),
+		NoAutopilot:   cmd.Bool("no-autopilot"),
+		Headless:      cmd.Bool("headless"),
+		Size:          cmd.String("size"),
+		Seed:          cmd.Int64("seed"),
+		JSON:          cmd.Bool("json"),
+		Theme:         cmd.String("theme"),
+		CPUProfile:    cmd.String("cpuprofile"),
+		MemProfile:    cmd.String("memprofile"),
+		Out:           cmd.String("out"),
+		contextTokens: int(cmd.Int("context-tokens")),
 	}
 	if err := opts.validate(); err != nil {
 		return benchOptions{}, err
@@ -177,6 +184,9 @@ func (o *benchOptions) validate() error {
 	}
 	if o.FPS < 0 || o.FPS > benchMaxFPS {
 		return fmt.Errorf("--fps must be between 0 and %d", benchMaxFPS)
+	}
+	if o.contextTokens < 0 {
+		return fmt.Errorf("--context-tokens must be non-negative")
 	}
 	if o.Size == "" {
 		o.Size = "120x40"
@@ -611,7 +621,7 @@ func runBench(ctx context.Context, opts benchOptions) (benchReport, error) {
 
 	var historyCount int
 	var sessionTitle string
-	if hist, hErr := state.session.GetHistory(context.Background()); hErr == nil {
+	if hist, hErr := sessions.HistorySnapshot(context.Background(), state.session); hErr == nil {
 		historyCount = len(hist)
 	}
 	if md, mErr := state.session.GetMetadata(context.Background()); mErr == nil && md != nil {

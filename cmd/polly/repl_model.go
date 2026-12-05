@@ -130,12 +130,15 @@ type replTranscriptState struct {
 	// displayCleared records that /clear or Ctrl+L emptied the transcript, so
 	// it no longer projects the session's saved history: a child view must
 	// not be cached as that history's display until it is rebuilt from it.
-	displayCleared  bool
-	imageBaseDir    string
-	nativeImages    bool
-	imageCellWidth  int
-	imageCellHeight int
-	artifactStore   artifacts.Store
+	displayCleared         bool
+	imageBaseDir           string
+	nativeImages           bool
+	imageCellWidth         int
+	imageCellHeight        int
+	imageTranscriptEntries map[int]struct{}
+	imageToolDisclosureIDs map[int64]struct{}
+	lastImageRefresh       time.Time
+	artifactStore          artifacts.Store
 
 	visual transcriptVisualCache
 
@@ -158,13 +161,15 @@ type replStreamState struct {
 	// prefix renders at most once per frame, reusing code highlighting, while unclosed inline
 	// markup near the tail is held back (safeVisibleLen) so text lands on
 	// screen already styled instead of visibly transforming.
-	streamRaw           strings.Builder
-	streamShown         int
-	streamTypewriter    typewriter.Assistant
-	streamCodeCache     *markdown.CodeCache
-	markdownPending     bool
-	markdownPendingFrom int
-	markdownWidth       int
+	streamRaw               strings.Builder
+	streamShown             int
+	streamMD                markdown.StreamState
+	streamFrozenRenderedLen int
+	streamTypewriter        typewriter.Assistant
+	streamCodeCache         *markdown.CodeCache
+	markdownPending         bool
+	markdownPendingFrom     int
+	markdownWidth           int
 
 	// streamCursorFrame is the styled caret currently appended to the
 	// streaming assistant block ("" when hidden). Tracked like the breathing
@@ -420,6 +425,11 @@ type transcriptVisualBlock struct {
 	renderedCellH     int
 	renderedLayoutGen uint64
 	dirty             bool
+
+	// Incremental wrap state for the live streaming assistant block.
+	streamFrozenPrefix string
+	streamFrozenRows   int
+	streamFrozenLines  int
 }
 
 // isActivity reports whether the block owns a thought or tool record.

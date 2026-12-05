@@ -377,6 +377,9 @@ func (h *historyHydrator) tool(msg messages.ChatMessage) {
 	row.hydrateAgentResult(msg)
 	row.setPresentation(newToolPresentation(toolPresentationInput{call: messages.ChatMessageToolCall{ID: msg.ToolCallID, DisplayID: msg.DisplayID(), Name: msg.ToolName}, result: msg, complete: true}))
 	row.inspectionImages = inspectionTranscriptImages(msg, h.m.artifactStore)
+	if group != nil && len(row.inspectionImages) > 0 {
+		h.m.trackToolDisclosureImages(group.id)
+	}
 	row.settled = true
 	call := messages.ChatMessageToolCall{Name: row.toolName}
 	if file := row.file; file != nil {

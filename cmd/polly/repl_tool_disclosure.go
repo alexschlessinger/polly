@@ -169,6 +169,7 @@ func (m *replModel) refreshToolDisclosureWithAnchor(record *toolDisclosureRecord
 	apply := func(bool) {
 		m.transcript[index].text = text
 		m.transcript[index].images = nil
+		m.setTranscriptImageTracked(index, false)
 		m.visual.invalidateRecords(nil, []int64{record.id})
 	}
 	if !reanchor {
@@ -195,6 +196,7 @@ func (m *replModel) resetToolDisclosure() {
 
 func (m *replModel) clearToolDisclosures() {
 	m.toolDisclosures.reset()
+	m.imageToolDisclosureIDs = nil
 	m.turnToolDisclosureID = 0
 	m.turnToolDisclosureIDs = nil
 	m.disclosurePlacements[turnfmt.ActivityTools] = nil
@@ -356,6 +358,12 @@ func (m *replModel) appendCompletedToolDisclosure(rows []toolDisclosureRow) *too
 	}
 	m.appendLine("")
 	m.toolDisclosures.add(record, len(m.transcript)-1)
+	for i := range record.rows {
+		if len(record.rows[i].inspectionImages) > 0 {
+			m.trackToolDisclosureImages(record.id)
+			break
+		}
+	}
 	m.refreshToolDisclosure(record)
 	return record
 }

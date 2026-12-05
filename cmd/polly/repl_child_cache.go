@@ -114,6 +114,12 @@ func childDisplayCopy(src *replModel) *replModel {
 	m.toolBaseDir = src.toolBaseDir
 	m.workspaceChanges = src.workspaceChanges
 	m.nativeImages, m.imageCellWidth, m.imageCellHeight = src.nativeImages, src.imageCellWidth, src.imageCellHeight
+	if len(src.imageToolDisclosureIDs) > 0 {
+		m.imageToolDisclosureIDs = make(map[int64]struct{}, len(src.imageToolDisclosureIDs))
+		for id := range src.imageToolDisclosureIDs {
+			m.imageToolDisclosureIDs[id] = struct{}{}
+		}
+	}
 	m.transcript = slices.Clone(src.transcript)
 	m.activityTurn = src.activityTurn
 	m.turnSteps = src.turnSteps
@@ -121,6 +127,9 @@ func childDisplayCopy(src *replModel) *replModel {
 	m.assignment, m.showCommentary = src.assignment, src.showCommentary
 	for i := range m.transcript {
 		m.transcript[i].images = slices.Clone(m.transcript[i].images)
+		if len(m.transcript[i].images) > 0 {
+			m.setTranscriptImageTracked(i, true)
+		}
 		m.transcript[i].contextFiles = slices.Clone(m.transcript[i].contextFiles)
 		m.transcript[i].codeCache = nil
 		m.transcript[i].trailerCache = nil

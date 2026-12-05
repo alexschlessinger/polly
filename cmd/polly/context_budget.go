@@ -144,7 +144,7 @@ func collectContextSnapshot(ctx context.Context, config *Config, state *conversa
 	view := llm.RequestView(history, state.viewTools())
 	var err error
 	if config == nil || config.SchemaPath == "" {
-		view, _, err = composeSessionContracts(ctx, state, &state.settings, view)
+		view, _, err = composeSessionContractsOwned(ctx, state, &state.settings, view, true)
 		if err != nil {
 			return contextSnapshot{}, err
 		}

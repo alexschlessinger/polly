@@ -276,7 +276,7 @@ func terminalToolBatchAllDenied(generated []messages.ChatMessage) bool {
 // retry already persisted it.
 func persistUserMessageForTurn(ctx context.Context, session sessions.Session, userMsg messages.ChatMessage, reuseUser bool) error {
 	if reuseUser {
-		history, err := session.GetHistory(ctx)
+		history, err := sessions.HistorySnapshot(ctx, session)
 		if err != nil {
 			return err
 		}

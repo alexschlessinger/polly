@@ -118,6 +118,7 @@ func (c *transcriptVisualCache) evictDistantBlocks(visStartIdx, visEndIdx int) {
 		b.activityLabels = nil
 		b.agentLinks = nil
 		b.toolOutputLinks = nil
+		b.clearStreamWrapCache()
 		if b.isActivity() {
 			b.text = ""
 			delete(c.activityCache[0], b.key)
@@ -202,7 +203,7 @@ func (m *replModel) syncVisualState(width int, now time.Time) {
 	if m.currentAssistant >= 0 && m.currentAssistant < len(m.transcript) && m.transcript[m.currentAssistant].markdownWidth != width {
 		m.renderAssistantStream(now)
 	}
-	if m.nativeImages && m.refreshTranscriptImageSources(width) {
+	if m.nativeImages && m.refreshTranscriptImageSourcesAt(width, now) {
 		m.visual.invalidate()
 	}
 
@@ -793,12 +794,11 @@ func (m *replModel) materializeBlock(i, width int, now time.Time) {
 	if !b.isActivity() {
 		entryIdx := b.firstEntry
 		oldText := b.text
-		var text string
-		var cells []ui.Cell
-		var images []style.Image
+		var source transcriptDisplayBlock
 
 		if entryIdx == m.currentAssistant {
-			source, ok := m.streamingAssistantBlock(entryIdx)
+			var ok bool
+			source, ok = m.streamingAssistantBlock(entryIdx)
 			if !ok {
 				b.text = ""
 				b.cells = nil
@@ -807,6 +807,7 @@ func (m *replModel) materializeBlock(i, width int, now time.Time) {
 				b.lineStarts = nil
 				b.images = nil
 				b.imageSpans = nil
+				b.clearStreamWrapCache()
 				b.renderedWidth = width
 				b.renderedEpoch = epoch
 				b.renderedDepth = depth
@@ -817,10 +818,8 @@ func (m *replModel) materializeBlock(i, width int, now time.Time) {
 				b.dirty = false
 				return
 			}
-			text = source.text
-			cells = source.cells
-			images = source.images
 		} else {
+			b.clearStreamWrapCache()
 			entry := &m.transcript[entryIdx]
 			if entry.markdownSource != "" && entry.markdownWidth != width {
 				if entry.codeCache == nil {
@@ -831,11 +830,13 @@ func (m *replModel) materializeBlock(i, width int, now time.Time) {
 				entry.text = rendered
 				if len(imgs) == 0 {
 					entry.images = nil
+					m.setTranscriptImageTracked(entryIdx, false)
 				} else {
 					entry.images = append([]style.Image(nil), imgs...)
+					m.setTranscriptImageTracked(entryIdx, true)
 				}
 			}
-			text = entry.text
+			text := entry.text
 			if q, ok := m.affordances.queued[entryIdx]; ok && !q.fading.IsZero() {
 				text = q.text
 			}
@@ -845,30 +846,32 @@ func (m *replModel) materializeBlock(i, width int, now time.Time) {
 			if m.userPromptBlankRow(entryIdx) {
 				text += "\n"
 			}
-			images = entry.images
+			source = transcriptDisplayBlock{
+				text:   text,
+				images: entry.images,
+			}
 		}
 
+		text := source.text
+		cells := source.cells
+		images := source.images
 		canReuseRows := b.rows != nil &&
 			b.renderedWidth == width && b.renderedEpoch == epoch &&
 			b.renderedNative == m.nativeImages && b.renderedCellW == m.imageCellWidth && b.renderedCellH == m.imageCellHeight &&
 			b.text == text && b.followed == followed &&
 			slices.Equal(b.cells, cells) && style.ImagesEqual(b.images, images)
 		if !canReuseRows {
-			parseCells := cells
-			if parseCells == nil {
-				parseCells = style.ParseCells(text, ui.StyleClear)
-			}
-			rows, lineStarts := style.WrapCellRows(parseCells, width)
-			rows, imageSpans := transcriptRowImages(
-				rows, lineStarts, followed && (len(parseCells) == 0 || parseCells[len(parseCells)-1].Rune == '\n'), width, images, nativeSlots,
-				m.imageCellWidth, m.imageCellHeight,
-			)
+			rows, lineStarts, imageSpans, frozenPrefix, frozenRows, frozenLines :=
+				m.wrapDisplayBlock(b, &source, width, epoch, followed, nativeSlots)
 			b.rows = rows
 			b.rowCount = len(rows)
 			b.lineStarts = lineStarts
 			b.images = append([]style.Image(nil), images...)
 			b.baseImages = b.images
 			b.imageSpans = imageSpans
+			b.streamFrozenPrefix = frozenPrefix
+			b.streamFrozenRows = frozenRows
+			b.streamFrozenLines = frozenLines
 		}
 		b.text = text
 		b.cells = cells
@@ -1172,8 +1175,10 @@ func (m *replModel) blockTextForSpacing(i, width int, now time.Time) string {
 			entry.text = rendered
 			if len(imgs) == 0 {
 				entry.images = nil
+				m.setTranscriptImageTracked(entryIdx, false)
 			} else {
 				entry.images = append([]style.Image(nil), imgs...)
+				m.setTranscriptImageTracked(entryIdx, true)
 			}
 		}
 		text := entry.text
@@ -1209,4 +1214,80 @@ func (m *replModel) blockTextForSpacing(i, width int, now time.Time) string {
 	}
 	m.layoutInlineActivityBlockWithChunks(&source, width, now, m.isCurrentActivityBlock(&source), nil)
 	return source.text
+}
+
+func (b *transcriptVisualBlock) clearStreamWrapCache() {
+	b.streamFrozenPrefix = ""
+	b.streamFrozenRows = 0
+	b.streamFrozenLines = 0
+}
+
+// wrapDisplayBlock parses and wraps source into display rows, reusing already
+// wrapped rows from old for the streaming Markdown renderer's frozen prefix
+// whenever geometry, style epoch, and prefix match.
+func (m *replModel) wrapDisplayBlock(old *transcriptVisualBlock, source *transcriptDisplayBlock, width int, epoch uint64, followed, nativeSlots bool) (
+	rows [][]ui.Cell,
+	lineStarts []int,
+	imageSpans []transcriptImageSpan,
+	frozenPrefix string,
+	frozenRows int,
+	frozenLines int,
+) {
+	if source.cells == nil && len(source.images) == 0 &&
+		source.streamFrozenPrefix != "" &&
+		strings.HasSuffix(source.streamFrozenPrefix, "\n") &&
+		strings.HasPrefix(source.text, source.streamFrozenPrefix) {
+		reuseFrozen := old != nil && old.rows != nil && old.streamFrozenPrefix != "" &&
+			old.renderedWidth == width && old.renderedEpoch == epoch &&
+			old.renderedNative == m.nativeImages && old.renderedCellW == m.imageCellWidth && old.renderedCellH == m.imageCellHeight &&
+			len(old.images) == 0 &&
+			strings.HasPrefix(source.streamFrozenPrefix, old.streamFrozenPrefix) &&
+			old.streamFrozenRows <= len(old.rows) &&
+			old.streamFrozenLines > 0 && old.streamFrozenLines <= len(old.lineStarts)
+
+		var fRows [][]ui.Cell
+		var fStarts []int
+		if reuseFrozen {
+			fRows = old.rows[:old.streamFrozenRows]
+			fStarts = old.lineStarts[:old.streamFrozenLines]
+			if len(source.streamFrozenPrefix) > len(old.streamFrozenPrefix) {
+				midCells := style.ParseCells(source.streamFrozenPrefix[len(old.streamFrozenPrefix):], ui.StyleClear)
+				midRows, midStarts := style.WrapCellRows(midCells, width)
+				baseRow := len(fRows)
+				fRows = append(fRows, midRows...)
+				for _, s := range midStarts[1:] {
+					fStarts = append(fStarts, baseRow+s)
+				}
+			}
+		} else {
+			pCells := style.ParseCells(source.streamFrozenPrefix, ui.StyleClear)
+			fRows, fStarts = style.WrapCellRows(pCells, width)
+		}
+
+		frozenPrefix = source.streamFrozenPrefix
+		frozenRows = len(fRows)
+		frozenLines = len(fStarts)
+
+		tailCells := style.ParseCells(source.text[len(source.streamFrozenPrefix):], ui.StyleClear)
+		tailRows, tailStarts := style.WrapCellRows(tailCells, width)
+		rows = append(fRows, tailRows...)
+		lineStarts = fStarts
+		for _, s := range tailStarts[1:] {
+			lineStarts = append(lineStarts, frozenRows+s)
+		}
+		trailingBlank := followed && (len(tailCells) == 0 || tailCells[len(tailCells)-1].Rune == '\n')
+		rows, imageSpans = transcriptRowImages(rows, lineStarts, trailingBlank, width, nil, nativeSlots, m.imageCellWidth, m.imageCellHeight)
+		return rows, lineStarts, imageSpans, frozenPrefix, frozenRows, frozenLines
+	}
+
+	parseCells := source.cells
+	if parseCells == nil {
+		parseCells = style.ParseCells(source.text, ui.StyleClear)
+	}
+	rows, lineStarts = style.WrapCellRows(parseCells, width)
+	rows, imageSpans = transcriptRowImages(
+		rows, lineStarts, followed && (len(parseCells) == 0 || parseCells[len(parseCells)-1].Rune == '\n'), width, source.images, nativeSlots,
+		m.imageCellWidth, m.imageCellHeight,
+	)
+	return rows, lineStarts, imageSpans, "", 0, 0
 }

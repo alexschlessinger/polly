@@ -416,7 +416,7 @@ func renderTable(table *east.Table, source []byte, firstPrefix, contPrefix strin
 		return responsiveTable(rows, widths, table, firstPrefix, contPrefix, state.width)
 	}
 	gutter := style.Styled("│ ", "muted", "")
-	if state != nil && state.streaming && atStreamEdge(table) {
+	if state != nil && state.streaming && !state.streamPrefix && atStreamEdge(table) {
 		state.deferredTable = true
 		sep := style.Styled(" │ ", "muted", "")
 		lines := make([]string, len(rows))
@@ -808,7 +808,16 @@ func SafeVisibleLen(s string) int {
 // insideOpenFence reports whether the text ends inside an unclosed ``` fence.
 func insideOpenFence(prefix string) bool {
 	open := false
-	for _, line := range strings.Split(prefix, "\n") {
+	for offset := 0; offset < len(prefix); {
+		nl := strings.IndexByte(prefix[offset:], '\n')
+		var line string
+		if nl < 0 {
+			line = prefix[offset:]
+			offset = len(prefix)
+		} else {
+			line = prefix[offset : offset+nl]
+			offset += nl + 1
+		}
 		if strings.HasPrefix(strings.TrimLeft(line, " "), "```") {
 			open = !open
 		}

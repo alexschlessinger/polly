@@ -277,6 +277,9 @@ func (t *gotuiTurnUI) AppendToolMedia(call messages.ChatMessageToolCall, images 
 	}
 	m.mutateAnchored(m.disclosureLayoutWidth(0), matchToolGroup([]int64{record.id}), func(bool) {
 		row.inspectionImages = append([]style.Image(nil), images...)
+		if len(images) > 0 {
+			m.trackToolDisclosureImages(record.id)
+		}
 		m.refreshToolDisclosureWithAnchor(record, false)
 		// The third Images field and its gallery are derived from
 		// inspectionImages; neither necessarily changes the canonical raw tool

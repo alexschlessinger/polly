@@ -70,7 +70,7 @@ func (r *managedREPL) copyLastResponse() error {
 		if r.state == nil || r.state.session == nil {
 			return fmt.Errorf("no active session")
 		}
-		history, err = r.state.session.GetHistory(r.state.sessionContext())
+		history, err = sessions.HistorySnapshot(r.state.sessionContext(), r.state.session)
 		if err != nil {
 			return fmt.Errorf("read conversation: %w", err)
 		}
@@ -93,7 +93,7 @@ func copyWriterResponse(ctx *replCommandContext, w io.Writer) error {
 	if ctx.state == nil || ctx.state.session == nil {
 		return fmt.Errorf("no active session")
 	}
-	history, err := ctx.state.session.GetHistory(ctx.operationContext())
+	history, err := sessions.HistorySnapshot(ctx.operationContext(), ctx.state.session)
 	if err != nil {
 		return fmt.Errorf("read conversation: %w", err)
 	}

@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -12,6 +13,7 @@ import (
 	"github.com/alexschlessinger/pollytool/messages"
 	"github.com/alexschlessinger/pollytool/swarm"
 	"github.com/alexschlessinger/pollytool/tools"
+	ui "github.com/metaspartan/gotui/v5"
 )
 
 func buildScalingTestModel(turns int) *replModel {
@@ -409,5 +411,191 @@ func TestCachedAgentCountsMatchesLiveScan(t *testing.T) {
 	r.model.mu.Unlock()
 	if run != 1 || app != 2 || dec != 0 || fin != 0 {
 		t.Fatalf("with approvals: got (%d, %d, %d, %d), want (1, 2, 0, 0)", run, app, dec, fin)
+	}
+}
+
+func TestStreamingIncrementalRenderAndWrapMatchesFullRebuild(t *testing.T) {
+	restoreStyleEpochTestTheme(t)
+	var doc strings.Builder
+	doc.WriteString("# Streaming Report\n\n")
+	for i := range 60 {
+		fmt.Fprintf(&doc, "Paragraph %d summarizes **key metric %d** and `component_%d.go` with enough words to wrap across multiple rows at narrow and standard terminal widths.\n\n", i, i, i)
+		if i%15 == 5 {
+			fmt.Fprintf(&doc, "```go\nfunc step%d(x int) int {\n\t// <html> and [not-ref]: stay inside fence\n\treturn x + %d\n}\n```\n\n", i, i)
+		}
+		if i%20 == 10 {
+			fmt.Fprintf(&doc, "| Metric | Value |\n| --- | ---: |\n| pass-%d | %dms |\n\n", i, i*2)
+		}
+	}
+	raw := doc.String()
+
+	for _, withTypewriter := range []bool{false, true} {
+		name := "instant"
+		if withTypewriter {
+			name = "typewriter"
+		}
+		t.Run(name, func(t *testing.T) {
+			if withTypewriter {
+				withDisplayTTY(t)
+			}
+			m := buildScalingTestModel(4)
+			m.affordances.enabled = withTypewriter
+			m.busy = true
+			m.state = turnfmt.StateStreaming
+			now := time.Now()
+			m.turnStarted = now
+			m.activityTurn++
+			m.appendUserPrompt("Generate the streaming report")
+			m.markTurnPrompt()
+
+			const width = 88
+			const vpHeight = 28
+			caretOn := style.Styled(streamCursorGlyph, "accent", "bold")
+			sawFrozen := false
+
+			for pos := 0; pos < len(raw); pos += 640 {
+				end := min(pos+640, len(raw))
+				now = now.Add(40 * time.Millisecond)
+				if withTypewriter {
+					m.streamTypewriter.Received(now, true)
+				}
+				m.appendAssistant(raw[pos:end])
+				if pos%1280 == 0 {
+					m.streamCursorFrame = caretOn
+				} else {
+					m.streamCursorFrame = ""
+				}
+				m.renderPendingMarkdownAt(now)
+				vpRows, _, _, _ := m.paintTranscriptViewport(width, vpHeight, now)
+
+				if m.visual.streamBlockValid && m.visual.streamBlockIdx < len(m.visual.blocks) {
+					sb := &m.visual.blocks[m.visual.streamBlockIdx]
+					if sb.streamFrozenPrefix != "" && sb.streamFrozenRows > 0 {
+						sawFrozen = true
+					}
+				}
+
+				// Compare viewport rows against a freshly invalidated full render
+				// using the exact same streaming state snapshot.
+				allInc := m.transcriptRowsAt(width, now)
+				if len(allInc) < len(vpRows) {
+					t.Fatalf("at pos=%d: eager len %d < viewport len %d", pos, len(allInc), len(vpRows))
+				}
+				wantVP := allInc[len(allInc)-len(vpRows):]
+				if !reflect.DeepEqual(vpRows, wantVP) {
+					t.Fatalf("at pos=%d: viewport incremental rows diverged from transcriptRows", pos)
+				}
+
+				// Force a cold full wrap with both streamFrozenRenderedLen and
+				// typewriter frozen-cell splitting bypassed, and verify
+				// cell-for-cell + lineStarts identity.
+				var savedLineStarts []int
+				if m.visual.streamBlockValid {
+					savedLineStarts = append([]int(nil), m.visual.blocks[m.visual.streamBlockIdx].lineStarts...)
+				}
+				if prefix := m.streamTypewriter.Prefix(); prefix != nil && m.visual.streamBlockValid {
+					sb := &m.visual.blocks[m.visual.streamBlockIdx]
+					fullCells := append([]ui.Cell(nil), prefix...)
+					if m.streamCursorFrame != "" {
+						fullCells = append(fullCells, style.ParseCells(m.streamCursorFrame, ui.StyleClear)...)
+					}
+					wantRows, wantStarts := style.WrapCellRows(fullCells, width)
+					if !reflect.DeepEqual(sb.rows, wantRows) {
+						t.Fatalf("at pos=%d: typewriter incremental rows diverged from direct WrapCellRows(Prefix)", pos)
+					}
+					if !reflect.DeepEqual(sb.lineStarts, wantStarts) {
+						t.Fatalf("at pos=%d: typewriter incremental lineStarts %v != direct %v", pos, sb.lineStarts, wantStarts)
+					}
+				}
+				savedAll := append([][]ui.Cell(nil), allInc...)
+				m.visual.invalidate()
+				savedFrozen := m.streamFrozenRenderedLen
+				m.streamFrozenRenderedLen = 0
+				coldAll := m.transcriptRowsAt(width, now)
+				m.streamFrozenRenderedLen = savedFrozen
+				if !reflect.DeepEqual(savedAll, coldAll) {
+					t.Fatalf("at pos=%d: incremental wrap rows diverged from cold full wrap", pos)
+				}
+				if len(savedLineStarts) > 0 && m.visual.streamBlockValid {
+					coldStarts := m.visual.blocks[m.visual.streamBlockIdx].lineStarts
+					if !reflect.DeepEqual(savedLineStarts, coldStarts) {
+						t.Fatalf("at pos=%d: incremental lineStarts %v != cold %v", pos, savedLineStarts, coldStarts)
+					}
+				}
+			}
+			if !withTypewriter && !sawFrozen {
+				t.Fatal("expected incremental frozen prefix wrapping to engage during long stream")
+			}
+
+			// Width resize mid-stream must re-wrap cleanly and match cold rebuild.
+			now = now.Add(200 * time.Millisecond)
+			m.renderPendingMarkdownAt(now)
+			resized, _, _, _ := m.paintTranscriptViewport(52, vpHeight, now)
+			m.visual.invalidate()
+			coldResized := m.transcriptRowsAt(52, now)
+			if !reflect.DeepEqual(resized, coldResized[len(coldResized)-len(resized):]) {
+				t.Fatal("mid-stream width resize diverged from cold rebuild")
+			}
+
+			// Finalizing clears streaming wrap cache cleanly.
+			m.finishAssistantBlock("")
+			m.renderPendingMarkdownAt(now)
+			if m.streamFrozenRenderedLen != 0 {
+				t.Fatalf("streamFrozenRenderedLen not reset after finish: %d", m.streamFrozenRenderedLen)
+			}
+		})
+	}
+}
+
+func TestIndexedNativeImageRefreshThrottleAndDelete(t *testing.T) {
+	dir := t.TempDir()
+	imgPath := filepath.Join(dir, "sample.png")
+	writeImageFixture(t, imgPath, 8, 4)
+
+	m := newReplModel()
+	m.imageBaseDir = dir
+	m.nativeImages = true
+
+	// Empty image sets return immediately without touching lastImageRefresh.
+	t0 := time.Unix(100, 0)
+	if m.refreshTranscriptImageSourcesAt(80, t0) {
+		t.Fatal("expected false with no tracked images")
+	}
+	if !m.lastImageRefresh.IsZero() {
+		t.Fatal("expected zero lastImageRefresh when no images are tracked")
+	}
+
+	m.appendLine("plain line 0")
+	m.appendAssistant("See:\n\n![sample](sample.png)\n")
+	m.finishAssistantBlock("")
+	m.renderPendingMarkdown()
+	if len(m.imageTranscriptEntries) != 1 {
+		t.Fatalf("expected 1 tracked image transcript entry, got %v", m.imageTranscriptEntries)
+	}
+	if _, ok := m.imageTranscriptEntries[1]; !ok {
+		t.Fatalf("expected entry 1 tracked, got %v", m.imageTranscriptEntries)
+	}
+
+	// Deleting an entry before index 1 shifts the tracked index down to 0.
+	m.deleteTranscriptEntry(0)
+	if _, ok := m.imageTranscriptEntries[0]; !ok || len(m.imageTranscriptEntries) != 1 {
+		t.Fatalf("expected shifted tracked entry at 0, got %v", m.imageTranscriptEntries)
+	}
+
+	// First check records lastImageRefresh; unchanged file returns false.
+	if m.refreshTranscriptImageSourcesAt(80, t0) {
+		t.Fatal("unchanged image unexpectedly refreshed")
+	}
+	// Replace image with different dimensions on disk; within 250ms it is throttled.
+	writeImageFixture(t, imgPath, 16, 12)
+	if m.refreshTranscriptImageSourcesAt(80, t0.Add(100*time.Millisecond)) {
+		t.Fatal("image refresh ran inside 250ms throttle window")
+	}
+	// After 250ms, the indexed refresh detects the updated dimensions.
+	if !m.refreshTranscriptImageSourcesAt(80, t0.Add(300*time.Millisecond)) {
+		t.Fatal("expected indexed image refresh after throttle interval")
+	}
+	if got := m.transcript[0].images[0]; got.Width != 16 || got.Height != 12 {
+		t.Fatalf("image dimensions not updated: got %dx%d, want 16x12", got.Width, got.Height)
 	}
 }

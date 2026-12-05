@@ -35,8 +35,10 @@ func (m *replModel) setTranscriptEntry(index int, text string, images []style.Im
 func (m *replModel) setTranscriptImages(index int, images []style.Image) {
 	if len(images) == 0 {
 		m.transcript[index].images = nil
+		m.setTranscriptImageTracked(index, false)
 	} else {
 		m.transcript[index].images = append([]style.Image(nil), images...)
+		m.setTranscriptImageTracked(index, true)
 	}
 	m.visual.invalidateEntriesFrom(index)
 }
@@ -52,10 +54,24 @@ func (m *replModel) deleteTranscriptEntry(index int) {
 			m.resetCurrentThinking()
 		}
 	}
-	if record, ok := m.toolDisclosures.deleteLine(index); ok && m.turnToolDisclosureID == record.id {
-		m.turnToolDisclosureID = 0
+	if record, ok := m.toolDisclosures.deleteLine(index); ok {
+		delete(m.imageToolDisclosureIDs, record.id)
+		if m.turnToolDisclosureID == record.id {
+			m.turnToolDisclosureID = 0
+		}
 	}
 	m.transcript = slices.Delete(m.transcript, index, index+1)
+	if len(m.imageTranscriptEntries) > 0 {
+		shifted := make(map[int]struct{}, len(m.imageTranscriptEntries))
+		for i := range m.imageTranscriptEntries {
+			if i < index {
+				shifted[i] = struct{}{}
+			} else if i > index {
+				shifted[i-1] = struct{}{}
+			}
+		}
+		m.imageTranscriptEntries = shifted
+	}
 	if m.markdownPending && index < m.markdownPendingFrom {
 		m.markdownPendingFrom--
 	}
@@ -112,6 +128,8 @@ func (m *replModel) typewriterVisible() bool {
 func (m *replModel) resetAssistantStream() {
 	m.streamRaw.Reset()
 	m.streamShown = 0
+	m.streamMD.Reset()
+	m.streamFrozenRenderedLen = 0
 	m.streamTypewriter = typewriter.Assistant{}
 	m.streamCodeCache = nil
 }
@@ -196,14 +214,17 @@ func (m *replModel) renderAssistantStream(now time.Time) {
 		if m.streamCodeCache == nil {
 			m.streamCodeCache = &markdown.CodeCache{Background: true}
 		}
-		rendered, images, _, _ := markdown.RenderWithWidth(visible, m.imageBaseDir, true, m.streamCodeCache, m.markdownWidth)
+		rendered, images, frozenLen := m.streamMD.Render(visible, m.imageBaseDir, m.streamCodeCache, m.markdownWidth)
+		m.streamFrozenRenderedLen = frozenLen
 		entry := &m.transcript[m.currentAssistant]
 		entry.markdownWidth = m.markdownWidth
 		entry.text = rendered
 		if len(images) == 0 {
 			entry.images = nil
+			m.setTranscriptImageTracked(m.currentAssistant, false)
 		} else {
 			entry.images = append([]style.Image(nil), images...)
+			m.setTranscriptImageTracked(m.currentAssistant, true)
 		}
 		m.visual.invalidateStream(m.currentAssistant)
 	}
@@ -447,6 +468,9 @@ func (m *replModel) clearDisplay() {
 	m.toolOutputLinks = nil
 	m.referenceFilePlacements = nil
 	m.imagePlacements = nil
+	m.imageTranscriptEntries = nil
+	m.imageToolDisclosureIDs = nil
+	m.lastImageRefresh = time.Time{}
 	m.settledAgentsShown = nil
 	clear(m.disclosurePlacements[:]) // stale header hits must not address a newly hydrated registry
 	for i := range m.queue {
@@ -1088,17 +1112,17 @@ func (m *replModel) transcriptRowsAt(width int, now time.Time) [][]ui.Cell {
 				reusedWrapped = true
 			}
 		}
+		streamFrozenPrefix := old.streamFrozenPrefix
+		streamFrozenRows := old.streamFrozenRows
+		streamFrozenLines := old.streamFrozenLines
 		if changed && !reusedWrapped {
 			nativeSlots := m.nativeImages && width >= style.MinimumThumbnailCols
-			cells := source.cells
-			if cells == nil {
-				cells = style.ParseCells(source.text, ui.StyleClear)
-			}
-			rows, lineStarts = style.WrapCellRows(cells, width)
-			rows, imageSpans = transcriptRowImages(
-				rows, lineStarts, followed && (len(cells) == 0 || cells[len(cells)-1].Rune == '\n'), width, source.images, nativeSlots,
-				m.imageCellWidth, m.imageCellHeight,
-			)
+			rows, lineStarts, imageSpans, streamFrozenPrefix, streamFrozenRows, streamFrozenLines =
+				m.wrapDisplayBlock(&old, &source, width, style.Epoch(), followed, nativeSlots)
+		} else if reusedWrapped {
+			streamFrozenPrefix = ""
+			streamFrozenRows = 0
+			streamFrozenLines = 0
 		}
 		if i >= len(oldBlocks) || changed || len(rows) != len(old.rows) {
 			if i < firstChanged {
@@ -1144,37 +1168,40 @@ func (m *replModel) transcriptRowsAt(width int, now time.Time) [][]ui.Cell {
 		}
 		epoch := style.Epoch()
 		c.blocks[i] = transcriptVisualBlock{
-			key:               source.key,
-			firstEntry:        source.firstEntry,
-			lastEntry:         source.lastEntry,
-			text:              source.text,
-			cells:             source.cells,
-			followed:          followed,
-			startRow:          newOffset,
-			rowCount:          len(rows),
-			rows:              rows,
-			lineStarts:        lineStarts,
-			images:            imagesCopy,
-			baseImages:        source.baseImages,
-			imageSpans:        imageSpans,
-			reasoningIDs:      reasoningCopy,
-			toolDisclosureIDs: toolsCopy,
-			turnTrailerID:     source.turnTrailerID,
-			activityTurn:      source.activityTurn,
-			chunks:            marks,
-			currentActivity:   source.currentActivity,
-			activityShift:     source.activityShift,
-			activityFields:    fields,
-			activityLabels:    labels,
-			agentLinks:        aLinks,
-			toolOutputLinks:   tLinks,
-			renderedWidth:     width,
-			renderedEpoch:     epoch,
-			renderedDepth:     m.depth,
-			renderedNative:    m.nativeImages,
-			renderedCellW:     m.imageCellWidth,
-			renderedCellH:     m.imageCellHeight,
-			renderedLayoutGen: c.layoutGen,
+			key:                source.key,
+			firstEntry:         source.firstEntry,
+			lastEntry:          source.lastEntry,
+			text:               source.text,
+			cells:              source.cells,
+			followed:           followed,
+			startRow:           newOffset,
+			rowCount:           len(rows),
+			rows:               rows,
+			lineStarts:         lineStarts,
+			images:             imagesCopy,
+			baseImages:         source.baseImages,
+			imageSpans:         imageSpans,
+			reasoningIDs:       reasoningCopy,
+			toolDisclosureIDs:  toolsCopy,
+			turnTrailerID:      source.turnTrailerID,
+			activityTurn:       source.activityTurn,
+			chunks:             marks,
+			currentActivity:    source.currentActivity,
+			activityShift:      source.activityShift,
+			activityFields:     fields,
+			activityLabels:     labels,
+			agentLinks:         aLinks,
+			toolOutputLinks:    tLinks,
+			renderedWidth:      width,
+			renderedEpoch:      epoch,
+			renderedDepth:      m.depth,
+			renderedNative:     m.nativeImages,
+			renderedCellW:      m.imageCellWidth,
+			renderedCellH:      m.imageCellHeight,
+			renderedLayoutGen:  c.layoutGen,
+			streamFrozenPrefix: streamFrozenPrefix,
+			streamFrozenRows:   streamFrozenRows,
+			streamFrozenLines:  streamFrozenLines,
 		}
 		if source.currentActivity {
 			c.hasCurrentActivity = true
@@ -1269,39 +1296,35 @@ func (m *replModel) patchStreamingBlock(width int) ([][]ui.Cell, bool) {
 		!style.ImagesEqual(old.images, source.images)
 	if changed {
 		nativeSlots := m.nativeImages && width >= style.MinimumThumbnailCols
-		cells := source.cells
-		if cells == nil {
-			cells = style.ParseCells(source.text, ui.StyleClear)
-		}
-		rows, lineStarts := style.WrapCellRows(cells, width)
-		rows, imageSpans := transcriptRowImages(
-			rows, lineStarts, followed && (len(cells) == 0 || cells[len(cells)-1].Rune == '\n'), width, source.images, nativeSlots,
-			m.imageCellWidth, m.imageCellHeight,
-		)
 		oldLen := len(old.rows)
 		epoch := style.Epoch()
+		rows, lineStarts, imageSpans, frozenPrefix, frozenRows, frozenLines :=
+			m.wrapDisplayBlock(&old, &source, width, epoch, followed, nativeSlots)
 		c.blocks[bi] = transcriptVisualBlock{
-			key:               source.key,
-			firstEntry:        source.firstEntry,
-			lastEntry:         source.lastEntry,
-			text:              source.text,
-			cells:             source.cells,
-			followed:          followed,
-			startRow:          c.streamBlockOffset,
-			rowCount:          len(rows),
-			rows:              rows,
-			lineStarts:        lineStarts,
-			images:            append([]style.Image(nil), source.images...),
-			baseImages:        source.baseImages,
-			imageSpans:        imageSpans,
-			activityTurn:      source.activityTurn,
-			renderedWidth:     width,
-			renderedEpoch:     epoch,
-			renderedDepth:     m.depth,
-			renderedNative:    m.nativeImages,
-			renderedCellW:     m.imageCellWidth,
-			renderedCellH:     m.imageCellHeight,
-			renderedLayoutGen: c.layoutGen,
+			key:                source.key,
+			firstEntry:         source.firstEntry,
+			lastEntry:          source.lastEntry,
+			text:               source.text,
+			cells:              source.cells,
+			followed:           followed,
+			startRow:           c.streamBlockOffset,
+			rowCount:           len(rows),
+			rows:               rows,
+			lineStarts:         lineStarts,
+			images:             append([]style.Image(nil), source.images...),
+			baseImages:         source.baseImages,
+			imageSpans:         imageSpans,
+			activityTurn:       source.activityTurn,
+			renderedWidth:      width,
+			renderedEpoch:      epoch,
+			renderedDepth:      m.depth,
+			renderedNative:     m.nativeImages,
+			renderedCellW:      m.imageCellWidth,
+			renderedCellH:      m.imageCellHeight,
+			renderedLayoutGen:  c.layoutGen,
+			streamFrozenPrefix: frozenPrefix,
+			streamFrozenRows:   frozenRows,
+			streamFrozenLines:  frozenLines,
 		}
 		delta := len(rows) - oldLen
 		if delta != 0 {
@@ -1789,16 +1812,16 @@ func (m *replModel) patchTailEntries(width int, now time.Time) ([][]ui.Cell, boo
 				reusedWrapped = true
 			}
 		}
+		streamFrozenPrefix := old.streamFrozenPrefix
+		streamFrozenRows := old.streamFrozenRows
+		streamFrozenLines := old.streamFrozenLines
 		if changed && !reusedWrapped {
-			cells := source.cells
-			if cells == nil {
-				cells = style.ParseCells(source.text, ui.StyleClear)
-			}
-			bRows, lineStarts = style.WrapCellRows(cells, width)
-			bRows, imageSpans = transcriptRowImages(
-				bRows, lineStarts, followed && (len(cells) == 0 || cells[len(cells)-1].Rune == '\n'), width, source.images, nativeSlots,
-				m.imageCellWidth, m.imageCellHeight,
-			)
+			bRows, lineStarts, imageSpans, streamFrozenPrefix, streamFrozenRows, streamFrozenLines =
+				m.wrapDisplayBlock(&old, &source, width, epoch, followed, nativeSlots)
+		} else if reusedWrapped {
+			streamFrozenPrefix = ""
+			streamFrozenRows = 0
+			streamFrozenLines = 0
 		}
 		if !reusedWrapped && (changed || old.activityShift != source.activityShift || j >= len(oldTail)) {
 			if changed {
@@ -1832,37 +1855,40 @@ func (m *replModel) patchTailEntries(width int, now time.Time) ([][]ui.Cell, boo
 			}
 		}
 		c.blocks[i] = transcriptVisualBlock{
-			key:               source.key,
-			firstEntry:        source.firstEntry,
-			lastEntry:         source.lastEntry,
-			text:              source.text,
-			cells:             source.cells,
-			followed:          followed,
-			startRow:          newOffset,
-			rowCount:          len(bRows),
-			rows:              bRows,
-			lineStarts:        lineStarts,
-			images:            imagesCopy,
-			baseImages:        source.baseImages,
-			imageSpans:        imageSpans,
-			reasoningIDs:      reasoningCopy,
-			toolDisclosureIDs: toolsCopy,
-			turnTrailerID:     source.turnTrailerID,
-			activityTurn:      source.activityTurn,
-			chunks:            marks,
-			currentActivity:   source.currentActivity,
-			activityShift:     source.activityShift,
-			activityFields:    fields,
-			activityLabels:    labels,
-			agentLinks:        aLinks,
-			toolOutputLinks:   tLinks,
-			renderedWidth:     width,
-			renderedEpoch:     epoch,
-			renderedDepth:     m.depth,
-			renderedNative:    m.nativeImages,
-			renderedCellW:     m.imageCellWidth,
-			renderedCellH:     m.imageCellHeight,
-			renderedLayoutGen: c.layoutGen,
+			key:                source.key,
+			firstEntry:         source.firstEntry,
+			lastEntry:          source.lastEntry,
+			text:               source.text,
+			cells:              source.cells,
+			followed:           followed,
+			startRow:           newOffset,
+			rowCount:           len(bRows),
+			rows:               bRows,
+			lineStarts:         lineStarts,
+			images:             imagesCopy,
+			baseImages:         source.baseImages,
+			imageSpans:         imageSpans,
+			reasoningIDs:       reasoningCopy,
+			toolDisclosureIDs:  toolsCopy,
+			turnTrailerID:      source.turnTrailerID,
+			activityTurn:       source.activityTurn,
+			chunks:             marks,
+			currentActivity:    source.currentActivity,
+			activityShift:      source.activityShift,
+			activityFields:     fields,
+			activityLabels:     labels,
+			agentLinks:         aLinks,
+			toolOutputLinks:    tLinks,
+			renderedWidth:      width,
+			renderedEpoch:      epoch,
+			renderedDepth:      m.depth,
+			renderedNative:     m.nativeImages,
+			renderedCellW:      m.imageCellWidth,
+			renderedCellH:      m.imageCellHeight,
+			renderedLayoutGen:  c.layoutGen,
+			streamFrozenPrefix: streamFrozenPrefix,
+			streamFrozenRows:   streamFrozenRows,
+			streamFrozenLines:  streamFrozenLines,
 		}
 		if source.currentActivity {
 			c.hasCurrentActivity = true
@@ -1901,10 +1927,13 @@ func (m *replModel) streamingAssistantBlock(i int) (transcriptDisplayBlock, bool
 		return transcriptDisplayBlock{}, false
 	}
 	var cells []ui.Cell
+	var frozenPrefix string
 	images := m.transcript[i].images
 	if prefix := m.streamTypewriter.Prefix(); prefix != nil {
 		cells = append([]ui.Cell{}, prefix...)
 		entry = ui.CellsToString(prefix)
+	} else if len(images) == 0 && m.streamFrozenRenderedLen > 0 && m.streamFrozenRenderedLen <= len(entry) && strings.HasSuffix(entry[:m.streamFrozenRenderedLen], "\n") {
+		frozenPrefix = entry[:m.streamFrozenRenderedLen]
 	}
 	caret := m.streamCursorFrame
 	if len(images) > 0 && strings.HasSuffix(entry, string(style.ImageMarker(len(images)-1))) {
@@ -1918,14 +1947,15 @@ func (m *replModel) streamingAssistantBlock(i int) (transcriptDisplayBlock, bool
 		cells = append(cells, style.ParseCells(caret, ui.StyleClear)...)
 	}
 	return transcriptDisplayBlock{
-		key:          m.entryBlockKey(i),
-		firstEntry:   i,
-		lastEntry:    i + 1,
-		text:         entry,
-		cells:        cells,
-		images:       images,
-		baseImages:   images,
-		activityTurn: m.transcript[i].activityTurn,
+		key:                m.entryBlockKey(i),
+		firstEntry:         i,
+		lastEntry:          i + 1,
+		text:               entry,
+		cells:              cells,
+		streamFrozenPrefix: frozenPrefix,
+		images:             images,
+		baseImages:         images,
+		activityTurn:       m.transcript[i].activityTurn,
 	}, true
 }
 
