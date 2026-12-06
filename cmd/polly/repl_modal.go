@@ -502,7 +502,7 @@ func (m *replModal) awaited() bool {
 	if m == nil {
 		return false
 	}
-	if m.ask != nil && !m.ask.answered {
+	if m.ask != nil && m.ask.reply != nil && !m.ask.answered {
 		return true
 	}
 	return m.sandboxTry != nil && m.sandboxTry.review != nil && !m.sandboxTry.answered

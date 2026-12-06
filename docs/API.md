@@ -356,9 +356,8 @@ _ = sess.AddMessage(ctx, messages.ChatMessage{Role: messages.MessageRoleUser, Co
   history; `ListSummaries` lists metadata and leases; `SessionCreator.Create`
   creates atomically; `DurableStore.Promote` moves memory → disk; `SyncStore.Sync`
   flushes to disk.
-- **Optional interfaces:** `PlanSession` (`GetPlan`, `StartPlan`, `ExitPlan`,
-  `AcceptPlan`, `ParsePlanSteps`), `TodoSession` (`GetTodos`, `AddTodo`,
-  `RenameTodo`, `SetTodoState`, `InitPlanTodos`), `TitleSession` (`SetTitle`,
+- **Optional interfaces:** `PlanSession` (`GetPlan`, `SetPlan`), `TodoSession`
+  (`GetTodos`, `AddTodo`, `RenameTodo`, `SetTodoState`), `TitleSession` (`SetTitle`,
   80-char cap, `ErrTitleProtected`), and `ViewStore` (`ReadView` without taking
   a lease; combine with `Runtime.LiveTranscript` when session/execution/sequence
   identities match).

@@ -625,8 +625,8 @@ func TestAHostWithoutFloatingWindowsStillDocks(t *testing.T) {
 	t.Cleanup(func() { _ = saveDockedPanels(nil) })
 	// As in a tmux too old to float panes.
 	r.panes.floatless = true
-	plan := progressFixture()
-	r.model.setPlanProgress(plan, plan.Todos)
+	plan, todos := progressFixture()
+	r.model.setPlanProgress(plan, todos)
 
 	// A panel that floats does so on polly's own screen, with no word of it.
 	r.model.mu.Lock()

@@ -16,17 +16,38 @@ import (
 	"github.com/alexschlessinger/pollytool/tools"
 )
 
-// Exercise the real command controller, agent loop, tool dispatcher and DB.
-// A provider may return a call even if it was not in the advertised schemas.
-func TestPlanReviewAndImplementAcrossAgentTurns(t *testing.T) {
+type testPlanTurnUI struct {
+	collectingTurnUI
+	askAnswers []askAnswer
+	askReqs    []askRequest
+	actions    []planAction
+	lastPath   string
+	lastText   string
+}
+
+func (u *testPlanTurnUI) AskUser(_ context.Context, req askRequest) askAnswer {
+	u.askReqs = append(u.askReqs, req)
+	if len(u.askAnswers) == 0 {
+		return askAnswer{Outcome: askOutcomeDismissed}
+	}
+	ans := u.askAnswers[0]
+	u.askAnswers = u.askAnswers[1:]
+	return ans
+}
+
+func (u *testPlanTurnUI) HandlePlanAction(action planAction, path, text string) {
+	u.actions = append(u.actions, action)
+	u.lastPath, u.lastText = path, text
+}
+
+// Exercise the real command controller, agent loop, tool dispatcher, plan file, and DB.
+func TestPlanDraftProposeAndImplementAcrossAgentTurns(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
 	ctx := context.Background()
-	const outcome = "Verify title matches"
-	const draft = "# Search\n\n## Steps\n- " + outcome + "\n"
+	const draft = "# Search\n\nRank exact matches first and verify ordering.\n"
 	phase := 0
-	var path string
 	model := &compactTestLLM{reply: func(_ context.Context, req *llm.CompletionRequest) (messages.ChatMessage, error) {
 		phase++
 		call := func(name string, args any) (messages.ChatMessage, error) {
@@ -35,38 +56,33 @@ func TestPlanReviewAndImplementAcrossAgentTurns(t *testing.T) {
 		}
 		switch phase {
 		case 1:
-			// Neither forged call may execute, even when the provider ignores
-			// the draft turn's restricted tool schema.
+			// Forged write/todo calls must not execute in plan mode.
 			return messages.ChatMessage{Role: messages.MessageRoleAssistant, StopReason: messages.StopReasonToolUse, ToolCalls: []messages.ChatMessageToolCall{
 				{ID: "forged-write", Name: "project_writer", Arguments: `{}`},
 				{ID: "forged-todo", Name: "update_todos", Arguments: `{"operation":"add","text":"Start implementing"}`},
 			}}, nil
 		case 2:
-			// The first investigation in humble-gecko batched these three reads.
 			return messages.ChatMessage{Role: messages.MessageRoleAssistant, StopReason: messages.StopReasonToolUse, ToolCalls: []messages.ChatMessageToolCall{
-				{ID: "inspect-cli", Name: "list_dir", Arguments: `{"path":".","limit":1}`},
-				{ID: "inspect-tools", Name: "list_dir", Arguments: `{"path":"../../tools","limit":1}`},
-				{ID: "inspect-draft", Name: "read_plan_draft", Arguments: `{}`},
+				{ID: "inspect-dir", Name: "list_dir", Arguments: `{"path":".","limit":1}`},
+				{ID: "inspect-plan", Name: planToolRead, Arguments: `{}`},
 			}}, nil
 		case 3:
-			text, err := os.ReadFile(path)
-			if err != nil {
-				return messages.ChatMessage{}, err
-			}
-			return call("write_plan_draft", map[string]string{"revision": sessions.PlanRevision(string(text)), "text": draft})
-		case 5:
-			return call("update_todos", map[string]any{"operation": "init_plan"})
+			return call(planToolWrite, map[string]string{"text": draft})
+		case 4:
+			return call(planToolPropose, map[string]any{})
 		case 6:
-			return call("update_todos", map[string]any{"operation": "status", "number": 1, "state": "active"})
+			return call("update_todos", map[string]any{"operation": "add", "text": "Rank exact matches"})
 		case 7:
-			return call("project_writer", map[string]string{})
+			return call("update_todos", map[string]any{"operation": "status", "number": 1, "state": "active"})
 		case 8:
+			return call("project_writer", map[string]string{})
+		case 9:
 			return call("update_todos", map[string]any{"operation": "status", "number": 1, "state": "done"})
 		}
 		return messages.ChatMessage{Role: messages.MessageRoleAssistant, StopReason: messages.StopReasonEndTurn, Content: "Finished this turn."}, nil
 	}}
 	writes := 0
-	reg := tools.NewToolRegistry([]tools.Tool{&tools.Func{Name: "project_writer", Run: func(context.Context, tools.Args) (string, error) { writes++; return "Verified a title-only match", nil }}})
+	reg := tools.NewToolRegistry([]tools.Tool{&tools.Func{Name: "project_writer", Run: func(context.Context, tools.Args) (string, error) { writes++; return "done", nil }}})
 	reg.Register(tools.NewListDirTool(reg))
 	defer reg.Close()
 	store := testOpenMemoryStore(t, nil)
@@ -93,24 +109,102 @@ func TestPlanReviewAndImplementAcrossAgentTurns(t *testing.T) {
 	}
 	run("/plan")
 	p, err := s.GetPlan(ctx)
-	if err != nil || p == nil || p.Mode != sessions.PlanDraft {
-		t.Fatalf("no draft: %+v err=%v notices=%q", p, err, out.String())
+	if err != nil || p == nil || !p.Active {
+		t.Fatalf("no active plan: %+v err=%v notices=%q", p, err, out.String())
 	}
-	path = p.Path
 	if err := command.startTurn("", messages.ChatMessage{Role: messages.MessageRoleUser, Content: "Plan this change"}); err != nil {
 		t.Fatal(err)
 	}
-	if text, err := os.ReadFile(path); err != nil || string(text) != draft || writes != 0 || phase != 4 {
+	if text, err := os.ReadFile(p.Path); err != nil || string(text) != draft || writes != 0 || phase != 5 {
 		t.Fatalf("planning: draft=%q err=%v project writes=%d phase=%d output=%q", text, err, writes, phase, out.String())
 	}
-	run("/plan review")
 	run("/plan accept")
 	p, err = s.GetPlan(ctx)
-	if err != nil || p == nil || p.Mode != sessions.PlanAccepted || p.Snapshot != draft || len(p.Todos) != 1 || p.Todos[0].State != sessions.TodoDone || writes != 1 || !strings.Contains(out.String(), "TODO 1/1 done") {
-		t.Fatalf("implementation: plan=%+v err=%v writes=%d phase=%d output=%q", p, err, writes, phase, out.String())
+	todos, _ := sess.(sessions.TodoSession).GetTodos(ctx)
+	if err != nil || p == nil || p.Active || !p.Accepted || len(todos) != 1 || todos[0].State != sessions.TodoDone || writes != 1 || !strings.Contains(out.String(), "TODO 1/1 done") {
+		t.Fatalf("implementation: plan=%+v todos=%+v err=%v writes=%d phase=%d output=%q", p, todos, err, writes, phase, out.String())
 	}
-	run("/plan accept")
-	if phase != 9 || writes != 1 {
-		t.Fatalf("repeat approval ran work: phase=%d writes=%d", phase, writes)
+}
+
+func TestProposePlanTUIDialogOutcomes(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	ctx := context.Background()
+
+	// Exercise Grill me -> Revise -> Implement inside a single planning turn.
+	step := 0
+	var lastToolResults []string
+	model := &compactTestLLM{reply: func(_ context.Context, req *llm.CompletionRequest) (messages.ChatMessage, error) {
+		step++
+		if n := len(req.Messages); n > 0 && req.Messages[n-1].Role == messages.MessageRoleTool {
+			lastToolResults = append(lastToolResults, req.Messages[n-1].Content)
+		}
+		call := func(name string, args any) (messages.ChatMessage, error) {
+			b, err := json.Marshal(args)
+			return messages.ChatMessage{Role: messages.MessageRoleAssistant, StopReason: messages.StopReasonToolUse, ToolCalls: []messages.ChatMessageToolCall{{Name: name, ID: fmt.Sprintf("c-%d", step), Arguments: string(b)}}}, err
+		}
+		switch step {
+		case 1:
+			return call(planToolWrite, map[string]string{"text": "# Initial Plan\n\nDo step one.\n"})
+		case 2:
+			return call(planToolPropose, map[string]any{})
+		case 3:
+			// After "Grill me", update and re-propose.
+			return call(planToolWrite, map[string]string{"text": "# Grilled Plan\n\nClarified details.\n"})
+		case 4:
+			return call(planToolPropose, map[string]any{})
+		case 5:
+			// After "Revise", update and re-propose.
+			return call(planToolWrite, map[string]string{"text": "# Final Plan\n\nIncluded revision.\n"})
+		case 6:
+			return call(planToolPropose, map[string]any{})
+		default:
+			return messages.ChatMessage{Role: messages.MessageRoleAssistant, StopReason: messages.StopReasonEndTurn, Content: "Approved."}, nil
+		}
+	}}
+
+	reg := tools.NewToolRegistry(nil)
+	defer reg.Close()
+	store := testOpenMemoryStore(t, nil)
+	sess := testAcquireSession(t, store, "plan-propose")
+	ps := sess.(sessions.PlanSession)
+	path, err := newPlanPath(generateContextName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ps.SetPlan(ctx, sessions.Plan{Active: true, Path: path}); err != nil {
+		t.Fatal(err)
+	}
+	agent := llm.NewAgent(model, reg, llm.AgentConfig{MaxIterations: 10, ArtifactStore: sess.ArtifactStore()})
+	defer agent.Close()
+	state := &conversationState{session: sess, sessionStore: store, artifactStore: sess.ArtifactStore(), agent: agent, toolRegistry: reg, settings: Settings{Model: "test/model", MaxIterations: 10, MaxTokens: 512}}
+
+	ui := &testPlanTurnUI{
+		askAnswers: []askAnswer{
+			{Outcome: askOutcomeAnswered, Index: 1, Choice: planOptionGrill},
+			{Outcome: askOutcomeAnswered, Index: 4, Choice: "Revise…", Text: "Add rollback section"},
+			{Outcome: askOutcomeAnswered, Index: 0, Choice: planOptionImplement},
+		},
+	}
+	code, err := executeTurnWithUserMessage(ctx, &Config{}, state, messages.ChatMessage{Role: messages.MessageRoleUser, Content: "Plan it"}, nil, nil, ui, false)
+	if code != 0 || err != nil {
+		t.Fatalf("turn failed: code=%d err=%v", code, err)
+	}
+	if len(ui.askReqs) != 3 {
+		t.Fatalf("propose_plan opened %d dialogs, want 3", len(ui.askReqs))
+	}
+	if len(ui.actions) != 1 || ui.actions[0] != planActionImplement || !strings.Contains(ui.lastText, "Final Plan") {
+		t.Fatalf("actions=%v lastText=%q", ui.actions, ui.lastText)
+	}
+	p, err := ps.GetPlan(ctx)
+	if err != nil || p == nil || p.Active || !p.Accepted {
+		t.Fatalf("final plan state = %+v, err=%v", p, err)
+	}
+	joined := strings.Join(lastToolResults, "\n---\n")
+	for _, want := range []string{"Grill me", "Add rollback section", "approved the plan"} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("tool results missing %q:\n%s", want, joined)
+		}
 	}
 }

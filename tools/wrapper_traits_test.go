@@ -101,21 +101,6 @@ func TestToolWrapperPreservesOptionalTraits(t *testing.T) {
 		t.Fatalf("SandboxState(wrappedBash) = (%v, %v), want (true, true)", capable, active)
 	}
 
-	// planningReader implements ToolWrapper and preserves inner traits.
-	r := NewToolRegistry(nil)
-	defer r.Close()
-	r.Register(NewReadFileTool(r))
-	readers := r.PlanningReaders()
-	if len(readers) != 1 {
-		t.Fatalf("PlanningReaders() len = %d, want 1", len(readers))
-	}
-	if !ReadsOnly(readers[0]) {
-		t.Fatal("planningReader lost ReadsOnly")
-	}
-	if _, ok := unwrapTool(readers[0]).(*readFileTool); !ok {
-		t.Fatalf("unwrapTool(planningReader) = %T, want *readFileTool", unwrapTool(readers[0]))
-	}
-
 	// Cyclic wrappers terminate cleanly without looping forever.
 	a := &cyclicWrapperTool{Tool: &Func{Name: "cycle"}}
 	b := &cyclicWrapperTool{Tool: &Func{Name: "cycle"}, next: a}
@@ -141,6 +126,8 @@ func TestToolWrapperPreservesOptionalTraits(t *testing.T) {
 			return "ok", nil
 		},
 	}}
+	r := NewToolRegistry(nil)
+	defer r.Close()
 	r.Register(untimedWrapped)
 	if _, err := r.ExecuteTool(context.Background(), untimedWrapped, nil, 1); err != nil {
 		t.Fatalf("ExecuteTool(untimedWrapped) error = %v", err)

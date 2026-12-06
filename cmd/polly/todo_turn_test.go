@@ -44,18 +44,13 @@ func TestOrdinaryTodoAgentTurns(t *testing.T) {
 			contract := req.Messages[0].Content
 			for _, guidance := range []string{
 				"user asks for a checklist",
-				"repair several independent failing checks",
-				"if a simple request turns out to be larger",
-				"small fix with routine verification",
+				"quite terse",
 				"Mark each item active before working on it",
 				"Reuse relevant open items",
 			} {
 				if !strings.Contains(contract, guidance) {
 					return messages.ChatMessage{}, fmt.Errorf("ordinary guidance missing %q: %s", guidance, contract)
 				}
-			}
-			if strings.Contains(contract, "Accepted Markdown:") {
-				return messages.ChatMessage{}, fmt.Errorf("accepted plan guidance on an ordinary turn: %s", contract)
 			}
 			name, args = todoToolName, `{"operation":"add","text":"Test the change"}`
 		case 2:
@@ -92,7 +87,7 @@ func TestOrdinaryTodoAgentTurns(t *testing.T) {
 			t.Fatalf("%q: code=%d err=%v", prompt, code, err)
 		}
 	}
-	if phase != 7 || checks != 1 || ui.plan != nil || len(ui.todos) != 1 || ui.todos[0].Text != "Verify round trip" || ui.todos[0].State != sessions.TodoDone || ui.todos[0].PlanStep != 0 {
+	if phase != 7 || checks != 1 || ui.plan != nil || len(ui.todos) != 1 || ui.todos[0].Text != "Verify round trip" || ui.todos[0].State != sessions.TodoDone {
 		t.Fatalf("calls=%d checks=%d plan=%+v todos=%+v", phase, checks, ui.plan, ui.todos)
 	}
 }
@@ -103,8 +98,8 @@ func TestTodoBatchWithIndependentTool(t *testing.T) {
 		requests++
 		if requests == 1 {
 			return messages.ChatMessage{Role: messages.MessageRoleAssistant, StopReason: messages.StopReasonToolUse, ToolCalls: []messages.ChatMessageToolCall{
-				{ID: "a", Name: todoToolName, Arguments: `{"operation":"add","text":"Implement the change"}`},
-				{ID: "b", Name: todoToolName, Arguments: `{"operation":"add","text":"Verify the change"}`},
+				{ID: "a", Name: todoToolName, Arguments: `{"operation":"add","text":"Implement change"}`},
+				{ID: "b", Name: todoToolName, Arguments: `{"operation":"add","text":"Verify change"}`},
 				{ID: "c", Name: "inspect_config", Arguments: `{}`},
 			}}, nil
 		}
@@ -158,18 +153,18 @@ func TestTodoAuthorityAndValidation(t *testing.T) {
 	}
 	bound := context.WithValue(ctx, todoTurnKey{}, turn)
 	for _, invalid := range []map[string]any{
-		{"operation": "init_plan"}, {"operation": "init_plan", "path": "/tmp/plan"}, {"operation": "add", "text": "Extra field", "number": 42}, {"operation": "add", "text": nil}, {"operation": "rename", "number": 1.5, "text": "Fraction"}, {"operation": "status", "number": 1, "state": "pending"}, {"operation": "status", "number": 1, "state": "blocked", "reason": 123},
+		{"operation": "init_plan"}, {"operation": "add", "text": "Extra field", "number": 42}, {"operation": "add", "text": nil}, {"operation": "rename", "number": 1.5, "text": "Fraction"}, {"operation": "status", "number": 1, "state": "pending"}, {"operation": "status", "number": 1, "state": "blocked", "reason": 123},
 	} {
 		if _, err := update.Execute(bound, invalid); err == nil {
 			t.Fatalf("allowed invalid call: %v", invalid)
 		}
 	}
-	// An earlier ordinary handle cannot be used once this session enters a draft.
-	if err := s.(sessions.PlanSession).StartPlan(ctx, "unused.md", "unused"); err != nil {
+	// An earlier handle cannot be used once the session enters plan mode.
+	if err := s.(sessions.PlanSession).SetPlan(ctx, sessions.Plan{Active: true, Path: "unused.md"}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := update.Execute(bound, add); err == nil {
-		t.Fatal("stale handle edited a draft's checklist")
+		t.Fatal("stale handle edited todos during plan mode")
 	}
 	if all, err := s.(sessions.TodoSession).GetTodos(ctx); err != nil || len(all) != 0 {
 		t.Fatalf("changed todos: %+v, %v", all, err)
@@ -193,11 +188,11 @@ func TestUnsupportedSessionGetsNoTodoContractOrTool(t *testing.T) {
 func TestBoundedTodoChecklistPrefersOpenWork(t *testing.T) {
 	var all []sessions.PlanTodo
 	for i := 1; i <= 100; i++ {
-		all = append(all, sessions.PlanTodo{Number: i, Text: strings.Repeat("終", 500), State: sessions.TodoDone})
+		all = append(all, sessions.PlanTodo{Number: i, Text: strings.Repeat("終", 30), State: sessions.TodoDone})
 	}
-	all = append(all, sessions.PlanTodo{Number: 101, Text: "Run smoke test", Reason: "missing fixture\nnot policy", State: sessions.TodoBlocked, PlanStep: 2})
+	all = append(all, sessions.PlanTodo{Number: 101, Text: "Run smoke test", Reason: "missing fixture\nnot policy", State: sessions.TodoBlocked})
 	got := todoChecklist(all)
-	if len(got) > 6000 || !strings.Contains(got, `#101 [blocked] "Run smoke test" (plan step 2) — "missing fixture\nnot policy"`) || !strings.Contains(got, "77 more items") {
+	if len(got) > 6000 || !strings.Contains(got, `#101 [blocked] "Run smoke test" — "missing fixture\nnot policy"`) || !strings.Contains(got, "77 more items") {
 		t.Fatalf("unexpected checklist (%d bytes): %s", len(got), got)
 	}
 }
@@ -242,23 +237,5 @@ func TestListTodosPagesWithoutMutation(t *testing.T) {
 	release()
 	if _, err := tool.Execute(bound, map[string]any{"operation": "add", "text": "stale"}); err == nil {
 		t.Fatal("retained context can write after turn release")
-	}
-}
-
-func TestUninitializedPlanStillChecksWorkspace(t *testing.T) {
-	state, s := newInterruptedTurnState(t, &scriptedStreamLLM{}, nil)
-	ps := s.(sessions.PlanSession)
-	ctx := t.Context()
-	if err := ps.StartPlan(ctx, "unused.md", t.TempDir()); err != nil {
-		t.Fatal(err)
-	}
-	const draft = "## Steps\n- Verify result\n"
-	if started, err := ps.AcceptPlan(ctx, sessions.PlanRevision(draft), draft); !started || err != nil {
-		t.Fatalf("accept=%v, %v", started, err)
-	}
-	turn := &turnExecution{ctx: ctx, state: state}
-	if release, err := turn.bindPlan(); err == nil {
-		release()
-		t.Fatal("uninitialized plan ran in another workspace")
 	}
 }

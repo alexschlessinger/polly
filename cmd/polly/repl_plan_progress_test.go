@@ -11,12 +11,12 @@ import (
 	ui "github.com/metaspartan/gotui/v5"
 )
 
-func progressFixture() *sessions.Plan {
-	return &sessions.Plan{Mode: sessions.PlanAccepted, Todos: []sessions.PlanTodo{
-		{Number: 3, PlanStep: 1, Text: "Match [titles]", State: sessions.TodoDone},
-		{Number: 4, PlanStep: 2, Text: "Rank exact matches", State: sessions.TodoActive},
-		{Number: 5, PlanStep: 3, Text: "Verify ordering", State: sessions.TodoPending},
-	}}
+func progressFixture() (*sessions.Plan, []sessions.PlanTodo) {
+	return &sessions.Plan{Active: false, Accepted: true, Path: "/plans/sample.md"}, []sessions.PlanTodo{
+		{Number: 3, Text: "Match [titles]", State: sessions.TodoDone},
+		{Number: 4, Text: "Rank exact matches", State: sessions.TodoActive},
+		{Number: 5, Text: "Verify ordering", State: sessions.TodoPending},
+	}
 }
 
 func TestPlanProgressLiveDividerAndPanel(t *testing.T) {
@@ -29,8 +29,8 @@ func TestPlanProgressLiveDividerAndPanel(t *testing.T) {
 	w, h := ui.TerminalDimensions()
 	beforeLayout := r.frameLayoutFor(w, h)
 	tui := &gotuiTurnUI{repl: r, model: m, turnID: m.turnID}
-	plan := progressFixture()
-	tui.TodoProgress(plan, plan.Todos)
+	plan, todos := progressFixture()
+	tui.TodoProgress(plan, todos)
 	r.render()
 	if layout := r.frameLayoutFor(w, h); layout != beforeLayout {
 		t.Fatalf("tasks changed frame layout: %+v → %+v", beforeLayout, layout)
@@ -44,9 +44,8 @@ func TestPlanProgressLiveDividerAndPanel(t *testing.T) {
 	if row := strings.TrimSpace(screenRow(screenSnapshot(t, screen), h-1)); row != "ctx" {
 		t.Fatalf("task marks changed the status row: %q", row)
 	}
-	// Pending and blocked look the same until the checklist is opened.
-	plan.Todos[2].State, plan.Todos[2].Reason = sessions.TodoBlocked, "[rank] check failed"
-	tui.TodoProgress(plan, plan.Todos)
+	todos[2].State, todos[2].Reason = sessions.TodoBlocked, "[rank] check failed"
+	tui.TodoProgress(plan, todos)
 	r.render()
 	if row := divider(); !strings.HasSuffix(row, " ✓☐☐ ─") {
 		t.Fatalf("blocker added noise to the divider: %q", row)
@@ -65,23 +64,22 @@ func TestPlanProgressLiveDividerAndPanel(t *testing.T) {
 	}
 	key("<Tab>")
 	if modal.selectedValue() != planViewAction {
-		t.Fatal("accepted view not keyboard-reachable")
+		t.Fatal("plan view not keyboard-reachable")
 	}
-	// Refresh an open panel in place, retaining its focus and scroll selection.
-	plan.Todos[2].State, plan.Todos[2].Reason = sessions.TodoDone, ""
-	tui.TodoProgress(plan, plan.Todos)
+	todos[2].State, todos[2].Reason = sessions.TodoDone, ""
+	tui.TodoProgress(plan, todos)
 	r.render()
 	title := screenRow(screenSnapshot(t, screen), modal.bounds.Min.Y)
 	if r.focusedPanelModal() != modal || !strings.Contains(title, "TODO · 2/3 done") || !strings.HasSuffix(divider(), " ✓☐✓ ─") {
 		t.Fatalf("live update did not refresh the panel and divider together: %q", title)
 	}
-	plan.Todos[1].State, plan.Todos[1].Reason = sessions.TodoBlocked, strings.Repeat("long diagnostic ", 12)
-	tui.TodoProgress(plan, plan.Todos)
+	todos[1].State, todos[1].Reason = sessions.TodoBlocked, strings.Repeat("long diagnostic ", 12)
+	tui.TodoProgress(plan, todos)
 	r.render()
 	if modal.selectedValue() != planViewAction {
 		t.Fatal("a new multiline reason moved keyboard focus off the plan action")
 	}
-	screen.SetSize(16, 12) // Narrow enough to wrap the action itself.
+	screen.SetSize(16, 12)
 	r.render()
 	if modal.selectedValue() != planViewAction || modal.top == 0 {
 		t.Fatal("resizing lost the plan action or its scroll position")
@@ -96,14 +94,14 @@ func TestPlanProgressLiveDividerAndPanel(t *testing.T) {
 	if r.focusedPanelModal() == nil {
 		t.Fatal("clicking the status marks did not open the checklist")
 	}
-	r.handleEvent(click) // The marks sit outside the panel.
+	r.handleEvent(click)
 	if r.focusedPanelModal() != nil || r.panes.floatOf(floatChecklist) != nil || m.fullTranscript() != before || m.ed.Text() != "unfinished draft" || !m.busy {
 		t.Fatal("inspection changed the composer, transcript or turn")
 	}
 }
 
 func TestTodoPanelTaskWrapsAndStyles(t *testing.T) {
-	todo := &sessions.PlanTodo{Number: 42, PlanStep: 3, State: sessions.TodoBlocked,
+	todo := &sessions.PlanTodo{Number: 42, State: sessions.TodoBlocked,
 		Text: "確認 [rank] with fixtures", Reason: "[old] export failed"}
 	items := appendTodoPanelTask(nil, todo, 22)
 	want := "! #42  確認 [rank]\n       with fixtures\n       [old] export\n       failed"
@@ -117,9 +115,6 @@ func TestTodoPanelTaskWrapsAndStyles(t *testing.T) {
 	if !strings.HasPrefix(items[0].display, "[!](fg:err,mod:bold) [#42](fg:muted) ") {
 		t.Fatalf("status and ID styles missing: %q", items[0].display)
 	}
-
-	// Even with too little space for a hanging indent, keep every cell of
-	// the badge, task and blocker reachable instead of truncating them.
 	for width := 2; width < 15; width++ {
 		var text strings.Builder
 		for _, item := range appendTodoPanelTask(nil, todo, width) {
@@ -138,19 +133,19 @@ func TestTodoDividerClearsOnCompletion(t *testing.T) {
 	withDisplayTTY(t)
 	r, screen := affordanceTestREPL(t)
 	m := r.model
-	plan := progressFixture()
+	plan, todos := progressFixture()
 	tui := &gotuiTurnUI{repl: r, model: m, turnID: m.turnID}
-	tui.TodoProgress(plan, plan.Todos)
+	tui.TodoProgress(plan, todos)
 	r.render()
 	if m.todoLink.Empty() {
 		t.Fatal("unfinished tasks should show task marks")
 	}
 	r.openTodoPanel()
 	panel := r.focusedPanelModal()
-	for i := range plan.Todos {
-		plan.Todos[i].State = sessions.TodoDone
+	for i := range todos {
+		todos[i].State = sessions.TodoDone
 	}
-	tui.TodoProgress(plan, plan.Todos)
+	tui.TodoProgress(plan, todos)
 	r.render()
 	w, _ := ui.TerminalDimensions()
 	if !m.todoLink.Empty() || plainStyledText(r.dividerW.Text) != strings.Repeat("─", w) {
@@ -161,15 +156,15 @@ func TestTodoDividerClearsOnCompletion(t *testing.T) {
 		t.Fatalf("completion should stay in the open panel's header: %q", title)
 	}
 	r.closeFloats()
-	plan.Mode = sessions.PlanDraft
-	tui.TodoProgress(plan, plan.Todos)
+	plan.Active, plan.Accepted = true, false
+	tui.TodoProgress(plan, todos)
 	r.render()
 	if row := plainStyledText(r.dividerW.Text); !strings.HasSuffix(row, " PLAN ─") || m.todoLink.Empty() {
 		t.Fatalf("draft lost its PLAN label or kept completed marks: %q", row)
 	}
-	plan.Mode = sessions.PlanAccepted
-	plan.Todos = append(plan.Todos, sessions.PlanTodo{Number: 6, Text: "Check the release", State: sessions.TodoPending})
-	tui.TodoProgress(plan, plan.Todos)
+	plan.Active, plan.Accepted = false, true
+	todos = append(todos, sessions.PlanTodo{Number: 6, Text: "Check release", State: sessions.TodoPending})
+	tui.TodoProgress(plan, todos)
 	r.render()
 	if row := plainStyledText(r.dividerW.Text); !strings.HasSuffix(row, " ✓✓✓☐ ─") || m.todoLink.Empty() {
 		t.Fatalf("new task did not bring back the divider marks: %q", row)
@@ -179,8 +174,8 @@ func TestTodoDividerClearsOnCompletion(t *testing.T) {
 func TestTodoDividerFitsNarrowWidths(t *testing.T) {
 	r := newManagedREPL(&Config{}, "ctx", 0, 0)
 	m := r.model
-	plan := progressFixture()
-	todos := append(plan.Todos, make([]sessions.PlanTodo, 20)...)
+	plan, baseTodos := progressFixture()
+	todos := append(baseTodos, make([]sessions.PlanTodo, 20)...)
 	m.setPlanProgress(plan, todos)
 	for width := 1; width <= 80; width++ {
 		l := r.frameLayoutFor(width, 10)
@@ -199,8 +194,8 @@ func TestTodoDividerFitsNarrowWidths(t *testing.T) {
 			t.Fatalf("width %d: row %q, hitbox %v, want marks %q", width, row, link, want)
 		}
 	}
-	plan.Mode = sessions.PlanDraft
-	m.setPlanProgress(plan, plan.Todos)
+	plan.Active, plan.Accepted = true, false
+	m.setPlanProgress(plan, baseTodos)
 	for width, want := range map[int]string{9: "PLAN", 21: "PLAN ✓☐☐"} {
 		if row := plainStyledText(m.dividerRow(r.frameLayoutFor(width, 10))); !strings.HasSuffix(row, " "+want+" ─") {
 			t.Fatalf("draft divider at %d columns: %q, want %q", width, row, want)
@@ -226,8 +221,8 @@ func TestTodoDividerSharedWithInspector(t *testing.T) {
 	withDisplayTTY(t)
 	r, screen := chromeTestREPL(t)
 	m := r.model
-	plan := progressFixture()
-	m.setPlanProgress(plan, plan.Todos)
+	plan, todos := progressFixture()
+	m.setPlanProgress(plan, todos)
 	m.appendNoticeLine("inspected body")
 	r.inspect(tabViewTarget(r.visibleTab()))
 	for _, width := range []int{140, 80} {
@@ -254,7 +249,7 @@ func TestPlanProgressWidthsAndDraftActions(t *testing.T) {
 	r, screen := affordanceTestREPL(t)
 	m := r.model
 	path := "/private/draft plans/本日 [steps].md"
-	m.setPlanProgress(&sessions.Plan{Mode: sessions.PlanDraft, Path: path}, nil)
+	m.setPlanProgress(&sessions.Plan{Active: true, Path: path}, nil)
 	r.render()
 	if row := plainStyledText(r.dividerW.Text); !strings.HasSuffix(row, " PLAN ─") {
 		t.Fatalf("unexpected draft divider: %q", row)
@@ -278,9 +273,9 @@ func TestPlanProgressWidthsAndDraftActions(t *testing.T) {
 		t.Fatalf("full path unreachable: %q", details.String())
 	}
 	r.closeFloats()
-	plan := progressFixture()
-	plan.Todos[1].Text = "改善 [rank] " + strings.Repeat("終", 20)
-	m.setPlanProgress(plan, plan.Todos)
+	plan, todos := progressFixture()
+	todos[1].Text = "改善 [rank] " + strings.Repeat("終", 20)
+	m.setPlanProgress(plan, todos)
 	r.openTodoPanel()
 	r.render()
 	r.handleEvent(ui.Event{Type: ui.KeyboardEvent, ID: "<End>"})
@@ -295,68 +290,68 @@ func TestPlanProgressWidthsAndDraftActions(t *testing.T) {
 		}
 	}
 	r.closeFloats()
-	m.setPlanProgress(&sessions.Plan{Mode: sessions.PlanExited, Path: path}, nil)
+	m.setPlanProgress(&sessions.Plan{Active: false, Path: path}, nil)
 	r.render()
 	if !m.todoLink.Empty() || plainStyledText(r.dividerW.Text) != strings.Repeat("─", 21) {
 		t.Fatal("exited draft kept a stale marker or hitbox")
 	}
-	m.setPlanProgress(&sessions.Plan{Mode: sessions.PlanAccepted, Path: path}, nil)
-	r.render()
-	if !m.todoLink.Empty() || plainStyledText(r.dividerW.Text) != strings.Repeat("─", 21) {
-		t.Fatal("accepted plan without tasks added an indicator")
-	}
 }
 
-func TestTodoPanelOpensPlanWithKeyboardAndMouse(t *testing.T) {
+func TestTodoPanelOpensRenderedPlanDialogs(t *testing.T) {
 	withDisplayTTY(t)
 	r, screen := affordanceTestREPL(t)
 	c, run, _ := planCommandFixture(t)
 	r.state = c.state
 	run("/plan")
-	const draft = "# Import rollout\n\n## Steps\n- Check the staging export\n"
-	rev := sessions.PlanRevision(draft)
-	editPlanInTest(t, mustReadCommandPlan(t, c).Path, draft)
+	const draft = "# Import rollout\n\nCheck the staging export carefully.\n"
+	path := mustReadCommandPlan(t, c).Path
+	editPlanInTest(t, path, draft)
 	key := func(id string) { r.handleEvent(ui.Event{Type: ui.KeyboardEvent, ID: id}) }
 
 	r.runCommand("/todo")
 	r.render()
 	key("<Tab>")
 	key("<Enter>")
-	if r.focusedPanelModal() != nil || r.state.planReview != rev {
-		t.Fatal("Tab and Enter did not review the draft")
+	if r.model.modal == nil || r.model.modal.ask == nil {
+		t.Fatal("Tab and Enter did not open the rendered plan review dialog")
 	}
-	if r.panes.floatOf(floatChecklist) == nil {
-		t.Fatal("reviewing the draft closed the checklist beside it")
+	rendered := plainStyledText(r.model.modal.text(30, 80))
+	for _, want := range []string{"Plan review", "Import rollout", "Implement", "Grill me", "Edit in editor", "Exit plan mode", "Revise…"} {
+		if !strings.Contains(rendered, want) {
+			t.Fatalf("review dialog missing %q:\n%s", want, rendered)
+		}
 	}
-	r.runCommand("/todo") // Closed, to open again with the keys.
-	ctx := context.Background()
-	ps := r.state.session.(sessions.PlanSession)
-	if started, err := ps.AcceptPlan(ctx, rev, draft); !started || err != nil {
-		t.Fatalf("accept plan fixture: started=%v err=%v", started, err)
+	// Esc dismisses back to plan mode without exiting.
+	key("<Escape>")
+	if r.model.modal != nil || !mustReadCommandPlan(t, c).Active {
+		t.Fatal("Esc did not dismiss review dialog while keeping plan mode")
 	}
 
-	screen.SetSize(24, 10)
-	r.runCommand("/todo")
+	// Exit plan mode and open read-only /plan view via the checklist panel.
+	ctx := context.Background()
+	ps := r.state.session.(sessions.PlanSession)
+	if err := ps.SetPlan(ctx, sessions.Plan{Active: false, Path: path, Accepted: true}); err != nil {
+		t.Fatal(err)
+	}
+	r.runCommand("/todo") // close
+	screen.SetSize(40, 16)
+	r.runCommand("/todo") // reopen
 	r.render()
 	key("<End>")
 	r.render()
 	m := r.focusedPanelModal()
 	y := m.listBounds.Min.Y + m.selected - m.top
-	if row := screenRow(screenSnapshot(t, screen), y); !strings.Contains(row, "View plan") || strings.Contains(row, "· v") {
-		t.Fatalf("End did not scroll to the painted plan action: %q", row)
-	}
 	r.handleEvent(mouseEvent("<MouseLeft>", image.Pt(m.listBounds.Min.X, y)))
-	if r.focusedPanelModal() != nil || !strings.Contains(r.model.fullTranscript(), "Accepted plan (read-only) · "+rev) {
-		t.Fatal("click did not view the accepted plan")
+	if r.model.modal == nil || r.model.modal.ask == nil || !r.model.modal.ask.readOnly() {
+		t.Fatal("click did not open read-only plan viewer")
 	}
-	// The checklist stands beside the composer, where a letter is typed.
-	r.handleEvent(mouseEvent("<MouseLeft>", image.Pt(m.listBounds.Min.X, m.listBounds.Min.Y)))
-	key("v")
-	if r.focusedPanelModal() != nil || r.panes.floatOf(floatChecklist) == nil || r.model.ed.Text() != "v" || strings.Count(r.model.fullTranscript(), "Accepted plan (read-only) · "+rev) != 1 {
-		t.Fatalf("a letter typed beside the checklist did not reach the composer: %q", r.model.ed.Text())
+	viewText := plainStyledText(r.model.modal.text(16, 60))
+	if !strings.Contains(viewText, "Import rollout") || !strings.Contains(viewText, "Esc/q") {
+		t.Fatalf("unexpected plan view modal:\n%s", viewText)
 	}
-	if rows, err := r.state.session.(sessions.TodoSession).GetTodos(ctx); err != nil || len(rows) != 0 || r.model.busy {
-		t.Fatalf("inspection started work or initialized todos: %+v, %v", rows, err)
+	key("q")
+	if r.model.modal != nil {
+		t.Fatal("q did not close read-only plan viewer")
 	}
 }
 
@@ -373,12 +368,10 @@ func TestTodoPanelShowsOnlyApplicablePlanDetails(t *testing.T) {
 	}{
 		{name: "empty", title: "TODO", body: empty},
 		{name: "standalone", todos: ordinary, title: "TODO · 0/1 done", body: "○ #1  Check notes"},
-		{name: "exited", plan: &sessions.Plan{Mode: sessions.PlanExited, Path: "old.md"}, todos: ordinary,
-			title: "TODO · 0/1 done", body: "○ #1  Check notes"},
-		{name: "draft", plan: &sessions.Plan{Mode: sessions.PlanDraft, Path: "draft.md"},
-			title: "PLAN", body: empty + "\nDraft: draft.md\nReview draft"},
-		{name: "accepted without linked items", plan: &sessions.Plan{Mode: sessions.PlanAccepted}, todos: ordinary,
-			title: "TODO · 0/1 done", body: "○ #1  Check notes\nPlan accepted. Its checklist hasn’t been started yet.\nView plan"},
+		{name: "draft", plan: &sessions.Plan{Active: true, Path: "draft.md"},
+			title: "PLAN", body: "Draft: draft.md\nReview draft"},
+		{name: "accepted", plan: &sessions.Plan{Active: false, Accepted: true, Path: "done.md"}, todos: ordinary,
+			title: "TODO · 0/1 done", body: "○ #1  Check notes\nView plan"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r.model.setPlanProgress(tc.plan, tc.todos)
@@ -399,8 +392,8 @@ func TestTodoPanelShowsOnlyApplicablePlanDetails(t *testing.T) {
 func TestTodoPanelKeepsTaskAnchorAcrossLiveUpdates(t *testing.T) {
 	r, screen := affordanceTestREPL(t)
 	screen.SetSize(46, 20)
-	plan := progressFixture()
-	all := append([]sessions.PlanTodo{{Number: 1, State: sessions.TodoPending, Text: "Send notes"}}, plan.Todos...)
+	plan, todos := progressFixture()
+	all := append([]sessions.PlanTodo{{Number: 1, State: sessions.TodoPending, Text: "Send notes"}}, todos...)
 	ui := &gotuiTurnUI{repl: r, model: r.model, turnID: r.model.turnID}
 	ui.TodoProgress(plan, all)
 	r.openTodoPanel()
@@ -409,9 +402,9 @@ func TestTodoPanelKeepsTaskAnchorAcrossLiveUpdates(t *testing.T) {
 	if m == nil {
 		t.Fatal("missing checklist")
 	}
-	wantBody := "Approved outcomes\n✓ #3  Match [titles]\n▶ #4  Rank exact matches\n○ #5  Verify ordering\nSession tasks\n○ #1  Send notes\nView plan"
+	wantBody := "○ #1  Send notes\n✓ #3  Match [titles]\n▶ #4  Rank exact matches\n○ #5  Verify ordering\nView plan"
 	if text := plainStyledText(panelPage(r, floatChecklist).Text); text != wantBody {
-		t.Fatalf("mixed checklist:\n%s\nwant:\n%s", text, wantBody)
+		t.Fatalf("checklist:\n%s\nwant:\n%s", text, wantBody)
 	}
 	for i, item := range m.items {
 		if strings.Contains(item.label, "Send notes") {
@@ -447,7 +440,7 @@ func TestTodoPanelKeepsReadingAnchorWhenReasonClears(t *testing.T) {
 	const reasonID = "todo/1/reason"
 	for i, item := range m.items {
 		if item.identity == reasonID {
-			m.selected = i + 4 // Read a continuation well below the first screen.
+			m.selected = i + 4
 			break
 		}
 	}
@@ -502,41 +495,14 @@ func TestTodoHydratesStandaloneWithoutOpeningPanel(t *testing.T) {
 	}
 }
 
-func TestPlanReviewPresentationAtNarrowWidth(t *testing.T) {
-	withDisplayTTY(t)
-	r, screen := affordanceTestREPL(t)
-	screen.SetSize(30, 32)
-	c, run, turns := planCommandFixture(t)
-	run("/plan")
-	text := "# Report\nKeep [notes] literally.\n## Steps\n- Confirm the result\n"
-	editPlanInTest(t, mustReadCommandPlan(t, c).Path, text)
-	c.managed = &testManagedCommandUI{onReplyMarkup: r.model.appendLine}
-	run("/plan review")
-	r.render()
-	frame := screenSnapshot(t, screen)
-	var lines []string
-	for y := 0; y < 32; y++ {
-		lines = append(lines, strings.TrimSpace(screenRow(frame, y)))
-	}
-	visible := strings.Join(strings.Fields(strings.Join(lines, " ")), " ")
-	for _, want := range []string{"Plan review", "Keep [notes] literally.", "For approval · 1 outcome", "1. Confirm the result", "/plan accept", "/plan exit"} {
-		if !strings.Contains(visible, want) {
-			t.Fatalf("narrow review missing %q: %q", want, visible)
-		}
-	}
-	if len(*turns) != 0 || c.state.planReview != sessions.PlanRevision(text) {
-		t.Fatal("view started work or failed to review the exact revision")
-	}
-}
-
 func TestPlanProgressRemainsOnOriginatingGeneration(t *testing.T) {
 	r := newManagedREPL(&Config{}, "ctx", 0, 0)
 	origin := newReplModel()
 	origin.turnID = 7
 	tui := &gotuiTurnUI{repl: r, model: origin, turnID: 7}
-	plan := progressFixture()
-	tui.TodoProgress(plan, plan.Todos)
-	plan.Todos[0].Text = "later mutation"
+	plan, todos := progressFixture()
+	tui.TodoProgress(plan, todos)
+	todos[0].Text = "later mutation"
 	if r.model.planProgress != nil || origin.planProgress.todos[0].Text == "later mutation" {
 		t.Fatal("progress aliased another tab or caller snapshot")
 	}

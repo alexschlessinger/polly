@@ -20,16 +20,17 @@ import (
 // preparation, the agent run, persistence, and output. Each phase is a method
 // that reads on its own; executeTurnWithUserMessage sequences them.
 type turnExecution struct {
-	ctx         context.Context
-	config      *Config
-	state       *conversationState
-	settings    *Settings
-	schema      *llm.Schema
-	turnUI      TurnUI
-	plan        *sessions.Plan
-	todoSession sessions.TodoSession
-	todos       []sessions.PlanTodo // detached read at the start of this turn
-	runAgent    *llm.Agent          // restricted draft surface, or the normal session agent
+	ctx          context.Context
+	config       *Config
+	state        *conversationState
+	settings     *Settings
+	schema       *llm.Schema
+	turnUI       TurnUI
+	plan         *sessions.Plan
+	usePlanSwarm bool
+	todoSession  sessions.TodoSession
+	todos        []sessions.PlanTodo // detached read at the start of this turn
+	runAgent     *llm.Agent          // restricted draft surface, or the normal session agent
 
 	userMsg   messages.ChatMessage
 	reuseUser bool
@@ -185,7 +186,7 @@ func (t *turnExecution) completionRequest(history []messages.ChatMessage) (*llm.
 	if t.runAgent != nil {
 		registry = t.runAgent.ToolRegistry()
 	}
-	if t.drafting() {
+	if t.planning() {
 		catalog = nil
 	}
 	history = applyDisplayContractOwned(history, t.planContract(), t.requestMessagesOwned)
@@ -328,10 +329,9 @@ func (t *turnExecution) callbacks() *llm.AgentCallbacks {
 				// Never attach the todo capability to a worker launch or any
 				// other call that can propagate its context beyond this turn.
 				ctx = context.WithValue(ctx, todoTurnKey{}, t)
-			} else if !t.drafting() {
+			} else if !t.planning() {
 				t.noteWorkspaceWriter(call.Name)
 			}
-			ctx = t.bindAcceptedPlanRead(ctx, call)
 			return withToolCall(withTurnAggregate(withParentTurnUI(ctx, turnUI), t.agg), call)
 		},
 		ApproveToolCalls: func(ctx context.Context, calls []messages.ChatMessageToolCall) ([]bool, error) {
@@ -578,9 +578,6 @@ func executeTurnWithUserMessage(ctx context.Context, config *Config, state *conv
 		return 1, err
 	}
 	defer closePlan()
-	if !t.drafting() && state.resumeExecution != nil {
-		return 1, errors.New("execution tools are unavailable; reopen the session or use /plan continue for an accepted plan")
-	}
 	t.audit = newTurnAudit()
 	t.userMsg = t.audit.input(t.userMsg)
 	requestMessages, instructionWarnings, err := t.prepareRequest()
@@ -648,10 +645,7 @@ func executeTurnWithUserMessage(ctx context.Context, config *Config, state *conv
 		state.spend.FinishTurn(t.usage.Cost(), in+out > 0)
 	}()
 	var resp *llm.AgentResponse
-	if t.todoSession != nil && t.plan != nil && t.plan.Mode == sessions.PlanAccepted {
-		t.showTodoProgress(t.plan, t.todos)
-	}
-	useSwarm := state.swarm != nil && !t.drafting()
+	useSwarm := state.swarm != nil && (!t.planning() || t.usePlanSwarm)
 	if useSwarm {
 		// The runtime owns the parent turn's lifecycle; the host still owns
 		// persistence and output and reports their verdict below.

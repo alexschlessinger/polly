@@ -55,8 +55,8 @@ func inTab(spot [4]float64) bool {
 
 func TestTheChecklistFloatsInTheHost(t *testing.T) {
 	r, fake, _ := paneTestREPL(t)
-	plan := progressFixture()
-	r.model.setPlanProgress(plan, plan.Todos)
+	plan, todos := progressFixture()
+	r.model.setPlanProgress(plan, todos)
 	open := func() {
 		r.model.mu.Lock()
 		r.openTodoPanel()
@@ -77,10 +77,10 @@ func TestTheChecklistFloatsInTheHost(t *testing.T) {
 	}
 
 	// It follows the checklist as the turn works through it.
-	plan.Todos[1].State = sessions.TodoDone
-	plan.Todos = append(plan.Todos, sessions.PlanTodo{Number: 6, Text: "Ship the ranking", State: sessions.TodoPending})
+	todos[1].State = sessions.TodoDone
+	todos = append(todos, sessions.PlanTodo{Number: 6, Text: "Ship the ranking", State: sessions.TodoPending})
 	r.model.mu.Lock()
-	r.model.setPlanProgress(plan, plan.Todos)
+	r.model.setPlanProgress(plan, todos)
 	r.model.mu.Unlock()
 	r.render()
 	if text := screenText(t, screen); !strings.Contains(text, "2/4") || !strings.Contains(text, "Ship the ranking") {
@@ -290,8 +290,8 @@ func TestFloatingWindowsShareAColumn(t *testing.T) {
 
 func TestWindowsMakeRoomForEachOther(t *testing.T) {
 	r, fake, _ := paneTestREPL(t)
-	plan := progressFixture()
-	r.model.setPlanProgress(plan, plan.Todos)
+	plan, todos := progressFixture()
+	r.model.setPlanProgress(plan, todos)
 	settle := func() {
 		t.Helper()
 		r.render()
@@ -452,8 +452,8 @@ func settleFloats(t *testing.T, r *managedREPL) {
 func TestAWindowWhoseProxyNeverConnectsIsDrawnHere(t *testing.T) {
 	r, fake, _ := paneTestREPL(t)
 	shortConnect(t)
-	plan := progressFixture()
-	r.model.setPlanProgress(plan, plan.Todos)
+	plan, todos := progressFixture()
+	r.model.setPlanProgress(plan, todos)
 	r.model.mu.Lock()
 	r.openTodoPanel()
 	r.model.mu.Unlock()
@@ -517,8 +517,8 @@ func TestAMoveTheHostFailsIsTriedAgain(t *testing.T) {
 	every := arrangeRetryEvery
 	arrangeRetryEvery = 0
 	t.Cleanup(func() { arrangeRetryEvery = every })
-	plan := progressFixture()
-	r.model.setPlanProgress(plan, plan.Todos)
+	plan, todos := progressFixture()
+	r.model.setPlanProgress(plan, todos)
 	todo := func() {
 		r.model.mu.Lock()
 		r.openTodoPanel()
@@ -561,8 +561,8 @@ func TestAMoveTheHostFailsIsTriedAgain(t *testing.T) {
 // it taller. And the windows stay clear of a composer that grows.
 func TestWindowsFollowTheChecklistAndTheComposer(t *testing.T) {
 	r, fake, _ := paneTestREPL(t)
-	plan := progressFixture()
-	r.model.setPlanProgress(plan, plan.Todos)
+	plan, todos := progressFixture()
+	r.model.setPlanProgress(plan, todos)
 	r.model.mu.Lock()
 	r.openTodoPanel()
 	r.model.mu.Unlock()
@@ -573,10 +573,10 @@ func TestWindowsFollowTheChecklistAndTheComposer(t *testing.T) {
 		t.Fatalf("the checklist alone was moved: %+v", fake.moved())
 	}
 	for n := range 6 {
-		plan.Todos = append(plan.Todos, sessions.PlanTodo{Number: 10 + n, Text: fmt.Sprintf("Follow-up %d", n), State: sessions.TodoPending})
+		todos = append(todos, sessions.PlanTodo{Number: 10 + n, Text: fmt.Sprintf("Follow-up %d", n), State: sessions.TodoPending})
 	}
 	r.model.mu.Lock()
-	r.model.setPlanProgress(plan, plan.Todos)
+	r.model.setPlanProgress(plan, todos)
 	r.model.mu.Unlock()
 	settleFloats(t, r)
 	moves := fake.moved()
@@ -626,8 +626,8 @@ func (f *fakePanes) waitFocused(t *testing.T, n int) []string {
 func TestTabGoesRoundTheHostsWindows(t *testing.T) {
 	r, fake, _ := paneTestREPL(t)
 	r.panes.block = "block-of-polly"
-	plan := progressFixture()
-	r.model.setPlanProgress(plan, plan.Todos)
+	plan, todos := progressFixture()
+	r.model.setPlanProgress(plan, todos)
 	r.model.ed.SetText("half a thought")
 	r.model.mu.Lock()
 	r.openTodoPanel()
@@ -682,8 +682,8 @@ func TestAltPDocksAWindowOfTheHosts(t *testing.T) {
 		value, _ := userConfigValue(envVarPanes)
 		return value
 	}
-	plan := progressFixture()
-	r.model.setPlanProgress(plan, plan.Todos)
+	plan, todos := progressFixture()
+	r.model.setPlanProgress(plan, todos)
 	r.model.mu.Lock()
 	r.openTodoPanel()
 	r.model.mu.Unlock()

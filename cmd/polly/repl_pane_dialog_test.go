@@ -632,8 +632,8 @@ func TestThemeHelpLoginAndAskOwnHostedDialogs(t *testing.T) {
 
 	// 4. Switching tabs dismisses session-scoped askOwn cleanly (without mutex
 	// panic) and never disturbs right-column side panels.
-	plan := progressFixture()
-	r.model.setPlanProgress(plan, plan.Todos)
+	plan, todos := progressFixture()
+	r.model.setPlanProgress(plan, todos)
 	r.model.mu.Lock()
 	r.openTodoPanel()
 	r.model.mu.Unlock()

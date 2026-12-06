@@ -28,6 +28,7 @@ import (
 
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/markdown"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/style"
+	"github.com/alexschlessinger/pollytool/subagent"
 	rw "github.com/mattn/go-runewidth"
 	ui "github.com/metaspartan/gotui/v5"
 )
@@ -45,8 +46,10 @@ type askDialog struct {
 	req   askRequest
 	modal *replModal
 	// reply receives the answer exactly once. It is buffered by AskUser, so a
-	// late answer never blocks the event loop.
+	// late answer never blocks the event loop. onAnswer handles non-blocking
+	// command dialogs (such as /plan review) on the UI loop after close.
 	reply    chan<- askAnswer
+	onAnswer func(askAnswer)
 	answered bool
 	// painted is false until the first frame drew the question.
 	painted bool
@@ -102,6 +105,9 @@ func (d *askDialog) answer(a askAnswer) {
 	if d.reply != nil {
 		d.reply <- a
 	}
+	if d.onAnswer != nil {
+		d.onAnswer(a)
+	}
 }
 
 // stop is replModal.wipe's hook: a dialog torn down without an answer tells the
@@ -133,10 +139,15 @@ func (d *askDialog) rowCount() int {
 // rowLabel is the choice at i, or the free-text row's label.
 func (d *askDialog) rowLabel(i int) string {
 	if i >= len(d.req.Options) {
+		if d.req.OtherLabel != "" {
+			return d.req.OtherLabel
+		}
 		return askOtherLabel
 	}
 	return d.req.Options[i].Label
 }
+
+func (d *askDialog) readOnly() bool { return d.rowCount() == 0 }
 
 // text renders the question as the panel that rises from the status bar: a
 // title row carrying the key hints, the Markdown body, the choices, and the
@@ -157,20 +168,33 @@ func (d *askDialog) text(maxRows, modalWidth int) string {
 	// question stays on screen while the user types.
 	budget := maxRows - 1
 	var detailBlock []string
-	listShown := 1
-	if d.other {
-		d.selected = len(d.req.Options)
-	} else {
-		if len(detail) > 0 && budget >= len(detail)+2 {
-			detailBlock = detail
-			budget -= len(detail) + 1
+	listShown := 0
+	if listRows > 0 {
+		listShown = 1
+		if d.other {
+			d.selected = len(d.req.Options)
+		} else {
+			if len(detail) > 0 && budget >= len(detail)+2 {
+				detailBlock = detail
+				budget -= len(detail) + 1
+			}
+			listShown = min(listRows, max(1, budget))
 		}
-		listShown = min(listRows, max(1, budget))
+		budget -= listShown
 	}
-	budget -= listShown
+	bodyCap := askBodyMaxRows
+	if d.req.MaxBodyRows < 0 {
+		bodyCap = max(0, budget)
+	} else if d.req.MaxBodyRows > 0 {
+		bodyCap = d.req.MaxBodyRows
+	}
 	bodyShown := 0
-	if budget > 1 {
-		bodyShown = min(len(body), budget-1, askBodyMaxRows)
+	if listRows == 0 {
+		if budget > 0 {
+			bodyShown = min(len(body), budget, bodyCap)
+		}
+	} else if budget > 1 {
+		bodyShown = min(len(body), budget-1, bodyCap)
 	}
 
 	lines := []string{d.titleRow(width)}
@@ -180,10 +204,14 @@ func (d *askDialog) text(maxRows, modalWidth int) string {
 		for _, row := range body[d.bodyTop : d.bodyTop+bodyShown] {
 			lines = append(lines, askPanelRow(row))
 		}
-		lines = append(lines, "")
+		if listRows > 0 {
+			lines = append(lines, "")
+		}
 		d.bodyShown = bodyShown
 	}
-	if d.other {
+	if listRows == 0 {
+		d.rowsY, d.rowsShown = len(lines), 0
+	} else if d.other {
 		d.rowsY, d.rowsShown = len(lines), 1
 		lines = append(lines, askPanelRow(d.inputLine()))
 	} else {
@@ -225,7 +253,11 @@ func askPanelRow(row string) string {
 // titleRow names the panel and what it is about, with the key hints on the
 // right, the way the setup form's title row does.
 func (d *askDialog) titleRow(width int) string {
-	left := []formSpan{{"Question", "", "bold"}}
+	title := d.req.Title
+	if title == "" {
+		title = "Question"
+	}
+	left := []formSpan{{title, "", "bold"}}
 	if detail := askTitleDetail(d.req); detail != "" {
 		left = append(left, formSpan{"  " + detail, "muted", ""})
 	}
@@ -244,6 +276,9 @@ func (d *askDialog) titleRow(width int) string {
 // hintPairs are the panel's key hints, longest list first for titleRow's
 // fit search.
 func (d *askDialog) hintPairs() [][2]string {
+	if d.readOnly() {
+		return [][2]string{{"↑↓", "scroll"}, {"Esc/q", "close"}}
+	}
 	if d.other {
 		return [][2]string{{"Enter", "answer"}, {"Esc", "back"}}
 	}
@@ -266,7 +301,11 @@ func (d *askDialog) inputLine() string {
 			return userGutter() + style.Escape(value)
 		}
 	}
-	return userGutter() + style.Styled("type an answer", "muted", "")
+	placeholder := d.req.OtherPlaceholder
+	if placeholder == "" {
+		placeholder = "type an answer"
+	}
+	return userGutter() + style.Styled(placeholder, "muted", "")
 }
 
 // bodyRows renders the question once per inner width. Images stay links: no
@@ -349,6 +388,25 @@ func (r *managedREPL) handleAskEvent(d *askDialog, e ui.Event) bool {
 	if !d.painted {
 		return true
 	}
+	if d.readOnly() {
+		switch e.ID {
+		case "<Up>", "k":
+			d.bodyTop = max(0, d.bodyTop-1)
+		case "<Down>", "j":
+			d.bodyTop++
+		case "<Home>", "g":
+			d.bodyTop = 0
+		case "<End>", "G":
+			d.bodyTop = max(0, len(d.body)-d.bodyShown)
+		case "<PageUp>":
+			d.bodyTop = max(0, d.bodyTop-max(1, d.bodyShown-1))
+		case "<PageDown>", "<Space>":
+			d.bodyTop += max(1, d.bodyShown-1)
+		case "<Escape>", "q", "<Enter>":
+			r.dismissModal()
+		}
+		return true
+	}
 	if d.other {
 		switch e.ID {
 		case "<Escape>":
@@ -359,8 +417,8 @@ func (r *managedREPL) handleAskEvent(d *askDialog, e ui.Event) bool {
 			if text == "" {
 				return true
 			}
-			d.answer(askAnswer{Outcome: askOutcomeAnswered, Index: len(d.req.Options), Choice: askOtherLabel, Text: text})
-			r.closeModal()
+			choice := d.rowLabel(len(d.req.Options))
+			r.finishAsk(d, askAnswer{Outcome: askOutcomeAnswered, Index: len(d.req.Options), Choice: choice, Text: text})
 		case "<Backspace>", "<C-h>":
 			m.input.Backspace()
 		default:
@@ -412,8 +470,23 @@ func (r *managedREPL) chooseAsk(d *askDialog, i int) {
 		}
 		return
 	}
-	d.answer(askAnswer{Outcome: askOutcomeAnswered, Index: i, Choice: d.req.Options[i].Label})
+	r.finishAsk(d, askAnswer{Outcome: askOutcomeAnswered, Index: i, Choice: d.req.Options[i].Label})
+}
+
+func (r *managedREPL) finishAsk(d *askDialog, a askAnswer) {
+	if d.answered {
+		return
+	}
+	d.answered = true
+	onAnswer := d.onAnswer
+	d.onAnswer = nil
+	if d.reply != nil {
+		d.reply <- a
+	}
 	r.closeModal()
+	if onAnswer != nil {
+		onAnswer(a)
+	}
 }
 
 // handleAskMouse is the dialog's pointer input: a click chooses, the wheel
@@ -433,19 +506,19 @@ func (r *managedREPL) handleAskMouse(d *askDialog, e ui.Event) {
 	local := point.Sub(m.bounds.Min)
 	switch e.ID {
 	case "<MouseWheelUp>":
-		if d.bodyShown > 0 && local.Y < d.rowsY {
+		if d.readOnly() || (d.bodyShown > 0 && local.Y < d.rowsY) {
 			d.bodyTop = max(0, d.bodyTop-3)
 		} else {
 			d.selected = max(0, d.selected-3)
 		}
 	case "<MouseWheelDown>":
-		if d.bodyShown > 0 && local.Y < d.rowsY {
+		if d.readOnly() || (d.bodyShown > 0 && local.Y < d.rowsY) {
 			d.bodyTop += 3
 		} else {
 			d.selected = min(d.rowCount()-1, d.selected+3)
 		}
 	case "<MouseLeft>":
-		if d.other || !d.painted {
+		if d.other || d.readOnly() || !d.painted {
 			return
 		}
 		if local.Y >= d.rowsY && local.Y < d.rowsY+d.rowsShown {
@@ -532,4 +605,44 @@ func (t *gotuiTurnUI) withdrawAsk(d *askDialog) {
 // m.mu.
 func (r *managedREPL) removeAskLocked(m *replModel, d *askDialog) {
 	r.removeModalLocked(m, d.modal, false)
+}
+
+// openPlanDialog opens a rendered Markdown plan review or read-only viewer
+// modal on the active tab. Caller holds r.model.mu.
+func (r *managedREPL) openPlanDialog(req askRequest, onAnswer func(askAnswer)) {
+	d := newAskDialog(req, nil)
+	d.onAnswer = onAnswer
+	r.yieldPanelKeys()
+	r.openModal(d.modal)
+	d.shown = time.Now()
+}
+
+// HandlePlanAction executes a post-review plan decision chosen during a
+// propose_plan call on the tab's UI loop.
+func (t *gotuiTurnUI) HandlePlanAction(action planAction, path, text string) {
+	if t == nil || t.model == nil || t.repl == nil {
+		return
+	}
+	t.repl.postUI(context.Background(), func() {
+		m, r := t.model, t.repl
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		switch action {
+		case planActionImplement:
+			turn := managedTurnInput{displayText: "/plan accept", userMessage: implementPlanMessage(text, path)}
+			queued := queuedREPLInput{text: "/plan accept", turn: &turn}
+			m.queue = append([]queuedREPLInput{queued}, m.queue...)
+			r.wakeTabs()
+		case planActionSubagent:
+			brief := implementPlanBrief(text, path)
+			label := spawnLabel("", planHeading(text, path))
+			r.requestSpawnLocked(subagent.Request{Task: brief, Label: label})
+		case planActionEdit:
+			if err := r.openEditor(path); err != nil {
+				m.appendNoticeLine("Plan: could not open editor: " + err.Error() + " · open " + path + " manually")
+			} else {
+				m.appendNoticeLine("Opened " + path + " in editor.")
+			}
+		}
+	})
 }

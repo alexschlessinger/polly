@@ -16,7 +16,7 @@ func TestLinePlanResumeIsDisplayOnly(t *testing.T) {
 	s := state.session.(sessions.PlanSession)
 	ctx := context.Background()
 	const path = "/private/path/draft.md"
-	if err := s.StartPlan(ctx, path, "test"); err != nil {
+	if err := s.SetPlan(ctx, sessions.Plan{Active: true, Path: path}); err != nil {
 		t.Fatal(err)
 	}
 	run := func(input string) string {
@@ -34,20 +34,15 @@ func TestLinePlanResumeIsDisplayOnly(t *testing.T) {
 	if out := run("/exit\n"); !strings.Contains(out, path) || !strings.Contains(out, "PLAN> ") {
 		t.Fatalf("resumed draft prompt: %q", out)
 	}
-	const text = "# Test\n\n## Steps\n- Match titles\n- Verify results\n"
-	rev := sessions.PlanRevision(text)
-	if started, err := s.AcceptPlan(ctx, rev, text); err != nil || !started {
-		t.Fatalf("accept plan: started=%v err=%v", started, err)
+
+	if err := s.SetPlan(ctx, sessions.Plan{Active: false, Path: path, Accepted: true}); err != nil {
+		t.Fatal(err)
 	}
 	todos := state.session.(sessions.TodoSession)
-	if out := run("/todo\n/exit\n"); !strings.Contains(out, "checklist hasn’t been started") {
-		t.Fatal(out)
-	}
-	if rows, err := todos.GetTodos(ctx); err != nil || len(rows) != 0 {
-		t.Fatalf("view initialized todos: %+v %v", rows, err)
-	}
-	if err := todos.InitPlanTodos(ctx, rev); err != nil {
-		t.Fatal(err)
+	for _, title := range []string{"Match titles", "Verify results"} {
+		if err := todos.AddTodo(ctx, title); err != nil {
+			t.Fatal(err)
+		}
 	}
 	for _, u := range []struct {
 		num    int
@@ -66,11 +61,10 @@ func TestLinePlanResumeIsDisplayOnly(t *testing.T) {
 	}
 	wantChecklist := strings.Join([]string{
 		"1/2 done",
-		"Approved outcomes",
-		"✓ #1  Done · Match titles (step 1)",
-		"! #2  Blocked · Verify results (step 2)",
+		"✓ #1  Done · Match titles",
+		"! #2  Blocked · Verify results",
 		"    Reason: ordering failed",
-		"View accepted plan (read-only): /plan view",
+		"View plan: /plan view",
 	}, "\n")
 	if !strings.Contains(out, wantChecklist) {
 		t.Fatalf("line-mode checklist changed: %q", out)

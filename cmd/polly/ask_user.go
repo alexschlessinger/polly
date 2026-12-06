@@ -82,6 +82,14 @@ type askRequest struct {
 	// turn. The dialog titles itself with it so a member's question is not
 	// mistaken for the turn's.
 	Requester string
+	// Title overrides the default "Question" panel heading (e.g. "Plan review").
+	Title string
+	// MaxBodyRows caps the Markdown body height; 0 uses askBodyMaxRows, and a
+	// negative value uses all available frame budget.
+	MaxBodyRows int
+	// OtherLabel and OtherPlaceholder customize the free-text row.
+	OtherLabel       string
+	OtherPlaceholder string
 }
 
 // askAnswer is how a question ended. Index is the chosen option's position,
