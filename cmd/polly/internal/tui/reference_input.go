@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"fmt"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/commands"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/engine"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnui"
 	"maps"
@@ -84,7 +85,7 @@ func (m *replModel) referenceSnapshotCopy() map[string]messages.ContentPart {
 	return maps.Clone(m.referenceSnapshots)
 }
 func (m *replModel) rememberReferenceSnapshots(msg messages.ChatMessage) {
-	md, ok := readComposerMetadata(msg)
+	md, ok := commands.ReadComposerMetadata(msg)
 	if !ok {
 		return
 	}
@@ -197,7 +198,7 @@ func (r *managedREPL) flushReferencePasteLocked() {
 	if state.Session == nil || state.EffectiveTools() == nil {
 		return
 	}
-	paths := splitDroppedPaths(text)
+	paths := commands.SplitDroppedPaths(text)
 	if len(paths) == 0 {
 		return
 	}
@@ -270,7 +271,7 @@ func preparePathPaste(ctx context.Context, state *engine.ConversationState, root
 // Attachment summaries keep the submitted payload inspectable without
 // expanding large file bodies into normal conversation scrollback.
 func (m *replModel) decorateReferencePrompt(index int, msg messages.ChatMessage) {
-	if _, ok := readComposerMetadata(msg); !ok {
+	if _, ok := commands.ReadComposerMetadata(msg); !ok {
 		return
 	}
 	var parts []messages.ContentPart

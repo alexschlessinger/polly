@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/commands"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/engine"
 	"slices"
 	"strings"
@@ -34,10 +35,10 @@ func TestSpeedCommand(t *testing.T) {
 	session := testAcquireSession(t, store, "fast-test")
 	settings := &appconfig.Settings{Model: "openai/gpt-6.2-astra", ThinkingEffort: "low"}
 	applied := 0
-	ctx := &ReplCommandContext{
-		settings: settings,
-		state:    &engine.ConversationState{Session: session},
-		managed:  &testManagedCommandUI{onSettingsApplied: func(bool) { applied++ }},
+	ctx := &commands.ReplCommandContext{
+		Settings: settings,
+		State:    &engine.ConversationState{Session: session},
+		Managed:  &testManagedCommandUI{onSettingsApplied: func(bool) { applied++ }},
 	}
 	run := func(command string) string {
 		t.Helper()
@@ -79,7 +80,7 @@ func TestSpeedCommand(t *testing.T) {
 			t.Fatalf("invalid input changed speed: %s", input)
 		}
 	}
-	if !DefaultReplCommands.busySafeCommand("/speed") || DefaultReplCommands.busySafeCommand("/speed fast") {
+	if !commands.DefaultReplCommands.BusySafeCommand("/speed") || commands.DefaultReplCommands.BusySafeCommand("/speed fast") {
 		t.Fatal("only a read of Speed should be allowed during a turn")
 	}
 	if got := run("/set"); !strings.Contains(got, "  speed: Ultrafast") || strings.Contains(got, "  fast:") {
@@ -92,7 +93,7 @@ func TestSpeedCommand(t *testing.T) {
 		{"openai/gpt-6.2-astra", "https://custom.example/v1", "ultrafast", "Chat Completions endpoints"},
 		{"anthropic/claude-sonnet-4-6", "", "fast", "not available for anthropic/ models"},
 	} {
-		settings.Model, ctx.config = target.model, &appconfig.Config{BaseURL: target.endpoint}
+		settings.Model, ctx.Config = target.model, &appconfig.Config{BaseURL: target.endpoint}
 		if msg := run("/speed " + target.choice); settings.ServiceTier != llm.ServiceTierUltrafast || applied != 6 || !strings.Contains(msg, target.reason) {
 			t.Fatalf("%+v accepted the tier or failed silently: %q", target, msg)
 		}
@@ -113,15 +114,15 @@ func TestSpeedCompletionUsesTheCurrentRoute(t *testing.T) {
 		{"anthropic/claude-sonnet-4-6", "", []string{"default"}},
 		{"codex/cold-catalog", "", []string{"default", "fast"}},
 	} {
-		ctx := &ReplCommandContext{settings: &appconfig.Settings{Model: tc.model}, config: &appconfig.Config{BaseURL: tc.endpoint}}
-		if got := completeSpeedCommand(ctx, []string{"/speed"}, ""); !slices.Equal(got, tc.want) {
+		ctx := &commands.ReplCommandContext{Settings: &appconfig.Settings{Model: tc.model}, Config: &appconfig.Config{BaseURL: tc.endpoint}}
+		if got := commands.CompleteSpeedCommand(ctx, []string{"/speed"}, ""); !slices.Equal(got, tc.want) {
 			t.Errorf("/speed completion for %s at %q = %q, want %q", tc.model, tc.endpoint, got, tc.want)
 		}
 		wantPrefix := []string(nil)
 		if slices.Contains(tc.want, "ultrafast") {
 			wantPrefix = []string{"ultrafast"}
 		}
-		if got := completeSetCommand(ctx, []string{"/set", "speed", "u"}, "u"); !slices.Equal(got, wantPrefix) {
+		if got := commands.CompleteSetCommand(ctx, []string{"/set", "speed", "u"}, "u"); !slices.Equal(got, wantPrefix) {
 			t.Errorf("/set speed u completion for %s at %q = %q, want %q", tc.model, tc.endpoint, got, wantPrefix)
 		}
 	}

@@ -6,8 +6,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/commands"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/engine"
-	"github.com/alexschlessinger/pollytool/cmd/polly/internal/tui"
 	"io"
 	"os"
 	"strings"
@@ -80,7 +80,7 @@ func TestPlanReviewAndImplementAcrossAgentTurns(t *testing.T) {
 	state := &engine.ConversationState{Session: sess, SessionStore: store, ArtifactStore: sess.ArtifactStore(), Agent: agent, ToolRegistry: reg, Settings: appconfig.Settings{Model: "test/model", MaxIterations: 12, MaxTokens: 512, SystemPrompt: "Test"}}
 	var out bytes.Buffer
 	cfg := &appconfig.Config{}
-	command := tui.NewWriterReplCommandContext(cfg, state, &out)
+	command := commands.NewWriterReplCommandContext(cfg, state, &out)
 	command.StartTurn = func(_ string, msg messages.ChatMessage) error {
 		ui := newLineTurnUI(cfg, nil)
 		ui.Writer, ui.ErrWriter, ui.Interactive = io.Discard, &out, true
@@ -89,7 +89,7 @@ func TestPlanReviewAndImplementAcrossAgentTurns(t *testing.T) {
 	}
 	run := func(line string) {
 		t.Helper()
-		handled, quit, err := tui.DefaultReplCommands.Dispatch(line, command)
+		handled, quit, err := commands.DefaultReplCommands.Dispatch(line, command)
 		if !handled || quit || err != nil {
 			t.Fatalf("%q: handled=%v quit=%v err=%v notices=%q", line, handled, quit, err, out.String())
 		}

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/commands"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/engine"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/lineui"
 	"net"
@@ -55,86 +56,86 @@ type testManagedCommandUI struct {
 	onStartSwarmMaintenance func(label, success string, run func(context.Context) error) error
 }
 
-var _ managedCommandUI = (*testManagedCommandUI)(nil)
+var _ commands.ManagedCommandUI = (*testManagedCommandUI)(nil)
 
-func (u *testManagedCommandUI) replyMarkup(line string) {
+func (u *testManagedCommandUI) ReplyMarkup(line string) {
 	if u.onReplyMarkup != nil {
 		u.onReplyMarkup(line)
 	}
 }
-func (u *testManagedCommandUI) clearTranscript() error {
+func (u *testManagedCommandUI) ClearTranscript() error {
 	if u.onClearTranscript != nil {
 		return u.onClearTranscript()
 	}
 	return nil
 }
-func (u *testManagedCommandUI) settingsApplied(resized bool) {
+func (u *testManagedCommandUI) SettingsApplied(resized bool) {
 	if u.onSettingsApplied != nil {
 		u.onSettingsApplied(resized)
 	}
 }
-func (u *testManagedCommandUI) lastTurnSummary() string {
+func (u *testManagedCommandUI) LastTurnSummary() string {
 	if u.onLastTurnSummary != nil {
 		return u.onLastTurnSummary()
 	}
 	return ""
 }
-func (*testManagedCommandUI) refreshSandboxPosture()             {}
-func (*testManagedCommandUI) openSandboxTry(*engine.SandboxTry)  {}
-func (*testManagedCommandUI) openSandboxTryPicker([]string)      {}
-func (*testManagedCommandUI) attachImage(string) (string, error) { return "", nil }
-func (u *testManagedCommandUI) setContextName(name string) {
+func (*testManagedCommandUI) RefreshSandboxPosture()             {}
+func (*testManagedCommandUI) OpenSandboxTry(*engine.SandboxTry)  {}
+func (*testManagedCommandUI) OpenSandboxTryPicker([]string)      {}
+func (*testManagedCommandUI) AttachImage(string) (string, error) { return "", nil }
+func (u *testManagedCommandUI) SetContextName(name string) {
 	if u.onSetContextName != nil {
 		u.onSetContextName(name)
 	}
 }
-func (*testManagedCommandUI) titleChanged()                                   {}
-func (*testManagedCommandUI) requestScreenshot(string)                        {}
-func (*testManagedCommandUI) themeCommand(string) []string                    { return nil }
-func (*testManagedCommandUI) planChanged(*sessions.Plan, []sessions.PlanTodo) {}
-func (u *testManagedCommandUI) planBusy() bool {
+func (*testManagedCommandUI) TitleChanged()                                   {}
+func (*testManagedCommandUI) RequestScreenshot(string)                        {}
+func (*testManagedCommandUI) ThemeCommand(string) []string                    { return nil }
+func (*testManagedCommandUI) PlanChanged(*sessions.Plan, []sessions.PlanTodo) {}
+func (u *testManagedCommandUI) PlanBusy() bool {
 	if u.onPlanBusy != nil {
 		return u.onPlanBusy()
 	}
 	return false
 }
-func (*testManagedCommandUI) openTodoPanel() {}
-func (u *testManagedCommandUI) openContextPopover() {
+func (*testManagedCommandUI) OpenTodoPanel() {}
+func (u *testManagedCommandUI) OpenContextPopover() {
 	if u.onOpenContextPopover != nil {
 		u.onOpenContextPopover()
 	}
 }
-func (u *testManagedCommandUI) openHelp(lines []string, title string) {
+func (u *testManagedCommandUI) OpenHelp(lines []string, title string) {
 	if u.onOpenHelp != nil {
 		u.onOpenHelp(lines, title)
 	}
 }
-func (u *testManagedCommandUI) pickCommandInHost() bool {
+func (u *testManagedCommandUI) PickCommandInHost() bool {
 	if u.onPickCommandInHost != nil {
 		return u.onPickCommandInHost()
 	}
 	return false
 }
-func (*testManagedCommandUI) pickModelInHost() bool { return false }
-func (*testManagedCommandUI) editTitle()            {}
-func (u *testManagedCommandUI) openKeyManager() {
+func (*testManagedCommandUI) PickModelInHost() bool { return false }
+func (*testManagedCommandUI) EditTitle()            {}
+func (u *testManagedCommandUI) OpenKeyManager() {
 	if u.onOpenKeyManager != nil {
 		u.onOpenKeyManager()
 	}
 }
-func (u *testManagedCommandUI) openSetupForm() {
+func (u *testManagedCommandUI) OpenSetupForm() {
 	if u.onOpenSetupForm != nil {
 		u.onOpenSetupForm()
 	}
 }
-func (*testManagedCommandUI) openSessionsPicker()                 {}
-func (*testManagedCommandUI) openLogin(string, bool)              {}
-func (*testManagedCommandUI) requestNewTabLocked()                {}
-func (*testManagedCommandUI) requestCloseTabLocked()              {}
-func (*testManagedCommandUI) requestSpawnLocked(subagent.Request) {}
-func (*testManagedCommandUI) toggleWall()                         {}
-func (*testManagedCommandUI) openSwarm(string)                    {}
-func (u *testManagedCommandUI) startSwarmMaintenance(label, success string, run func(context.Context) error) error {
+func (*testManagedCommandUI) OpenSessionsPicker()                 {}
+func (*testManagedCommandUI) OpenLogin(string, bool)              {}
+func (*testManagedCommandUI) RequestNewTabLocked()                {}
+func (*testManagedCommandUI) RequestCloseTabLocked()              {}
+func (*testManagedCommandUI) RequestSpawnLocked(subagent.Request) {}
+func (*testManagedCommandUI) ToggleWall()                         {}
+func (*testManagedCommandUI) OpenSwarm(string)                    {}
+func (u *testManagedCommandUI) StartSwarmMaintenance(label, success string, run func(context.Context) error) error {
 	if u.onStartSwarmMaintenance != nil {
 		return u.onStartSwarmMaintenance(label, success, run)
 	}
@@ -142,23 +143,23 @@ func (u *testManagedCommandUI) startSwarmMaintenance(label, success string, run 
 }
 
 func TestReplCommandRegistryDispatchAliasesAndHelp(t *testing.T) {
-	registry := newReplCommandRegistry()
+	registry := commands.NewReplCommandRegistry()
 	ran := false
-	registry.register(replCommand{
-		name:    "/one",
-		aliases: []string{"/uno"},
-		usage:   "/one",
-		summary: "run one",
-		run: func(ctx *ReplCommandContext, args []string) replCommandResult {
+	registry.Register(commands.ReplCommand{
+		Name:    "/one",
+		Aliases: []string{"/uno"},
+		Usage:   "/one",
+		Summary: "run one",
+		Run: func(ctx *commands.ReplCommandContext, args []string) commands.ReplCommandResult {
 			ran = true
 			if len(args) != 2 || args[1] != "arg" {
 				t.Fatalf("args = %v, want [/uno arg]", args)
 			}
-			return replCommandResult{}
+			return commands.ReplCommandResult{}
 		},
 	})
 
-	handled, quit, err := registry.Dispatch("/uno arg", &ReplCommandContext{registry: registry})
+	handled, quit, err := registry.Dispatch("/uno arg", &commands.ReplCommandContext{Registry: registry})
 	if err != nil {
 		t.Fatalf("dispatch error = %v", err)
 	}
@@ -166,7 +167,7 @@ func TestReplCommandRegistryDispatchAliasesAndHelp(t *testing.T) {
 		t.Fatalf("handled=%v quit=%v ran=%v, want handled non-quit execution", handled, quit, ran)
 	}
 
-	handled, _, err = registry.Dispatch("/missing", &ReplCommandContext{registry: registry})
+	handled, _, err = registry.Dispatch("/missing", &commands.ReplCommandContext{Registry: registry})
 	if err != nil {
 		t.Fatalf("unknown dispatch error = %v", err)
 	}
@@ -174,7 +175,7 @@ func TestReplCommandRegistryDispatchAliasesAndHelp(t *testing.T) {
 		t.Fatal("unknown command should not be handled")
 	}
 
-	help := strings.Join(registry.helpLines(), "\n")
+	help := strings.Join(registry.HelpLines(), "\n")
 	if !strings.Contains(help, "/one, /uno") || !strings.Contains(help, "run one") {
 		t.Fatalf("help missing registered command: %q", help)
 	}
@@ -281,7 +282,7 @@ func stubSandboxRegistry(t *testing.T) *tools.ToolRegistry {
 }
 
 func TestSetCommandSeparatesStatus(t *testing.T) {
-	ctx := &ReplCommandContext{settings: &appconfig.Settings{}}
+	ctx := &commands.ReplCommandContext{Settings: &appconfig.Settings{}}
 	for _, key := range []string{"display", "sandbox"} {
 		command := "/context text"
 		if key == "sandbox" {
@@ -293,7 +294,7 @@ func TestSetCommandSeparatesStatus(t *testing.T) {
 				t.Fatalf("/set %s should direct to status command: %q", key, got)
 			}
 		}
-		if _, _, ok := DefaultReplCommands.complete("/set "+key, ctx); ok {
+		if _, _, ok := commands.DefaultReplCommands.Complete("/set "+key, ctx); ok {
 			t.Fatalf("/set offers status key %q as a preference", key)
 		}
 	}
@@ -306,7 +307,7 @@ func TestSetCommandSeparatesStatus(t *testing.T) {
 func TestContextShowsDisplayStatus(t *testing.T) {
 	store := testOpenMemoryStore(t, nil)
 	session := testAcquireSession(t, store, "display-status")
-	ctx := &ReplCommandContext{state: &engine.ConversationState{Session: session, DisplayContract: "terminal markdown"}}
+	ctx := &commands.ReplCommandContext{State: &engine.ConversationState{Session: session, DisplayContract: "terminal markdown"}}
 	got := strings.Join(dispatchDefaultCommandForTest(t, "/context", ctx), "\n")
 	if !strings.Contains(got, "display: terminal markdown") {
 		t.Fatalf("/context missing display status: %q", got)
@@ -698,20 +699,20 @@ func TestUnknownCommandNotice(t *testing.T) {
 		{"/bogus", "unknown command: /bogus (try /help)"},
 	}
 	for _, c := range cases {
-		if got := DefaultReplCommands.unknownCommandNotice(c.in); got != c.want {
+		if got := commands.DefaultReplCommands.UnknownCommandNotice(c.in); got != c.want {
 			t.Errorf("unknownCommandNotice(%q) = %q, want %q", c.in, got, c.want)
 		}
 	}
 }
 
 func TestDispatchIsCaseInsensitive(t *testing.T) {
-	ctx := &ReplCommandContext{}
+	ctx := &commands.ReplCommandContext{}
 	var replies []string
-	ctx.reply = func(line string) error {
+	ctx.Reply = func(line string) error {
 		replies = append(replies, line)
 		return nil
 	}
-	handled, quit, err := DefaultReplCommands.Dispatch("/HELP", ctx)
+	handled, quit, err := commands.DefaultReplCommands.Dispatch("/HELP", ctx)
 	if err != nil || !handled || quit {
 		t.Fatalf("dispatch(/HELP) handled=%v quit=%v err=%v", handled, quit, err)
 	}
@@ -726,9 +727,9 @@ func TestCompleteToolNamesAndNamespaces(t *testing.T) {
 		&tools.Func{Name: "git__diff", Desc: "Show git diff"},
 		tools.NewUnsafeBashTool(""),
 	})
-	ctx := &ReplCommandContext{state: &engine.ConversationState{ToolRegistry: registry}}
+	ctx := &commands.ReplCommandContext{State: &engine.ConversationState{ToolRegistry: registry}}
 
-	completed, matches, ok := DefaultReplCommands.complete("/tools show git__", ctx)
+	completed, matches, ok := commands.DefaultReplCommands.Complete("/tools show git__", ctx)
 	if !ok || completed != "/tools show git__" {
 		t.Fatalf("complete(/tools show git__) = %q %v ok=%v", completed, matches, ok)
 	}
@@ -736,30 +737,30 @@ func TestCompleteToolNamesAndNamespaces(t *testing.T) {
 		t.Fatalf("tool name matches = %v", matches)
 	}
 
-	completed, _, ok = DefaultReplCommands.complete("/tools show git__s", ctx)
+	completed, _, ok = commands.DefaultReplCommands.Complete("/tools show git__s", ctx)
 	if !ok || completed != "/tools show git__status" {
 		t.Fatalf("complete(/tools show git__s) = %q ok=%v", completed, ok)
 	}
 
-	completed, _, ok = DefaultReplCommands.complete("/tools list g", ctx)
+	completed, _, ok = commands.DefaultReplCommands.Complete("/tools list g", ctx)
 	if !ok || completed != "/tools list git" {
 		t.Fatalf("complete(/tools list g) = %q ok=%v", completed, ok)
 	}
 
 	// Without a registry there is nothing to offer.
-	if _, _, ok := DefaultReplCommands.complete("/tools show git__", &ReplCommandContext{}); ok {
+	if _, _, ok := commands.DefaultReplCommands.Complete("/tools show git__", &commands.ReplCommandContext{}); ok {
 		t.Fatal("tool name completion without a registry should not match")
 	}
 }
 
-func dispatchDefaultCommandForTest(t *testing.T, line string, ctx *ReplCommandContext) []string {
+func dispatchDefaultCommandForTest(t *testing.T, line string, ctx *commands.ReplCommandContext) []string {
 	t.Helper()
 	var replies []string
-	ctx.reply = func(line string) error {
+	ctx.Reply = func(line string) error {
 		replies = append(replies, line)
 		return nil
 	}
-	handled, quit, err := DefaultReplCommands.Dispatch(line, ctx)
+	handled, quit, err := commands.DefaultReplCommands.Dispatch(line, ctx)
 	if err != nil {
 		t.Fatalf("dispatch(%q) error = %v", line, err)
 	}
@@ -774,10 +775,10 @@ func TestEffortCommand(t *testing.T) {
 	session := testAcquireSession(t, store, "effort-test")
 	settings := &appconfig.Settings{Model: "openai/gpt-5.4", ThinkingEffort: "low"}
 	applied := 0
-	ctx := &ReplCommandContext{
-		settings: settings,
-		state:    &engine.ConversationState{Session: session},
-		managed:  &testManagedCommandUI{onSettingsApplied: func(bool) { applied++ }},
+	ctx := &commands.ReplCommandContext{
+		Settings: settings,
+		State:    &engine.ConversationState{Session: session},
+		Managed:  &testManagedCommandUI{onSettingsApplied: func(bool) { applied++ }},
 	}
 	if got := strings.Join(dispatchDefaultCommandForTest(t, "/effort", ctx), "\n"); got != "effort: low" {
 		t.Fatalf("current effort: %q", got)
@@ -803,10 +804,10 @@ func TestSetCommand(t *testing.T) {
 	session := testAcquireSession(t, store, "set-test")
 	settings := &appconfig.Settings{Model: "anthropic/claude-sonnet-4-6"}
 	applied := 0
-	ctx := &ReplCommandContext{
-		settings: settings,
-		state:    &engine.ConversationState{Session: session},
-		managed:  &testManagedCommandUI{onSettingsApplied: func(bool) { applied++ }},
+	ctx := &commands.ReplCommandContext{
+		Settings: settings,
+		State:    &engine.ConversationState{Session: session},
+		Managed:  &testManagedCommandUI{onSettingsApplied: func(bool) { applied++ }},
 	}
 
 	replies := dispatchDefaultCommandForTest(t, "/set temp 1.5", ctx)
@@ -866,7 +867,7 @@ func TestSetCommand(t *testing.T) {
 	}
 
 	// Without a session there are no settings to mutate.
-	replies = dispatchDefaultCommandForTest(t, "/set temp 1.0", &ReplCommandContext{})
+	replies = dispatchDefaultCommandForTest(t, "/set temp 1.0", &commands.ReplCommandContext{})
 	if got := strings.Join(replies, "\n"); got != "settings unavailable" {
 		t.Fatalf("configless /set replies = %q", got)
 	}
@@ -880,9 +881,9 @@ func TestClearCommandOnlyClearsDisplay(t *testing.T) {
 	}
 
 	cleared := false
-	ctx := &ReplCommandContext{
-		state: &engine.ConversationState{Session: session},
-		managed: &testManagedCommandUI{
+	ctx := &commands.ReplCommandContext{
+		State: &engine.ConversationState{Session: session},
+		Managed: &testManagedCommandUI{
 			onClearTranscript: func() error {
 				cleared = true
 				return nil
@@ -900,7 +901,7 @@ func TestClearCommandOnlyClearsDisplay(t *testing.T) {
 		t.Fatalf("/clear replies = %q, want display cleared", got)
 	}
 
-	replies = dispatchDefaultCommandForTest(t, "/clear", &ReplCommandContext{})
+	replies = dispatchDefaultCommandForTest(t, "/clear", &commands.ReplCommandContext{})
 	if got := strings.Join(replies, "\n"); got != "display clear unavailable" {
 		t.Fatalf("unavailable /clear replies = %q", got)
 	}
@@ -908,8 +909,8 @@ func TestClearCommandOnlyClearsDisplay(t *testing.T) {
 
 func TestResetCommandRequiresLiteralConfirmation(t *testing.T) {
 	resetCalls := 0
-	ctx := &ReplCommandContext{
-		resetConversation: func() error {
+	ctx := &commands.ReplCommandContext{
+		ResetConversation: func() error {
 			resetCalls++
 			return nil
 		},
@@ -932,14 +933,14 @@ func TestResetCommandRequiresLiteralConfirmation(t *testing.T) {
 		t.Fatalf("confirmed reset reply = %q", got)
 	}
 
-	replies = dispatchDefaultCommandForTest(t, "/reset confirm", &ReplCommandContext{})
+	replies = dispatchDefaultCommandForTest(t, "/reset confirm", &commands.ReplCommandContext{})
 	if got := strings.Join(replies, "\n"); got != "conversation reset unavailable" {
 		t.Fatalf("unavailable reset reply = %q", got)
 	}
 }
 
 func TestLifecycleCommandsAppearInHelp(t *testing.T) {
-	help := strings.Join(DefaultReplCommands.helpLines(), "\n")
+	help := strings.Join(commands.DefaultReplCommands.HelpLines(), "\n")
 	for _, want := range []string{
 		"/clear",
 		"clear the display (keep conversation history)",
@@ -964,7 +965,7 @@ func TestFallbackREPLDispatchesRegistryCommands(t *testing.T) {
 	config := &appconfig.Config{}
 	var out bytes.Buffer
 	reader := bufio.NewReader(strings.NewReader("/set model\n/context\n/reset confirm\n/exit\n"))
-	err := lineui.RunREPLLoopWithCommands(context.Background(), reader, &out, NewWriterReplCommandContext(config, state, &out), func(prompt string) error {
+	err := lineui.RunREPLLoopWithCommands(context.Background(), reader, &out, commands.NewWriterReplCommandContext(config, state, &out), func(prompt string) error {
 		t.Fatalf("runTurn should not be called for command %q", prompt)
 		return nil
 	})
@@ -983,7 +984,7 @@ func TestFallbackREPLDispatchesRegistryCommands(t *testing.T) {
 func TestFallbackREPLReportsUnknownSlashCommand(t *testing.T) {
 	var out bytes.Buffer
 	reader := bufio.NewReader(strings.NewReader("/bogus\n"))
-	err := lineui.RunREPLLoopWithCommands(context.Background(), reader, &out, NewWriterReplCommandContext(nil, nil, &out), func(prompt string) error {
+	err := lineui.RunREPLLoopWithCommands(context.Background(), reader, &out, commands.NewWriterReplCommandContext(nil, nil, &out), func(prompt string) error {
 		t.Fatalf("runTurn should not be called for unknown slash command %q", prompt)
 		return nil
 	})
@@ -1002,7 +1003,7 @@ func TestFallbackREPLRecoversFromCancelledTurn(t *testing.T) {
 	var out bytes.Buffer
 	reader := bufio.NewReader(strings.NewReader("prompt1\nprompt2\n/exit\n"))
 	callCount := 0
-	err := lineui.RunREPLLoopWithCommands(context.Background(), reader, &out, NewWriterReplCommandContext(nil, nil, &out), func(prompt string) error {
+	err := lineui.RunREPLLoopWithCommands(context.Background(), reader, &out, commands.NewWriterReplCommandContext(nil, nil, &out), func(prompt string) error {
 		callCount++
 		if callCount == 1 {
 			return fmt.Errorf("cancelled")
@@ -1048,13 +1049,13 @@ func TestToolsCommandIncludesPrivateAgentBuiltins(t *testing.T) {
 // Help groups the keys by task and, in the TUI, keeps keys in the text
 // color with muted descriptions; the line frontend gets the same rows plain.
 func TestHelpGroupsKeysByTask(t *testing.T) {
-	plain := strings.Join(DefaultReplCommands.helpLines(), "\n")
+	plain := strings.Join(commands.DefaultReplCommands.HelpLines(), "\n")
 	for _, want := range []string{"\nSend and edit\n", "\nNavigate\n", "\nAgent panel\n", "\nApprove\n", "  Tab", "Home Ctrl-A", "  y  ", "show preferences or save a change to this session"} {
 		if !strings.Contains(plain, want) {
 			t.Fatalf("help missing %q in %q", want, plain)
 		}
 	}
-	markup := strings.Join(DefaultReplCommands.helpLinesStyled(true), "\n")
+	markup := strings.Join(commands.DefaultReplCommands.HelpLinesStyled(true), "\n")
 	if !strings.Contains(markup, style.Styled("Send the message", "muted", "")) || !strings.Contains(markup, style.Styled("Send and edit", "", "bold")) {
 		t.Fatalf("styled help lacks two-tone rows: %q", markup)
 	}
@@ -1063,7 +1064,7 @@ func TestHelpGroupsKeysByTask(t *testing.T) {
 			t.Fatalf("help row wider than 80 columns: %q", line)
 		}
 	}
-	if !DefaultReplCommands.busySafeCommand("/set model") || !DefaultReplCommands.busySafeCommand("/set") || DefaultReplCommands.busySafeCommand("/set model x") {
+	if !commands.DefaultReplCommands.BusySafeCommand("/set model") || !commands.DefaultReplCommands.BusySafeCommand("/set") || commands.DefaultReplCommands.BusySafeCommand("/set model x") {
 		t.Fatal("/set should show settings mid-turn but queue a change")
 	}
 }
@@ -1082,7 +1083,7 @@ func addDirRegistry(t *testing.T) *tools.ToolRegistry {
 }
 
 func TestAddDirCommandListsAndAppends(t *testing.T) {
-	if !DefaultReplCommands.busySafeCommand("/add-dir") || DefaultReplCommands.busySafeCommand("/add-dir /opt") {
+	if !commands.DefaultReplCommands.BusySafeCommand("/add-dir") || commands.DefaultReplCommands.BusySafeCommand("/add-dir /opt") {
 		t.Fatal("/add-dir should list mid-turn but queue an add behind an in-flight turn")
 	}
 
@@ -1183,7 +1184,7 @@ func TestStaleServersNoteNamesServersThatKeepTheirSandbox(t *testing.T) {
 		{[]string{"github"}, "MCP server github keeps its earlier sandbox until /tools restart github"},
 		{[]string{"fs", "github"}, "MCP servers fs, github keep their earlier sandbox until /tools restart <server>"},
 	} {
-		if got := staleServersNote(tc.servers); got != tc.want {
+		if got := commands.StaleServersNote(tc.servers); got != tc.want {
 			t.Fatalf("staleServersNote(%v) = %q, want %q", tc.servers, got, tc.want)
 		}
 	}
@@ -1213,7 +1214,7 @@ func testMCPConfig(t *testing.T, names ...string) string {
 }
 
 func TestToolsRestartCommandRestartsAnMCPServer(t *testing.T) {
-	if DefaultReplCommands.busySafeCommand("/tools restart srv") || !DefaultReplCommands.busySafeCommand("/tools list") || !DefaultReplCommands.busySafeCommand("/tools") {
+	if commands.DefaultReplCommands.BusySafeCommand("/tools restart srv") || !commands.DefaultReplCommands.BusySafeCommand("/tools list") || !commands.DefaultReplCommands.BusySafeCommand("/tools") {
 		t.Fatal("/tools should inspect mid-turn but queue a restart behind an in-flight turn")
 	}
 	// The server starts first so it stops last: httptest waits for the
@@ -1226,11 +1227,11 @@ func TestToolsRestartCommandRestartsAnMCPServer(t *testing.T) {
 	}
 	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	r.state = &engine.ConversationState{ToolRegistry: registry}
-	ctx := &ReplCommandContext{state: r.state}
-	if got := completeToolsCommand(ctx, []string{"/tools", "restart"}, ""); !slices.Equal(got, []string{"srv"}) {
+	ctx := &commands.ReplCommandContext{State: r.state}
+	if got := commands.CompleteToolsCommand(ctx, []string{"/tools", "restart"}, ""); !slices.Equal(got, []string{"srv"}) {
 		t.Fatalf("restart completion = %v, want the loaded server", got)
 	}
-	if got := completeToolsCommand(ctx, []string{"/tools", "re"}, "re"); !slices.Equal(got, []string{"restart"}) {
+	if got := commands.CompleteToolsCommand(ctx, []string{"/tools", "re"}, "re"); !slices.Equal(got, []string{"restart"}) {
 		t.Fatalf("subcommand completion = %v, want restart", got)
 	}
 
@@ -1313,9 +1314,9 @@ func TestManagedCommandUIWiringAndUnavailableMessages(t *testing.T) {
 	picked := false
 	var helpTitle string
 	var helpLines []string
-	managedCtx := &ReplCommandContext{
-		registry: DefaultReplCommands,
-		managed: &testManagedCommandUI{
+	managedCtx := &commands.ReplCommandContext{
+		Registry: commands.DefaultReplCommands,
+		Managed: &testManagedCommandUI{
 			onPickCommandInHost: func() bool { return picked },
 			onOpenHelp: func(lines []string, title string) {
 				helpLines = lines
@@ -1333,7 +1334,7 @@ func TestManagedCommandUIWiringAndUnavailableMessages(t *testing.T) {
 	if replies := dispatchDefaultCommandForTest(t, "/help /set", managedCtx); len(replies) != 0 || helpTitle != "Help · /set" || len(helpLines) == 0 {
 		t.Fatalf("managed /help /set: replies=%v title=%q lines=%d", replies, helpTitle, len(helpLines))
 	}
-	if replies := dispatchDefaultCommandForTest(t, "/help", &ReplCommandContext{}); len(replies) == 0 {
+	if replies := dispatchDefaultCommandForTest(t, "/help", &commands.ReplCommandContext{}); len(replies) == 0 {
 		t.Fatal("non-managed /help produced no plain reply lines")
 	}
 
@@ -1343,9 +1344,9 @@ func TestManagedCommandUIWiringAndUnavailableMessages(t *testing.T) {
 		want string
 	}{
 		{"/wall", "the agent wall is available only in the managed TUI"},
-		{"/model", setupFormUnavailable + "; use /set model provider/model for this session"},
-		{"/setup", setupFormUnavailable},
-		{"/keys", setupFormUnavailable},
+		{"/model", commands.SetupFormUnavailable + "; use /set model provider/model for this session"},
+		{"/setup", commands.SetupFormUnavailable},
+		{"/keys", commands.SetupFormUnavailable},
 		{"/sessions", "session picker is available only in the managed TUI"},
 		{"/new", "multiple open sessions are available only in the managed TUI"},
 		{"/close", "multiple open sessions are available only in the managed TUI"},
@@ -1353,7 +1354,7 @@ func TestManagedCommandUIWiringAndUnavailableMessages(t *testing.T) {
 		{"/attach a.png", "attachments require the managed REPL"},
 		{"/theme", "theme switching unavailable"},
 	} {
-		replies := dispatchDefaultCommandForTest(t, tc.cmd, &ReplCommandContext{})
+		replies := dispatchDefaultCommandForTest(t, tc.cmd, &commands.ReplCommandContext{})
 		if got := strings.Join(replies, "\n"); got != tc.want {
 			t.Errorf("%s unavailable reply = %q, want %q", tc.cmd, got, tc.want)
 		}

@@ -304,19 +304,9 @@ func (m *replModel) projectSwarmAgents(s *swarm.State) {
 	}
 }
 
-func (c *ReplCommandContext) maintainSwarm(label, success string, run func(context.Context) error) error {
-	if c.managed != nil {
-		return c.managed.startSwarmMaintenance(label, success, run)
-	}
-	if err := run(c.operationContext()); err != nil {
-		return err
-	}
-	return c.replyLine(success)
-}
-
 // Called on the event loop under the originating model's lock. Neither the
 // maintenance wait nor its filesystem operations may run under that lock.
-func (r *managedREPL) startSwarmMaintenance(label, success string, run func(context.Context) error) error {
+func (r *managedREPL) StartSwarmMaintenance(label, success string, run func(context.Context) error) error {
 	return r.startSessionBackgroundWork(label, func(ctx context.Context) ([]string, error) {
 		if err := run(ctx); err != nil {
 			return nil, err

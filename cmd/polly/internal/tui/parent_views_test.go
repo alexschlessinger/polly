@@ -70,7 +70,7 @@ func TestParentLifecycleFollowsTurnOutcome(t *testing.T) {
 			}
 			refreshPickerSwarm(t, r)
 			r.model.mu.Lock()
-			r.openSessionsPicker()
+			r.OpenSessionsPicker()
 			item := pickerItem(t, r.model.modal, r.visibleTab().viewID())
 			agents, _ := r.agentsStatus()
 			r.model.mu.Unlock()
@@ -117,7 +117,7 @@ func TestSwarmDisplayRefreshDoesNotWakeMembers(t *testing.T) {
 	for range 3 {
 		refreshPickerSwarm(t, r)
 		r.model.mu.Lock()
-		r.openSessionsPicker()
+		r.OpenSessionsPicker()
 		pickerItem(t, r.model.modal, r.visibleTab().viewID())
 		r.agentsStatus()
 		r.model.mu.Unlock()

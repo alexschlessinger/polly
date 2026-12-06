@@ -155,7 +155,7 @@ func TestMastheadOmitsIdentityAndLeavesOnClear(t *testing.T) {
 	if strings.Contains(before, "spec-demo") || strings.Contains(before, "gpt-5.4") {
 		t.Fatalf("masthead repeats status identity: %q", before)
 	}
-	m.setContextName("renamed")
+	m.SetContextName("renamed")
 	m.setModelName("anthropic/claude-sonnet-5")
 	if after := strings.Join(rowsText(m.transcriptRows(80)), "\n"); after != before {
 		t.Fatalf("identity change altered masthead: %q", after)

@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/commands"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/lineui"
 	"image"
 	"strings"
@@ -147,7 +148,7 @@ func TestTodoDividerClearsOnCompletion(t *testing.T) {
 	if m.todoLink.Empty() {
 		t.Fatal("unfinished tasks should show task marks")
 	}
-	r.openTodoPanel()
+	r.OpenTodoPanel()
 	panel := r.focusedPanelModal()
 	for i := range plan.Todos {
 		plan.Todos[i].State = sessions.TodoDone
@@ -283,7 +284,7 @@ func TestPlanProgressWidthsAndDraftActions(t *testing.T) {
 	plan := progressFixture()
 	plan.Todos[1].Text = "改善 [rank] " + strings.Repeat("終", 20)
 	m.setPlanProgress(plan, plan.Todos)
-	r.openTodoPanel()
+	r.OpenTodoPanel()
 	r.render()
 	r.handleEvent(ui.Event{Type: ui.KeyboardEvent, ID: "<End>"})
 	r.render()
@@ -313,7 +314,7 @@ func TestTodoPanelOpensPlanWithKeyboardAndMouse(t *testing.T) {
 	withDisplayTTY(t)
 	r, screen := affordanceTestREPL(t)
 	c, run, _ := planCommandFixture(t)
-	r.state = c.state
+	r.state = c.State
 	run("/plan")
 	const draft = "# Import rollout\n\n## Steps\n- Check the staging export\n"
 	rev := sessions.PlanRevision(draft)
@@ -384,7 +385,7 @@ func TestTodoPanelShowsOnlyApplicablePlanDetails(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r.model.setPlanProgress(tc.plan, tc.todos)
-			r.openTodoPanel()
+			r.OpenTodoPanel()
 			defer r.closeFloats()
 			r.render()
 			title := screenRow(screenSnapshot(t, screen), r.focusedPanelModal().bounds.Min.Y)
@@ -405,7 +406,7 @@ func TestTodoPanelKeepsTaskAnchorAcrossLiveUpdates(t *testing.T) {
 	all := append([]sessions.PlanTodo{{Number: 1, State: sessions.TodoPending, Text: "Send notes"}}, plan.Todos...)
 	ui := &gotuiTurnUI{repl: r, model: r.model, turnID: r.model.turnID}
 	ui.TodoProgress(plan, all)
-	r.openTodoPanel()
+	r.OpenTodoPanel()
 	r.render()
 	m := r.focusedPanelModal()
 	if m == nil {
@@ -443,7 +444,7 @@ func TestTodoPanelKeepsReadingAnchorWhenReasonClears(t *testing.T) {
 		{Number: 2, Text: "Send notes", State: sessions.TodoPending},
 	}
 	r.model.setPlanProgress(nil, todos)
-	r.openTodoPanel()
+	r.OpenTodoPanel()
 	r.render()
 	m := r.focusedPanelModal()
 	const reasonID = "todo/1/reason"
@@ -491,9 +492,9 @@ func TestTodoHydratesStandaloneWithoutOpeningPanel(t *testing.T) {
 	if strings.Contains(m.fullTranscript(), "Check notes") {
 		t.Fatal("rehydration duplicated todos in the transcript")
 	}
-	prompt := &ReplCommandContext{state: r.state}
+	prompt := &commands.ReplCommandContext{State: r.state}
 	var notices []string
-	prompt.reply = func(line string) error { notices = append(notices, line); return nil }
+	prompt.Reply = func(line string) error { notices = append(notices, line); return nil }
 	for _, first := range []bool{true, false} {
 		if got, err := lineui.LinePlanPrompt(ctx, prompt, first); got != "> " || err != nil {
 			t.Fatalf("prompt %q: %v", got, err)
@@ -512,7 +513,7 @@ func TestPlanReviewPresentationAtNarrowWidth(t *testing.T) {
 	run("/plan")
 	text := "# Report\nKeep [notes] literally.\n## Steps\n- Confirm the result\n"
 	editPlanInTest(t, mustReadCommandPlan(t, c).Path, text)
-	c.managed = &testManagedCommandUI{onReplyMarkup: r.model.appendLine}
+	c.Managed = &testManagedCommandUI{onReplyMarkup: r.model.appendLine}
 	run("/plan review")
 	r.render()
 	frame := screenSnapshot(t, screen)
@@ -526,7 +527,7 @@ func TestPlanReviewPresentationAtNarrowWidth(t *testing.T) {
 			t.Fatalf("narrow review missing %q: %q", want, visible)
 		}
 	}
-	if len(*turns) != 0 || c.state.PlanReview != sessions.PlanRevision(text) {
+	if len(*turns) != 0 || c.State.PlanReview != sessions.PlanRevision(text) {
 		t.Fatal("view started work or failed to review the exact revision")
 	}
 }

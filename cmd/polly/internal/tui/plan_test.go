@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"errors"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/commands"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/engine"
 	"os"
 	"strings"
@@ -12,22 +13,22 @@ import (
 	"github.com/alexschlessinger/pollytool/sessions"
 )
 
-func planCommandFixture(t *testing.T) (*ReplCommandContext, func(string) string, *[]string) {
+func planCommandFixture(t *testing.T) (*commands.ReplCommandContext, func(string) string, *[]string) {
 	t.Helper()
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
 	state := &engine.ConversationState{Session: testAcquireSession(t, testOpenMemoryStore(t, nil), "plan-commands")}
 	var turns []string
-	c := &ReplCommandContext{state: state, StartTurn: func(_ string, msg messages.ChatMessage) error { turns = append(turns, msg.GetContent()); return nil }}
+	c := &commands.ReplCommandContext{State: state, StartTurn: func(_ string, msg messages.ChatMessage) error { turns = append(turns, msg.GetContent()); return nil }}
 	return c, func(line string) string {
 		t.Helper()
 		return strings.Join(dispatchDefaultCommandForTest(t, line, c), "\n")
 	}, &turns
 }
-func mustReadCommandPlan(t *testing.T, c *ReplCommandContext) *sessions.Plan {
+func mustReadCommandPlan(t *testing.T, c *commands.ReplCommandContext) *sessions.Plan {
 	t.Helper()
-	p, e := engine.CurrentPlan(context.Background(), c.state)
+	p, e := engine.CurrentPlan(context.Background(), c.State)
 	if e != nil || p == nil {
 		t.Fatalf("plan: %+v %v", p, e)
 	}
@@ -48,7 +49,7 @@ func TestPlanCommandsReviewCutoffAndResume(t *testing.T) {
 		t.Fatalf("start: %q %+v %v", got, p, *turns)
 	}
 	opened := 0
-	c.openPlanEditor = func(path string) error {
+	c.OpenPlanEditor = func(path string) error {
 		opened++
 		if path != p.Path {
 			t.Fatalf("editor path: %q", path)
@@ -81,7 +82,7 @@ func TestPlanCommandsReviewCutoffAndResume(t *testing.T) {
 	}
 	// A fresh frontend on the accepted session can inspect or explicitly
 	// continue, without importing or even needing the old draft.
-	c.state = &engine.ConversationState{Session: c.state.Session}
+	c.State = &engine.ConversationState{Session: c.State.Session}
 	if out := run("/plan view"); !strings.Contains(out, "Notes B") || strings.Contains(out, "Late editor") {
 		t.Fatal(out)
 	}
@@ -95,7 +96,7 @@ func TestPlanCommandsReviewCutoffAndResume(t *testing.T) {
 	if len(*turns) != 3 {
 		t.Fatalf("could not continue uninitialized plan: %v", *turns)
 	}
-	if err := c.state.Session.(sessions.TodoSession).InitPlanTodos(context.Background(), p.Revision); err != nil {
+	if err := c.State.Session.(sessions.TodoSession).InitPlanTodos(context.Background(), p.Revision); err != nil {
 		t.Fatal(err)
 	}
 	if out := run("/todo"); !strings.Contains(out, "Pending · Verify ranking (step 1)") || !strings.Contains(out, "/plan view") {
@@ -112,12 +113,12 @@ func TestPlanCommandsReviewCutoffAndResume(t *testing.T) {
 
 func TestPlanCommandsBusyExitAndFreshReview(t *testing.T) {
 	c, run, turns := planCommandFixture(t)
-	c.state.PlanWork.Add(1)
+	c.State.PlanWork.Add(1)
 	if out := run("/plan goal"); !strings.Contains(out, "still running") {
 		t.Fatal(out)
 	}
-	c.state.PlanWork.Add(-1)
-	if p, _ := engine.CurrentPlan(context.Background(), c.state); p != nil {
+	c.State.PlanWork.Add(-1)
+	if p, _ := engine.CurrentPlan(context.Background(), c.State); p != nil {
 		t.Fatal(p)
 	}
 	run("/plan")
@@ -129,13 +130,13 @@ func TestPlanCommandsBusyExitAndFreshReview(t *testing.T) {
 		}
 	}
 	run("/plan review")
-	c.managed = &testManagedCommandUI{onPlanBusy: func() bool { return true }}
+	c.Managed = &testManagedCommandUI{onPlanBusy: func() bool { return true }}
 	run("/plan accept")
 	run("/plan exit")
 	if mustReadCommandPlan(t, c).Mode != sessions.PlanDraft {
 		t.Fatal("busy transition took effect")
 	}
-	c.managed = nil
+	c.Managed = nil
 	run("/plan exit")
 	if p := mustReadCommandPlan(t, c); p.Mode != sessions.PlanExited {
 		t.Fatal(p)
@@ -145,14 +146,14 @@ func TestPlanCommandsBusyExitAndFreshReview(t *testing.T) {
 		t.Fatalf("draft redirected to %s", got)
 	}
 	// A resumed draft must be shown, not accepted based on some previous UI's review.
-	c.state = &engine.ConversationState{Session: c.state.Session}
+	c.State = &engine.ConversationState{Session: c.State.Session}
 	out := run("/plan accept")
 	if !strings.Contains(out, "Deliver result") || len(*turns) != 0 || mustReadCommandPlan(t, c).Mode != sessions.PlanDraft {
 		t.Fatalf("resume: %q %v", out, *turns)
 	}
 	editPlanInTest(t, p.Path, "## Steps\n")
 	run("/plan accept")
-	if c.state.PlanReview != "" || len(*turns) != 0 {
+	if c.State.PlanReview != "" || len(*turns) != 0 {
 		t.Fatal("invalid review survived malformed edit")
 	}
 }
@@ -160,7 +161,7 @@ func TestPlanCommandsBusyExitAndFreshReview(t *testing.T) {
 func TestTodoViewsOrdinaryAndLinkedItems(t *testing.T) {
 	c, run, turns := planCommandFixture(t)
 	ctx := context.Background()
-	store := c.state.Session.(sessions.TodoSession)
+	store := c.State.Session.(sessions.TodoSession)
 	if got := run("/todo"); !strings.Contains(got, "No todos yet") {
 		t.Fatal(got)
 	}

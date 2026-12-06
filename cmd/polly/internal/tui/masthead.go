@@ -220,7 +220,7 @@ func (m *replModel) mastheadRowCount(width int) int {
 }
 
 // setContextName and setModelName update the identity shown in the status row.
-func (m *replModel) setContextName(name string) {
+func (m *replModel) SetContextName(name string) {
 	if m.status.contextName == name {
 		return
 	}
@@ -238,7 +238,7 @@ func (m *replModel) setModelName(model string) {
 
 // refreshSandboxPosture recomputes the masthead's sandbox line after the
 // workspace profile changed.
-func (r *managedREPL) refreshSandboxPosture() {
+func (r *managedREPL) RefreshSandboxPosture() {
 	if r.model.masthead.enabled {
 		r.model.masthead.sandbox = engine.MastheadPosture(r.config, r.state)
 		r.model.visual.invalidate()

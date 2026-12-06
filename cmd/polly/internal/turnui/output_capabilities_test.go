@@ -162,7 +162,7 @@ func TestResolveOutputCapabilities(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := ResolveOutputCapabilities(tt.mode, tt.managed, tt.stdoutTTY, 132, mapGetenv(tt.env))
+			got := resolveOutputCapabilities(tt.mode, tt.managed, tt.stdoutTTY, 132, mapGetenv(tt.env))
 			if got.Surface != tt.wantSurface || got.ImageProtocol != tt.wantImage || got.Columns != 132 {
 				t.Fatalf("capabilities = %#v, want surface=%v image=%v columns=132", got, tt.wantSurface, tt.wantImage)
 			}
@@ -217,7 +217,7 @@ func TestOutputCapabilitiesLineColors(t *testing.T) {
 }
 
 func TestResolveOutputCapabilitiesUsesDefaultWidth(t *testing.T) {
-	got := ResolveOutputCapabilities(ConversationModeOneShot, false, true, 0, mapGetenv(nil))
+	got := resolveOutputCapabilities(ConversationModeOneShot, false, true, 0, mapGetenv(nil))
 	if got.Columns != 80 {
 		t.Fatalf("columns = %d, want 80", got.Columns)
 	}

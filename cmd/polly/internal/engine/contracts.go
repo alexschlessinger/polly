@@ -40,7 +40,7 @@ Add it only to commits you create; never rewrite existing commits to add it. If 
 
 // authorshipGuidance renders the commit trailer for settings' current model.
 // It returns "" when no model is selected: there is no attribution to state.
-func AuthorshipGuidance(settings *appconfig.Settings) string {
+func authorshipGuidance(settings *appconfig.Settings) string {
 	if settings == nil {
 		return ""
 	}

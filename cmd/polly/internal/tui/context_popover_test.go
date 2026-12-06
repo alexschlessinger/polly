@@ -102,7 +102,7 @@ func TestContextPopoverScrollsOnShortTerminal(t *testing.T) {
 	store := testOpenMemoryStore(t, nil)
 	session := testAcquireSession(t, store, "ctx")
 	r.state = &engine.ConversationState{Session: session, Settings: appconfig.Settings{MaxHistoryTokens: 256_000}}
-	r.openContextPopover()
+	r.OpenContextPopover()
 	r.render()
 	screen.SetSize(28, 10)
 	r.render()

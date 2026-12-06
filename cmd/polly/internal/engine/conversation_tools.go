@@ -23,7 +23,7 @@ func (o *ConversationOpener) installToolRuntime(ctx context.Context, state *Conv
 	skillResult := &SkillCatalogResult{}
 	var err error
 	if !draft {
-		skillResult, err = LoadSkillCatalog(config, state.Settings.SkillDirs, md.SkillSources, state.Storage.PrivatePaths...)
+		skillResult, err = loadSkillCatalog(config, state.Settings.SkillDirs, md.SkillSources, state.Storage.PrivatePaths...)
 		if err != nil {
 			return err
 		}
@@ -82,10 +82,10 @@ func (o *ConversationOpener) installToolRuntime(ctx context.Context, state *Conv
 		if err != nil {
 			return err
 		}
-		if err := RestoreActiveSkills(md, skillRuntime); err != nil {
+		if err := restoreActiveSkills(md, skillRuntime); err != nil {
 			return err
 		}
-		if err := AutoActivateSkills(skillResult.AutoActivate, skillRuntime); err != nil {
+		if err := autoActivateSkills(skillResult.AutoActivate, skillRuntime); err != nil {
 			return err
 		}
 	}

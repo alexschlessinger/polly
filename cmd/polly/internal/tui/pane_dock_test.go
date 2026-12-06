@@ -26,7 +26,7 @@ func TestAPanelTheUserDockedOpensDocked(t *testing.T) {
 	r.model.setPlanProgress(plan, plan.Todos)
 	todo := func() {
 		r.model.mu.Lock()
-		r.openTodoPanel()
+		r.OpenTodoPanel()
 		r.model.mu.Unlock()
 	}
 	saved := func() string {
@@ -129,7 +129,7 @@ func TestAPaneClosedInTheHostIsNotOneTheUserFloated(t *testing.T) {
 	r.model.setPlanProgress(plan, plan.Todos)
 	todo := func() {
 		r.model.mu.Lock()
-		r.openTodoPanel()
+		r.OpenTodoPanel()
 		r.model.mu.Unlock()
 	}
 	saved := func() string {
@@ -176,7 +176,7 @@ func TestDockedPanelsFallBackToFloatWhenDockless(t *testing.T) {
 
 		openTodo := func() {
 			r.model.mu.Lock()
-			r.openTodoPanel()
+			r.OpenTodoPanel()
 			r.model.mu.Unlock()
 		}
 

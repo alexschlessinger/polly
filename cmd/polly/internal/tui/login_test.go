@@ -3,6 +3,7 @@ package tui
 import (
 	"fmt"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/commands"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/host"
 	"strings"
 	"testing"
@@ -27,7 +28,7 @@ func TestParseLoginArgs(t *testing.T) {
 		{[]string{"codex", "extra"}, "", false, "usage"},
 		{[]string{"openai"}, "", false, "takes an API key"},
 	} {
-		provider, device, err := parseLoginArgs(tc.args)
+		provider, device, err := commands.ParseLoginArgs(tc.args)
 		if tc.err != "" {
 			if err == nil || !strings.Contains(err.Error(), tc.err) {
 				t.Errorf("parseLoginArgs(%v) err = %v, want %q", tc.args, err, tc.err)
@@ -41,27 +42,27 @@ func TestParseLoginArgs(t *testing.T) {
 }
 
 func TestLoginCommandsAreListedAndSignOutAsText(t *testing.T) {
-	help := strings.Join(DefaultReplCommands.helpLines(), "\n")
+	help := strings.Join(commands.DefaultReplCommands.HelpLines(), "\n")
 	if !strings.Contains(help, "/login") || !strings.Contains(help, "/logout") {
 		t.Fatalf("help = %q", help)
 	}
 	flow, signedIn := fakeLoginFlow(nil, nil)
 	useFakeLoginFlow(t, flow)
 	var out strings.Builder
-	ctx := NewWriterReplCommandContext(&appconfig.Config{}, nil, &out)
-	if handled, _, err := DefaultReplCommands.Dispatch("/logout", ctx); err != nil || !handled {
+	ctx := commands.NewWriterReplCommandContext(&appconfig.Config{}, nil, &out)
+	if handled, _, err := commands.DefaultReplCommands.Dispatch("/logout", ctx); err != nil || !handled {
 		t.Fatalf("handled = %v, err = %v", handled, err)
 	}
 	if *signedIn || !strings.Contains(out.String(), "signed out of codex") {
 		t.Fatalf("signed in = %v, out = %q", *signedIn, out.String())
 	}
 	out.Reset()
-	DefaultReplCommands.Dispatch("/logout", ctx)
+	commands.DefaultReplCommands.Dispatch("/logout", ctx)
 	if !strings.Contains(out.String(), "not signed in to codex") {
 		t.Fatalf("out = %q", out.String())
 	}
 	out.Reset()
-	DefaultReplCommands.Dispatch("/login openai", ctx)
+	commands.DefaultReplCommands.Dispatch("/login openai", ctx)
 	if !strings.Contains(out.String(), "takes an API key") {
 		t.Fatalf("out = %q", out.String())
 	}
@@ -77,12 +78,12 @@ func TestLoginCommandSignsInAsTextInTheFallbackREPL(t *testing.T) {
 	host.BrowserOpener = func(u string) error { opened = append(opened, u); return nil }
 	t.Cleanup(func() { host.BrowserOpener = old })
 	var out strings.Builder
-	ctx := NewWriterReplCommandContext(&appconfig.Config{}, nil, &out)
+	ctx := commands.NewWriterReplCommandContext(&appconfig.Config{}, nil, &out)
 	ctx.ReadInput = func(string) (string, error) {
 		browser.finish(testAccount)
 		return "", nil
 	}
-	if _, _, err := DefaultReplCommands.Dispatch("/login", ctx); err != nil {
+	if _, _, err := commands.DefaultReplCommands.Dispatch("/login", ctx); err != nil {
 		t.Fatal(err)
 	}
 	if text := out.String(); !strings.Contains(text, browser.url) || !strings.Contains(text, "signed in to codex as user@example.com (plus plan)") {
@@ -114,7 +115,7 @@ func TestLoginDialogSignsInThroughTheCallback(t *testing.T) {
 	browser := newFakeBrowserLogin("localhost:1455")
 	r, opened := loginREPL(t, browser, nil)
 	r.model.mu.Lock()
-	r.openLogin("codex", false)
+	r.OpenLogin("codex", false)
 	r.model.mu.Unlock()
 	d := r.model.modal.login
 	if d == nil || !d.running || len(*opened) != 1 || (*opened)[0] != browser.url {
@@ -137,7 +138,7 @@ func TestLoginDialogPasteAndButtons(t *testing.T) {
 	browser := newFakeBrowserLogin("")
 	r, opened := loginREPL(t, browser, nil)
 	r.model.mu.Lock()
-	r.openLogin("codex", false)
+	r.OpenLogin("codex", false)
 	r.model.mu.Unlock()
 	d := r.model.modal.login
 	key := func(id string) { r.handleModalEvent(ui.Event{Type: ui.KeyboardEvent, ID: id}) }
@@ -175,7 +176,7 @@ func TestLoginDialogSwitchesToADeviceCode(t *testing.T) {
 	device := &fakeDeviceLogin{code: "ABCD-EFGH", done: make(chan llm.Account, 1)}
 	r, _ := loginREPL(t, browser, device)
 	r.model.mu.Lock()
-	r.openLogin("codex", false)
+	r.OpenLogin("codex", false)
 	r.model.mu.Unlock()
 	d := r.model.modal.login
 	key := func(id string) { r.handleModalEvent(ui.Event{Type: ui.KeyboardEvent, ID: id}) }
@@ -213,7 +214,7 @@ func TestLoginDialogReportsAFailedSignIn(t *testing.T) {
 	browser := newFakeBrowserLogin("localhost:1455")
 	r, _ := loginREPL(t, browser, nil)
 	r.model.mu.Lock()
-	r.openLogin("codex", false)
+	r.OpenLogin("codex", false)
 	r.model.mu.Unlock()
 	d := r.model.modal.login
 	// The sign-in ends with an error instead of an account.
@@ -228,7 +229,7 @@ func TestLoginDialogIgnoresErrLoginClosed(t *testing.T) {
 	browser := newFakeBrowserLogin("localhost:1455")
 	r, _ := loginREPL(t, browser, nil)
 	r.model.mu.Lock()
-	r.openLogin("codex", false)
+	r.OpenLogin("codex", false)
 	d := r.model.modal.login
 	r.finishLogin(r.model, d, llm.Account{}, fmt.Errorf("provider: %w", llm.ErrLoginClosed))
 	r.model.mu.Unlock()

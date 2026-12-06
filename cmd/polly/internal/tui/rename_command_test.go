@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/commands"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -16,15 +17,15 @@ func TestReplRenameCommand(t *testing.T) {
 
 	var replies []string
 	var uiName string
-	ctx := &ReplCommandContext{
-		config:   &appconfig.Config{},
-		state:    &engine.ConversationState{Session: session},
-		registry: DefaultReplCommands,
-		reply:    func(line string) error { replies = append(replies, line); return nil },
-		managed:  &testManagedCommandUI{onSetContextName: func(name string) { uiName = name }},
+	ctx := &commands.ReplCommandContext{
+		Config:   &appconfig.Config{},
+		State:    &engine.ConversationState{Session: session},
+		Registry: commands.DefaultReplCommands,
+		Reply:    func(line string) error { replies = append(replies, line); return nil },
+		Managed:  &testManagedCommandUI{onSetContextName: func(name string) { uiName = name }},
 	}
 
-	handled, quit, err := DefaultReplCommands.Dispatch("/rename my-project", ctx)
+	handled, quit, err := commands.DefaultReplCommands.Dispatch("/rename my-project", ctx)
 	if !handled || quit || err != nil {
 		t.Fatalf("dispatch: handled=%v quit=%v err=%v", handled, quit, err)
 	}
@@ -48,9 +49,9 @@ func TestReplRenameCommand(t *testing.T) {
 	// Memory and disk sessions share the same rename behavior.
 	memStore := testOpenMemoryStore(t, nil)
 	memSession := testAcquireAutoSession(t, memStore, "default")
-	ctx.state = &engine.ConversationState{Session: memSession}
+	ctx.State = &engine.ConversationState{Session: memSession}
 	replies = nil
-	if handled, _, err := DefaultReplCommands.Dispatch("/rename memory-name", ctx); !handled || err != nil {
+	if handled, _, err := commands.DefaultReplCommands.Dispatch("/rename memory-name", ctx); !handled || err != nil {
 		t.Fatalf("mem dispatch: handled=%v err=%v", handled, err)
 	}
 	if !testStoreExists(t, memStore, "memory-name") || testStoreExists(t, memStore, "default") {

@@ -18,7 +18,7 @@ type sessionStorage struct {
 // Determine storage exclusions before building a registry: stdio MCP and
 // shell schema loading can start processes before the swarm is registered.
 // Include the disk-promotion destination even for a currently in-memory store.
-func SessionPrivatePaths(store sessions.SessionStore) ([]string, error) {
+func sessionPrivatePaths(store sessions.SessionStore) ([]string, error) {
 	storage, err := NewSessionStorage(store)
 	return storage.PrivatePaths, err
 }
@@ -45,7 +45,7 @@ func NewSessionStorage(store sessions.SessionStore) (sessionStorage, error) {
 			return sessionStorage{}, err
 		}
 		for _, suffix := range []string{"", "-wal", "-shm"} {
-			canonical, err := CanonicalStoragePath(absolute + suffix)
+			canonical, err := canonicalStoragePath(absolute + suffix)
 			if err != nil {
 				return sessionStorage{}, err
 			}
@@ -64,7 +64,7 @@ func NewSessionStorage(store sessions.SessionStore) (sessionStorage, error) {
 // Sidecars and a future promotion directory may not exist yet. Freeze their
 // existing ancestor's route so the database cannot be reached via its real path
 // when the configured storage path used a symlink.
-func CanonicalStoragePath(path string) (string, error) {
+func canonicalStoragePath(path string) (string, error) {
 	real, err := filepath.EvalSymlinks(path)
 	if err == nil {
 		return real, nil
@@ -76,7 +76,7 @@ func CanonicalStoragePath(path string) (string, error) {
 	if parent == path {
 		return "", err
 	}
-	real, err = CanonicalStoragePath(parent)
+	real, err = canonicalStoragePath(parent)
 	if err != nil {
 		return "", err
 	}

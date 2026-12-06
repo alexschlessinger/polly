@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/commands"
 	"image"
 	"strings"
 	"testing"
@@ -85,7 +86,7 @@ func TestToolAndThoughtDetailsCannotOpenPanel(t *testing.T) {
 
 func TestInspectorCommandIsUnregistered(t *testing.T) {
 	for _, arg := range []string{"", " tools", " thoughts", " changes", " find", " maximize"} {
-		handled, _, err := DefaultReplCommands.Dispatch("/inspect"+arg, &ReplCommandContext{registry: DefaultReplCommands})
+		handled, _, err := commands.DefaultReplCommands.Dispatch("/inspect"+arg, &commands.ReplCommandContext{Registry: commands.DefaultReplCommands})
 		if handled || err != nil {
 			t.Fatalf("%s still registered: handled=%v err=%v", fmt.Sprintf("/inspect%s", arg), handled, err)
 		}

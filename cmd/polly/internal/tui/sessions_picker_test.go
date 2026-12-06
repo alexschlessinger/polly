@@ -54,7 +54,7 @@ func TestSessionsPickerTracksRuntimeWithoutChildTabs(t *testing.T) {
 	}
 	refreshPickerSwarm(t, r)
 	r.model.mu.Lock()
-	r.openSessionsPicker()
+	r.OpenSessionsPicker()
 	m := r.model.modal
 	item := pickerItem(t, m, parent.viewID())
 	if strings.Contains(item.label, "active") || len(r.tabs) != 1 || m.nested() {
@@ -106,7 +106,7 @@ func TestSessionsPickerTracksRuntimeWithoutChildTabs(t *testing.T) {
 	// Reopening cannot bring back a running label from a former picker cache.
 	r.model.mu.Lock()
 	r.closeModal()
-	r.openSessionsPicker()
+	r.OpenSessionsPicker()
 	if item := pickerItem(t, r.model.modal, parent.viewID()); strings.Contains(item.label, "delivering") {
 		t.Fatalf("reopened picker: %+v", item)
 	}

@@ -10,7 +10,10 @@ import (
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/engine"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/host"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/lineui"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/plandraft"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/sandboxprofile"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/testutil"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnfmt"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnui"
 	"github.com/alexschlessinger/pollytool/llm"
 	"github.com/alexschlessinger/pollytool/messages"
@@ -347,4 +350,58 @@ func addDirRegistry(t *testing.T) *tools.ToolRegistry {
 	registry := tools.NewToolRegistry(nil, tools.WithNativeTools(), tools.WithSandboxFactory(factory, sandbox.Config{}))
 	t.Cleanup(func() { _ = registry.Close() })
 	return registry
+}
+
+type contextUsageRecorder struct {
+	turnui.TurnUI
+	used, limit, peakInput, output int
+}
+
+func (u *contextUsageRecorder) RecordContextUsage(used int, _ bool, budget turnfmt.BudgetDetails) {
+	u.used, u.limit = used, budget.Input
+}
+
+func (u *contextUsageRecorder) RecordTurnTokens(input, output int, _ bool) {
+	u.peakInput, u.output = input, output
+}
+
+var testAccount = llm.Account{ID: "acct_1", Email: "user@example.com", Plan: "plus"}
+
+func themeTestUnsetEnv(t *testing.T, key string) {
+	t.Helper()
+	t.Setenv(key, "")
+	if err := os.Unsetenv(key); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func testDraft(t *testing.T) string {
+	t.Helper()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	path, err := plandraft.NewPath(engine.GenerateContextName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func profileTestHome(t *testing.T) (home, ws string) {
+	t.Helper()
+	testutil.SkipIfWindows(t)
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CACHE_HOME", "")
+	t.Setenv("XDG_CONFIG_HOME", "")
+	t.Setenv("ZDOTDIR", "")
+	t.Setenv("GIT_CONFIG_GLOBAL", "")
+	t.Setenv("PATH", filepath.Join(home, ".cargo", "bin")+string(os.PathListSeparator)+"/usr/bin")
+	ws = filepath.Join(home, "src", "api")
+	testutil.Mkdirs(t, filepath.Join(ws, ".git"), filepath.Join(home, ".cargo", "bin"))
+	t.Chdir(ws)
+	return home, ws
 }

@@ -89,7 +89,7 @@ func TestModelFormDetectedContextAndApply(t *testing.T) {
 		r.state.Session = testAcquireSession(t, store, "form")
 		r.state.Settings.AutoMaxContext = tc.auto
 		r.state.Settings.MaxHistoryTokens = tc.budget
-		r.openSetupForm()
+		r.OpenSetupForm()
 		f := r.model.modal.modelForm
 		f.provider = "openrouter"
 		f.hasKey = true
@@ -143,7 +143,7 @@ func TestModelFormContextDraftPrecedenceAndPersistence(t *testing.T) {
 		r.state.Session = testAcquireSession(t, store, "form")
 		r.state.Settings.AutoMaxContext = true
 		r.state.Settings.MaxHistoryTokens = appconfig.DefaultContextBudget
-		r.openSetupForm()
+		r.OpenSetupForm()
 		f := r.model.modal.modelForm
 		f.syncContextLimit()
 		if got := f.contextLimit.Text(); got != "256000" {
@@ -175,7 +175,7 @@ func TestModelFormContextDraftPrecedenceAndPersistence(t *testing.T) {
 		if err != nil || md.AutoMaxContext != tc.auto || md.MaxHistoryTokens != tc.want {
 			t.Fatalf("saved: %+v %v", md, err)
 		}
-		r.openSetupForm()
+		r.OpenSetupForm()
 		f = r.model.modal.modelForm
 		f.infos = map[string]llm.ModelInfo{"current": {ID: "current", ModelCapabilities: llm.ModelCapabilities{ContextTokens: &window}}}
 		f.syncContextLimit()

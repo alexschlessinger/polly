@@ -21,7 +21,7 @@ func ParseSpeed(value string) (string, error) {
 	return "", fmt.Errorf("speed must be default, fast, or ultrafast, got %q", value)
 }
 
-func SpeedName(tier string) string {
+func speedName(tier string) string {
 	switch tier {
 	case "":
 		return "Default"
@@ -40,9 +40,9 @@ func PaidSpeed(env SettingContext, s *Settings) (name string, usable, unconfirme
 	if s == nil || s.ServiceTier == "" {
 		return "", false, false
 	}
-	caps := CachedCapabilities(env, s)
+	caps := cachedCapabilities(env, s)
 	err := llm.ServiceTierFor(s.Model, env.BaseURL(), caps, s.ServiceTier)
-	return SpeedName(s.ServiceTier), err == nil, needsSpeedCatalog(s.Model, s.ServiceTier, caps)
+	return speedName(s.ServiceTier), err == nil, needsSpeedCatalog(s.Model, s.ServiceTier, caps)
 }
 
 func TurnModelSpeed(config *Config, session SettingSession, settings *Settings) string {
@@ -75,7 +75,7 @@ func SpeedWordsFor(env SettingContext, s *Settings) []string {
 	if s == nil {
 		s = &Settings{}
 	}
-	caps := CachedCapabilities(env, s)
+	caps := cachedCapabilities(env, s)
 	BaseURL := env.BaseURL()
 	words := []string{"default"}
 	if llm.ServiceTierFor(s.Model, BaseURL, caps, llm.ServiceTierPriority) == nil {
@@ -92,7 +92,7 @@ func ValidateSpeed(env SettingContext, s *Settings, value string) error {
 	if err != nil || tier == "" || s == nil {
 		return err
 	}
-	caps := CachedCapabilities(env, s)
+	caps := cachedCapabilities(env, s)
 	// An explicit edit can be the first command after sign-in. Check the
 	// account catalog then, without turning settings display into a fetch.
 	if needsSpeedCatalog(s.Model, tier, caps) && env.Session != nil {
@@ -106,7 +106,7 @@ func ValidateSpeed(env SettingContext, s *Settings, value string) error {
 // cachedCapabilities returns what the session already knows about the
 // settings' model and route, without network work: the zero value when
 // nothing is cached, which every caller reads as "unknown".
-func CachedCapabilities(env SettingContext, settings *Settings) llm.ModelCapabilities {
+func cachedCapabilities(env SettingContext, settings *Settings) llm.ModelCapabilities {
 	if settings == nil || env.Session == nil {
 		return llm.ModelCapabilities{}
 	}
@@ -121,7 +121,7 @@ func CachedCapabilities(env SettingContext, settings *Settings) llm.ModelCapabil
 // thinkingEffortDisplay renders the saved effort as the model's provider
 // resolves it: an empty string when the provider has nothing to add, and the
 // reason when it would reject the effort outright.
-func ThinkingEffortDisplay(env SettingContext, settings *Settings) (string, error) {
+func thinkingEffortDisplay(env SettingContext, settings *Settings) (string, error) {
 	if settings == nil {
 		return "", nil
 	}
@@ -129,13 +129,13 @@ func ThinkingEffortDisplay(env SettingContext, settings *Settings) (string, erro
 	if err != nil {
 		return "", err
 	}
-	return llm.ResolveThinkingFor(settings.Model, effort, CachedCapabilities(env, settings))
+	return llm.ResolveThinkingFor(settings.Model, effort, cachedCapabilities(env, settings))
 }
 
 // validateThinkingEffort rejects an effort the session's model would refuse,
 // the check /set runs before storing one and the setup form runs before
 // saving one.
-func ValidateThinkingEffort(env SettingContext, settings *Settings, value string) error {
+func validateThinkingEffort(env SettingContext, settings *Settings, value string) error {
 	if settings == nil {
 		return nil
 	}
@@ -143,7 +143,7 @@ func ValidateThinkingEffort(env SettingContext, settings *Settings, value string
 	if err != nil {
 		return err
 	}
-	_, err = llm.ResolveThinkingFor(settings.Model, effort, CachedCapabilities(env, settings))
+	_, err = llm.ResolveThinkingFor(settings.Model, effort, cachedCapabilities(env, settings))
 	return err
 }
 

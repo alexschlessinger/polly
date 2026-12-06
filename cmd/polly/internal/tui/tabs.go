@@ -259,7 +259,7 @@ func (r *managedREPL) requestShowTabLocked(i int) {
 // requestCloseTabLocked asks the event loop to close the visible tab. A
 // running turn must be canceled first: closing would cut it off mid-work.
 // Caller must hold r.model.mu.
-func (r *managedREPL) requestCloseTabLocked() {
+func (r *managedREPL) RequestCloseTabLocked() {
 	m := r.model
 	if r.visibleTabIndex() < 0 {
 		m.appendNoticeLine("No workspace to close")
@@ -527,7 +527,7 @@ func (r *managedREPL) dropLostSessions() error {
 
 // requestNewTabLocked opens a fresh generated session in a new tab. Caller
 // must hold r.model.mu.
-func (r *managedREPL) requestNewTabLocked() {
+func (r *managedREPL) RequestNewTabLocked() {
 	m := r.model
 	if r.opener == nil || r.opener.NewName == nil {
 		m.appendNoticeLine("New sessions are unavailable")

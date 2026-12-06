@@ -17,7 +17,7 @@ import (
 )
 
 const (
-	MaxRepositoryInstructionBytes  = 32 << 10
+	maxRepositoryInstructionBytes  = 32 << 10
 	maxRepositoryInstructionsBytes = 64 << 10
 )
 
@@ -44,7 +44,7 @@ func WorkspaceAnchor(registry *tools.ToolRegistry) (string, error) {
 // writable paths, when any are granted, are listed next to the working
 // directory so the model knows what it may reach beyond it; empty lists keep
 // the output unchanged.
-func LoadRepositoryInstructions(registry *tools.ToolRegistry, extraReadDirs, extraWritePaths []string) (instructions string, warnings []string) {
+func loadRepositoryInstructions(registry *tools.ToolRegistry, extraReadDirs, extraWritePaths []string) (instructions string, warnings []string) {
 	cwd, err := WorkspaceAnchor(registry)
 	if err != nil {
 		return "", []string{fmt.Sprintf("repository instructions not loaded: read working directory: %v", err)}
@@ -146,12 +146,12 @@ func readRepositoryInstructions(path string) (string, error) {
 		return "", err
 	}
 	defer f.Close()
-	data, err := io.ReadAll(io.LimitReader(f, MaxRepositoryInstructionBytes+1))
+	data, err := io.ReadAll(io.LimitReader(f, maxRepositoryInstructionBytes+1))
 	if err != nil {
 		return "", err
 	}
-	if len(data) > MaxRepositoryInstructionBytes {
-		return "", fmt.Errorf("file exceeds %d bytes", MaxRepositoryInstructionBytes)
+	if len(data) > maxRepositoryInstructionBytes {
+		return "", fmt.Errorf("file exceeds %d bytes", maxRepositoryInstructionBytes)
 	}
 	if !utf8.Valid(data) || bytes.IndexByte(data, 0) >= 0 {
 		return "", fmt.Errorf("file must be UTF-8 text without NUL bytes")

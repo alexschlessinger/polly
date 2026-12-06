@@ -5,9 +5,9 @@ import (
 	"bytes"
 	"context"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/commands"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/engine"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/lineui"
-	"github.com/alexschlessinger/pollytool/cmd/polly/internal/tui"
 	"strings"
 	"testing"
 
@@ -26,7 +26,7 @@ func TestLinePlanResumeIsDisplayOnly(t *testing.T) {
 	run := func(input string) string {
 		t.Helper()
 		var out bytes.Buffer
-		command := tui.NewWriterReplCommandContext(&appconfig.Config{}, state, &out)
+		command := commands.NewWriterReplCommandContext(&appconfig.Config{}, state, &out)
 		if err := lineui.RunREPLLoopWithCommands(ctx, bufio.NewReader(strings.NewReader(input)), &out, command, func(string) error {
 			t.Fatal("merely reopening a plan or asking for todos started a turn")
 			return nil

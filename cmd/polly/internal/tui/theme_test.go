@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/commands"
 	"image"
 	"os"
 	"path/filepath"
@@ -460,9 +461,9 @@ func TestThemeCommandIsUnavailableOutsideTheTUI(t *testing.T) {
 	home := themeTestHome(t)
 	themeReloadFixture(t, home, "solar", "#ff00aa", "#00ff88", "#123456", "#654321")
 	var out bytes.Buffer
-	ctx := NewWriterReplCommandContext(&appconfig.Config{}, nil, &out)
+	ctx := commands.NewWriterReplCommandContext(&appconfig.Config{}, nil, &out)
 	for _, line := range []string{"/theme", "/theme solar"} {
-		handled, quit, err := DefaultReplCommands.Dispatch(line, ctx)
+		handled, quit, err := commands.DefaultReplCommands.Dispatch(line, ctx)
 		if err != nil {
 			t.Fatalf("%s: %v", line, err)
 		}
@@ -481,13 +482,13 @@ func TestThemeCommandIsUnavailableOutsideTheTUI(t *testing.T) {
 // /theme runs while a turn is in flight (the style epoch is what makes that
 // safe) and is listed by /help like every other command.
 func TestThemeCommandIsRegisteredBusySafe(t *testing.T) {
-	if !DefaultReplCommands.busySafeCommand("/theme solar") {
+	if !commands.DefaultReplCommands.BusySafeCommand("/theme solar") {
 		t.Fatal("/theme must run while a turn is streaming, not queue behind it")
 	}
-	if help := strings.Join(DefaultReplCommands.helpLines(), "\n"); !strings.Contains(help, "  /theme") || !strings.Contains(help, "pick or name a UI theme and save it for later launches") {
+	if help := strings.Join(commands.DefaultReplCommands.HelpLines(), "\n"); !strings.Contains(help, "  /theme") || !strings.Contains(help, "pick or name a UI theme and save it for later launches") {
 		t.Fatalf("/help does not list /theme: %q", help)
 	}
-	if detail := strings.Join(DefaultReplCommands.helpFor("/theme"), "\n"); !strings.Contains(detail, "usage: /theme [name]") {
+	if detail := strings.Join(commands.DefaultReplCommands.HelpFor("/theme"), "\n"); !strings.Contains(detail, "usage: /theme [name]") {
 		t.Fatalf("/help /theme = %q", detail)
 	}
 }
@@ -499,16 +500,16 @@ func TestThemeCommandCompletesNames(t *testing.T) {
 	home := themeTestHome(t)
 	themeReloadFixture(t, home, "solar", "#ff00aa", "#00ff88", "#123456", "#654321")
 
-	completed, matches, ok := DefaultReplCommands.complete("/theme s", nil)
+	completed, matches, ok := commands.DefaultReplCommands.Complete("/theme s", nil)
 	if !ok || completed != "/theme solar" {
 		t.Fatalf("complete(/theme s) = %q, %v, %v, want /theme solar", completed, matches, ok)
 	}
 	for _, want := range []string{"default", "midnight-parrot", "solar"} {
-		if got := completeThemeCommand(nil, []string{"/theme"}, ""); !slices.Contains(got, want) {
+		if got := commands.CompleteThemeCommand(nil, []string{"/theme"}, ""); !slices.Contains(got, want) {
 			t.Fatalf("theme completion = %v, want it to offer %q", got, want)
 		}
 	}
-	if got := completeThemeCommand(nil, []string{"/theme", "solar"}, ""); len(got) != 0 {
+	if got := commands.CompleteThemeCommand(nil, []string{"/theme", "solar"}, ""); len(got) != 0 {
 		t.Fatalf("a second argument completed to %v, want nothing", got)
 	}
 }

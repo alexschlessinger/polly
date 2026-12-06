@@ -81,7 +81,7 @@ func TestSessionsOpenAsTabsOfTheHost(t *testing.T) {
 	}
 
 	r.model.mu.Lock()
-	r.requestNewTabLocked()
+	r.RequestNewTabLocked()
 	r.model.mu.Unlock()
 	pumpUI(t, r, func() bool { return fake.opens() == 1 })
 	if x := becomePane(t, fake); x.Argv[0] != exe || slices.Contains(x.Argv, "--context") {
@@ -129,7 +129,7 @@ func TestSessionOpensHereWhenTheHostFails(t *testing.T) {
 	fake := hostPanes(t, r)
 	fake.setErr(errors.New("no rex here"))
 	r.model.mu.Lock()
-	r.requestNewTabLocked()
+	r.RequestNewTabLocked()
 	r.model.mu.Unlock()
 	pumpUI(t, r, func() bool { return r.panes.tabless })
 	if r.opening == "" {
@@ -144,7 +144,7 @@ func TestSessionOpensHereWhenTheHostFails(t *testing.T) {
 	}
 	// The host is not asked again.
 	r.model.mu.Lock()
-	r.requestNewTabLocked()
+	r.RequestNewTabLocked()
 	r.model.mu.Unlock()
 	if fake.opens() != 1 || r.opening == "" {
 		t.Fatalf("a failed host was retried: opens=%d opening=%q", fake.opens(), r.opening)

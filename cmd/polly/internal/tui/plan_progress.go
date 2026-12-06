@@ -80,73 +80,18 @@ func planDividerLabel(p *engine.PlanProgress, width int) string {
 }
 
 const (
-	planViewAction   = "/plan view"
-	planReviewAction = "/plan review"
+	planViewAction   = engine.PlanViewAction
+	planReviewAction = engine.PlanReviewAction
 )
 
-// Share checklist order and plan details, not the frontends' task formatting.
-type checklistRow struct {
-	text, action string
-	heading      bool
-	todo         *sessions.PlanTodo
-}
+type checklistRow = engine.ChecklistRow
 
 func planChecklistRows(p *engine.PlanProgress) []checklistRow {
-	var rows []checklistRow
-	if len(p.Todos) == 0 && p.Mode != sessions.PlanAccepted {
-		rows = append(rows, checklistRow{text: "No todos yet. Ask Polly to track a task here."})
-	}
-	for _, linked := range []bool{true, false} {
-		if linked && p.Linked == 0 || !linked && len(p.Todos) == p.Linked {
-			continue
-		}
-		heading := "Session tasks"
-		if linked {
-			heading = "Approved outcomes"
-		}
-		rows = append(rows, checklistRow{text: heading, heading: true})
-		for i := range p.Todos {
-			step := &p.Todos[i]
-			if (step.PlanStep > 0) == linked {
-				rows = append(rows, checklistRow{todo: step})
-			}
-		}
-	}
-	switch p.Mode {
-	case sessions.PlanAccepted:
-		if p.Linked == 0 {
-			rows = append(rows, checklistRow{text: "Plan accepted. Its checklist hasn’t been started yet."})
-		}
-		rows = append(rows, checklistRow{text: "View accepted plan (read-only)", action: planViewAction})
-	case sessions.PlanDraft:
-		rows = append(rows, checklistRow{text: "Draft: " + engine.PlanLabel(p.Path)}, checklistRow{text: "Review draft", action: planReviewAction})
-	}
-	return rows
+	return engine.PlanChecklistRows(p)
 }
 
 func planChecklistLines(p *engine.PlanProgress) []string {
-	var lines []string
-	if len(p.Todos) > 0 {
-		lines = append(lines, p.Count)
-	}
-	for _, row := range planChecklistRows(p) {
-		if step := row.todo; step != nil {
-			mark, label, _, _ := engine.TodoAppearance(step.State)
-			text := fmt.Sprintf("%s #%d  %s · %s", mark, step.Number, label, engine.PlanLabel(step.Text))
-			if step.PlanStep > 0 {
-				text += fmt.Sprintf(" (step %d)", step.PlanStep)
-			}
-			lines = append(lines, text)
-			if step.Reason != "" {
-				lines = append(lines, "    Reason: "+engine.PlanLabel(step.Reason))
-			}
-		} else if row.action != "" {
-			lines = append(lines, row.text+": "+row.action)
-		} else {
-			lines = append(lines, row.text)
-		}
-	}
-	return lines
+	return engine.PlanChecklistLines(p)
 }
 
 // todoPanel is the checklist's read-only dialog. Its wrapped rows are rebuilt
@@ -173,7 +118,7 @@ func (r *managedREPL) checklistWantLocked() floatWant {
 
 // openTodoPanel shows the checklist in a window (see repl_pane_float.go),
 // which opening it again closes. Caller holds the visible model's lock.
-func (r *managedREPL) openTodoPanel() {
+func (r *managedREPL) OpenTodoPanel() {
 	if r.closeFloat(floatChecklist) {
 		return
 	}
@@ -265,24 +210,24 @@ func (d *todoPanel) refreshItems(m *replModal, width int) {
 	bodyWidth := max(1, width-2)
 	mixed := p.Linked > 0 && p.Linked < len(p.Todos)
 	for _, row := range planChecklistRows(p) {
-		if row.todo != nil {
-			m.items = appendTodoPanelTask(m.items, row.todo, bodyWidth)
+		if row.Todo != nil {
+			m.items = appendTodoPanelTask(m.items, row.Todo, bodyWidth)
 			continue
 		}
-		if row.heading && !mixed {
+		if row.Heading && !mixed {
 			continue
 		}
-		text, role, id := row.text, "muted", row.text
-		if row.action != "" {
-			if row.action == planViewAction {
+		text, role, id := row.Text, "muted", row.Text
+		if row.Action != "" {
+			if row.Action == planViewAction {
 				text = "View plan"
 			}
 			if !d.plain {
 				text += " · v"
 			}
-			role, id = "accent", row.action
+			role, id = "accent", row.Action
 		}
-		item := replModalItem{label: text, value: row.action, identity: id}
+		item := replModalItem{label: text, value: row.Action, identity: id}
 		m.items = appendTodoPanelText(m.items, item, role, "", bodyWidth)
 	}
 	selected := todoPanelItemIndex(m.items, selectedID, offset)

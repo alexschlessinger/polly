@@ -64,8 +64,8 @@ func TestPanelsStandBesideTheConversationOnPollysOwnScreen(t *testing.T) {
 	// Both are up at once, each in a window of its own, and neither covers
 	// the other or the composer.
 	r.model.mu.Lock()
-	r.openTodoPanel()
-	r.openContextPopover()
+	r.OpenTodoPanel()
+	r.OpenContextPopover()
 	r.model.mu.Unlock()
 	r.render()
 	todo, usage := r.panes.floatOf(floatChecklist), r.panes.floatOf(floatContext)
@@ -142,7 +142,7 @@ func TestTheViewFloatsOnPollysOwnScreenUntilDocked(t *testing.T) {
 
 	// The checklist takes the top of the same column, and the view the rest.
 	r.model.mu.Lock()
-	r.openTodoPanel()
+	r.OpenTodoPanel()
 	r.model.mu.Unlock()
 	r.render()
 	todo := r.panes.floatOf(floatChecklist)
@@ -233,8 +233,8 @@ func TestPanelsDockBesideTheConversationOnPollysOwnScreen(t *testing.T) {
 	plan := progressFixture()
 	r.model.setPlanProgress(plan, plan.Todos)
 	r.model.mu.Lock()
-	r.openTodoPanel()
-	r.openContextPopover()
+	r.OpenTodoPanel()
+	r.OpenContextPopover()
 	r.model.mu.Unlock()
 	r.render()
 	todo, usage := r.panes.floatOf(floatChecklist), r.panes.floatOf(floatContext)
@@ -320,8 +320,8 @@ func ownPanels(t *testing.T, width, height int) (r *managedREPL, screen *headles
 	r.inspect(tabViewTarget(r.visibleTab()))
 	waitInspector(t, r, width)
 	r.model.mu.Lock()
-	r.openTodoPanel()
-	r.openContextPopover()
+	r.OpenTodoPanel()
+	r.OpenContextPopover()
 	r.yieldPanelKeys()
 	r.model.mu.Unlock()
 	r.render()

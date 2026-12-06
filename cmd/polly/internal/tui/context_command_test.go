@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/commands"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/engine"
 	"strings"
 	"testing"
@@ -54,16 +55,16 @@ func TestContextCommandTextAndLineFallback(t *testing.T) {
 		for _, command := range []string{"/context", "/context text", "/context other", "/context text extra"} {
 			t.Run(fmt.Sprintf("managed=%t/%s", managed, command), func(t *testing.T) {
 				var output bytes.Buffer
-				ctx := NewWriterReplCommandContext(&appconfig.Config{}, state, &output)
+				ctx := commands.NewWriterReplCommandContext(&appconfig.Config{}, state, &output)
 				opened := false
 				if managed {
-					ctx.managed = &testManagedCommandUI{
+					ctx.Managed = &testManagedCommandUI{
 						onOpenContextPopover: func() { opened = true },
 						onLastTurnSummary:    func() string { return "1.0s · 100 in / 20 out · $0.01" },
 					}
 				}
-				want := strings.Join(contextDetails(ctx), "\n") + "\n"
-				handled, quit, err := DefaultReplCommands.Dispatch(command, ctx)
+				want := strings.Join(commands.ContextDetails(ctx), "\n") + "\n"
+				handled, quit, err := commands.DefaultReplCommands.Dispatch(command, ctx)
 				if !handled || quit || err != nil {
 					t.Fatalf("dispatch = %t, %t, %v", handled, quit, err)
 				}
@@ -97,24 +98,24 @@ func TestContextCommandTextAndLineFallback(t *testing.T) {
 
 func TestContextCommandHelpAndCompletion(t *testing.T) {
 	for _, input := range []string{"/context ", "/context t", "/context text"} {
-		got, matches, ok := DefaultReplCommands.complete(input, nil)
+		got, matches, ok := commands.DefaultReplCommands.Complete(input, nil)
 		if !ok || got != "/context text" || len(matches) != 1 || matches[0] != got {
 			t.Fatalf("complete %q = %q, %v, %t", input, got, matches, ok)
 		}
 	}
 	for _, input := range []string{"/context other", "/context text "} {
-		if _, _, ok := DefaultReplCommands.complete(input, nil); ok {
+		if _, _, ok := commands.DefaultReplCommands.Complete(input, nil); ok {
 			t.Fatalf("offered unsupported completion for %q", input)
 		}
 	}
-	help := strings.Join(DefaultReplCommands.helpFor("/context"), "\n")
+	help := strings.Join(commands.DefaultReplCommands.HelpFor("/context"), "\n")
 	for _, want := range []string{"usage: /context [text]", "popup", "full report", "line mode"} {
 		if !strings.Contains(help, want) {
 			t.Fatalf("help missing %q: %s", want, help)
 		}
 	}
 	for _, command := range []string{"/context", "/context text"} {
-		if !DefaultReplCommands.busySafeCommand(command) {
+		if !commands.DefaultReplCommands.BusySafeCommand(command) {
 			t.Fatalf("%s is not available during a turn", command)
 		}
 	}

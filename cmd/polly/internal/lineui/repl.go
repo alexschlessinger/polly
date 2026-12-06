@@ -11,37 +11,11 @@ import (
 	"sync"
 
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/commands"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/engine"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/host"
 	"github.com/alexschlessinger/pollytool/messages"
 )
-
-// CommandSession adapts the slash-command registry for the fallback line REPL.
-type CommandSession interface {
-	Dispatch(line string) (handled, quit bool, err error)
-	UnknownCommandNotice(line string) string
-	ReplyLine(line string) error
-	State() *engine.ConversationState
-}
-
-// FallbackCommandHooks supplies the fallback REPL's I/O and turn callbacks
-// when constructing a CommandSession.
-type FallbackCommandHooks struct {
-	Ctx                 context.Context
-	Config              *appconfig.Config
-	State               *engine.ConversationState
-	ErrWriter           io.Writer
-	ReadInput           func(prompt string) (string, error)
-	StorageWork         func(label string, run func(context.Context) ([]string, error)) error
-	CompactConversation func() error
-	// RunUserMessageTurn runs a command-initiated user message turn (such as
-	// /sandbox-init), invoking prepare inside the turn's cancellable context
-	// before ExecuteTurnWithUserMessage.
-	RunUserMessageTurn func(prepare func(context.Context) (messages.ChatMessage, error)) error
-}
-
-// FallbackCommandFactory constructs a CommandSession for runFallbackREPL.
-type FallbackCommandFactory func(FallbackCommandHooks) CommandSession
 
 type fallbackWork struct {
 	ctx    context.Context
@@ -85,7 +59,7 @@ func (s *syncLineWriter) Write(p []byte) (int, error) {
 	return s.w.Write(p)
 }
 
-func RunFallbackREPL(ctx context.Context, config *appconfig.Config, state *engine.ConversationState, newCommands FallbackCommandFactory) error {
+func RunFallbackREPL(ctx context.Context, config *appconfig.Config, state *engine.ConversationState) error {
 	storageWork := newFallbackWork()
 	defer storageWork.close()
 	reader := bufio.NewReader(os.Stdin)
@@ -93,10 +67,11 @@ func RunFallbackREPL(ctx context.Context, config *appconfig.Config, state *engin
 	errWriter := &syncLineWriter{w: os.Stderr}
 	DrainSandboxWarningsToWriter(errWriter, state)
 	WriteFallbackSandboxNotice(errWriter, config, state)
+	commandCtx := commands.NewWriterReplCommandContext(config, state, errWriter)
+	commandCtx.Ctx = ctx
 
 	var activeUIMu sync.Mutex
 	var activeUI *LineTurnUI
-	var commandCtx CommandSession
 	writeStorageLine := func(line string) {
 		activeUIMu.Lock()
 		ui := activeUI
@@ -105,13 +80,41 @@ func RunFallbackREPL(ctx context.Context, config *appconfig.Config, state *engin
 			ui.AppendNotice(line)
 			return
 		}
-		if commandCtx != nil {
-			_ = commandCtx.ReplyLine(line)
-			return
-		}
-		_, _ = fmt.Fprintln(errWriter, line)
+		_ = commandCtx.ReplyLine(line)
 	}
 
+	commandCtx.StorageWork = func(label string, run func(context.Context) ([]string, error)) error {
+		if !storageWork.begin() {
+			return errors.New("workspace is closing")
+		}
+		state.PlanWork.Add(1)
+		go func() {
+			defer state.PlanWork.Add(-1)
+			defer storageWork.wg.Done()
+			workCtx, cancel := context.WithCancel(ctx)
+			stop := context.AfterFunc(storageWork.ctx, cancel)
+			defer cancel()
+			defer stop()
+			lines, err := run(workCtx)
+			if err != nil {
+				writeStorageLine(label + ": " + err.Error())
+				return
+			}
+			for _, line := range lines {
+				writeStorageLine(line)
+			}
+		}()
+		_ = commandCtx.ReplyLine(label + " started")
+		return nil
+	}
+	if host.CanPromptOnStdin() {
+		commandCtx.ReadInput = func(prompt string) (string, error) {
+			if _, err := fmt.Fprint(errWriter, prompt); err != nil {
+				return "", err
+			}
+			return lineReader.Read(ctx)
+		}
+	}
 	runTurn := func(execute func(turnCtx context.Context, ui *LineTurnUI) error) error {
 		turnCtx, cancel := context.WithCancel(ctx)
 		defer cancel()
@@ -139,64 +142,23 @@ func RunFallbackREPL(ctx context.Context, config *appconfig.Config, state *engin
 		}
 		return err
 	}
-
-	hooks := FallbackCommandHooks{
-		Ctx:       ctx,
-		Config:    config,
-		State:     state,
-		ErrWriter: errWriter,
-		StorageWork: func(label string, run func(context.Context) ([]string, error)) error {
-			if !storageWork.begin() {
-				return errors.New("workspace is closing")
-			}
-			state.PlanWork.Add(1)
-			go func() {
-				defer state.PlanWork.Add(-1)
-				defer storageWork.wg.Done()
-				workCtx, cancel := context.WithCancel(ctx)
-				stop := context.AfterFunc(storageWork.ctx, cancel)
-				defer cancel()
-				defer stop()
-				lines, err := run(workCtx)
-				if err != nil {
-					writeStorageLine(label + ": " + err.Error())
-					return
-				}
-				for _, line := range lines {
-					writeStorageLine(line)
-				}
-			}()
-			if commandCtx != nil {
-				_ = commandCtx.ReplyLine(label + " started")
-			}
-			return nil
-		},
-		CompactConversation: func() error {
-			return runTurn(func(turnCtx context.Context, ui *LineTurnUI) error {
-				return engine.ExecuteCompaction(turnCtx, config, state, ui)
-			})
-		},
-		RunUserMessageTurn: func(prepare func(context.Context) (messages.ChatMessage, error)) error {
-			return runTurn(func(turnCtx context.Context, ui *LineTurnUI) error {
-				prepared, err := prepare(turnCtx)
-				if err != nil {
-					return err
-				}
-				_, err = engine.ExecuteTurnWithUserMessage(turnCtx, config, state, prepared, nil, reader, ui, false)
+	commandCtx.CompactConversation = func() error {
+		return runTurn(func(turnCtx context.Context, ui *LineTurnUI) error {
+			return engine.ExecuteCompaction(turnCtx, config, state, ui)
+		})
+	}
+	// A command's turn runs here, before the command returns, as the loop
+	// runs every turn; /sandbox-init's names its skill, which activates as it
+	// runs.
+	commandCtx.StartTurn = func(_ string, msg messages.ChatMessage) error {
+		return runTurn(func(turnCtx context.Context, ui *LineTurnUI) error {
+			prepared, err := commands.ActivateComposerSkills(turnCtx, state, msg)
+			if err != nil {
 				return err
-			})
-		},
-	}
-	if host.CanPromptOnStdin() {
-		hooks.ReadInput = func(prompt string) (string, error) {
-			if _, err := fmt.Fprint(errWriter, prompt); err != nil {
-				return "", err
 			}
-			return lineReader.Read(ctx)
-		}
-	}
-	if newCommands != nil {
-		commandCtx = newCommands(hooks)
+			_, err = engine.ExecuteTurnWithUserMessage(turnCtx, config, state, prepared, nil, reader, ui, false)
+			return err
+		})
 	}
 	return runREPLLoopWithLineReader(ctx, lineReader, errWriter, commandCtx, func(prompt string) error {
 		return runTurn(func(turnCtx context.Context, ui *LineTurnUI) error {
@@ -231,20 +193,20 @@ type fallbackLineResult struct {
 	err  error
 }
 
-// fallbackLineReader serializes line reads on a shared *bufio.Reader so a
+// FallbackLineReader serializes line reads on a shared *bufio.Reader so a
 // canceled per-turn prompt never leaves an orphaned goroutine racing the next
 // REPL read on the same buffered reader.
-type fallbackLineReader struct {
+type FallbackLineReader struct {
 	mu      sync.Mutex
 	reader  *bufio.Reader
 	pending chan fallbackLineResult
 }
 
-func NewFallbackLineReader(reader *bufio.Reader) *fallbackLineReader {
-	return &fallbackLineReader{reader: reader}
+func NewFallbackLineReader(reader *bufio.Reader) *FallbackLineReader {
+	return &FallbackLineReader{reader: reader}
 }
 
-func (r *fallbackLineReader) Read(ctx context.Context) (string, error) {
+func (r *FallbackLineReader) Read(ctx context.Context) (string, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -285,11 +247,11 @@ func readFallbackLine(ctx context.Context, reader *bufio.Reader) (string, error)
 	return NewFallbackLineReader(reader).Read(ctx)
 }
 
-func RunREPLLoopWithCommands(ctx context.Context, reader *bufio.Reader, promptWriter io.Writer, commandCtx CommandSession, runTurn func(string) error) error {
+func RunREPLLoopWithCommands(ctx context.Context, reader *bufio.Reader, promptWriter io.Writer, commandCtx *commands.ReplCommandContext, runTurn func(string) error) error {
 	return runREPLLoopWithLineReader(ctx, NewFallbackLineReader(reader), promptWriter, commandCtx, runTurn)
 }
 
-func runREPLLoopWithLineReader(ctx context.Context, lineReader *fallbackLineReader, promptWriter io.Writer, commandCtx CommandSession, runTurn func(string) error) error {
+func runREPLLoopWithLineReader(ctx context.Context, lineReader *FallbackLineReader, promptWriter io.Writer, commandCtx *commands.ReplCommandContext, runTurn func(string) error) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -316,7 +278,7 @@ func runREPLLoopWithLineReader(ctx context.Context, lineReader *fallbackLineRead
 			continue
 		}
 		if strings.HasPrefix(trimmed, "/") && commandCtx != nil {
-			handled, quit, err := commandCtx.Dispatch(trimmed)
+			handled, quit, err := commands.DefaultReplCommands.Dispatch(trimmed, commandCtx)
 			if err != nil {
 				return err
 			}
@@ -326,7 +288,7 @@ func runREPLLoopWithLineReader(ctx context.Context, lineReader *fallbackLineRead
 			if handled {
 				continue
 			}
-			if _, err := fmt.Fprintln(promptWriter, commandCtx.UnknownCommandNotice(trimmed)); err != nil {
+			if _, err := fmt.Fprintln(promptWriter, commands.DefaultReplCommands.UnknownCommandNotice(trimmed)); err != nil {
 				return err
 			}
 			continue

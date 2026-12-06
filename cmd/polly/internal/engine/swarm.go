@@ -188,7 +188,7 @@ func SwarmInstructions(systemPrompt string) func() string {
 // repository guidance read under the bound registry's policy from its
 // execution root, without the warnings the parent's own load reports.
 func repositoryInstructionsFor(registry *tools.ToolRegistry) string {
-	instructions, _ := LoadRepositoryInstructions(registry, nil, nil)
+	instructions, _ := loadRepositoryInstructions(registry, nil, nil)
 	return instructions
 }
 

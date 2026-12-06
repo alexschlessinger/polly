@@ -15,7 +15,7 @@ import (
 	"github.com/alexschlessinger/pollytool/tools"
 )
 
-type SandboxPreparation struct {
+type sandboxPreparation struct {
 	Allocations []envstorage.Allocation `json:"allocations"`
 	Env         map[string]string       `json:"env,omitempty"`
 	Links       []envstorage.Link       `json:"links,omitempty"`
@@ -48,7 +48,7 @@ func (s *SandboxInit) runPrepare(ctx context.Context, args tools.Args) (string, 
 	if len(data) > 32<<10 {
 		return "", tools.NewToolError("preparation exceeds 32 KiB", SandboxInitBadItem)
 	}
-	var request SandboxPreparation
+	var request sandboxPreparation
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&request); err != nil {

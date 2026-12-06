@@ -61,7 +61,7 @@ type ThemeSelection struct {
 //
 // The flag has no Validator: an unknown theme must be a load-time notice plus
 // a fallback, never a flag-parse failure that stops polly starting.
-func ThemeConfigFlags(tracker *FlagTracker) []cli.Flag {
+func ThemeConfigFlags(tracker *flagTracker) []cli.Flag {
 	return []cli.Flag{
 		&cli.StringFlag{
 			Name:    "theme",
@@ -86,7 +86,7 @@ func themeDir() (string, error) {
 // themeDisplayPath spells the theme a notice is about the way the notices for
 // ~/.pollytool/config spell theirs: a path as given, a plain name as the user
 // file it was looked for.
-func ThemeDisplayPath(name string) string {
+func themeDisplayPath(name string) string {
 	if IsThemePath(name) {
 		return name
 	}
@@ -167,17 +167,17 @@ func loadThemeFile(path, name string) (style.Theme, error) {
 // files, named by their base name, each painting its own background.
 //
 //go:embed themes/*.json
-var ShippedThemeFS embed.FS
+var shippedThemeFS embed.FS
 
 // shippedThemes parses the embedded theme files once. A file that fails to
 // parse is left out rather than fatal; TestShippedThemesParse keeps that from
 // ever happening to a committed file.
-var ShippedThemes = sync.OnceValue(func() map[string]style.Theme {
+var shippedThemes = sync.OnceValue(func() map[string]style.Theme {
 	themes := map[string]style.Theme{}
-	entries, _ := fs.ReadDir(ShippedThemeFS, "themes")
+	entries, _ := fs.ReadDir(shippedThemeFS, "themes")
 	for _, entry := range entries {
 		name := strings.TrimSuffix(entry.Name(), ThemeFileNameSuffix)
-		data, err := ShippedThemeFS.ReadFile("themes/" + entry.Name())
+		data, err := shippedThemeFS.ReadFile("themes/" + entry.Name())
 		if err != nil {
 			continue
 		}
@@ -194,15 +194,15 @@ var ShippedThemes = sync.OnceValue(func() map[string]style.Theme {
 // existing file is never touched — it may hold the user's edits — and deleting
 // one brings the shipped version back on the next launch. Failure is silent:
 // the embedded copy still resolves by name.
-func MaterializeShippedThemes() {
+func materializeShippedThemes() {
 	dir, err := themeDir()
 	if err != nil {
 		return
 	}
-	entries, _ := fs.ReadDir(ShippedThemeFS, "themes")
+	entries, _ := fs.ReadDir(shippedThemeFS, "themes")
 	dirReady := false
 	for _, entry := range entries {
-		data, err := ShippedThemeFS.ReadFile("themes/" + entry.Name())
+		data, err := shippedThemeFS.ReadFile("themes/" + entry.Name())
 		if err != nil {
 			continue
 		}
@@ -272,7 +272,7 @@ func builtinThemes() map[string]style.Theme {
 	themes := map[string]style.Theme{
 		ThemeNameDefault: style.DefaultTheme(),
 	}
-	maps.Copy(themes, ShippedThemes())
+	maps.Copy(themes, shippedThemes())
 	return themes
 }
 
@@ -320,7 +320,7 @@ func ResolveStartupTheme(name string) (ThemeSelection, []string) {
 	var notices []string
 	selection, err := ResolveThemeSelection(name)
 	if err != nil {
-		notices = append(notices, fmt.Sprintf("polly: %s: %v", ThemeDisplayPath(name), err))
+		notices = append(notices, fmt.Sprintf("polly: %s: %v", themeDisplayPath(name), err))
 		selection = ThemeSelection{Theme: style.DefaultTheme(), Builtin: true}
 	} else if notice := themeLegacyNotice(selection); notice != "" {
 		notices = append(notices, notice)
@@ -354,7 +354,7 @@ func themeLegacyNotice(selection ThemeSelection) string {
 func ApplyStartupTheme(config *Config, w io.Writer) {
 	// Before the resolve, so a shipped theme selected by name is followed as
 	// the editable file from the first launch on.
-	MaterializeShippedThemes()
+	materializeShippedThemes()
 	selection, notices := ResolveStartupTheme(config.Theme)
 	config.ActiveTheme = selection
 	if config.Quiet {

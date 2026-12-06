@@ -83,7 +83,7 @@ func (r *managedREPL) sessionLocked(info sessions.SessionSummary) bool {
 // list where there is one (see repl_pane_pick.go), unless Sessions is already
 // open as a panel or kept docked by the user, and from the Sessions panel or
 // modal otherwise. Caller holds the visible model's lock.
-func (r *managedREPL) openSessionsPicker() {
+func (r *managedREPL) OpenSessionsPicker() {
 	if r.panes.floatOf(floatSessions) != nil || r.panes.docks[floatSessions] {
 		r.openSessionsPickerSelected("")
 		return

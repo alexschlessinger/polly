@@ -362,33 +362,6 @@ func (r *managedREPL) activeThemeLine() string {
 // themes, with a name it switches this session's theme, and "default" returns
 // to the built-in preset. The choice is saved as the launch default (switchTheme);
 // set_theme is what writes a theme file.
-func replThemeCommand(ctx *ReplCommandContext, args []string) replCommandResult {
-	if len(args) > 2 {
-		return replCommandResult{err: ctx.replyLine("usage: /theme [name]")}
-	}
-	if ctx == nil || ctx.managed == nil {
-		// The line frontend has no color table of its own and no tick to
-		// reload on, so it must not silently apply a theme it cannot keep.
-		return replCommandResult{err: ctx.replyLine("theme switching unavailable")}
-	}
-	name := ""
-	if len(args) == 2 {
-		name = args[1]
-	}
-	return replCommandResult{err: ctx.replyLines(ctx.managed.themeCommand(name))}
-}
-
-// completeThemeCommand offers the names /theme accepts: the built-in presets
-// and the user theme files. A path is typed by hand — completing it would mean
-// walking the filesystem — and only the first argument completes.
-func completeThemeCommand(_ *ReplCommandContext, fields []string, prefix string) []string {
-	if completionArgPos(fields, prefix) != 1 {
-		return nil
-	}
-	names := appconfig.AllThemeNames()
-	return matchingWords(names, prefix)
-}
-
 // themedScreen paints the theme's surface: the "background" and "foreground"
 // roles stand in wherever a cell leaves its background or foreground at the
 // terminal default. Nearly every cell polly builds does (ui.ColorClear), so the

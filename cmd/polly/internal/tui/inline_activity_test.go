@@ -286,7 +286,7 @@ func TestInlineActivitySmoke(t *testing.T) {
 	if trailer := m.turnTrailers.latest(); trailer != nil {
 		t.Fatalf("a turn with a prompt left a trailer row: %#v", trailer)
 	}
-	if got := m.lastTurnSummary(); !strings.HasSuffix(got, " · 100 in / 20 out") {
+	if got := m.LastTurnSummary(); !strings.HasSuffix(got, " · 100 in / 20 out") {
 		t.Fatalf("last turn summary = %q", got)
 	}
 

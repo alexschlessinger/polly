@@ -63,7 +63,7 @@ type loginDialog struct {
 }
 
 // openLogin opens the /login dialog and starts the sign-in.
-func (r *managedREPL) openLogin(provider string, device bool) {
+func (r *managedREPL) OpenLogin(provider string, device bool) {
 	flow, err := appconfig.NewLoginFlow(provider)
 	if err != nil {
 		r.model.appendNoticeLine("sign-in: " + err.Error())

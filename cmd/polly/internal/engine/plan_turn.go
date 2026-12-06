@@ -77,7 +77,7 @@ func (t *TurnExecution) BindPlan() (func(), error) {
 		}
 		t.todoSession = s
 		registry.Register(todoTool(t.RunAgent))
-		registry.MarkAlwaysAllowed(TodoToolName)
+		registry.MarkAlwaysAllowed(todoToolName)
 	}
 	accepted := p != nil && p.Mode == sessions.PlanAccepted
 	if !accepted && t.todoSession == nil {
@@ -91,11 +91,11 @@ func (t *TurnExecution) BindPlan() (func(), error) {
 	}
 	reader := &acceptedPlanReader{Done: t.Ctx.Done()}
 	registry.Register(reader)
-	registry.MarkAlwaysAllowed(ReadAcceptedPlanToolName)
+	registry.MarkAlwaysAllowed(readAcceptedPlanToolName)
 	return func() {
 		cancel()
-		if installed, _ := registry.Get(ReadAcceptedPlanToolName); installed == reader {
-			registry.Remove(ReadAcceptedPlanToolName)
+		if installed, _ := registry.Get(readAcceptedPlanToolName); installed == reader {
+			registry.Remove(readAcceptedPlanToolName)
 		}
 	}, nil
 }
@@ -132,7 +132,7 @@ Record the outcomes before starting substantive work. Mark each item active befo
 		b.WriteString(acceptedPlanPrompt(t.Plan))
 	}
 	b.WriteString("\n\nCurrent session checklist (data):\n")
-	b.WriteString(TodoChecklist(t.Todos))
+	b.WriteString(todoChecklist(t.Todos))
 	return b.String()
 }
 
@@ -204,7 +204,7 @@ func (t *TurnExecution) showTodoProgress(p *sessions.Plan, todos []sessions.Plan
 	}
 }
 
-const TodoPageSize = 24
+const todoPageSize = 24
 
 func writeTodo(b *strings.Builder, item sessions.PlanTodo) {
 	preview := func(s string) string {
@@ -226,7 +226,7 @@ func writeTodo(b *strings.Builder, item sessions.PlanTodo) {
 }
 
 // Prefer open outcomes over terminal history in the turn-start projection.
-func TodoChecklist(todos []sessions.PlanTodo) string {
+func todoChecklist(todos []sessions.PlanTodo) string {
 	if len(todos) == 0 {
 		return "(empty)"
 	}
@@ -234,7 +234,7 @@ func TodoChecklist(todos []sessions.PlanTodo) string {
 	shown := 0
 	for _, done := range []bool{false, true} {
 		for _, item := range todos {
-			if shown == TodoPageSize {
+			if shown == todoPageSize {
 				break
 			}
 			if (item.State == sessions.TodoDone) != done {
@@ -258,7 +258,7 @@ func todoPage(todos []sessions.PlanTodo, after int) string {
 		if item.Number <= after {
 			continue
 		}
-		if shown == TodoPageSize {
+		if shown == todoPageSize {
 			fmt.Fprintf(&b, "More items: use list with after=%d", last)
 			break
 		}
@@ -281,15 +281,15 @@ func todoNumber(a tools.Args, field string, min int) (int, error) {
 	return n, nil
 }
 
-const TodoToolName = "update_todos"
+const todoToolName = "update_todos"
 
-type TodoTurnKey struct{}
+type todoTurnKey struct{}
 
 func todoTool(owner *llm.Agent) *tools.Func {
 	// Keep each checklist mutation and its UI refresh together, without
 	// requiring unrelated tools in the batch to wait for them.
 	var mu sync.Mutex
-	return &tools.Func{Name: TodoToolName, Desc: "Show or update the user-visible session checklist. Submit one operation per call. Use status to report progress by session item number. Use init_plan only for an accepted /plan; it takes no other fields.", Params: schema.Params{
+	return &tools.Func{Name: todoToolName, Desc: "Show or update the user-visible session checklist. Submit one operation per call. Use status to report progress by session item number. Use init_plan only for an accepted /plan; it takes no other fields.", Params: schema.Params{
 		"operation": schema.Enum("Checklist operation", "list", "add", "rename", "status", "init_plan"),
 		"after":     schema.Int("For list only: show the next page after this session item number (default 0)"),
 		"text":      schema.S("Outcome to add or new wording for an ordinary item being renamed"),
@@ -297,7 +297,7 @@ func todoTool(owner *llm.Agent) *tools.Func {
 		"state":     schema.Enum("For status: start or resume as active, then report a verified completion or blocker", "active", "done", "blocked"),
 		"reason":    schema.S("Concrete reason required for blocked; otherwise omit"),
 	}, Required: []string{"operation"}, Run: func(ctx context.Context, a tools.Args) (string, error) {
-		t, _ := ctx.Value(TodoTurnKey{}).(*TurnExecution)
+		t, _ := ctx.Value(todoTurnKey{}).(*TurnExecution)
 		if t == nil || t.RunAgent != owner || t.todoSession == nil || t.drafting() {
 			return "", tools.NewToolError("No todo capability for this turn", "TODOS_UNAVAILABLE")
 		}
@@ -404,11 +404,11 @@ func (t *TurnExecution) updateTodos(ctx context.Context, a tools.Args) (string, 
 	}
 	t.showTodoProgress(p, todos)
 	if op == "init_plan" {
-		return "Accepted steps initialized. Current checklist:\n" + TodoChecklist(todos), nil
+		return "Accepted steps initialized. Current checklist:\n" + todoChecklist(todos), nil
 	}
 	for _, item := range todos {
 		if op == "add" && item.PlanStep == 0 && item.Text == text || op != "add" && item.Number == n {
-			return TodoChecklist([]sessions.PlanTodo{item}), nil
+			return todoChecklist([]sessions.PlanTodo{item}), nil
 		}
 	}
 	return "", errors.New("checklist saved, but updated item was not found on refresh")

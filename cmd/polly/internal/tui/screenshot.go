@@ -22,7 +22,7 @@ const defaultScreenshotSentinel = "\x00default"
 // has to read the screen after the composer cleared and before the command's
 // own notice lands, which is exactly the frame the loop paints once the command
 // has run.
-func (r *managedREPL) requestScreenshot(path string) {
+func (r *managedREPL) RequestScreenshot(path string) {
 	if path == "" {
 		r.shotPath = defaultScreenshotSentinel
 		return

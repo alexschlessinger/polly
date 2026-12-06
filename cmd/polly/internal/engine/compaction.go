@@ -44,7 +44,7 @@ func ExecuteCompaction(ctx context.Context, config *appconfig.Config, state *Con
 	if len(history) > 0 {
 		beforePtr = &history[0]
 	}
-	history, warnings, err := ComposeSessionContracts(ctx, state, &state.Settings, history)
+	history, warnings, err := composeSessionContracts(ctx, state, &state.Settings, history)
 	if err != nil {
 		return err
 	}

@@ -1,95 +1,44 @@
 package tui
 
 import (
-	"context"
 	"testing"
 
 	"github.com/alexschlessinger/pollytool/artifacts"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/testutil"
 	"github.com/alexschlessinger/pollytool/messages"
 	"github.com/alexschlessinger/pollytool/sessions"
 )
 
-func testArtifactStore(t *testing.T) artifacts.Store {
+func testArtifactStore(t *testing.T) artifacts.Store { t.Helper(); return testutil.ArtifactStore(t) }
+func testOpenMemoryStore(t *testing.T, m *sessions.Metadata) sessions.SessionStore {
 	t.Helper()
-	store := testOpenMemoryStore(t, nil)
-	return testAcquireSession(t, store, "artifacts").ArtifactStore()
+	return testutil.OpenMemoryStore(t, m)
 }
-
-func testOpenMemoryStore(t *testing.T, metadata *sessions.Metadata) sessions.SessionStore {
+func testOpenDiskStore(t *testing.T, p string, m *sessions.Metadata) sessions.SessionStore {
 	t.Helper()
-	store, err := sessions.OpenStore(sessions.StoreConfig{
-		Mode:            sessions.ModeMemory,
-		DefaultMetadata: metadata,
-	})
-	if err != nil {
-		t.Fatalf("open memory session store: %v", err)
-	}
-	t.Cleanup(func() { _ = store.Close() })
-	return store
+	return testutil.OpenDiskStore(t, p, m)
 }
-
-func testOpenDiskStore(t *testing.T, path string, metadata *sessions.Metadata) sessions.SessionStore {
+func testAcquireSession(t *testing.T, s sessions.SessionStore, n string) sessions.Session {
 	t.Helper()
-	store, err := sessions.OpenStore(sessions.StoreConfig{
-		Mode:            sessions.ModeDisk,
-		Path:            path,
-		DefaultMetadata: metadata,
-	})
-	if err != nil {
-		t.Fatalf("open disk session store: %v", err)
-	}
-	t.Cleanup(func() { _ = store.Close() })
-	return store
+	return testutil.AcquireSession(t, s, n)
 }
-
-func testAcquireSession(t *testing.T, store sessions.SessionStore, name string) sessions.Session {
+func testAcquireAutoSession(t *testing.T, s sessions.SessionStore, n string) sessions.Session {
 	t.Helper()
-	session, err := store.Acquire(context.Background(), name, sessions.AcquireOptions{})
-	if err != nil {
-		t.Fatalf("acquire session %q: %v", name, err)
-	}
-	t.Cleanup(func() { _ = session.Close() })
-	return session
+	return testutil.AcquireAutoSession(t, s, n)
 }
-
-func testAcquireAutoSession(t *testing.T, store sessions.SessionStore, name string) sessions.Session {
+func testSessionHistory(t *testing.T, s sessions.Session) []messages.ChatMessage {
 	t.Helper()
-	session, err := store.Acquire(context.Background(), name, sessions.AcquireOptions{Auto: true})
-	if err != nil {
-		t.Fatalf("acquire auto session %q: %v", name, err)
-	}
-	t.Cleanup(func() { _ = session.Close() })
-	return session
+	return testutil.SessionHistory(t, s)
 }
-
-func testSessionHistory(t *testing.T, session sessions.Session) []messages.ChatMessage {
+func testAddMessage(t *testing.T, s sessions.Session, m messages.ChatMessage) {
 	t.Helper()
-	history, err := session.GetHistory(context.Background())
-	if err != nil {
-		t.Fatalf("get session history: %v", err)
-	}
-	return history
+	testutil.AddMessage(t, s, m)
 }
-
-func testAddMessage(t *testing.T, session sessions.Session, message messages.ChatMessage) {
+func testAddMessages(t *testing.T, s sessions.Session, m []messages.ChatMessage) {
 	t.Helper()
-	if err := session.AddMessage(context.Background(), message); err != nil {
-		t.Fatalf("add message: %v", err)
-	}
+	testutil.AddMessages(t, s, m)
 }
-
-func testAddMessages(t *testing.T, session sessions.Session, message []messages.ChatMessage) {
+func testStoreExists(t *testing.T, s sessions.SessionStore, n string) bool {
 	t.Helper()
-	if err := session.AddMessages(context.Background(), message); err != nil {
-		t.Fatalf("add messages: %v", err)
-	}
-}
-
-func testStoreExists(t *testing.T, store sessions.SessionStore, name string) bool {
-	t.Helper()
-	exists, err := store.Exists(context.Background(), name)
-	if err != nil {
-		t.Fatalf("check session %q existence: %v", name, err)
-	}
-	return exists
+	return testutil.StoreExists(t, s, n)
 }

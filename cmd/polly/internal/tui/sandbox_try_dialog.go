@@ -72,7 +72,7 @@ type sandboxTryDialog struct {
 
 // openSandboxTry opens the /sandbox try dialog on try and runs its first
 // trial.
-func (r *managedREPL) openSandboxTry(try *engine.SandboxTry) {
+func (r *managedREPL) OpenSandboxTry(try *engine.SandboxTry) {
 	m := r.model
 	d := &sandboxTryDialog{try: try, focus: sandboxTryCancelButton}
 	d.modal = &replModal{
@@ -136,7 +136,7 @@ func (d *sandboxTryDialog) answer(outcome string) {
 
 // openSandboxTryPicker lets the user choose which of the session's failed
 // commands to try.
-func (r *managedREPL) openSandboxTryPicker(commands []string) {
+func (r *managedREPL) OpenSandboxTryPicker(commands []string) {
 	items := make([]replModalItem, len(commands))
 	for i, command := range commands {
 		items[i] = replModalItem{label: commandLine(command), value: fmt.Sprint(i)}
@@ -156,7 +156,7 @@ func (r *managedREPL) openSandboxTryPicker(commands []string) {
 				r.model.appendNoticeLine("sandbox try: " + err.Error())
 				return
 			}
-			r.openSandboxTry(try)
+			r.OpenSandboxTry(try)
 		},
 	})
 }
@@ -377,7 +377,7 @@ func (r *managedREPL) pressSandboxTryButton(d *sandboxTryDialog, button int) {
 		for _, line := range lines {
 			r.model.appendNoticeLine(line)
 		}
-		r.refreshSandboxPosture()
+		r.RefreshSandboxPosture()
 	case sandboxTryCancelButton:
 		r.dismissModal()
 	}

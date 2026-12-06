@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/commands"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/engine"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/lineui"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnui"
@@ -76,16 +77,16 @@ func (u *compactTestUI) RecordContextUsage(used int, _ bool, _ turnfmt.BudgetDet
 func (u *compactTestUI) RecordTurnTokens(_, out int, _ bool)                          { u.out = out }
 
 func TestCompactCommandRegistryAndValidation(t *testing.T) {
-	if DefaultReplCommands.busySafeCommand("/compact") || startupSafeCommand("/compact") {
+	if commands.DefaultReplCommands.BusySafeCommand("/compact") || commands.StartupSafeCommand("/compact") {
 		t.Fatal("compaction must initialize the session and queue behind an active turn")
 	}
-	if completed, _, ok := DefaultReplCommands.complete("/comp", nil); !ok || completed != "/compact" {
+	if completed, _, ok := commands.DefaultReplCommands.Complete("/comp", nil); !ok || completed != "/compact" {
 		t.Fatalf("completion: %q, %v", completed, ok)
 	}
-	if detail := strings.Join(DefaultReplCommands.helpFor("/compact"), "\n"); !strings.Contains(detail, "usage: /compact") || !strings.Contains(detail, "keep the saved transcript") {
+	if detail := strings.Join(commands.DefaultReplCommands.HelpFor("/compact"), "\n"); !strings.Contains(detail, "usage: /compact") || !strings.Contains(detail, "keep the saved transcript") {
 		t.Fatalf("missing compaction help: %q", detail)
 	}
-	ctx := &ReplCommandContext{}
+	ctx := &commands.ReplCommandContext{}
 	if got := strings.Join(dispatchDefaultCommandForTest(t, "/compact", ctx), "\n"); !strings.Contains(got, "no active session") {
 		t.Fatalf("missing-session reply: %q", got)
 	}
@@ -111,7 +112,7 @@ func TestCompactCommandFallbackPersistsSummaryWithoutATurn(t *testing.T) {
 	ui := newLineTurnUI(config, nil)
 	ui.Interactive = true
 	ui.Writer, ui.ErrWriter = &output, &notices
-	command := NewWriterReplCommandContext(config, state, &notices)
+	command := commands.NewWriterReplCommandContext(config, state, &notices)
 	command.CompactConversation = func() error { return engine.ExecuteCompaction(context.Background(), config, state, ui) }
 	if err := lineui.RunREPLLoopWithCommands(context.Background(), bufio.NewReader(strings.NewReader("/compact\n/exit\n")), &notices, command, func(string) error {
 		t.Fatal("/compact continued the normal agent turn")

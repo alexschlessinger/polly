@@ -25,7 +25,7 @@ import (
 // from the session's committed lines.
 
 // errStoppedElsewhere is a turn another terminal stopped.
-var ErrStoppedElsewhere = errors.New("the turn was stopped from elsewhere")
+var errStoppedElsewhere = errors.New("the turn was stopped from elsewhere")
 
 // RunTurn runs one turn of r's session in its backend and returns
 // the exit code its outcome maps to.
@@ -66,7 +66,7 @@ func (r *RemoteSession) RunTurn(ctx context.Context, req engine.RemoteTurnReques
 	}
 	settled := turnui.ConfigureSettledOutput(turnUI, config.Stream)
 	turnui.SetTurnModel(turnUI, settings.Model, appconfig.TurnModelSpeed(config, req.SessionInfo, &settings))
-	view := NewRemoteTurnView(RemoteTurnViewConfig{
+	view := newRemoteTurnView(remoteTurnViewConfig{
 		Root:          r.Session.ID(),
 		Settings:      settings,
 		Session:       r.Session,
@@ -150,13 +150,13 @@ func (r *RemoteSession) RunTurn(ctx context.Context, req engine.RemoteTurnReques
 		follow.Began = &began
 	}
 
-	replies := make(chan PromptAnswer, 1)
+	replies := make(chan promptAnswer, 1)
 	r.asked = r.asked || session.Pending()
 	go func() {
 		// The prompt is the backend's once asked: a cancel here stops the
 		// turn by `stop`, and the answer is still waited for.
 		reply, err := client.Prompt(context.WithoutCancel(ctx), promptReq)
-		replies <- PromptAnswer{reply, err}
+		replies <- promptAnswer{reply, err}
 	}()
 
 	reply, err := follow.Run(ctx, replies)
@@ -208,7 +208,7 @@ func compactJSON(raw []byte) []byte {
 // newRemoteTurnCompleter builds the once-only completion callback shared by
 // runRemoteTurn, followRemoteTurn, and attachSession so view.agg.finish() and
 // error-path CompleteTurn stay consistent across all remote turn entry points.
-func newRemoteTurnCompleter(turnUI turnui.TurnUI, view *RemoteTurnView, started time.Time) (complete func(messages.StopReason, error), finishOnError func(error)) {
+func newRemoteTurnCompleter(turnUI turnui.TurnUI, view *remoteTurnView, started time.Time) (complete func(messages.StopReason, error), finishOnError func(error)) {
 	completed := false
 	complete = func(reason messages.StopReason, err error) {
 		if !completed {

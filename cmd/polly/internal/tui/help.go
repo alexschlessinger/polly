@@ -9,7 +9,7 @@ import (
 	ui "github.com/metaspartan/gotui/v5"
 )
 
-func (r *managedREPL) openHelp(lines []string, title string) {
+func (r *managedREPL) OpenHelp(lines []string, title string) {
 	m := &replModal{title: title, width: 92, helpLines: lines}
 	if !r.openDialogPanel(floatHelp, m, dialogLabelFor(floatHelp, m), helpWant) {
 		r.openModal(m)

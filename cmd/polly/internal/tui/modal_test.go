@@ -100,7 +100,7 @@ func TestKeyModalMasksAndInstallsSessionCredential(t *testing.T) {
 	r.work.close()
 	r.work = nil
 	r.state = &engine.ConversationState{Agent: agent, Settings: appconfig.Settings{Model: "openai/manual"}}
-	r.openKeyManager()
+	r.OpenKeyManager()
 
 	for _, ch := range "super-secret" {
 		r.handleModalEvent(ui.Event{Type: ui.KeyboardEvent, ID: string(ch)})
@@ -229,7 +229,7 @@ func TestResumePickerListsRecentSessionsAndOpensThemInTabs(t *testing.T) {
 	}
 
 	// Picking it again shows its tab instead of opening a second copy.
-	r.openSessionsPicker()
+	r.OpenSessionsPicker()
 	for i, item := range r.model.modal.items {
 		if item.value == "current-work" {
 			if strings.Contains(item.label, "workspace 1") {
@@ -260,7 +260,7 @@ func TestResumePickerTitlesSavedAndCurrentSessions(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	r.openSessionsPicker()
+	r.OpenSessionsPicker()
 	for i, item := range r.model.modal.items {
 		if item.value == "saved-work" {
 			r.model.modal.selected = i
@@ -398,7 +398,7 @@ func TestResumePickerOmitsAgents(t *testing.T) {
 		}
 		return out
 	}
-	r.openSessionsPicker()
+	r.OpenSessionsPicker()
 	m := r.model.modal
 	if m == nil || m.width != 96 || m.nested() {
 		t.Fatalf("expected compact flat picker: %#v", m)
@@ -454,7 +454,7 @@ func TestSessionsPickerListsOpenWorkspacesFirstWithAgents(t *testing.T) {
 	r.tabs[1].model.busy = true
 	r.tabs[1].model.state = turnfmt.StateStreaming
 	r.tabs[3].model.approval = &approvalState{reply: make(chan []bool, 1)}
-	r.openSessionsPicker()
+	r.OpenSessionsPicker()
 	m := r.model.modal
 	if m == nil || m.title != "Sessions" {
 		t.Fatalf("picker = %#v", m)

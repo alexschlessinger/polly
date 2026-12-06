@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/commands"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/engine"
 	"strings"
 	"testing"
@@ -11,8 +12,8 @@ import (
 )
 
 func TestSwarmCommandDisabled(t *testing.T) {
-	registry := newDefaultReplCommandRegistry()
-	if _, ok := registry.get("/swarm"); ok {
+	registry := commands.NewDefaultReplCommandRegistry()
+	if _, ok := registry.Get("/swarm"); ok {
 		t.Fatal("disabled swarm command is registered")
 	}
 	for _, line := range []string{"/swarm", "/swarm tasks", "/swarm cleanup all", "/swarm forget", "/swarm resume worker 1"} {
@@ -20,26 +21,26 @@ func TestSwarmCommandDisabled(t *testing.T) {
 			t.Fatalf("disabled command dispatched: %s", line)
 		}
 	}
-	if _, _, ok := registry.complete("/swarm", nil); ok {
+	if _, _, ok := registry.Complete("/swarm", nil); ok {
 		t.Fatal("disabled command appears in completion")
 	}
-	if strings.Contains(strings.Join(registry.helpLines(), "\n"), "/swarm") {
+	if strings.Contains(strings.Join(registry.HelpLines(), "\n"), "/swarm") {
 		t.Fatal("disabled command appears in help")
 	}
-	if _, ok := registry.get("/workflow"); !ok {
+	if _, ok := registry.Get("/workflow"); !ok {
 		t.Fatal("/workflow is not registered")
 	}
 }
 
 func TestSwarmCleanupAndForgetUseBackgroundHook(t *testing.T) {
-	registry := newReplCommandRegistry()
-	registerSwarmCommands(registry) // Exercise the retained, currently disabled command.
+	registry := commands.NewReplCommandRegistry()
+	commands.RegisterSwarmCommands(registry) // Exercise the retained, currently disabled command.
 	for _, command := range []string{"/swarm cleanup all", "/swarm cleanup copy", "/swarm discard copy", "/swarm forget"} {
 		t.Run(command, func(t *testing.T) {
 			queued := false
-			ctx := &ReplCommandContext{
-				state: &engine.ConversationState{Swarm: &swarm.Runtime{}},
-				managed: &testManagedCommandUI{
+			ctx := &commands.ReplCommandContext{
+				State: &engine.ConversationState{Swarm: &swarm.Runtime{}},
+				Managed: &testManagedCommandUI{
 					onStartSwarmMaintenance: func(label, success string, run func(context.Context) error) error {
 						queued = label != "" && success != "" && run != nil
 						return nil // Uninitialized runtime must never be called synchronously.
@@ -61,7 +62,7 @@ func TestSwarmMaintenanceLeavesUIResponsiveAndReportsToOrigin(t *testing.T) {
 	defer r.work.close()
 	entered, release := make(chan struct{}), make(chan struct{})
 	m.mu.Lock()
-	err := r.startSwarmMaintenance("swarm cleanup", "cleanup finished", func(ctx context.Context) error {
+	err := r.StartSwarmMaintenance("swarm cleanup", "cleanup finished", func(ctx context.Context) error {
 		close(entered)
 		select {
 		case <-release:
@@ -100,7 +101,7 @@ func TestSwarmMaintenanceCancelsOnShutdown(t *testing.T) {
 	r := &managedREPL{model: newReplModel(), work: newREPLWork(), uiTasks: make(chan func(), 1)}
 	defer r.work.close()
 	entered := make(chan struct{})
-	if err := r.startSwarmMaintenance("swarm cleanup", "done", func(ctx context.Context) error {
+	if err := r.StartSwarmMaintenance("swarm cleanup", "done", func(ctx context.Context) error {
 		close(entered)
 		<-ctx.Done()
 		return ctx.Err()

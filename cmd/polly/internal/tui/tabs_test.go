@@ -143,7 +143,7 @@ func TestResumePickerRefusesSessionsInUseElsewhere(t *testing.T) {
 	r := newTabTestREPL(t, store, "current-work")
 	current := r.state.Session
 
-	r.openSessionsPicker()
+	r.OpenSessionsPicker()
 	var held *replModalItem
 	for i := range r.model.modal.items {
 		if r.model.modal.items[i].value == "held-elsewhere" {

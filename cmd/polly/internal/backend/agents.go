@@ -130,7 +130,7 @@ type remoteChildren struct {
 	seen map[control.ID]map[string]uint64
 }
 
-func NewRemoteChildren() *remoteChildren {
+func newRemoteChildren() *remoteChildren {
 	return &remoteChildren{byChild: map[control.ID]string{}, taken: map[string]bool{}, labels: map[string]string{}, seen: map[control.ID]map[string]uint64{}}
 }
 

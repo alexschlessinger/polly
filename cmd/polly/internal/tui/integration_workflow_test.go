@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/commands"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/engine"
 	"os"
 	"os/exec"
@@ -199,7 +200,7 @@ func TestIntegrationWorkflowClientsInSandboxedLinkedCheckout(t *testing.T) {
 				if err := os.WriteFile(inputPath, data, 0600); err != nil {
 					t.Fatal(err)
 				}
-				command := &ReplCommandContext{Ctx: ctx, state: &engine.ConversationState{Swarm: r}}
+				command := &commands.ReplCommandContext{Ctx: ctx, State: &engine.ConversationState{Swarm: r}}
 				replies := dispatchDefaultCommandForTest(t, "/workflow "+scriptPath+" "+inputPath, command)
 				if len(replies) != 1 || !strings.Contains(replies[0], "Workflow started:") {
 					t.Fatal(replies)

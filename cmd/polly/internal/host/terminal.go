@@ -13,10 +13,10 @@ import (
 var TerminalFD = term.IsTerminal
 
 func PromptYesNo(prompt string, defaultValue bool) bool {
-	return PromptYesNoWithReader(prompt, defaultValue, bufio.NewReader(os.Stdin))
+	return promptYesNoWithReader(prompt, defaultValue, bufio.NewReader(os.Stdin))
 }
 
-func PromptYesNoWithReader(prompt string, defaultValue bool, reader *bufio.Reader) bool {
+func promptYesNoWithReader(prompt string, defaultValue bool, reader *bufio.Reader) bool {
 	var promptStr string
 	if defaultValue {
 		promptStr = fmt.Sprintf("%s (Y/n): ", prompt)

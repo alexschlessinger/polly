@@ -2,6 +2,7 @@ package tui
 
 import (
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/commands"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/engine"
 	"strings"
 	"testing"
@@ -110,7 +111,7 @@ func TestSettingsThatDoNotResizeKeepTheMeter(t *testing.T) {
 		t.Fatalf("meter after /set temp = %d/%d (estimated %v, budget %+v)", s.contextUsed, s.contextLimit, s.contextEstimated, s.contextBudget)
 	}
 	for _, key := range []string{"model", "modelhost", "maxcontext", "maxtokens"} {
-		if !resizesRequests(key) {
+		if !commands.ResizesRequests(key) {
 			t.Fatalf("%s does not resize requests", key)
 		}
 	}

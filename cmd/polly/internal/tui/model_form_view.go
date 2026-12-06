@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"fmt"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/commands"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/engine"
 	"image"
 	"slices"
@@ -425,26 +426,26 @@ func (f *modelForm) contextField(focused bool, width int) ([]formSpan, []formSpa
 // one atomic commit through the /set validation and persistence path.
 func (r *managedREPL) applySetupSessionSettings(model, host, effort string, window int, contextOverride *string) error {
 	ctx := newManagedReplCommandContext(r)
-	if ctx.settings == nil {
+	if ctx.Settings == nil {
 		return fmt.Errorf("model settings unavailable")
 	}
-	candidate := ctx.settings.Clone()
-	if err := ParseReplSetting(ctx, &candidate, "model", model); err != nil {
+	candidate := ctx.Settings.Clone()
+	if err := commands.ParseReplSetting(ctx, &candidate, "model", model); err != nil {
 		return err
 	}
-	if err := ParseReplSetting(ctx, &candidate, "modelhost", host); err != nil {
+	if err := commands.ParseReplSetting(ctx, &candidate, "modelhost", host); err != nil {
 		return err
 	}
 	if contextOverride != nil {
-		if err := ParseReplSetting(ctx, &candidate, "maxcontext", *contextOverride); err != nil {
+		if err := commands.ParseReplSetting(ctx, &candidate, "maxcontext", *contextOverride); err != nil {
 			return err
 		}
 	}
 	candidate.MaxHistoryTokens = candidate.ContextLimit(window)
-	if err := ParseReplSetting(ctx, &candidate, "effort", effort); err != nil {
+	if err := commands.ParseReplSetting(ctx, &candidate, "effort", effort); err != nil {
 		return err
 	}
-	return applyReplSettings(ctx, candidate, "model", "modelhost", "maxcontext", "effort")
+	return commands.ApplyReplSettings(ctx, candidate, "model", "modelhost", "maxcontext", "effort")
 }
 
 // A direct-provider selection warms only that model's detail record. Active

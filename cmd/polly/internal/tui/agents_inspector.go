@@ -3,6 +3,7 @@ package tui
 import (
 	"fmt"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/backend"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/commands"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/engine"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnui"
 	"slices"
@@ -585,7 +586,7 @@ func (r *managedREPL) stopInspectedAgent(target viewTarget) {
 func (r *managedREPL) resumeInspectedAgent(target viewTarget) {
 	if runtime := r.inspectedSwarm(target); runtime != nil {
 		model := r.model
-		if err := writablePlanAction(r.state.SessionContext(), r.state); err != nil {
+		if err := commands.WritablePlanAction(r.state.SessionContext(), r.state); err != nil {
 			model.appendNoticeLine(err.Error())
 			return
 		}

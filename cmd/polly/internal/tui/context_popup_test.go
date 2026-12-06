@@ -38,7 +38,7 @@ func contextDashboardREPL(t *testing.T, native bool) *managedREPL {
 		r.images = termimg.NewRenderManager(screen, 100, 40, 8, 16)
 		t.Cleanup(r.images.Shutdown)
 	}
-	r.openContextPopover()
+	r.OpenContextPopover()
 	t.Cleanup(r.closeFloats)
 	r.render()
 	return r
@@ -134,7 +134,7 @@ func TestContextDashboardStaysBehindADialog(t *testing.T) {
 		t.Fatal("a dialog opening closed the dashboard beside it, or stopped its reads")
 	}
 	r.closeModal()
-	r.openContextPopover()
+	r.OpenContextPopover()
 	if r.panes.floatOf(floatContext) != nil || d.ctx.Err() == nil {
 		t.Fatal("closing the dashboard left it up, or its reader alive")
 	}

@@ -45,7 +45,7 @@ func resolveSkillSources(sources []string) (dirs, names []string, err error) {
 // loadDefaultSkillCatalog overlays project skills on the user's directory.
 // Each nearer directory wins. Automatic paths are rediscovered on launch, not
 // persisted as explicit --skilldir settings.
-func LoadDefaultSkillCatalog(config *appconfig.Config, privatePaths []string) (*skills.Catalog, *projectSkillPolicy, error) {
+func loadDefaultSkillCatalog(config *appconfig.Config, privatePaths []string) (*skills.Catalog, *projectSkillPolicy, error) {
 	catalog, err := skills.LoadCatalog(nil)
 	if err != nil {
 		return nil, nil, err
@@ -118,7 +118,7 @@ func LoadDefaultSkillCatalog(config *appconfig.Config, privatePaths []string) (*
 	return catalog, policy, nil
 }
 
-func LoadSkillCatalog(config *appconfig.Config, skillDirs []string, persistedSources []string, privatePaths ...string) (*SkillCatalogResult, error) {
+func loadSkillCatalog(config *appconfig.Config, skillDirs []string, persistedSources []string, privatePaths ...string) (*SkillCatalogResult, error) {
 	if config.NoSkills {
 		return &SkillCatalogResult{}, nil
 	}
@@ -141,7 +141,7 @@ func LoadSkillCatalog(config *appconfig.Config, skillDirs []string, persistedSou
 	if len(skillDirs) > 0 {
 		catalog, err = skills.LoadCatalog(skillDirs)
 	} else {
-		catalog, projectPolicy, err = LoadDefaultSkillCatalog(config, privatePaths)
+		catalog, projectPolicy, err = loadDefaultSkillCatalog(config, privatePaths)
 	}
 	if err != nil {
 		return nil, err
@@ -170,7 +170,7 @@ func LoadSkillCatalog(config *appconfig.Config, skillDirs []string, persistedSou
 		}
 	}
 
-	projectGrants, err := PrepareProjectSkillGrants(config, catalog, projectPolicy, privatePaths)
+	projectGrants, err := prepareProjectSkillGrants(config, catalog, projectPolicy, privatePaths)
 	if err != nil {
 		return nil, err
 	}
@@ -191,14 +191,14 @@ func NewSkillRuntime(catalog *skills.Catalog, registry *tools.ToolRegistry) (*to
 	return NewSkillRuntimeImpl(catalog, registry)
 }
 
-func RestoreActiveSkills(metadata *sessions.Metadata, skillRuntime *tools.SkillRuntime) error {
+func restoreActiveSkills(metadata *sessions.Metadata, skillRuntime *tools.SkillRuntime) error {
 	if metadata == nil || skillRuntime == nil || len(metadata.ActiveSkills) == 0 {
 		return nil
 	}
 	return skillRuntime.Restore(metadata.ActiveSkills)
 }
 
-func AutoActivateSkills(names []string, skillRuntime *tools.SkillRuntime) error {
+func autoActivateSkills(names []string, skillRuntime *tools.SkillRuntime) error {
 	if skillRuntime == nil || len(names) == 0 {
 		return nil
 	}
@@ -232,7 +232,7 @@ func HandleListSkills(config *appconfig.Config) error {
 		return nil
 	}
 
-	result, err := LoadSkillCatalog(config, config.Launch.SkillDirs, nil)
+	result, err := loadSkillCatalog(config, config.Launch.SkillDirs, nil)
 	if err != nil {
 		return err
 	}

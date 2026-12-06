@@ -60,7 +60,7 @@ func TestTheChecklistFloatsInTheHost(t *testing.T) {
 	r.model.setPlanProgress(plan, plan.Todos)
 	open := func() {
 		r.model.mu.Lock()
-		r.openTodoPanel()
+		r.OpenTodoPanel()
 		r.model.mu.Unlock()
 	}
 
@@ -129,8 +129,8 @@ func TestTheChecklistFloatsInTheHost(t *testing.T) {
 		t.Fatalf("polly's own screen did not take the window over:\n%s", notices(r))
 	}
 	r.model.mu.Lock()
-	r.openTodoPanel() // Closed,
-	r.openTodoPanel() // and open again.
+	r.OpenTodoPanel() // Closed,
+	r.OpenTodoPanel() // and open again.
 	own := r.panes.floatOf(floatChecklist)
 	r.model.mu.Unlock()
 	if own == nil || !own.own || fake.floated() != 4 {
@@ -201,7 +201,7 @@ func TestTheContextPopoverFloatsInTheHost(t *testing.T) {
 	// It floats beside the checklist, each in a window of its own.
 	open()
 	r.model.mu.Lock()
-	r.openTodoPanel()
+	r.OpenTodoPanel()
 	r.model.mu.Unlock()
 	if r.panes.floatOf(floatContext) == nil || r.panes.floatOf(floatChecklist) == nil || len(r.panes.floats) != 2 {
 		t.Fatalf("%d windows are open, want the context and the checklist", len(r.panes.floats))
@@ -333,7 +333,7 @@ func TestWindowsMakeRoomForEachOther(t *testing.T) {
 
 	// The checklist opens above it, and the view is moved down to make room.
 	r.model.mu.Lock()
-	r.openTodoPanel()
+	r.OpenTodoPanel()
 	r.model.mu.Unlock()
 	settle()
 	todo := r.panes.floatOf(floatChecklist)
@@ -347,7 +347,7 @@ func TestWindowsMakeRoomForEachOther(t *testing.T) {
 
 	// The popover opens under both, and the view gives up more of its room.
 	r.model.mu.Lock()
-	r.openContextPopover()
+	r.OpenContextPopover()
 	r.model.mu.Unlock()
 	settle()
 	popover := r.panes.floatOf(floatContext)
@@ -358,7 +358,7 @@ func TestWindowsMakeRoomForEachOther(t *testing.T) {
 
 	// A window that closes gives its room back.
 	r.model.mu.Lock()
-	r.openTodoPanel()
+	r.OpenTodoPanel()
 	r.model.mu.Unlock()
 	settle()
 	clear()
@@ -370,7 +370,7 @@ func TestWindowsMakeRoomForEachOther(t *testing.T) {
 	// and the others no longer plan around it.
 	fake.setHeld(map[string]bool{view.blockID: true})
 	r.model.mu.Lock()
-	r.openTodoPanel()
+	r.OpenTodoPanel()
 	r.model.mu.Unlock()
 	settle()
 	if !view.loose {
@@ -378,7 +378,7 @@ func TestWindowsMakeRoomForEachOther(t *testing.T) {
 	}
 	asked := len(fake.moved())
 	r.model.mu.Lock()
-	r.openContextPopover()
+	r.OpenContextPopover()
 	r.model.mu.Unlock()
 	settle()
 	for _, move := range fake.moved()[asked:] {
@@ -456,7 +456,7 @@ func TestAWindowWhoseProxyNeverConnectsIsDrawnHere(t *testing.T) {
 	plan := progressFixture()
 	r.model.setPlanProgress(plan, plan.Todos)
 	r.model.mu.Lock()
-	r.openTodoPanel()
+	r.OpenTodoPanel()
 	r.model.mu.Unlock()
 	p := r.panes.floatOf(floatChecklist)
 	if p == nil || p.own {
@@ -522,7 +522,7 @@ func TestAMoveTheHostFailsIsTriedAgain(t *testing.T) {
 	r.model.setPlanProgress(plan, plan.Todos)
 	todo := func() {
 		r.model.mu.Lock()
-		r.openTodoPanel()
+		r.OpenTodoPanel()
 		r.model.mu.Unlock()
 	}
 	r.openAttention()
@@ -565,7 +565,7 @@ func TestWindowsFollowTheChecklistAndTheComposer(t *testing.T) {
 	plan := progressFixture()
 	r.model.setPlanProgress(plan, plan.Todos)
 	r.model.mu.Lock()
-	r.openTodoPanel()
+	r.OpenTodoPanel()
 	r.model.mu.Unlock()
 	p, _ := floatScreen(t, r, floatChecklist, 44, 10)
 	settleFloats(t, r)
@@ -631,7 +631,7 @@ func TestTabGoesRoundTheHostsWindows(t *testing.T) {
 	r.model.setPlanProgress(plan, plan.Todos)
 	r.model.ed.SetText("half a thought")
 	r.model.mu.Lock()
-	r.openTodoPanel()
+	r.OpenTodoPanel()
 	r.model.mu.Unlock()
 	todo, _ := floatScreen(t, r, floatChecklist, 44, 10)
 	view, _ := openTestPane(t, r, fake)
@@ -686,7 +686,7 @@ func TestAltPDocksAWindowOfTheHosts(t *testing.T) {
 	plan := progressFixture()
 	r.model.setPlanProgress(plan, plan.Todos)
 	r.model.mu.Lock()
-	r.openTodoPanel()
+	r.OpenTodoPanel()
 	r.model.mu.Unlock()
 	floating, _ := floatScreen(t, r, floatChecklist, 44, 10)
 	dialog := floating.panel.modal

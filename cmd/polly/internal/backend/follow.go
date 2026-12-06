@@ -20,7 +20,7 @@ type RemoteFollow struct {
 	// (standalone joinRunning connections not owned by a remoteWorker).
 	ownsClient bool
 	Id         control.ID
-	View       *RemoteTurnView
+	View       *remoteTurnView
 	Sub        *control.Subscription
 	// reconnected is set once the connection was reached again: the
 	// prompt's own answer is gone with the old one, and the end event is
@@ -84,7 +84,7 @@ func (f *RemoteFollow) ReplaceClient(c *control.Client) *control.Client {
 }
 
 // errDetached is an attach whose follower let go of the turn.
-var ErrDetached = errors.New("detached; the turn goes on in the backend")
+var errDetached = errors.New("detached; the turn goes on in the backend")
 
 // watch watches the root on the current connection. One that asks for the
 // root's answer (reply) comes after the turn was asked: it ends the turn
@@ -213,7 +213,7 @@ func (f *RemoteFollow) StopAgainFrom() *uint64 {
 }
 
 // promptAnswer is how a prompt was answered.
-type PromptAnswer struct {
+type promptAnswer struct {
 	Reply control.Reply
 	Err   error
 }
@@ -221,7 +221,7 @@ type PromptAnswer struct {
 // handleDisconnect drains remaining events on a dropped connection, checks if
 // the prompt already landed before the drop, rejoins the worker, and re-issues
 // a named stop if the turn was interrupted.
-func (f *RemoteFollow) handleDisconnect(ctx context.Context, replies *<-chan PromptAnswer, stopCtx context.Context) (reply control.Reply, finished bool, err error) {
+func (f *RemoteFollow) handleDisconnect(ctx context.Context, replies *<-chan promptAnswer, stopCtx context.Context) (reply control.Reply, finished bool, err error) {
 	f.drain()
 	if *replies != nil {
 		// The prompt was asked on this connection, so the connection's end
@@ -253,7 +253,7 @@ func (f *RemoteFollow) handleDisconnect(ctx context.Context, replies *<-chan Pro
 // root's end event or by a watch that finds the root no longer runs the
 // turn. ctx's end asks the backend to stop the turn, which is then told to
 // its end.
-func (f *RemoteFollow) Run(ctx context.Context, replies <-chan PromptAnswer) (control.Reply, error) {
+func (f *RemoteFollow) Run(ctx context.Context, replies <-chan promptAnswer) (control.Reply, error) {
 	done := ctx.Done()
 	stopCtx, cancelStop := context.WithCancel(context.Background())
 	defer cancelStop()
@@ -315,7 +315,7 @@ func (f *RemoteFollow) Run(ctx context.Context, replies <-chan PromptAnswer) (co
 			}
 		case <-done:
 			if f.Detach {
-				return control.Reply{}, ErrDetached
+				return control.Reply{}, errDetached
 			}
 			done = nil
 			f.View.Interrupted = true
@@ -347,21 +347,21 @@ func (f *RemoteFollow) Rejoin(ctx context.Context) error {
 	}
 	for attempt := 0; attempt < 5; attempt++ {
 		if f.Detach && ctx.Err() != nil {
-			return ErrDetached
+			return errDetached
 		}
 		client, err = reach(reachCtx)
 		if err == nil {
 			break
 		}
 		if f.Detach && ctx.Err() != nil {
-			return ErrDetached
+			return errDetached
 		}
 		timer := time.NewTimer(time.Duration(attempt+1) * 100 * time.Millisecond)
 		select {
 		case <-reachCtx.Done():
 			timer.Stop()
 			if f.Detach && ctx.Err() != nil {
-				return ErrDetached
+				return errDetached
 			}
 			return fmt.Errorf("lost the connection to the backend during the turn (it goes on there: follow it with --attach): %w", reachCtx.Err())
 		case <-timer.C:
@@ -369,7 +369,7 @@ func (f *RemoteFollow) Rejoin(ctx context.Context) error {
 	}
 	if err != nil {
 		if f.Detach && ctx.Err() != nil {
-			return ErrDetached
+			return errDetached
 		}
 		return fmt.Errorf("lost the connection to the backend during the turn (it goes on there: follow it with --attach): %w", err)
 	}
@@ -400,7 +400,7 @@ func (f *RemoteFollow) RecoverBehind(ctx context.Context) error {
 	committed := f.View.Committed
 	err := f.watchAndCatchUp(catchupCtx, &committed)
 	if err != nil && f.Detach && ctx.Err() != nil {
-		return ErrDetached
+		return errDetached
 	}
 	return err
 }

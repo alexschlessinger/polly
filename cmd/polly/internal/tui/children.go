@@ -70,7 +70,7 @@ func (r *managedREPL) closeSpentTabs() {
 
 // requestSpawnLocked starts a background child of the visible tab on brief;
 // the event loop applies it. Caller must hold r.model.mu.
-func (r *managedREPL) requestSpawnLocked(req subagent.Request) {
+func (r *managedREPL) RequestSpawnLocked(req subagent.Request) {
 	if r.visibleTabIndex() < 0 || r.state == nil || r.state.Swarm == nil {
 		r.model.appendNoticeLine("Spawn from a parent session; inspected agents cannot start agents")
 		return

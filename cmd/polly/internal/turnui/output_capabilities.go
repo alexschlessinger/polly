@@ -88,10 +88,10 @@ func OutputCapabilitiesForRun(mode ConversationMode, managedREPL bool) OutputCap
 	if width, _, err := term.GetSize(stdoutFD); err == nil && width > 0 {
 		columns = width
 	}
-	return ResolveOutputCapabilities(mode, managedREPL, host.TerminalFD(stdoutFD), columns, os.Getenv)
+	return resolveOutputCapabilities(mode, managedREPL, host.TerminalFD(stdoutFD), columns, os.Getenv)
 }
 
-func ResolveOutputCapabilities(
+func resolveOutputCapabilities(
 	mode ConversationMode,
 	managedREPL bool,
 	stdoutTTY bool,
@@ -109,10 +109,10 @@ func ResolveOutputCapabilities(
 			Truecolor:     detectTruecolor(getenv),
 		}
 	}
-	return ResolveLineOutputCapabilities(stdoutTTY, columns, getenv)
+	return resolveLineOutputCapabilities(stdoutTTY, columns, getenv)
 }
 
-func ResolveLineOutputCapabilities(tty bool, columns int, getenv func(string) string) OutputCapabilities {
+func resolveLineOutputCapabilities(tty bool, columns int, getenv func(string) string) OutputCapabilities {
 	if columns <= 0 {
 		columns = 80
 	}
@@ -143,5 +143,5 @@ func ResolveStderrMediaCapabilities(stdoutCaps OutputCapabilities, stderrTTY boo
 	if width, _, err := term.GetSize(int(os.Stderr.Fd())); err == nil && width > 0 {
 		columns = width
 	}
-	return ResolveLineOutputCapabilities(true, columns, getenv)
+	return resolveLineOutputCapabilities(true, columns, getenv)
 }

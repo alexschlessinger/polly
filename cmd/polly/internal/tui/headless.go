@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/engine"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/headlessscreen"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/sandboxprofile"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/screenimg"
@@ -111,7 +112,7 @@ func ParseHeadlessSize(value string) (width, height int, err error) {
 // starts, so a mistyped script captures nothing rather than half a session.
 // A :release or :at step must name a gate or mark of fixture, which is nil
 // for a run without one.
-func LoadHeadlessRun(path string, width, height int, fixture *ShotFixture, bus *replay.Bus) (*HeadlessRun, error) {
+func LoadHeadlessRun(path string, width, height int, fixture *engine.ShotFixture, bus *replay.Bus) (*HeadlessRun, error) {
 	var data []byte
 	var err error
 	if path == "-" {
@@ -237,7 +238,7 @@ func parseHeadlessStep(line int, text string) (headlessStep, error) {
 // checkHeadlessSignal refuses a :release or :at that names nothing the fixture
 // has, so a typo in either file fails before the run rather than as a wait
 // that never ends.
-func checkHeadlessSignal(step headlessStep, fixture *ShotFixture) error {
+func checkHeadlessSignal(step headlessStep, fixture *engine.ShotFixture) error {
 	var known map[string]bool
 	var what string
 	switch step.kind {

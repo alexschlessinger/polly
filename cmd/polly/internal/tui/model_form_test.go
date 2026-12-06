@@ -35,7 +35,7 @@ func newFormREPL(t *testing.T) (*managedREPL, *llm.MultiPass) {
 	r.work.close()
 	r.work = nil
 	r.state = &engine.ConversationState{Agent: a, Settings: appconfig.Settings{Model: "openai/current"}}
-	r.openSetupForm()
+	r.OpenSetupForm()
 	return r, mp
 }
 func TestModelFormConfirmedTextToolsSuggestions(t *testing.T) {
@@ -96,7 +96,7 @@ func TestModelFormApplyCancelKeysAndPersistence(t *testing.T) {
 	if after, err := os.ReadFile(path); err != nil || string(after) != launchConfig {
 		t.Fatalf("cancel rewrote launch defaults: %q, %v", after, err)
 	}
-	r.openSetupForm()
+	r.OpenSetupForm()
 	f = r.model.modal.modelForm
 	f.provider = "openrouter"
 	f.model.SetText("org/manual:host")
@@ -124,7 +124,7 @@ func TestModelFormApplyCancelKeysAndPersistence(t *testing.T) {
 	if strings.Contains(fmt.Sprintf("%+v", md), "draft-secret") || strings.Contains(r.model.ed.Text(), "draft-secret") || strings.Contains(got, "draft-secret") || strings.Contains(string(savedConfig), "draft-secret") {
 		t.Fatal("key escaped form")
 	}
-	r.openSetupForm()
+	r.OpenSetupForm()
 	f = r.model.modal.modelForm
 	if f.model.Text() != "org/manual:host" {
 		t.Fatalf("pin not restored into the current model: %q", f.model.Text())
@@ -136,7 +136,7 @@ func TestModelFormApplyCancelKeysAndPersistence(t *testing.T) {
 	}
 	mp.SetAPIKey("ollama", "old-override")
 	r.state.Settings.Model = "ollama/llama3"
-	r.openKeyManager()
+	r.OpenKeyManager()
 	formKey(r, "<C-u>")
 	formKey(r, "<Enter>")
 	if mp.APIKeySource("ollama") != "" {
@@ -144,7 +144,7 @@ func TestModelFormApplyCancelKeysAndPersistence(t *testing.T) {
 	}
 	mp.SetAPIKey("openai", "old-override")
 	r.state.Settings.Model = "openai/current"
-	r.openKeyManager()
+	r.OpenKeyManager()
 	formKey(r, "<C-u>")
 	formKey(r, "<Enter>")
 	if mp.APIKeySource("openai") != "environment" {
@@ -194,7 +194,7 @@ func TestModelFormTabCyclesOriginalQuery(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	r, _ := newFormREPL(t)
 	r.closeModal()
-	r.openSetupForm()
+	r.OpenSetupForm()
 	f := r.model.modal.modelForm
 	f.focus = formFieldModel
 	yes := true
@@ -280,7 +280,7 @@ func TestModelFormDisregardsLateDiscovery(t *testing.T) {
 			r.work = newREPLWork()
 			defer r.work.close()
 			r.uiTasks = make(chan func(), 4)
-			r.openSetupForm()
+			r.OpenSetupForm()
 			f := r.model.modal.modelForm
 			<-entered
 			switch change {
@@ -316,7 +316,7 @@ func TestModelFormDiscoveryUsesDraftKeyWithoutInstalling(t *testing.T) {
 	r, mp := newFormREPL(t)
 	r.closeModal()
 	r.config.BaseURL = server.URL
-	r.openSetupForm()
+	r.OpenSetupForm()
 	r.work = newREPLWork()
 	defer r.work.close()
 	r.uiTasks = make(chan func(), 8)
@@ -512,7 +512,7 @@ func TestModelFormArrowNavigation(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	r, _ := newFormREPL(t)
 	r.closeModal()
-	r.openSetupForm()
+	r.OpenSetupForm()
 	f := r.model.modal.modelForm
 	if f.status != "" {
 		t.Fatal("unavailable catalog showed a notice")
@@ -640,7 +640,7 @@ func TestSetupFormFieldsAndSkipRecordsFirstRun(t *testing.T) {
 	r.config.Setup = true
 	r.config.BaseURL = "http://localhost:11434/v1"
 	r.closeModal()
-	r.openSetupForm()
+	r.OpenSetupForm()
 	f := r.model.modal.modelForm
 	if f.modal.title != "Setup" {
 		t.Fatalf("setup form state: %+v", f)
@@ -709,14 +709,14 @@ func TestSkippedSetupNoticesAMissingKey(t *testing.T) {
 	r, _ := newFormREPL(t)
 	r.closeModal()
 	// openai has an environment key: dismissing the form says nothing about it.
-	r.openSetupForm()
+	r.OpenSetupForm()
 	formKey(r, "<Escape>")
 	if got := strings.Join(transcriptTexts(r.model), "\n"); strings.Contains(got, "no API key") {
 		t.Fatalf("keyed provider noticed: %q", got)
 	}
 	// A session left on a provider without a key gets the launch refusal as a notice.
 	r.state.Settings.Model = "anthropic/claude-sonnet-4-6"
-	r.openSetupForm()
+	r.OpenSetupForm()
 	formKey(r, "<Escape>")
 	if got := strings.Join(transcriptTexts(r.model), "\n"); !strings.Contains(got, "POLLYTOOL_ANTHROPICKEY") {
 		t.Fatalf("missing key not noticed: %q", got)
@@ -734,7 +734,7 @@ func TestSetupFormApplySavesDefaults(t *testing.T) {
 	store := testOpenMemoryStore(t, nil)
 	r.state.Session = testAcquireSession(t, store, "form")
 	r.closeModal()
-	r.openSetupForm()
+	r.OpenSetupForm()
 	f := r.model.modal.modelForm
 	f.model.SetText("gpt-5.4")
 	f.key.SetText("sk-saved")
@@ -783,7 +783,7 @@ func TestSetupFormApplySavesDefaults(t *testing.T) {
 	// Re-running setup with no endpoint drops that line and keeps the key.
 	// Off is saved rather than dropped: the built-in default is an effort,
 	// so an absent line would bring it back on the next launch.
-	r.openSetupForm()
+	r.OpenSetupForm()
 	f = r.model.modal.modelForm
 	f.endpoint.Clear()
 	f.thinking = "off"
@@ -801,7 +801,7 @@ func TestSetupFormApplySavesDefaults(t *testing.T) {
 	}
 	// A model exported by the shell beats the file; Apply says so.
 	t.Setenv("POLLYTOOL_MODEL", "openai/shell")
-	r.openSetupForm()
+	r.OpenSetupForm()
 	f = r.model.modal.modelForm
 	formKey(r, "<Enter>")
 	if got := strings.Join(transcriptTexts(r.model), "\n"); !strings.Contains(got, "your environment") || !strings.Contains(got, "POLLYTOOL_MODEL") {
@@ -820,7 +820,7 @@ func TestSetupFormApplySavesThemeAndSandboxDefaults(t *testing.T) {
 	store := testOpenMemoryStore(t, nil)
 	r.state.Session = testAcquireSession(t, store, "form")
 	r.closeModal()
-	r.openSetupForm()
+	r.OpenSetupForm()
 	f := r.model.modal.modelForm
 	f.model.SetText("gpt-5.4")
 	f.key.SetText("sk-saved")
@@ -859,7 +859,7 @@ func TestSetupFormApplySavesThemeAndSandboxDefaults(t *testing.T) {
 	}
 	// With no policy saved there is no line to read, so the reopened field
 	// follows this launch, whose posture the save deliberately left alone.
-	r.openSetupForm()
+	r.OpenSetupForm()
 	f = r.model.modal.modelForm
 	if !f.sandbox {
 		t.Fatal("the reopened form ignored the launch it is running in")
@@ -872,7 +872,7 @@ func TestSetupFormApplySavesThemeAndSandboxDefaults(t *testing.T) {
 	}
 	// Cycling it away and back is choosing it, and writes its policy;
 	// choosing the default theme still records it.
-	r.openSetupForm()
+	r.OpenSetupForm()
 	f = r.model.modal.modelForm
 	r.focusModelForm(f, formFieldSandbox)
 	formKey(r, "<Right>")
@@ -893,7 +893,7 @@ func TestSetupFormApplySavesThemeAndSandboxDefaults(t *testing.T) {
 	// A saved policy leads the field whatever this launch is running, so a
 	// later Apply cannot silently erase it.
 	r.config.NoSandbox = true
-	r.openSetupForm()
+	r.OpenSetupForm()
 	f = r.model.modal.modelForm
 	if !f.sandbox || f.sandboxPreset != appconfig.DefaultSandboxPreset {
 		t.Fatalf("the reopened form did not start from the saved policy: on %v preset %q", f.sandbox, f.sandboxPreset)
@@ -919,7 +919,7 @@ func TestSetupFormLeavesInheritedFieldsOutOfTheFile(t *testing.T) {
 	// This launch was started with an endpoint and a model of its own.
 	r.config.BaseURL = "http://localhost:8080/v1"
 	r.config.NoSandbox = true
-	r.openSetupForm()
+	r.OpenSetupForm()
 	f := r.model.modal.modelForm
 	f.thinking = "off"
 	formKey(r, "<Enter>")
@@ -950,7 +950,7 @@ func TestSetupFormRefusesAPolicyUnderExportedNoSandbox(t *testing.T) {
 	t.Setenv(appconfig.EnvVarNoSandbox, "true")
 	r, _ := newFormREPL(t)
 	r.closeModal()
-	r.openSetupForm()
+	r.OpenSetupForm()
 	f := r.model.modal.modelForm
 	f.model.SetText("gpt-5.4")
 	f.sandbox = true
@@ -976,7 +976,7 @@ func TestSetupFormChecksAnUntouchedEffortAgainstTheDraftedModel(t *testing.T) {
 	r, _ := newFormREPL(t)
 	r.state.Settings.ThinkingEffort = "max"
 	r.closeModal()
-	r.openSetupForm()
+	r.OpenSetupForm()
 	f := r.model.modal.modelForm
 	f.provider = "openrouter"
 	f.hasKey = true
@@ -1002,7 +1002,7 @@ func TestSetupFormThemeThatCannotLoad(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	r, _ := newFormREPL(t)
 	r.closeModal()
-	r.openSetupForm()
+	r.OpenSetupForm()
 	f := r.model.modal.modelForm
 	f.theme, f.initialTheme = appconfig.ThemeNameDefault, appconfig.ThemeNameDefault
 	f.themeNames = []string{appconfig.ThemeNameDefault, "not-a-theme"}
@@ -1032,7 +1032,7 @@ func TestSetupFormOutranksTheFormerEffortSpelling(t *testing.T) {
 	}
 	r, _ := newFormREPL(t)
 	r.closeModal()
-	r.openSetupForm()
+	r.OpenSetupForm()
 	f := r.model.modal.modelForm
 	f.model.SetText("gpt-5.4")
 	f.thinking = "off"
@@ -1075,7 +1075,7 @@ func TestSetupFormRefusesProviderWithoutKey(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	r, mp := newFormREPL(t)
 	r.closeModal()
-	r.openSetupForm()
+	r.OpenSetupForm()
 	f := r.model.modal.modelForm
 	// openai has an environment key; anthropic has none, so Apply must ask
 	// for one rather than save an unusable default.
@@ -1123,7 +1123,7 @@ func TestModelFormDocksInTheComposersPlace(t *testing.T) {
 	r.model.status.modelName = r.state.Settings.Model
 	r.model.ed.SetText("draft")
 	closed := r.frameLayoutFor(100, 32)
-	r.openSetupForm()
+	r.OpenSetupForm()
 	f := r.model.modal.modelForm
 	l := r.frameLayoutFor(100, 32)
 	rows := strings.Count(f.text(dockedFormMaxRows(32, l.statusRows), 100), "\n") + 1

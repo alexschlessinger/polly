@@ -781,7 +781,7 @@ func (r *managedREPL) handleInlineActionKey(e ui.Event) bool {
 			point := actions[index].rect.Min
 			switch actions[index].key {
 			case "todo":
-				r.openTodoPanel()
+				r.OpenTodoPanel()
 			default:
 				if !r.toggleToolOutputAt(m, point, nil) {
 					m.toggleDisclosureAt(point.X, point.Y, m.disclosureLayoutWidth(0))

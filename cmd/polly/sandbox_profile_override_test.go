@@ -3,7 +3,7 @@ package main
 import (
 	"bytes"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
-	"github.com/alexschlessinger/pollytool/cmd/polly/internal/tui"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/commands"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -16,11 +16,11 @@ import (
 func TestSandboxProfileSessionOverride(t *testing.T) {
 	_, state := sandboxTryState(t)
 	var output bytes.Buffer
-	ctx := tui.NewWriterReplCommandContext(&appconfig.Config{}, state, &output)
+	ctx := commands.NewWriterReplCommandContext(&appconfig.Config{}, state, &output)
 	command := func(line string) string {
 		t.Helper()
 		output.Reset()
-		if _, _, err := tui.DefaultReplCommands.Dispatch(line, ctx); err != nil {
+		if _, _, err := commands.DefaultReplCommands.Dispatch(line, ctx); err != nil {
 			t.Fatal(err)
 		}
 		return output.String()

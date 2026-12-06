@@ -17,7 +17,7 @@ import (
 )
 
 const (
-	ReadAcceptedPlanToolName = "read_accepted_plan"
+	readAcceptedPlanToolName = "read_accepted_plan"
 	// System guidance cannot be compacted away. Larger snapshots belong in
 	// on-demand tool results, not in every request for the session.
 	acceptedPlanInlineBytes = 2 << 10
@@ -27,7 +27,7 @@ func acceptedPlanPrompt(p *sessions.Plan) string {
 	if len(p.Snapshot) <= acceptedPlanInlineBytes {
 		return "\n\nAccepted Markdown:\n" + p.Snapshot
 	}
-	return fmt.Sprintf("\n\nAccepted Markdown (%d bytes, revision %s) is not inlined. Use %s with no arguments to start reading it, and follow next byte_offset for subsequent pages. Read the approved requirements and verification details for the work before acting.", len(p.Snapshot), p.Revision, ReadAcceptedPlanToolName)
+	return fmt.Sprintf("\n\nAccepted Markdown (%d bytes, revision %s) is not inlined. Use %s with no arguments to start reading it, and follow next byte_offset for subsequent pages. Read the approved requirements and verification details for the work before acting.", len(p.Snapshot), p.Revision, readAcceptedPlanToolName)
 }
 
 type acceptedPlanReader struct {
@@ -35,7 +35,7 @@ type acceptedPlanReader struct {
 	Done <-chan struct{} // also identifies this specific turn
 }
 
-type AcceptedPlanReadKey struct{}
+type acceptedPlanReadKey struct{}
 
 type acceptedPlanRead struct {
 	Done           <-chan struct{}
@@ -46,37 +46,37 @@ type acceptedPlanRead struct {
 // attach it to the run context or worker launches; the copy has no session or
 // draft handle and expires when the turn ends.
 func (t *TurnExecution) BindAcceptedPlanRead(ctx context.Context, call messages.ChatMessageToolCall) context.Context {
-	if call.Name != ReadAcceptedPlanToolName || t.Plan == nil || t.Plan.Mode != sessions.PlanAccepted || t.RunAgent == nil || AskingMemberFrom(ctx) != "" {
+	if call.Name != readAcceptedPlanToolName || t.Plan == nil || t.Plan.Mode != sessions.PlanAccepted || t.RunAgent == nil || AskingMemberFrom(ctx) != "" {
 		return ctx
 	}
 	registry := t.RunAgent.ToolRegistry()
 	if registry == nil {
 		return ctx
 	}
-	tool, _ := registry.Get(ReadAcceptedPlanToolName)
+	tool, _ := registry.Get(readAcceptedPlanToolName)
 	reader, ok := tool.(*acceptedPlanReader)
 	if !ok || reader.Done != t.Ctx.Done() {
 		return ctx
 	}
-	return context.WithValue(ctx, AcceptedPlanReadKey{}, acceptedPlanRead{
+	return context.WithValue(ctx, acceptedPlanReadKey{}, acceptedPlanRead{
 		Done: reader.Done, revision: t.Plan.Revision, Text: t.Plan.Snapshot,
 	})
 }
 
-func (*acceptedPlanReader) GetName() string { return ReadAcceptedPlanToolName }
+func (*acceptedPlanReader) GetName() string { return readAcceptedPlanToolName }
 func (*acceptedPlanReader) ReadsOnly() bool { return true }
 func (*acceptedPlanReader) RecallStub() string {
 	return "[Accepted plan page elided; call read_accepted_plan again with the page's byte_offset.]"
 }
 
 func (*acceptedPlanReader) GetSchema() *schema.ToolSchema {
-	return schema.Tool(ReadAcceptedPlanToolName,
+	return schema.Tool(readAcceptedPlanToolName,
 		"Read a bounded raw Markdown page from this turn's immutable accepted plan, not the editable draft. Follow the reported next byte_offset to continue.",
 		schema.Params{"byte_offset": schema.Int("0-based byte position at a UTF-8 boundary (default 0); use the returned next byte_offset to continue")})
 }
 
 func (r *acceptedPlanReader) Execute(ctx context.Context, raw map[string]any) (string, error) {
-	read, ok := ctx.Value(AcceptedPlanReadKey{}).(acceptedPlanRead)
+	read, ok := ctx.Value(acceptedPlanReadKey{}).(acceptedPlanRead)
 	if !ok || read.Done == nil || read.Done != r.Done || AskingMemberFrom(ctx) != "" {
 		return "", tools.NewToolError("No accepted plan read capability for this turn", "PLAN_READ_UNAVAILABLE")
 	}

@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"fmt"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/commands"
 	"sort"
 	"strings"
 	"time"
@@ -69,12 +70,12 @@ func (r *managedREPL) refreshReferenceCompletionLocked() {
 	if m.referencesPopup != nil && m.referencesPopup.args {
 		// An argument popup tracks edits: re-filter it from the current
 		// input, closing it once nothing remains to choose.
-		start, end, choices, ok := DefaultReplCommands.argCompletion(newManagedReplCommandContext(r), m.ed.Text())
+		start, end, matches, ok := commands.DefaultReplCommands.ArgCompletion(newManagedReplCommandContext(r), m.ed.Text())
 		if !ok {
 			m.referencesPopup = nil
 			return
 		}
-		m.referencesPopup = &referenceCompletion{key: key, args: true, start: start, end: end, choices: choices}
+		m.referencesPopup = &referenceCompletion{key: key, args: true, start: start, end: end, choices: textReferenceChoices(matches)}
 		return
 	}
 	m.referencesPopup = nil
@@ -151,9 +152,9 @@ func (r *managedREPL) refreshReferenceCompletionLocked() {
 	case "/", "skill":
 		if ref.kind == "/" && ref.start == 0 {
 			add("skill", "/skill", "activate a named skill for this prompt")
-			for _, name := range DefaultReplCommands.commandNames() {
-				cmd, _ := DefaultReplCommands.get(name)
-				add(strings.TrimPrefix(name, "/"), name, cmd.summary)
+			for _, name := range commands.DefaultReplCommands.CommandNames() {
+				cmd, _ := commands.DefaultReplCommands.Get(name)
+				add(strings.TrimPrefix(name, "/"), name, cmd.Summary)
 			}
 		}
 		for _, skill := range r.composerCatalog().List() {
@@ -163,7 +164,7 @@ func (r *managedREPL) refreshReferenceCompletionLocked() {
 				continue
 			}
 			spelling := "/" + skill.Name
-			if _, reserved := DefaultReplCommands.get(spelling); reserved || ref.kind == "skill" {
+			if _, reserved := commands.DefaultReplCommands.Get(spelling); reserved || ref.kind == "skill" {
 				spelling = "/skill " + skill.Name
 			}
 			add(skill.Name, spelling, skill.Description)
@@ -231,11 +232,19 @@ func (r *managedREPL) handleReferenceCompletionKey(e ui.Event) bool {
 // and typing re-filters the list until the argument completes.
 func (r *managedREPL) openArgChoices() {
 	m := r.model
-	start, end, choices, ok := DefaultReplCommands.argCompletion(newManagedReplCommandContext(r), m.ed.Text())
+	start, end, matches, ok := commands.DefaultReplCommands.ArgCompletion(newManagedReplCommandContext(r), m.ed.Text())
 	if !ok {
 		return
 	}
-	m.referencesPopup = &referenceCompletion{key: completionKey(m), args: true, start: start, end: end, choices: choices}
+	m.referencesPopup = &referenceCompletion{key: completionKey(m), args: true, start: start, end: end, choices: textReferenceChoices(matches)}
+}
+
+func textReferenceChoices(matches []string) []referenceChoice {
+	choices := make([]referenceChoice, len(matches))
+	for i, match := range matches {
+		choices[i] = referenceChoice{text: match}
+	}
+	return choices
 }
 
 // referencePopupWidget lays the completion popup out above the cursor, as

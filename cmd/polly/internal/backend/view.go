@@ -20,7 +20,7 @@ import (
 	"github.com/alexschlessinger/pollytool/sessions"
 )
 
-type RemoteTurnViewConfig struct {
+type remoteTurnViewConfig struct {
 	Root          control.ID
 	Settings      appconfig.Settings
 	Session       sessions.Session
@@ -34,7 +34,7 @@ type RemoteTurnViewConfig struct {
 // remoteTurnView tells a turn's UI what a backend's events say of the root
 // it watches, as the agent's callbacks tell it of a turn run here. It runs on
 // the one goroutine that follows the turn.
-type RemoteTurnView struct {
+type remoteTurnView struct {
 	Settings         appconfig.Settings
 	Session          sessions.Session
 	ArtifactStore    artifacts.Store
@@ -75,10 +75,10 @@ type remoteToolEnd struct {
 	failed bool
 }
 
-func NewRemoteTurnView(cfg RemoteTurnViewConfig) *RemoteTurnView {
+func newRemoteTurnView(cfg remoteTurnViewConfig) *remoteTurnView {
 	agg := turnfmt.NewAggregate()
 	turnui.SetTurnAggregate(cfg.Ui, agg)
-	return &RemoteTurnView{
+	return &remoteTurnView{
 		Root:          cfg.Root,
 		Settings:      cfg.Settings.Clone(),
 		Session:       cfg.Session,
@@ -92,11 +92,11 @@ func NewRemoteTurnView(cfg RemoteTurnViewConfig) *RemoteTurnView {
 		Calls:         map[string]messages.ChatMessageToolCall{},
 		ends:          map[string]remoteToolEnd{},
 		started:       map[string]bool{},
-		Children:      NewRemoteChildren(),
+		Children:      newRemoteChildren(),
 	}
 }
 
-func (v *RemoteTurnView) syncParentAggregate(outEst bool) {
+func (v *remoteTurnView) syncParentAggregate(outEst bool) {
 	if v.agg == nil {
 		return
 	}
@@ -108,7 +108,7 @@ func (v *RemoteTurnView) syncParentAggregate(outEst bool) {
 }
 
 // watched takes the committed count a watch found.
-func (v *RemoteTurnView) watched(w control.Watched) {
+func (v *remoteTurnView) watched(w control.Watched) {
 	if w.Row != nil {
 		v.Committed = max(v.Committed, w.Lines, w.Row.At)
 	}
@@ -116,14 +116,14 @@ func (v *RemoteTurnView) watched(w control.Watched) {
 
 // over ends the turn by the answer the backend kept of it: its reply or its
 // refusal, or neither where none was kept. An answer once told stays.
-func (v *RemoteTurnView) over(reply *control.Reply, refused *control.Refusal) {
+func (v *remoteTurnView) over(reply *control.Reply, refused *control.Refusal) {
 	if v.EndReply != nil || v.EndRefused != nil {
 		return
 	}
 	v.Ended, v.EndReply, v.EndRefused = true, reply, refused
 }
 
-func (v *RemoteTurnView) refs() control.OutputRefs {
+func (v *remoteTurnView) refs() control.OutputRefs {
 	if refs, ok := v.ArtifactStore.(control.OutputRefs); ok {
 		return refs
 	}
@@ -131,7 +131,7 @@ func (v *RemoteTurnView) refs() control.OutputRefs {
 }
 
 // event tells one event.
-func (v *RemoteTurnView) event(ev control.Event) {
+func (v *remoteTurnView) event(ev control.Event) {
 	if ev.Agent != v.Root {
 		v.Children.event(v.Ui, v.agg, ev)
 		if v.onChild != nil {
@@ -175,7 +175,7 @@ func freshDeltaText(seen map[string]uint64, d control.Delta) (string, bool) {
 	return text, true
 }
 
-func (v *RemoteTurnView) delta(d control.Delta) {
+func (v *remoteTurnView) delta(d control.Delta) {
 	if d.Last {
 		// The reply's text has ended: the next reply's text starts at 0.
 		v.seen = map[string]uint64{}
@@ -221,7 +221,7 @@ func (v *RemoteTurnView) delta(d control.Delta) {
 	}
 }
 
-func (v *RemoteTurnView) message(raw json.RawMessage, usage *control.LineUsage) {
+func (v *remoteTurnView) message(raw json.RawMessage, usage *control.LineUsage) {
 	msg, err := control.LineToMessage(raw, v.Root, v.refs())
 	if err != nil {
 		v.Ui.AppendWarning("a transcript line could not be read: " + err.Error())
@@ -230,7 +230,7 @@ func (v *RemoteTurnView) message(raw json.RawMessage, usage *control.LineUsage) 
 	v.applyMessage(msg, usage)
 }
 
-func (v *RemoteTurnView) applyMessage(msg messages.ChatMessage, usage *control.LineUsage) {
+func (v *remoteTurnView) applyMessage(msg messages.ChatMessage, usage *control.LineUsage) {
 	switch msg.Role {
 	case messages.MessageRoleAssistant:
 		v.Ui.ThinkingEnded()
@@ -266,7 +266,7 @@ func (v *RemoteTurnView) applyMessage(msg messages.ChatMessage, usage *control.L
 	}
 }
 
-func (v *RemoteTurnView) BudgetDetails() turnfmt.BudgetDetails {
+func (v *remoteTurnView) BudgetDetails() turnfmt.BudgetDetails {
 	if v.Budget != nil {
 		if b := v.Budget.CurrentBudget(&v.Settings); b != nil {
 			return *b
@@ -275,14 +275,14 @@ func (v *RemoteTurnView) BudgetDetails() turnfmt.BudgetDetails {
 	return turnfmt.BudgetDetails{Input: v.Settings.MaxHistoryTokens}
 }
 
-func (v *RemoteTurnView) callOf(id, name string) messages.ChatMessageToolCall {
+func (v *remoteTurnView) callOf(id, name string) messages.ChatMessageToolCall {
 	if call, ok := v.Calls[id]; ok {
 		return call
 	}
 	return messages.ChatMessageToolCall{ID: id, Name: name, Arguments: "{}"}
 }
 
-func (v *RemoteTurnView) startToolCall(call messages.ChatMessageToolCall) {
+func (v *remoteTurnView) startToolCall(call messages.ChatMessageToolCall) {
 	v.Calls[call.ID] = call
 	if !v.started[call.ID] {
 		v.started[call.ID] = true
@@ -294,7 +294,7 @@ func (v *RemoteTurnView) startToolCall(call messages.ChatMessageToolCall) {
 	v.Children.spawned(call)
 }
 
-func (v *RemoteTurnView) Tool(t control.ToolEvent) {
+func (v *remoteTurnView) Tool(t control.ToolEvent) {
 	switch t.State {
 	case "start":
 		v.agg.ParentGeneratingPause()
@@ -310,7 +310,7 @@ func (v *RemoteTurnView) Tool(t control.ToolEvent) {
 
 // toolResult ends a call with what it answered: the backend tells a call's
 // end before its result's line, and polly's UI takes the two together.
-func (v *RemoteTurnView) toolResult(msg messages.ChatMessage) {
+func (v *remoteTurnView) toolResult(msg messages.ChatMessage) {
 	call := v.callOf(msg.ToolCallID, msg.ToolName)
 	end := v.ends[msg.ToolCallID]
 	content := msg.GetContent()
@@ -340,7 +340,7 @@ func firstLine(text, otherwise string) string {
 	return line
 }
 
-func (v *RemoteTurnView) notice(n control.Notice) {
+func (v *remoteTurnView) notice(n control.Notice) {
 	switch n.Kind {
 	case "note":
 		if n.Text == "" {
@@ -382,7 +382,7 @@ func (v *RemoteTurnView) notice(n control.Notice) {
 
 // catchUp tells the committed lines a connection that ended missed: those
 // past the ones it was told, starting from line index from.
-func (v *RemoteTurnView) CatchUp(from uint64, lines []json.RawMessage) {
+func (v *remoteTurnView) CatchUp(from uint64, lines []json.RawMessage) {
 	skip := min(v.toldSince, len(lines))
 	for _, raw := range lines[skip:] {
 		msg, err := control.LineToMessage(raw, v.Root, v.refs())
@@ -412,7 +412,7 @@ func (v *RemoteTurnView) CatchUp(from uint64, lines []json.RawMessage) {
 }
 
 // endAnswer is how the turn ended, as its end event said.
-func (v *RemoteTurnView) EndAnswer() (control.Reply, error) {
+func (v *remoteTurnView) EndAnswer() (control.Reply, error) {
 	switch {
 	case v.EndReply != nil:
 		return *v.EndReply, nil
@@ -424,7 +424,7 @@ func (v *RemoteTurnView) EndAnswer() (control.Reply, error) {
 
 // finish settles the turn's UI from how the turn ended, and returns the exit
 // code its outcome maps to.
-func (v *RemoteTurnView) Finish(ctx context.Context, config *appconfig.Config, schema *llm.Schema, reply control.Reply, complete func(messages.StopReason, error), model string, started time.Time) (int, error) {
+func (v *remoteTurnView) Finish(ctx context.Context, config *appconfig.Config, schema *llm.Schema, reply control.Reply, complete func(messages.StopReason, error), model string, started time.Time) (int, error) {
 	for _, id := range v.startedOrder {
 		if !v.started[id] {
 			continue
@@ -489,7 +489,7 @@ func (v *RemoteTurnView) Finish(ctx context.Context, config *appconfig.Config, s
 		if v.Interrupted && context.Cause(ctx) != nil {
 			err = context.Cause(ctx)
 		} else {
-			err = ErrStoppedElsewhere
+			err = errStoppedElsewhere
 		}
 	default:
 		reason, code = messages.StopReasonError, 1

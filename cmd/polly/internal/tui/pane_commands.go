@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/commands"
 	"slices"
 	"sort"
 	"strings"
@@ -39,30 +40,30 @@ const modelCatalogTime = 15 * time.Second
 // pickCommandInHost lists the commands and skills and types the one chosen.
 // False means nobody could ask, and the caller shows the help page. Caller
 // holds the visible model's lock.
-func (r *managedREPL) pickCommandInHost() bool {
+func (r *managedREPL) PickCommandInHost() bool {
 	if r.hostAsking(askCommands) {
 		return true // The list is up already.
 	}
-	registry := DefaultReplCommands
+	registry := commands.DefaultReplCommands
 	var choices []panes.Choice
-	commands := slices.Clone(registry.commands)
-	sort.Slice(commands, func(i, j int) bool { return commands[i].name < commands[j].name })
+	commands := slices.Clone(registry.Commands)
+	sort.Slice(commands, func(i, j int) bool { return commands[i].Name < commands[j].Name })
 	for _, cmd := range commands {
-		if cmd.hidden {
+		if cmd.Hidden {
 			continue
 		}
 		choices = append(choices, panes.Choice{
-			ID:       cmd.name,
-			Title:    cmd.usage,
-			Subtitle: cmd.summary,
-			Detail:   strings.Join(cmd.aliases, " "),
+			ID:       cmd.Name,
+			Title:    cmd.Usage,
+			Subtitle: cmd.Summary,
+			Detail:   strings.Join(cmd.Aliases, " "),
 			Icon:     panes.IconCommand,
 		})
 	}
 	if catalog := r.composerCatalog(); catalog != nil {
 		for _, skill := range catalog.List() {
 			// A skill a command activates is listed as that command.
-			if _, reserved := registry.get("/" + skill.Name); reserved || skill.Command != "" {
+			if _, reserved := registry.Get("/" + skill.Name); reserved || skill.Command != "" {
 				continue
 			}
 			choices = append(choices, panes.Choice{
@@ -82,13 +83,13 @@ func (r *managedREPL) pickCommandInHost() bool {
 		case !answer.Given:
 		case answer.ID == pickHelpPage:
 			if !r.dialogBusy() {
-				r.openHelp(registry.helpLines(), "Help")
+				r.OpenHelp(registry.HelpLines(), "Help")
 			}
 		case isSkill:
 			// A skill is named at the start of the prompt it is for.
 			r.model.ed.SetText("/" + skill + " " + r.model.ed.Text())
 		default:
-			if cmd, ok := registry.get(answer.ID); ok {
+			if cmd, ok := registry.Get(answer.ID); ok {
 				r.typeCommandLocked(cmd)
 			}
 		}
@@ -99,20 +100,20 @@ func (r *managedREPL) pickCommandInHost() bool {
 // that needs an argument waits in the composer for it, and any other runs as
 // Enter would run it, leaving a draft where it was. Caller holds the visible
 // model's lock.
-func (r *managedREPL) typeCommandLocked(cmd replCommand) {
+func (r *managedREPL) typeCommandLocked(cmd commands.ReplCommand) {
 	m := r.model
 	draft := m.ed.Text()
 	drafted := strings.TrimSpace(draft) != ""
-	if strings.Contains(cmd.usage, "<") {
+	if strings.Contains(cmd.Usage, "<") {
 		if drafted {
 			// The draft is not this command's argument, and is not thrown away.
-			m.appendNoticeLine("usage: " + cmd.usage)
+			m.appendNoticeLine("usage: " + cmd.Usage)
 			return
 		}
-		m.ed.SetText(cmd.name + " ")
+		m.ed.SetText(cmd.Name + " ")
 		return
 	}
-	m.ed.SetText(cmd.name)
+	m.ed.SetText(cmd.Name)
 	r.submitComposerLocked()
 	if drafted {
 		m.ed.SetText(draft)
@@ -121,7 +122,7 @@ func (r *managedREPL) typeCommandLocked(cmd replCommand) {
 
 // editTitle is /title with nothing after it: the visible session's title, for
 // the user to change. Caller holds the visible model's lock.
-func (r *managedREPL) editTitle() {
+func (r *managedREPL) EditTitle() {
 	tab := r.visibleTab()
 	if tab == nil || r.hostAsking(askTitle) {
 		return
@@ -153,7 +154,7 @@ func (r *managedREPL) runOrQueueCommandOn(tab *replTab, line string) {
 // this session to switch to, with the setup form one row away. False means
 // there is no list to show, and the caller opens the form. Caller holds the
 // visible model's lock.
-func (r *managedREPL) pickModelInHost() bool {
+func (r *managedREPL) PickModelInHost() bool {
 	if r.hostAsking(askModels) {
 		return true // The list is up already.
 	}
@@ -172,7 +173,7 @@ func (r *managedREPL) pickModelInHost() bool {
 		r.model.mu.Lock()
 		defer r.model.mu.Unlock()
 		if r.model == tab.model && !r.dialogBusy() {
-			r.openSetupForm()
+			r.OpenSetupForm()
 		}
 	}
 	return r.background(func() {

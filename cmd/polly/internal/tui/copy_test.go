@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/commands"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/engine"
 	"strings"
 	"testing"
@@ -43,13 +44,13 @@ func TestLastCompletedResponse(t *testing.T) {
 		{"commentary only", messages.ChatMessage{Role: messages.MessageRoleAssistant, TextBlocks: []messages.AssistantText{{Phase: messages.PhaseCommentary, Text: "working"}}, StopReason: messages.StopReasonEndTurn}, previous.Content},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := lastCompletedResponse([]messages.ChatMessage{previous, tc.msg})
+			got, err := commands.LastCompletedResponse([]messages.ChatMessage{previous, tc.msg})
 			if err != nil || got != tc.want {
 				t.Fatalf("lastCompletedResponse = %q, %v; want %q", got, err, tc.want)
 			}
 		})
 	}
-	if _, err := lastCompletedResponse(messages.User("no answer yet")); err == nil {
+	if _, err := commands.LastCompletedResponse(messages.User("no answer yet")); err == nil {
 		t.Fatal("missing response should report an error")
 	}
 }
@@ -151,7 +152,7 @@ func TestCopyCommandUsesCurrentConversationAndReadOnlyViews(t *testing.T) {
 
 func TestCopyCommandReportsUsageAndFailures(t *testing.T) {
 	calls := 0
-	ctx := &ReplCommandContext{copyResponse: func() error {
+	ctx := &commands.ReplCommandContext{CopyResponse: func() error {
 		calls++
 		return fmt.Errorf("clipboard unavailable")
 	}}
@@ -165,14 +166,14 @@ func TestCopyCommandReportsUsageAndFailures(t *testing.T) {
 	if got := strings.Join(replies, "\n"); got != "copy failed: clipboard unavailable" || calls != 1 {
 		t.Fatalf("failed copy = %q, calls=%d", got, calls)
 	}
-	replies = dispatchDefaultCommandForTest(t, "/copy", &ReplCommandContext{})
+	replies = dispatchDefaultCommandForTest(t, "/copy", &commands.ReplCommandContext{})
 	if got := strings.Join(replies, "\n"); got != "clipboard copying requires a terminal" {
 		t.Fatalf("unavailable copy = %q", got)
 	}
 
 	var output bytes.Buffer
-	writerCtx := NewWriterReplCommandContext(&appconfig.Config{}, nil, &output)
-	if _, _, err := DefaultReplCommands.Dispatch("/copy", writerCtx); err != nil {
+	writerCtx := commands.NewWriterReplCommandContext(&appconfig.Config{}, nil, &output)
+	if _, _, err := commands.DefaultReplCommands.Dispatch("/copy", writerCtx); err != nil {
 		t.Fatalf("redirected copy should not end the REPL: %v", err)
 	}
 	if got := output.String(); strings.Contains(got, "\x1b") || !strings.Contains(got, "requires a terminal") {
@@ -181,13 +182,13 @@ func TestCopyCommandReportsUsageAndFailures(t *testing.T) {
 }
 
 func TestCopyCommandHelpAndCompletion(t *testing.T) {
-	if !DefaultReplCommands.busySafeCommand("/copy") || !startupSafeCommand("/copy") || !childViewLocalCommand("/copy") {
+	if !commands.DefaultReplCommands.BusySafeCommand("/copy") || !commands.StartupSafeCommand("/copy") || !childViewLocalCommand("/copy") {
 		t.Fatal("/copy should be a local, busy-safe command")
 	}
-	if got := strings.Join(DefaultReplCommands.helpFor("/copy"), "\n"); !strings.Contains(got, "usage: /copy") || !strings.Contains(got, "clipboard") {
+	if got := strings.Join(commands.DefaultReplCommands.HelpFor("/copy"), "\n"); !strings.Contains(got, "usage: /copy") || !strings.Contains(got, "clipboard") {
 		t.Fatalf("copy help = %q", got)
 	}
-	if got := strings.Join(DefaultReplCommands.helpLines(), "\n"); !strings.Contains(got, "/copy") {
+	if got := strings.Join(commands.DefaultReplCommands.HelpLines(), "\n"); !strings.Contains(got, "/copy") {
 		t.Fatalf("command list missing /copy: %q", got)
 	}
 	if completed, _, ok := completeSlash("/cop"); !ok || completed != "/copy" {
@@ -231,7 +232,7 @@ func TestCopyCommandWritesTerminalClipboard(t *testing.T) {
 func TestWriteClipboardText(t *testing.T) {
 	text := "**answer** 日本語\n```go\nx := 1\n```\n"
 	var output bytes.Buffer
-	if err := writeClipboardText(&output, text); err != nil {
+	if err := commands.WriteClipboardText(&output, text); err != nil {
 		t.Fatal(err)
 	}
 	want := "\x1b]52;c;" + base64.StdEncoding.EncodeToString([]byte(text)) + "\x1b\\"

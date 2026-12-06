@@ -78,7 +78,7 @@ func NewToolPresentation(in ToolPresentationInput) ToolPresentation {
 		p.Outcome = ToolOutcomeDenied
 	case in.Err != nil:
 		p.Outcome = ToolOutcome(turnfmt.ToolActivityOutcome(false, in.Err))
-		p.Failure = ToolFailureMeta(in.Err)
+		p.Failure = toolFailureMeta(in.Err)
 	default:
 		// A result that recorded no outcome (history from before outcomes
 		// were stored) stays neutral rather than claiming success.

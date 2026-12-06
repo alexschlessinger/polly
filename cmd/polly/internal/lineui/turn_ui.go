@@ -37,7 +37,7 @@ type LineTurnUI struct {
 	// when set by the fallback REPL, shares a single serialized line reader
 	// across turns so canceled prompts never race subsequent REPL reads.
 	Input                    *bufio.Reader
-	lineReader               *fallbackLineReader
+	lineReader               *FallbackLineReader
 	Capabilities             turnui.OutputCapabilities
 	stderrCaps               turnui.OutputCapabilities
 	imageBaseDir             string

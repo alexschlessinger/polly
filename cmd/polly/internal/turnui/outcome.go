@@ -18,7 +18,7 @@ import (
 
 // MaxEnumeratedToolErrors caps how many tool-failure lines the trailer emits.
 // tool_errors still reports the true total.
-const MaxEnumeratedToolErrors = 10
+const maxEnumeratedToolErrors = 10
 
 // ExitError carries the process exit code a run should produce. main() unwraps
 // it; any other error maps to exit 1.
@@ -72,7 +72,7 @@ func (s *TurnToolStats) Record(name string, err error) {
 		s.errors++
 		// The trailer enumerates at most MaxEnumeratedToolErrors failures;
 		// stop accumulating past that so a pathological run stays bounded.
-		if len(s.failures) < MaxEnumeratedToolErrors {
+		if len(s.failures) < maxEnumeratedToolErrors {
 			s.failures = append(s.failures, name+": "+err.Error())
 		}
 	}
@@ -179,8 +179,8 @@ func BuildMetadata(stopReason messages.StopReason, resp *llm.AgentResponse, err 
 // (stderr in practice), leaving stdout as the pure answer.
 func WriteMetadata(w io.Writer, m MetadataFields) {
 	failures := m.ToolFailures
-	if len(failures) > MaxEnumeratedToolErrors {
-		failures = failures[:MaxEnumeratedToolErrors]
+	if len(failures) > maxEnumeratedToolErrors {
+		failures = failures[:maxEnumeratedToolErrors]
 	}
 	rec := metadataJSON{
 		StopReason:       m.StopReason,
@@ -217,10 +217,10 @@ func WriteMetadata(w io.Writer, m MetadataFields) {
 // reading --schema output never mistakes a malformed or off-schema reply for
 // success.
 func OutputStructured(content string, schema *llm.Schema) error {
-	return WriteStructured(os.Stdout, os.Stderr, content, schema)
+	return writeStructured(os.Stdout, os.Stderr, content, schema)
 }
 
-func WriteStructured(stdout, stderr io.Writer, content string, schema *llm.Schema) error {
+func writeStructured(stdout, stderr io.Writer, content string, schema *llm.Schema) error {
 	// Empty content means no structured output was produced — e.g. the model
 	// emitted a tool call that was denied and the turn short-circuited. Report
 	// it instead of printing a silent blank line that looks like success.

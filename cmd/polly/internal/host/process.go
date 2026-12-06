@@ -43,10 +43,10 @@ func CleanupAndExit(code int) {
 // map, a document without breaks — is not rejected at bufio.Scanner's default
 // 64 KiB line limit.
 func ReadFromStdin() (string, error) {
-	return ReadAllInput(os.Stdin)
+	return readAllInput(os.Stdin)
 }
 
-func ReadAllInput(r io.Reader) (string, error) {
+func readAllInput(r io.Reader) (string, error) {
 	data, err := io.ReadAll(r)
 	if err != nil {
 		return "", fmt.Errorf("error reading stdin: %w", err)

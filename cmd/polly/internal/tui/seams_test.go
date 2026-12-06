@@ -8,6 +8,7 @@ import (
 	"bufio"
 	"context"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/commands"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/engine"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/host"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/lineui"
@@ -22,7 +23,7 @@ import (
 	ui "github.com/metaspartan/gotui/v5"
 )
 
-var slashCommands = DefaultReplCommands.commandNames()
+var slashCommands = commands.DefaultReplCommands.CommandNames()
 
 func renderMarkdown(src string) string {
 	return markdown.RenderDocument(src)
@@ -51,13 +52,13 @@ func preparedMessageTranscriptImages(msg messages.ChatMessage) []style.Image {
 }
 
 func (m *replModel) appendHelp() {
-	for _, line := range DefaultReplCommands.helpLines() {
+	for _, line := range commands.DefaultReplCommands.HelpLines() {
 		m.appendNoticeLine(line)
 	}
 }
 
 func completeSlash(input string) (completed string, matches []string, ok bool) {
-	return DefaultReplCommands.complete(input, nil)
+	return commands.DefaultReplCommands.Complete(input, nil)
 }
 
 func textManagedTurn(prompt string) managedTurnInput {
@@ -235,7 +236,7 @@ func (m *replModel) scrollBy(delta, viewportHeight int) {
 }
 
 func runREPLLoop(ctx context.Context, reader *bufio.Reader, promptWriter io.Writer, runTurn func(string) error) error {
-	return lineui.RunREPLLoopWithCommands(ctx, reader, promptWriter, NewWriterReplCommandContext(nil, nil, promptWriter), runTurn)
+	return lineui.RunREPLLoopWithCommands(ctx, reader, promptWriter, commands.NewWriterReplCommandContext(nil, nil, promptWriter), runTurn)
 }
 
 func newLineTurnUI(config *appconfig.Config, inputReader *bufio.Reader) *lineui.LineTurnUI {

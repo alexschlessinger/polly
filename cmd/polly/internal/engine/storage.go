@@ -374,7 +374,7 @@ func HandleCreateContext(ctx context.Context, store sessions.SessionStore, confi
 // registry itself is discarded once the tools are known. extraReadDirs are
 // the validated --add-dir entries, granted read-only while the tools resolve.
 func resolveCreateTools(ctx context.Context, config *appconfig.Config, store sessions.SessionStore, extraReadDirs []string) ([]tools.ToolLoaderInfo, error) {
-	privatePaths, err := SessionPrivatePaths(store)
+	privatePaths, err := sessionPrivatePaths(store)
 	if err != nil {
 		return nil, err
 	}

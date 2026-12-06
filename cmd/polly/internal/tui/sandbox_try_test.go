@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/commands"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/engine"
 	"os"
 	"path/filepath"
@@ -242,15 +243,15 @@ func TestSandboxTryProposesAGrantForEachDenial(t *testing.T) {
 	}
 
 	var out bytes.Buffer
-	ctx := NewWriterReplCommandContext(&appconfig.Config{}, state, &out)
-	if _, _, err := DefaultReplCommands.Dispatch("/sandbox", ctx); err != nil {
+	ctx := commands.NewWriterReplCommandContext(&appconfig.Config{}, state, &out)
+	if _, _, err := commands.DefaultReplCommands.Dispatch("/sandbox", ctx); err != nil {
 		t.Fatal(err)
 	}
 	if got := out.String(); !strings.Contains(got, "4. read ~/.npmrc · this session only · credential") {
 		t.Fatalf("/sandbox show = %q", got)
 	}
 	out.Reset()
-	if _, _, err := DefaultReplCommands.Dispatch("/sandbox forget 4", ctx); err != nil {
+	if _, _, err := commands.DefaultReplCommands.Dispatch("/sandbox forget 4", ctx); err != nil {
 		t.Fatal(err)
 	}
 	if len(state.SandboxProfile.Session) != 0 || len(state.SandboxProfile.Profile.Items) != 3 {
@@ -302,7 +303,7 @@ func TestSandboxTryReviewsAsText(t *testing.T) {
 		tools.TrialResult{Output: "built"},
 	)
 	var out bytes.Buffer
-	ctx := NewWriterReplCommandContext(&appconfig.Config{}, state, &out)
+	ctx := commands.NewWriterReplCommandContext(&appconfig.Config{}, state, &out)
 	answers := []string{"tick 9", "tick 1", "try", "output", "save"}
 	ctx.ReadInput = func(string) (string, error) {
 		if len(answers) == 0 {
@@ -312,7 +313,7 @@ func TestSandboxTryReviewsAsText(t *testing.T) {
 		answers = answers[1:]
 		return answer, nil
 	}
-	lines := reviewSandboxTryLines(ctx, try)
+	lines := commands.ReviewSandboxTryLines(ctx, try)
 	got := out.String() + strings.Join(lines, "\n")
 	for _, want := range []string{
 		"sandbox try: trial 1: running make",
@@ -336,7 +337,7 @@ func TestSandboxTryReviewsAsText(t *testing.T) {
 	try, _ = scriptedTry(t, state, denied())
 	out.Reset()
 	ctx.ReadInput = nil
-	lines = reviewSandboxTryLines(ctx, try)
+	lines = commands.ReviewSandboxTryLines(ctx, try)
 	if got := strings.Join(lines, "\n"); !strings.Contains(got, "nothing allowed; answering needs a terminal") {
 		t.Fatalf("a review without a terminal = %q", got)
 	}
@@ -346,10 +347,10 @@ func TestSandboxTryCommandRunsATrial(t *testing.T) {
 	_, state := sandboxTryState(t)
 	t.Setenv("PATH", "/usr/bin:/bin")
 	var out bytes.Buffer
-	ctx := NewWriterReplCommandContext(&appconfig.Config{}, state, &out)
+	ctx := commands.NewWriterReplCommandContext(&appconfig.Config{}, state, &out)
 	// The no-op sandbox cannot be observed, so the trial runs and says so;
 	// the command keeps its quoting.
-	if _, _, err := DefaultReplCommands.Dispatch(`/sandbox try  printf '%s  %s' a b; exit 3`, ctx); err != nil {
+	if _, _, err := commands.DefaultReplCommands.Dispatch(`/sandbox try  printf '%s  %s' a b; exit 3`, ctx); err != nil {
 		t.Fatal(err)
 	}
 	got := out.String()
@@ -361,7 +362,7 @@ func TestSandboxTryCommandRunsATrial(t *testing.T) {
 
 	state.SandboxProfile = nil
 	out.Reset()
-	if _, _, err := DefaultReplCommands.Dispatch("/sandbox try make", ctx); err != nil {
+	if _, _, err := commands.DefaultReplCommands.Dispatch("/sandbox try make", ctx); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(out.String(), "relaunch with --sandbox default") {
@@ -416,7 +417,7 @@ func TestSandboxTryDialog(t *testing.T) {
 	}
 
 	r.model.mu.Lock()
-	r.openSandboxTry(try)
+	r.OpenSandboxTry(try)
 	r.model.mu.Unlock()
 	d := r.model.modal.sandboxTry
 	if got := paint(); !strings.Contains(got, "trial 1 running") {
@@ -484,7 +485,7 @@ func TestSandboxTryDialog(t *testing.T) {
 		return tools.TrialResult{}, ctx.Err()
 	}
 	r.model.mu.Lock()
-	r.openSandboxTry(try)
+	r.OpenSandboxTry(try)
 	r.model.mu.Unlock()
 	<-started
 	clearTranscriptForTest(r.model)

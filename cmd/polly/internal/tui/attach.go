@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"fmt"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/commands"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnui"
 	"regexp"
 	"strconv"
@@ -191,53 +192,6 @@ func trimPromptPathPunctuation(word string) string {
 	return strings.TrimLeft(strings.TrimRight(word, ".,;:!?)]}>\"'`"), "([{<\"'`")
 }
 
-// splitDroppedPaths splits text into the path tokens a terminal drag-drop
-// produces: plain, single- or double-quoted, or backslash-escaped-space paths,
-// separated by whitespace. It returns nil when the text has quoting problems;
-// whether the tokens are actually image paths is the caller's question.
-func splitDroppedPaths(text string) []string {
-	var paths []string
-	runes := []rune(text)
-	i := 0
-	for i < len(runes) {
-		switch r := runes[i]; {
-		case r == ' ' || r == '\t' || r == '\n' || r == '\r':
-			i++
-		case r == '\'' || r == '"':
-			quote := r
-			end := i + 1
-			for end < len(runes) && runes[end] != quote {
-				end++
-			}
-			if end >= len(runes) {
-				return nil
-			}
-			paths = append(paths, string(runes[i+1:end]))
-			i = end + 1
-		default:
-			var b strings.Builder
-			for i < len(runes) {
-				r := runes[i]
-				if r == ' ' || r == '\t' || r == '\n' || r == '\r' {
-					break
-				}
-				// Only an escaped blank is unescaped: that is what terminals
-				// emit for dropped paths with spaces. Any other backslash is
-				// path data (Windows separators).
-				if r == '\\' && i+1 < len(runes) && (runes[i+1] == ' ' || runes[i+1] == '\t') {
-					b.WriteRune(runes[i+1])
-					i += 2
-					continue
-				}
-				b.WriteRune(r)
-				i++
-			}
-			paths = append(paths, b.String())
-		}
-	}
-	return paths
-}
-
 // pastedImageAttachments interprets a bracketed paste as a terminal drag-drop:
 // it converts only when the entire paste is nothing but existing local image
 // paths. Prose that merely contains a path stays text. Caller must hold m.mu.
@@ -245,7 +199,7 @@ func (m *replModel) pastedImageAttachments(text string) []style.Image {
 	if strings.TrimSpace(text) == "" {
 		return nil
 	}
-	paths := splitDroppedPaths(text)
+	paths := commands.SplitDroppedPaths(text)
 	if len(paths) == 0 || len(paths) > MaxPromptAttachments {
 		return nil
 	}

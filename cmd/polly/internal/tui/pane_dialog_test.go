@@ -94,7 +94,7 @@ func TestSetupFormFloatsFocusedWithFullBleedHitsPasteThemeAndApply(t *testing.T)
 
 	// /setup opens centered with focus=true, never touches r.model.modal.
 	r.model.mu.Lock()
-	r.openSetupForm()
+	r.OpenSetupForm()
 	r.model.mu.Unlock()
 	if r.model.modal != nil {
 		t.Fatal("Setup opened over polly's own screen")
@@ -124,7 +124,7 @@ func TestSetupFormFloatsFocusedWithFullBleedHitsPasteThemeAndApply(t *testing.T)
 	// Re-running /keys focuses existing Setup window on the Key field without
 	// opening a second floating window.
 	r.model.mu.Lock()
-	r.openKeyManager()
+	r.OpenKeyManager()
 	r.model.mu.Unlock()
 	if fake.floated() != 1 || f.focus != formFieldKey {
 		t.Fatalf("/keys opened %d floats, focus=%d, want 1 float on key field", fake.floated(), f.focus)
@@ -201,7 +201,7 @@ func TestSetupFormFloatsFocusedWithFullBleedHitsPasteThemeAndApply(t *testing.T)
 	// Host closing the window (e.lost) restores previewed theme and does NOT
 	// steal focus back to polly.
 	r.model.mu.Lock()
-	r.openSetupForm()
+	r.OpenSetupForm()
 	r.model.mu.Unlock()
 	p2, _ := floatScreen(t, r, floatSetup, 92, 14)
 	r.focusModelForm(p2.panel.modal.modelForm, formFieldTheme)
@@ -219,7 +219,7 @@ func TestSetupFormFloatsFocusedWithFullBleedHitsPasteThemeAndApply(t *testing.T)
 
 	// Enter applies changes, closes Setup, and returns focus to polly.
 	r.model.mu.Lock()
-	r.openSetupForm()
+	r.OpenSetupForm()
 	r.model.mu.Unlock()
 	p3, _ := floatScreen(t, r, floatSetup, 92, 14)
 	p3.panel.modal.modelForm.model.SetText("gpt-5-pro")
@@ -242,7 +242,7 @@ func TestDialogFallbackPopupHostAndStartupPromotion(t *testing.T) {
 	fake := hostPanes(t, r)
 	fake.setErr(errors.New("no floating panes"))
 	r.model.mu.Lock()
-	r.openSetupForm()
+	r.OpenSetupForm()
 	built := r.panes.floatOf(floatSetup).panel.modal
 	r.model.mu.Unlock()
 	pumpUI(t, r, func() bool { return r.panes.floatless && r.model.modal != nil })
@@ -263,7 +263,7 @@ func TestDialogFallbackPopupHostAndStartupPromotion(t *testing.T) {
 	rPop.panes.floatless = true
 	rPop.panes.events = make(chan paneEvent, 32)
 	rPop.model.mu.Lock()
-	rPop.openSetupForm()
+	rPop.OpenSetupForm()
 	rPop.model.mu.Unlock()
 	if rPop.model.modal != nil {
 		t.Fatal("PopupHost fell back to r.model.modal")
@@ -296,7 +296,7 @@ func TestDialogFallbackPopupHostAndStartupPromotion(t *testing.T) {
 	popHost.popupErr = errors.New("unknown command: display-popup")
 	popHost.popMu.Unlock()
 	rPop.model.mu.Lock()
-	rPop.openSetupForm()
+	rPop.OpenSetupForm()
 	rPop.model.mu.Unlock()
 	pumpUI(t, rPop, func() bool { return rPop.panes.popupless && rPop.model.modal != nil })
 	if rPop.model.modal.modelForm == nil || rPop.panes.floatOf(floatSetup) != nil {
@@ -308,7 +308,7 @@ func TestDialogFallbackPopupHostAndStartupPromotion(t *testing.T) {
 	rStart := newTabTestREPL(t, testOpenMemoryStore(t, nil), "root")
 	rStart.panes.events = make(chan paneEvent, 32)
 	rStart.model.mu.Lock()
-	rStart.openSetupForm()
+	rStart.OpenSetupForm()
 	startupModal := rStart.model.modal
 	startupModal.modelForm.startupPending = true
 	rStart.model.mu.Unlock()
@@ -324,7 +324,7 @@ func TestDialogFallbackPopupHostAndStartupPromotion(t *testing.T) {
 	rTouched := newTabTestREPL(t, testOpenMemoryStore(t, nil), "root")
 	rTouched.panes.events = make(chan paneEvent, 32)
 	rTouched.model.mu.Lock()
-	rTouched.openSetupForm()
+	rTouched.OpenSetupForm()
 	rTouched.model.modal.modelForm.startupPending = true
 	rTouched.handleModalEvent(ui.Event{Type: ui.KeyboardEvent, ID: "<Down>"})
 	rTouched.model.mu.Unlock()
@@ -345,7 +345,7 @@ func TestSessionsHostedRenameFocusDisciplineAndDockableSidebar(t *testing.T) {
 
 	// Opens centered with focus=true.
 	r.model.mu.Lock()
-	r.openSessionsPicker()
+	r.OpenSessionsPicker()
 	r.model.mu.Unlock()
 	if r.model.modal != nil {
 		t.Fatal("Sessions opened over polly's own screen")
@@ -394,7 +394,7 @@ func TestSessionsHostedRenameFocusDisciplineAndDockableSidebar(t *testing.T) {
 	// Picking an already-open in-process tab switches to it and DOES return
 	// focus to polly.
 	r.model.mu.Lock()
-	r.openSessionsPicker()
+	r.OpenSessionsPicker()
 	r.model.mu.Unlock()
 	p2, _ := floatScreen(t, r, floatSessions, 76, 16)
 	for _, ch := range "beside" {
@@ -412,7 +412,7 @@ func TestSessionsHostedRenameFocusDisciplineAndDockableSidebar(t *testing.T) {
 	// Alt-P docks Sessions as a persistent sidebar and saves "sessions" to
 	// POLLYTOOL_PANES.
 	r.model.mu.Lock()
-	r.openSessionsPicker()
+	r.OpenSessionsPicker()
 	r.model.mu.Unlock()
 	p3, _ := floatScreen(t, r, floatSessions, 76, 16)
 	floatKey(r, p3, "<M-p>")
@@ -444,7 +444,7 @@ func TestSessionsHostedRenameFocusDisciplineAndDockableSidebar(t *testing.T) {
 	// is enabled.
 	r.panes.listless = false
 	r.model.mu.Lock()
-	r.openSessionsPicker()
+	r.OpenSessionsPicker()
 	r.model.mu.Unlock()
 	if fake.listed() != 0 {
 		t.Fatalf("/sessions with docked sidebar called PromptHost %d times", fake.listed())
@@ -499,7 +499,7 @@ func TestOwnScreenDockableSessionsSidebar(t *testing.T) {
 
 	// Initially opens as centered in-TUI modal.
 	r.model.mu.Lock()
-	r.openSessionsPicker()
+	r.OpenSessionsPicker()
 	r.model.mu.Unlock()
 	if r.model.modal == nil || r.model.modal.sessions == nil {
 		t.Fatal("Sessions did not open as in-TUI modal on plain terminal")
@@ -521,7 +521,7 @@ func TestOwnScreenDockableSessionsSidebar(t *testing.T) {
 	}
 	// Re-running /sessions focuses it again; Alt-P undocks back to modal.
 	r.model.mu.Lock()
-	r.openSessionsPicker()
+	r.OpenSessionsPicker()
 	r.model.mu.Unlock()
 	if r.focusedOwnWindow() != sidebar {
 		t.Fatal("/sessions did not refocus own-screen docked sidebar")
@@ -597,7 +597,7 @@ func TestThemeHelpLoginAndAskOwnHostedDialogs(t *testing.T) {
 	useFakeLoginFlow(t, flow)
 	r.openURL = func(string) error { return nil }
 	r.model.mu.Lock()
-	r.openLogin("codex", false)
+	r.OpenLogin("codex", false)
 	r.model.mu.Unlock()
 	lp, lScreen := floatScreen(t, r, floatLogin, 90, 16)
 	if !strings.Contains(screenText(t, lScreen), "Sign in to") {
@@ -619,7 +619,7 @@ func TestThemeHelpLoginAndAskOwnHostedDialogs(t *testing.T) {
 	flow2, _ := fakeLoginFlow(browser2, nil)
 	useFakeLoginFlow(t, flow2)
 	r.model.mu.Lock()
-	r.openLogin("codex", false)
+	r.OpenLogin("codex", false)
 	r.model.mu.Unlock()
 	floatScreen(t, r, floatLogin, 90, 16)
 	browser2.finish(testAccount)
@@ -636,7 +636,7 @@ func TestThemeHelpLoginAndAskOwnHostedDialogs(t *testing.T) {
 	plan := progressFixture()
 	r.model.setPlanProgress(plan, plan.Todos)
 	r.model.mu.Lock()
-	r.openTodoPanel()
+	r.OpenTodoPanel()
 	r.model.mu.Unlock()
 	todo, _ := floatScreen(t, r, floatChecklist, 44, 10)
 	beforeTodoSpot := todo.spot

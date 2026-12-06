@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/commands"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/engine"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/host"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnui"
@@ -356,7 +357,7 @@ func (r *managedREPL) startQueued(ctx context.Context, tab *replTab, runTurn tur
 		// handleEvent); requestQuit does not, so release before quitting.
 		handled, quit := r.runCommandOn(tab, text)
 		if !handled {
-			m.appendNoticeLine(DefaultReplCommands.unknownCommandNotice(text))
+			m.appendNoticeLine(commands.DefaultReplCommands.UnknownCommandNotice(text))
 		}
 		if m.busy {
 			// The command submitted a turn; give it its goroutine.

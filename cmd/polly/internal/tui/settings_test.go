@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/commands"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/engine"
 	"reflect"
 	"slices"
@@ -12,25 +13,25 @@ import (
 
 func TestPreferenceShortcutsAreCompatibilityOnly(t *testing.T) {
 	for _, name := range []string{"/effort", "/fast", "/keys", "/model"} {
-		if _, ok := DefaultReplCommands.get(name); !ok {
+		if _, ok := commands.DefaultReplCommands.Get(name); !ok {
 			t.Fatalf("compatibility command %s no longer dispatches", name)
 		}
-		if slices.Contains(DefaultReplCommands.commandNames(), name) {
+		if slices.Contains(commands.DefaultReplCommands.CommandNames(), name) {
 			t.Fatalf("compatibility command %s is advertised", name)
 		}
 		for _, markup := range []bool{false, true} {
-			if help := strings.Join(DefaultReplCommands.helpLinesStyled(markup), "\n"); strings.Contains(help, name) {
+			if help := strings.Join(commands.DefaultReplCommands.HelpLinesStyled(markup), "\n"); strings.Contains(help, name) {
 				t.Fatalf("help advertises %s: %q", name, help)
 			}
 		}
 	}
 	openedKeys := false
-	dispatchDefaultCommandForTest(t, "/keys", &ReplCommandContext{managed: &testManagedCommandUI{onOpenKeyManager: func() { openedKeys = true }}})
+	dispatchDefaultCommandForTest(t, "/keys", &commands.ReplCommandContext{Managed: &testManagedCommandUI{onOpenKeyManager: func() { openedKeys = true }}})
 	if !openedKeys {
 		t.Fatal("/keys no longer opens the setup form at the key override")
 	}
 	openedSetup := false
-	dispatchDefaultCommandForTest(t, "/model", &ReplCommandContext{managed: &testManagedCommandUI{onOpenSetupForm: func() { openedSetup = true }}})
+	dispatchDefaultCommandForTest(t, "/model", &commands.ReplCommandContext{Managed: &testManagedCommandUI{onOpenSetupForm: func() { openedSetup = true }}})
 	if !openedSetup {
 		t.Fatal("/model no longer routes through /setup")
 	}
@@ -87,13 +88,13 @@ func TestPreferenceChangesRejectInvalidValuesAndFailedSaves(t *testing.T) {
 			r.state = &engine.ConversationState{Session: testAcquireSession(t, store, "settings-failure"), Settings: initial}
 			ctx := newManagedReplCommandContext(r)
 			applied := 0
-			ctx.managed = &testManagedCommandUI{onSettingsApplied: func(bool) { applied++ }}
+			ctx.Managed = &testManagedCommandUI{onSettingsApplied: func(bool) { applied++ }}
 			var err error
 			if viaSetup {
 				// The valid draft model must not land if the host is invalid.
 				err = r.applySetupSessionSettings("openai/gpt-5.4", "example/turbo", "high", 0, nil)
 			} else {
-				_, err = applyAndPersistSetting(ctx, "modelhost", "invalid host")
+				_, err = commands.ApplyAndPersistSetting(ctx, "modelhost", "invalid host")
 			}
 			if err == nil || !reflect.DeepEqual(r.state.Settings, initial) || applied != 0 {
 				t.Fatalf("invalid change: err=%v settings=%+v applied=%d", err, r.state.Settings, applied)
@@ -104,7 +105,7 @@ func TestPreferenceChangesRejectInvalidValuesAndFailedSaves(t *testing.T) {
 			if viaSetup {
 				err = r.applySetupSessionSettings("openai/gpt-5.4", "", "high", 0, nil)
 			} else {
-				_, err = applyAndPersistSetting(ctx, "model", "openai/gpt-5.4")
+				_, err = commands.ApplyAndPersistSetting(ctx, "model", "openai/gpt-5.4")
 			}
 			if err == nil || !strings.Contains(err.Error(), "settings unchanged: saving to this session failed") || !reflect.DeepEqual(r.state.Settings, initial) || applied != 0 {
 				t.Fatalf("failed save: err=%v settings=%+v applied=%d", err, r.state.Settings, applied)
@@ -117,9 +118,9 @@ func TestPreferenceChangesRejectInvalidValuesAndFailedSaves(t *testing.T) {
 }
 
 func TestSetWithoutStorageDoesNotClaimASave(t *testing.T) {
-	ctx := &ReplCommandContext{settings: &appconfig.Settings{}}
+	ctx := &commands.ReplCommandContext{Settings: &appconfig.Settings{}}
 	got := strings.Join(dispatchDefaultCommandForTest(t, "/set temp 1.0", ctx), "\n")
-	if ctx.settings.Temperature != 1 || !strings.Contains(got, "applied for this run; no session to save") {
-		t.Fatalf("unstored change scope: settings=%+v reply=%q", ctx.settings, got)
+	if ctx.Settings.Temperature != 1 || !strings.Contains(got, "applied for this run; no session to save") {
+		t.Fatalf("unstored change scope: settings=%+v reply=%q", ctx.Settings, got)
 	}
 }

@@ -131,9 +131,9 @@ func (f *modelForm) wipe() {
 
 // openSetupForm opens the setup form: the first run with nothing configured,
 // --setup, /setup, or clicking the model in the status bar.
-func (r *managedREPL) openSetupForm() { r.openSetupFormAt(formFieldProvider) }
+func (r *managedREPL) OpenSetupForm() { r.openSetupFormAt(formFieldProvider) }
 
-func (r *managedREPL) openKeyManager() { r.openSetupFormAt(formFieldKey) }
+func (r *managedREPL) OpenKeyManager() { r.openSetupFormAt(formFieldKey) }
 
 func (r *managedREPL) openSetupFormAt(focus int) {
 	clamped := max(formFieldProvider, min(formFieldSandbox, focus))

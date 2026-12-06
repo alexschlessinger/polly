@@ -616,19 +616,19 @@ func TestAHostWithoutFloatingWindowsStillDocks(t *testing.T) {
 
 	// A panel that floats does so on polly's own screen, with no word of it.
 	r.model.mu.Lock()
-	r.openTodoPanel()
+	r.OpenTodoPanel()
 	r.model.mu.Unlock()
 	if p := r.panes.floatOf(floatChecklist); p == nil || !p.own || fake.floated() != 0 || strings.Contains(notices(r), "unavailable") {
 		t.Fatalf("the checklist did not float on polly's own screen: %v\n%s", p, notices(r))
 	}
 	r.model.mu.Lock()
-	r.openTodoPanel()
+	r.OpenTodoPanel()
 	r.model.mu.Unlock()
 
 	// One the user keeps docked is still a pane of the host's.
 	r.panes.docks = map[floatKind]bool{floatChecklist: true}
 	r.model.mu.Lock()
-	r.openTodoPanel()
+	r.OpenTodoPanel()
 	r.model.mu.Unlock()
 	pumpUI(t, r, func() bool { return len(fake.docksOpened()) == 1 })
 	if p := r.panes.floatOf(floatChecklist); p == nil || p.own || !p.docked {

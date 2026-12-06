@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/commands"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/host"
 	"image"
 	"strings"
@@ -145,7 +146,7 @@ func (r *managedREPL) handleEventLocked(e ui.Event) bool {
 		if mouse, ok := e.Payload.(ui.Mouse); ok {
 			point := image.Pt(mouse.X, mouse.Y)
 			if point.In(m.todoLink) {
-				r.openTodoPanel()
+				r.OpenTodoPanel()
 				return false
 			}
 			if point.In(m.parentLink) {
@@ -153,11 +154,11 @@ func (r *managedREPL) handleEventLocked(e ui.Event) bool {
 				return false
 			}
 			if m.status.modelField.hit(mouse.X, mouse.Y, terminalHeight) {
-				r.openSetupForm()
+				r.OpenSetupForm()
 				return false
 			}
 			if m.status.sessionField.hit(mouse.X, mouse.Y, terminalHeight) {
-				r.openSessionsPicker()
+				r.OpenSessionsPicker()
 				return false
 			}
 			if m.status.agentsField.hit(mouse.X, mouse.Y, terminalHeight) {
@@ -165,7 +166,7 @@ func (r *managedREPL) handleEventLocked(e ui.Event) bool {
 				return false
 			}
 			if m.status.contextField.hit(mouse.X, mouse.Y, terminalHeight) {
-				r.openContextPopover()
+				r.OpenContextPopover()
 				return false
 			}
 			if r.openReferenceFilesAt(mouse.X, mouse.Y) {
@@ -302,6 +303,21 @@ type keyGroup struct {
 
 type keyHelpRow struct{ key, desc string }
 
+func init() {
+	commands.HelpKeyGroups = func() []commands.KeyHelpGroup {
+		out := make([]commands.KeyHelpGroup, 0, len(keyTable))
+		for _, g := range keyTable {
+			rows := g.helpRows()
+			helpRows := make([]commands.KeyHelpRow, len(rows))
+			for i, r := range rows {
+				helpRows[i] = commands.KeyHelpRow{Key: r.key, Desc: r.desc}
+			}
+			out = append(out, commands.KeyHelpGroup{Title: g.title, Rows: helpRows})
+		}
+		return out
+	}
+}
+
 // helpRows is the group's /keys rows: labeled bindings, then notes.
 func (g keyGroup) helpRows() []keyHelpRow {
 	rows := make([]keyHelpRow, 0, len(g.bindings)+len(g.notes))
@@ -413,7 +429,7 @@ func keyBindingGroups() []keyGroup {
 			scrollKey("", "", func(int) int { return 3 }, "<MouseWheelDown>"),
 			// Ctrl-G opens the root-session list.
 			action("Ctrl-G", "Open the sessions picker", composerPhase, func(r *managedREPL) {
-				r.openSessionsPicker()
+				r.OpenSessionsPicker()
 			}, "<C-g>"),
 		}, notes: []keyHelpRow{
 			{"Alt-1..9 Alt-] Alt-[", "Switch open sessions"},
@@ -501,7 +517,7 @@ func completeOrFocusInspector(r *managedREPL, _ keyContext) bool {
 	}
 	cur := m.ed.Text()
 	ctx := newManagedReplCommandContext(r)
-	if completed, matches, ok := DefaultReplCommands.complete(cur, ctx); ok {
+	if completed, matches, ok := commands.DefaultReplCommands.Complete(cur, ctx); ok {
 		if completed != cur {
 			m.ed.SetText(completed)
 		}

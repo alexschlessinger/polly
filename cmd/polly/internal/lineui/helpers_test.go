@@ -2,15 +2,13 @@ package lineui
 
 import (
 	"fmt"
-	"image"
-	"image/color"
-	"image/png"
-	"os"
 	"strings"
 	"testing"
 
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/style"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/testutil"
 	"github.com/alexschlessinger/pollytool/messages"
+	"github.com/alexschlessinger/pollytool/sessions"
 	ui "github.com/metaspartan/gotui/v5"
 )
 
@@ -30,21 +28,44 @@ func plainStyledText(s string) string {
 
 func writeImageFixture(t *testing.T, path string, width, height int) {
 	t.Helper()
-	img := image.NewNRGBA(image.Rect(0, 0, width, height))
-	for y := 0; y < height; y++ {
-		for x := 0; x < width; x++ {
-			img.SetNRGBA(x, y, color.NRGBA{R: uint8(20 * x), G: uint8(30 * y), B: 180, A: 255})
+	testutil.WriteImageFixture(t, path, width, height)
+}
+
+func portablePNGBase64Size(t *testing.T, encodedSize int) string {
+	t.Helper()
+	return testutil.PortablePNGBase64Size(t, encodedSize)
+}
+
+func testOpenDiskStore(t *testing.T, path string, metadata *sessions.Metadata) sessions.SessionStore {
+	t.Helper()
+	return testutil.OpenDiskStore(t, path, metadata)
+}
+
+func testAcquireSession(t *testing.T, store sessions.SessionStore, name string) sessions.Session {
+	t.Helper()
+	return testutil.AcquireSession(t, store, name)
+}
+
+func testAddMessages(t *testing.T, session sessions.Session, msgs []messages.ChatMessage) {
+	t.Helper()
+	testutil.AddMessages(t, session, msgs)
+}
+
+func testSessionHistory(t *testing.T, session sessions.Session) []messages.ChatMessage {
+	t.Helper()
+	return testutil.SessionHistory(t, session)
+}
+
+func carries(msgs []messages.ChatMessage, marker string) bool {
+	for _, msg := range msgs {
+		if strings.Contains(msg.Content, marker) {
+			return true
+		}
+		for _, part := range msg.Parts {
+			if strings.Contains(part.Text, marker) {
+				return true
+			}
 		}
 	}
-	file, err := os.Create(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := png.Encode(file, img); err != nil {
-		_ = file.Close()
-		t.Fatal(err)
-	}
-	if err := file.Close(); err != nil {
-		t.Fatal(err)
-	}
+	return false
 }

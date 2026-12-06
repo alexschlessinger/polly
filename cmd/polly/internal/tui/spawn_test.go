@@ -196,7 +196,7 @@ func TestSpawnCommandRefusesChildAndDropsClosedOrQuittingRequests(t *testing.T) 
 				defer func() { parent.state.Swarm = runtime }()
 			}
 			r.model.mu.Lock()
-			r.requestSpawnLocked(subagent.Request{Label: "Test agent", Task: "inspect", ReadOnly: true})
+			r.RequestSpawnLocked(subagent.Request{Label: "Test agent", Task: "inspect", ReadOnly: true})
 			r.model.mu.Unlock()
 			if mode == "quitting" {
 				r.quitting = true
@@ -233,7 +233,7 @@ func TestSpawnCommandStopInspectorAndCloseUseRuntime(t *testing.T) {
 		t.Fatal("background runtime not refreshed")
 	}
 	r.model.mu.Lock()
-	r.requestCloseTabLocked()
+	r.RequestCloseTabLocked()
 	r.model.mu.Unlock()
 	if r.closeTabRequest {
 		t.Fatal("allowed parent close while member active")
@@ -258,7 +258,7 @@ func TestSpawnCommandStopInspectorAndCloseUseRuntime(t *testing.T) {
 		t.Fatal("inspector stop changed parent navigation")
 	}
 	r.model.mu.Lock()
-	r.requestCloseTabLocked()
+	r.RequestCloseTabLocked()
 	r.model.mu.Unlock()
 	if !r.closeTabRequest {
 		t.Fatal("parent remains blocked after runtime stops")

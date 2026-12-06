@@ -34,7 +34,7 @@ type SetupDefaults struct {
 // of it. Only the environment can hold the other half: a saved line is one
 // write overwrites.
 func (d SetupDefaults) Check() error {
-	if d.SandboxPreset != "" && NoSandboxExported() {
+	if d.SandboxPreset != "" && noSandboxExported() {
 		return fmt.Errorf("%s is set in your environment, and a launch refuses to start with a sandbox policy and no sandbox; unset it or choose none", EnvVarNoSandbox)
 	}
 	return nil
@@ -128,7 +128,7 @@ func SaveSetupFromFlags(config *Config, client *llm.MultiPass, w io.Writer) erro
 		return err
 	}
 	if _, err := ResolveThemeSelection(config.Theme); err != nil {
-		return fmt.Errorf("theme %s: %w", ThemeDisplayPath(config.Theme), err)
+		return fmt.Errorf("theme %s: %w", themeDisplayPath(config.Theme), err)
 	}
 	defaults := SetupDefaults{
 		Model:    config.Launch.Model,
@@ -283,14 +283,14 @@ func (q *setupQuestions) run() error {
 		if v == "none" {
 			return nil
 		}
-		return ValidateSandboxPresetSpec(v)
+		return validateSandboxPresetSpec(v)
 	})
 	if err != nil {
 		return err
 	}
 	defaults := SetupDefaults{Model: model, Host: host, Endpoint: endpoint, Thinking: thinking, Theme: theme}
 	if preset != "none" {
-		defaults.SandboxPreset = ExpandSandboxPreset(preset)
+		defaults.SandboxPreset = expandSandboxPreset(preset)
 	}
 	notices, err := defaults.Write()
 	if err != nil {

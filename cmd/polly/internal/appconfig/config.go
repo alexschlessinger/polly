@@ -27,7 +27,7 @@ const DefaultSandboxPreset = sandbox.DefaultPresetSpec
 
 var (
 	ValidModelProviders = llm.ModelProviders()
-	ValidEmbedProviders = llm.EmbedProviders()
+	validEmbedProviders = llm.EmbedProviders()
 	// purgeCompanionFlags are the only flags --purge accepts alongside
 	// itself, each under every name cmd.LocalFlagNames reports it by: the
 	// primary name first, then aliases. The guard checks all of them and the
@@ -62,7 +62,7 @@ var ManagementFlags = []*ManagementFlag{
 
 // parseManagementFlag returns the management flag the command line gives,
 // with the context it names, or nil for a conversation.
-func ParseManagementFlag(cmd *cli.Command) (*ManagementFlag, string) {
+func parseManagementFlag(cmd *cli.Command) (*ManagementFlag, string) {
 	for _, flag := range ManagementFlags {
 		if flag.TakesName {
 			if name := cmd.String(flag.Name); name != "" {
@@ -73,6 +73,16 @@ func ParseManagementFlag(cmd *cli.Command) (*ManagementFlag, string) {
 		}
 	}
 	return nil, ""
+}
+
+// NormalizeCommandArgs treats the leading ask command like -p, leaving prompt
+// values and arguments to other commands untouched.
+func NormalizeCommandArgs(args []string) []string {
+	if len(args) > 1 && args[1] == "ask" {
+		args = append([]string(nil), args...)
+		args[1] = "-p"
+	}
+	return normalizeOptionalValueFlags(args)
 }
 
 func NewRootCommand(action cli.ActionFunc, subcommands ...*cli.Command) *cli.Command {
@@ -98,7 +108,7 @@ func NewRootCommand(action cli.ActionFunc, subcommands ...*cli.Command) *cli.Com
 // are read through the spec table; only runtime configuration is hand-listed.
 func ParseConfig(cmd *cli.Command) *Config {
 	config := &Config{
-		FlagTracker:     FlagTrackerFrom(cmd),
+		FlagTracker:     flagTrackerFrom(cmd),
 		Stream:          cmd.Bool("stream"),
 		SwarmConcurrent: cmd.Int("swarm-concurrent"), SwarmExecutions: cmd.Int("swarm-executions"), SwarmDirectory: cmd.String("swarm-directory"), SwarmApplyTimeout: cmd.Duration("swarm-apply-timeout"),
 		// Runtime configuration
@@ -155,10 +165,10 @@ func ParseConfig(cmd *cli.Command) *Config {
 	if !sandboxPolicyGiven(cmd, config) {
 		config.NoSandbox = true
 	} else {
-		config.SandboxPreset = ExpandSandboxPreset(config.SandboxPreset)
+		config.SandboxPreset = expandSandboxPreset(config.SandboxPreset)
 	}
-	config.Management, config.ManagementArg = ParseManagementFlag(cmd)
-	config.Backend = ParseBackendConfig(cmd)
+	config.Management, config.ManagementArg = parseManagementFlag(cmd)
+	config.Backend = parseBackendConfig(cmd)
 	for _, spec := range SettingSpecs {
 		if spec.FromCmd != nil {
 			spec.FromCmd(&config.Launch, cmd)
@@ -173,7 +183,7 @@ func LoadAPIKeys() map[string]string {
 	return llm.LoadAPIKeysFromEnv()
 }
 
-func DefineFlagsWithGroups(tracker *FlagTracker) ([]cli.Flag, []cli.MutuallyExclusiveFlags) {
+func DefineFlagsWithGroups(tracker *flagTracker) ([]cli.Flag, []cli.MutuallyExclusiveFlags) {
 	if tracker == nil {
 		tracker = NewFlagTracker()
 	}
@@ -206,7 +216,7 @@ func DefineFlagsWithGroups(tracker *FlagTracker) ([]cli.Flag, []cli.MutuallyExcl
 		ThemeConfigFlags(tracker),
 		headlessConfigFlags(tracker),
 		loginConfigFlags(),
-		BackendConfigFlags(tracker),
+		backendConfigFlags(tracker),
 	)
 
 	return flags, []cli.MutuallyExclusiveFlags{
@@ -227,7 +237,7 @@ func DefineFlagsWithGroups(tracker *FlagTracker) ([]cli.Flag, []cli.MutuallyExcl
 	}
 }
 
-func ModelConfigFlags(tracker *FlagTracker) []cli.Flag {
+func ModelConfigFlags(tracker *flagTracker) []cli.Flag {
 	return []cli.Flag{
 		&cli.BoolFlag{Name: "setup", Usage: "Choose and save the default provider, model, key, endpoint, reasoning effort, theme, and sandbox: a form in the TUI, questions in other terminals; with --model, --effort, --theme and --sandbox or --nosandbox all given, saves them and exits"},
 		&cli.StringFlag{Name: "modelhost", Usage: "Pin an OpenRouter upstream host (automatic clears)", Sources: tracker.EnvDefault(EnvVarModelHost)},
@@ -301,7 +311,7 @@ func ModelConfigFlags(tracker *FlagTracker) []cli.Flag {
 	}
 }
 
-func apiConfigFlags(tracker *FlagTracker) []cli.Flag {
+func apiConfigFlags(tracker *flagTracker) []cli.Flag {
 	return []cli.Flag{
 		&cli.StringFlag{
 			Name:    "baseurl",
@@ -312,7 +322,7 @@ func apiConfigFlags(tracker *FlagTracker) []cli.Flag {
 	}
 }
 
-func skillConfigFlags(tracker *FlagTracker, listSkillsFlag *cli.BoolFlag) []cli.Flag {
+func skillConfigFlags(tracker *flagTracker, listSkillsFlag *cli.BoolFlag) []cli.Flag {
 	return []cli.Flag{
 		&cli.StringSliceFlag{
 			Name:    "skilldir",
@@ -332,7 +342,7 @@ func skillConfigFlags(tracker *FlagTracker, listSkillsFlag *cli.BoolFlag) []cli.
 	}
 }
 
-func toolConfigFlags(tracker *FlagTracker) []cli.Flag {
+func toolConfigFlags(tracker *flagTracker) []cli.Flag {
 	return []cli.Flag{
 		&cli.StringSliceFlag{
 			Name:    "tool",
@@ -349,7 +359,7 @@ func toolConfigFlags(tracker *FlagTracker) []cli.Flag {
 	}
 }
 
-func inputConfigFlags(tracker *FlagTracker) []cli.Flag {
+func inputConfigFlags(tracker *flagTracker) []cli.Flag {
 	return []cli.Flag{
 		&cli.StringFlag{
 			Name:    "prompt",
@@ -374,7 +384,7 @@ func inputConfigFlags(tracker *FlagTracker) []cli.Flag {
 	}
 }
 
-func contextManagementFlags(tracker *FlagTracker) []cli.Flag {
+func contextManagementFlags(tracker *flagTracker) []cli.Flag {
 	return []cli.Flag{
 		&cli.StringFlag{
 			Name:    "context",
@@ -398,7 +408,7 @@ func contextManagementFlags(tracker *FlagTracker) []cli.Flag {
 	}
 }
 
-func HistoryConfigFlags(tracker *FlagTracker) []cli.Flag {
+func HistoryConfigFlags(tracker *flagTracker) []cli.Flag {
 	return []cli.Flag{
 		&cli.IntFlag{
 			Name:        "maxcontext",
@@ -411,7 +421,7 @@ func HistoryConfigFlags(tracker *FlagTracker) []cli.Flag {
 			Name:      "compactmodel",
 			Usage:     "Model that summarizes the conversation when it outgrows the context limit (provider/model; auto = the session model)",
 			Sources:   tracker.EnvDefault("POLLYTOOL_COMPACTMODEL"),
-			Validator: ValidateCompactModel,
+			Validator: validateCompactModel,
 		},
 	}
 }
@@ -426,19 +436,19 @@ func approvalConfigFlags() []cli.Flag {
 	}
 }
 
-func sandboxConfigFlags(tracker *FlagTracker) []cli.Flag {
+func sandboxConfigFlags(tracker *flagTracker) []cli.Flag {
 	return []cli.Flag{
 		&cli.StringFlag{
 			Name:      "agent-sandbox",
 			Usage:     "Sandbox children under this preset even when the parent is unsandboxed; per-agent policies can only tighten it (e.g. workspace+private-home)",
-			Sources:   tracker.EnvDefault(EnvVarAgentSandbox),
+			Sources:   tracker.EnvDefault(envVarAgentSandbox),
 			Validator: tools.ValidateAgentSandboxPreset,
 		},
 		&cli.StringFlag{
 			Name:      "sandbox",
 			Usage:     "Sandbox tool commands under this preset: base, readonly, workspace, git, net, ssh, sshkeys, rex, private-home — join with + (e.g. " + DefaultSandboxPreset + "); git requires workspace. Unset runs them unsandboxed",
 			Sources:   tracker.EnvDefault(EnvVarSandbox),
-			Validator: ValidateSandboxPresetSpec,
+			Validator: validateSandboxPresetSpec,
 		},
 		&cli.BoolFlag{
 			Name:    "nosandbox",
@@ -487,7 +497,7 @@ func sandboxConfigFlags(tracker *FlagTracker) []cli.Flag {
 // canonical form reaches the policy, the posture and the saved configuration.
 // "default" and a spec that names nothing at all are input spellings of the
 // standard preset, never what a launch reports it runs under.
-func ExpandSandboxPreset(spec string) string {
+func expandSandboxPreset(spec string) string {
 	if strings.TrimSpace(spec) == "" {
 		return DefaultSandboxPreset
 	}
@@ -500,7 +510,7 @@ func ExpandSandboxPreset(spec string) string {
 	return strings.Join(parts, "+")
 }
 
-func ValidateSandboxPresetSpec(spec string) error {
+func validateSandboxPresetSpec(spec string) error {
 	if strings.TrimSpace(spec) == "" {
 		return nil
 	}
@@ -545,7 +555,7 @@ func sandboxPolicyGiven(cmd *cli.Command, config *Config) bool {
 // Only the environment counts: a configuration file's line is one the setup
 // form writes over, while an exported variable outlives the save and would
 // meet a saved policy at the next launch, which refuses the pair.
-func NoSandboxExported() bool {
+func noSandboxExported() bool {
 	value, ok := os.LookupEnv(EnvVarNoSandbox)
 	if !ok {
 		return false
@@ -577,7 +587,7 @@ func ValidateSandboxFlagCombination(cmd *cli.Command, config *Config) error {
 // headlessConfigFlags are the off-screen shot run's own flags: they describe
 // how a frame is captured, never what goes into a session, so they have no
 // settingSpecs row and no session record.
-func headlessConfigFlags(tracker *FlagTracker) []cli.Flag {
+func headlessConfigFlags(tracker *flagTracker) []cli.Flag {
 	return []cli.Flag{
 		&cli.StringFlag{
 			Name:    "shot-script",
@@ -598,7 +608,7 @@ func headlessConfigFlags(tracker *FlagTracker) []cli.Flag {
 	}
 }
 
-func outputConfigFlags(tracker *FlagTracker) []cli.Flag {
+func outputConfigFlags(tracker *flagTracker) []cli.Flag {
 	return []cli.Flag{
 		&cli.BoolFlag{Name: "stream", Usage: "Stream one-shot assistant text immediately (default: emit the settled answer)", Sources: tracker.EnvDefault("POLLYTOOL_STREAM")},
 		&cli.IntFlag{Name: "swarm-concurrent", Value: 32, Usage: "Maximum concurrent child executions", Sources: tracker.EnvDefault("POLLYTOOL_SWARM_CONCURRENT")},
@@ -621,12 +631,12 @@ func outputConfigFlags(tracker *FlagTracker) []cli.Flag {
 	}
 }
 
-func newThinkingFlag(tracker *FlagTracker) *cli.StringFlag {
+func newThinkingFlag(tracker *flagTracker) *cli.StringFlag {
 	return &cli.StringFlag{
 		Name: "effort",
 		// --thinking was this flag's name; it still parses, and the help
 		// text lists it alongside --effort.
-		Aliases: []string{EffortFormerKey},
+		Aliases: []string{effortFormerKey},
 		Usage:   "Reasoning effort: " + llm.ThinkingEffortForms(),
 		Value:   DefaultThinkingEffort,
 		Sources: tracker.EnvDefault(EnvVarEffort, EnvVarThinking),
@@ -637,7 +647,7 @@ func newThinkingFlag(tracker *FlagTracker) *cli.StringFlag {
 	}
 }
 
-func newSpeedFlag(tracker *FlagTracker) *cli.StringFlag {
+func newSpeedFlag(tracker *flagTracker) *cli.StringFlag {
 	return &cli.StringFlag{
 		Name:    "speed",
 		Usage:   "Processing speed: `default|fast|ultrafast` (paid tiers depend on the model)",
@@ -772,8 +782,8 @@ func ValidateModel(model string) error {
 
 // validateCompactModel accepts a provider/model, or auto (or nothing) for the
 // session model.
-func ValidateCompactModel(model string) error {
-	return ValidateModel(CompactModelValue(model))
+func validateCompactModel(model string) error {
+	return ValidateModel(compactModelValue(model))
 }
 
 // validateCompactModelAccess refuses a compaction model the session cannot
@@ -781,7 +791,7 @@ func ValidateCompactModel(model string) error {
 // that cannot be made only costs headroom, but it would fail on every turn
 // that compacts.
 func ValidateCompactModelAccess(env SettingContext, _ *Settings, value string) error {
-	model := CompactModelValue(value)
+	model := compactModelValue(value)
 	if model == "" || env.Session == nil {
 		return nil
 	}
@@ -796,7 +806,7 @@ func ValidateCompactModelAccess(env SettingContext, _ *Settings, value string) e
 
 // compactModelValue is the compaction model a setting names: auto is the
 // session model, which the agent takes as empty.
-func CompactModelValue(model string) string {
+func compactModelValue(model string) string {
 	if strings.EqualFold(model, "auto") {
 		return ""
 	}
@@ -804,7 +814,7 @@ func CompactModelValue(model string) string {
 }
 
 func ValidateEmbedModel(model string) error {
-	return validateModelWithProviders(model, ValidEmbedProviders, "openai/text-embedding-3-large")
+	return validateModelWithProviders(model, validEmbedProviders, "openai/text-embedding-3-large")
 }
 
 func validateModelWithProviders(model string, providers []string, example string) error {
@@ -828,10 +838,10 @@ func validateModelWithProviders(model string, providers []string, example string
 // outside reports whether v lies outside [lo, hi]. NaN, which every
 // comparison answers false, counts as outside: a range check written as
 // v < lo || v > hi would let it through to fail later as unencodable JSON.
-func Outside(v, lo, hi float64) bool { return !(v >= lo && v <= hi) }
+func outside(v, lo, hi float64) bool { return !(v >= lo && v <= hi) }
 
 func ValidateTemperature(temp float64) error {
-	if Outside(temp, 0, 2) {
+	if outside(temp, 0, 2) {
 		return fmt.Errorf("temperature must be between 0.0 and 2.0, got %.1f", temp)
 	}
 	return nil
@@ -839,7 +849,7 @@ func ValidateTemperature(temp float64) error {
 
 // samplingFlag declares a sampling control's flag; its environment default is
 // POLLYTOOL_<NAME>.
-func samplingFlag(tracker *FlagTracker, name, usage string, validate func(float64) error) *cli.Float64Flag {
+func samplingFlag(tracker *flagTracker, name, usage string, validate func(float64) error) *cli.Float64Flag {
 	return &cli.Float64Flag{
 		Name:      name,
 		Usage:     usage,
@@ -849,7 +859,7 @@ func samplingFlag(tracker *FlagTracker, name, usage string, validate func(float6
 }
 
 func validateTopP(v float64) error {
-	if Outside(v, 0, 1) {
+	if outside(v, 0, 1) {
 		return fmt.Errorf("topp must be between 0 and 1, got %g", v)
 	}
 	return nil
@@ -863,14 +873,14 @@ func validateTopK(v float64) error {
 }
 
 func validateMinP(v float64) error {
-	if Outside(v, 0, 1) {
+	if outside(v, 0, 1) {
 		return fmt.Errorf("minp must be between 0 and 1, got %g", v)
 	}
 	return nil
 }
 
 func validatePresencePenalty(v float64) error {
-	if Outside(v, -2, 2) {
+	if outside(v, -2, 2) {
 		return fmt.Errorf("presencepenalty must be between -2 and 2, got %g", v)
 	}
 	return nil

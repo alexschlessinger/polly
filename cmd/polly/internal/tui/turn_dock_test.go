@@ -66,7 +66,7 @@ func TestSettledTurnRidesOnItsPromptRow(t *testing.T) {
 	if !strings.HasSuffix(line, "  34.0s") || len([]rune(line)) != 160 || header != "▸ Read stream.go" || strings.Contains(visible, "18.6k") || record == nil {
 		t.Fatalf("settled prompt row = %q, header = %q in %q", line, header, visible)
 	}
-	if got := m.lastTurnSummary(); got != "34.0s · 18.6k in / 1.2k out" {
+	if got := m.LastTurnSummary(); got != "34.0s · 18.6k in / 1.2k out" {
 		t.Fatalf("last turn summary = %q", got)
 	}
 }
@@ -451,7 +451,7 @@ func TestLastTurnSummaryShowsEstimatesAndCost(t *testing.T) {
 
 	tui.RecordTurnTokens(18600, 40, true)
 	tui.RecordTurnCost(0.0043210, true)
-	if got := m.lastTurnSummary(); got != "~18.6k in / 40 out · ~$0.004321" {
+	if got := m.LastTurnSummary(); got != "~18.6k in / 40 out · ~$0.004321" {
 		t.Fatalf("live summary = %q", got)
 	}
 	if live, _ := m.turnDockRow(160); strings.TrimSpace(plainStyledText(live)) != "" {
@@ -467,7 +467,7 @@ func TestLastTurnSummaryShowsEstimatesAndCost(t *testing.T) {
 	if first := strings.SplitN(shown(m, 160), "\n", 2)[0]; !strings.HasPrefix(first, "▎ explain ") || !strings.HasSuffix(first, "  34.0s") || m.turnTrailers.latest() != nil {
 		t.Fatalf("settled prompt row = %q, status row = %#v", first, m.turnTrailers.latest())
 	}
-	if got := m.lastTurnSummary(); got != "34.0s · 18.6k in / 1.2k out · $0.02" {
+	if got := m.LastTurnSummary(); got != "34.0s · 18.6k in / 1.2k out · $0.02" {
 		t.Fatalf("settled summary = %q", got)
 	}
 }
@@ -504,7 +504,7 @@ func TestTUIStatusBarAndLastTurnSummaryShowAggregateThroughputAndAgents(t *testi
 	}
 
 	// Live /context summary rolls up parent + agent totals and tok/s.
-	liveSummary := m.lastTurnSummary()
+	liveSummary := m.LastTurnSummary()
 	for _, want := range []string{"5.0k in / 600 out", "300 tok/s", "$0.07"} {
 		if !strings.Contains(liveSummary, want) {
 			t.Fatalf("live summary missing %q: %q", want, liveSummary)
@@ -514,7 +514,7 @@ func TestTUIStatusBarAndLastTurnSummaryShowAggregateThroughputAndAgents(t *testi
 	m.turnStarted = time.Now().Add(-10 * time.Second)
 	agg.Finish()
 	r.endTurn(nil)
-	settledSummary := m.lastTurnSummary()
+	settledSummary := m.LastTurnSummary()
 	for _, want := range []string{"10.0s", "5.0k in / 600 out", "300 tok/s", "$0.07"} {
 		if !strings.Contains(settledSummary, want) {
 			t.Fatalf("settled summary missing %q: %q", want, settledSummary)

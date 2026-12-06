@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/commands"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/engine"
 	"io"
 	"os"
@@ -135,7 +136,7 @@ func TestComposerEmptyReferencesRemainLiteral(t *testing.T) {
 				if msg.GetContent() != prompt || r.model.ed.Text() != "" || r.model.referencePreparing {
 					t.Fatalf("literal prompt changed: message=%q draft=%q", msg.GetContent(), r.model.ed.Text())
 				}
-				if _, ok := readComposerMetadata(msg); ok {
+				if _, ok := commands.ReadComposerMetadata(msg); ok {
 					t.Fatal("literal prompt acquired reference metadata")
 				}
 			}
@@ -368,7 +369,7 @@ func TestComposerMentionsRemainLiteralWhenFilesDoNotExist(t *testing.T) {
 			if pending.turn.userMessage.GetContent() != prompt {
 				t.Fatalf("literal prompt changed: %+v", pending.turn.userMessage)
 			}
-			if _, ok := readComposerMetadata(pending.turn.userMessage); ok {
+			if _, ok := commands.ReadComposerMetadata(pending.turn.userMessage); ok {
 				t.Fatal("unresolved mention recorded as attachment")
 			}
 		})
@@ -428,7 +429,7 @@ func TestComposerSkillActivatesOnlyAtExecution(t *testing.T) {
 	if len(runtime.ActivatedSkills()) != 0 {
 		t.Fatal("activated during preparation")
 	}
-	msg, err := ActivateComposerSkills(context.Background(), r.state, turn.userMessage)
+	msg, err := commands.ActivateComposerSkills(context.Background(), r.state, turn.userMessage)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -439,7 +440,7 @@ func TestComposerSkillActivatesOnlyAtExecution(t *testing.T) {
 	if !reflect.DeepEqual(md.ActiveSkills, []string{"review"}) {
 		t.Fatal("activation not persisted")
 	}
-	again, err := ActivateComposerSkills(context.Background(), r.state, msg.Clone())
+	again, err := commands.ActivateComposerSkills(context.Background(), r.state, msg.Clone())
 	if err != nil || !reflect.DeepEqual(msg, again) {
 		t.Fatalf("repeat changed message: %v", err)
 	}
@@ -525,8 +526,8 @@ func TestComposerPartialSkillFailureKeepsEarlierActivation(t *testing.T) {
 	}
 	r.state.SkillRuntime = runtime
 	msg := messages.ChatMessage{Role: messages.MessageRoleUser, Parts: []messages.ContentPart{{Type: "text", Text: "/review"}}}
-	writeComposerMetadata(&msg, composerMetadata{Version: 1, Draft: "/review", Skills: []string{"review", "missing"}})
-	_, err = ActivateComposerSkills(context.Background(), r.state, msg)
+	commands.WriteComposerMetadata(&msg, commands.ComposerMetadata{Version: 1, Draft: "/review", Skills: []string{"review", "missing"}})
+	_, err = commands.ActivateComposerSkills(context.Background(), r.state, msg)
 	if err == nil || !reflect.DeepEqual(runtime.ActivatedSkills(), []string{"review"}) {
 		t.Fatalf("partial activation: %v %v", runtime.ActivatedSkills(), err)
 	}
@@ -563,7 +564,7 @@ func TestComposerProviderReceivesFilesAndActivatedInstructions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	msg, err := ActivateComposerSkills(context.Background(), r.state, turn.userMessage)
+	msg, err := commands.ActivateComposerSkills(context.Background(), r.state, turn.userMessage)
 	if err != nil {
 		t.Fatal(err)
 	}

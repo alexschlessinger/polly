@@ -1199,7 +1199,7 @@ func TestRunCommandSessionCommands(t *testing.T) {
 	if len(r.model.transcript) != 1 || !strings.Contains(r.model.transcript[0].text, "cleared") {
 		t.Fatalf("/clear transcript = %v", r.model.transcript)
 	}
-	if got := r.model.lastTurnSummary(); got != "100 in / 20 out" {
+	if got := r.model.LastTurnSummary(); got != "100 in / 20 out" {
 		t.Fatalf("/clear changed last turn summary: %q", got)
 	}
 
@@ -1213,7 +1213,7 @@ func TestRunCommandSessionCommands(t *testing.T) {
 		t.Fatalf("/reset confirm left %d messages", got)
 	}
 	r.runCommand("/context text")
-	if joined := strings.Join(transcriptTexts(r.model), "\n"); strings.Contains(joined, "last turn:") || r.model.lastTurnSummary() != "" {
+	if joined := strings.Join(transcriptTexts(r.model), "\n"); strings.Contains(joined, "last turn:") || r.model.LastTurnSummary() != "" {
 		t.Fatalf("/reset confirm retained last turn usage: %q", joined)
 	}
 
@@ -1914,7 +1914,7 @@ func TestCompletedTurnMetricsMoveFromStatusToLastTurn(t *testing.T) {
 	if plain := plainStyledText(dock); plain != "  ✓ 15.5s" {
 		t.Errorf("completed dock = %q, want the outcome and time alone", plain)
 	}
-	if got := m.lastTurnSummary(); got != "15.5s · 1.2k in / 567 out" {
+	if got := m.LastTurnSummary(); got != "15.5s · 1.2k in / 567 out" {
 		t.Errorf("last turn summary = %q", got)
 	}
 	if len(m.transcript) != 0 {
@@ -1958,7 +1958,7 @@ func TestTurnTokensStayPerTurnInAttachedTrailers(t *testing.T) {
 	if history := plainStyledText(strings.Join(transcriptTexts(m), "\n")); strings.Contains(history, " in / ") {
 		t.Fatalf("transcript repeats token counts: %q", history)
 	}
-	if got := m.lastTurnSummary(); !strings.Contains(got, "800 in / 200 out") || strings.Contains(got, "1.2k") {
+	if got := m.LastTurnSummary(); !strings.Contains(got, "800 in / 200 out") || strings.Contains(got, "1.2k") {
 		t.Fatalf("last turn summary = %q", got)
 	}
 	if m.lastIn != 800 || m.lastOut != 200 {

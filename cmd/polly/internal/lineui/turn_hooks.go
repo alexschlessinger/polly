@@ -3,6 +3,7 @@ package lineui
 import (
 	"context"
 	"fmt"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/commands"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/engine"
 	"io"
 	"time"
@@ -62,11 +63,11 @@ func (ui *LineTurnUI) outputErrorLocked() error {
 
 // The first prompt on resume projects stored todos even without a plan. Later
 // prompts need only the mode; live progress uses the stderr activity channel.
-func LinePlanPrompt(ctx context.Context, c CommandSession, first bool) (string, error) {
-	if c == nil || c.State() == nil {
+func LinePlanPrompt(ctx context.Context, c *commands.ReplCommandContext, first bool) (string, error) {
+	if c == nil || c.State == nil {
 		return "> ", nil
 	}
-	state := c.State()
+	state := c.State
 	var p *sessions.Plan
 	var err error
 	if first {

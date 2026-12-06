@@ -80,7 +80,7 @@ type Config struct {
 	SwarmDirectory                   string
 	SwarmApplyTimeout                time.Duration
 	Launch                           Settings
-	FlagTracker                      *FlagTracker
+	FlagTracker                      *flagTracker
 
 	// Runtime configuration
 	Timeout       time.Duration

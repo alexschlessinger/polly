@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/commands"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/engine"
 	"strings"
 	"testing"
@@ -64,16 +65,16 @@ func TestSwarmIterationPauseRendersReasonAndResumesThroughCommand(t *testing.T) 
 	if row.agent.display() != want || row.agent.busy() || !strings.Contains(engine.SwarmInspectorText(s, nil, "members"), want) {
 		t.Fatalf("pause not visible: %+v", row.agent)
 	}
-	command := &ReplCommandContext{Ctx: ctx, state: &engine.ConversationState{Swarm: runtime}}
-	commands := newReplCommandRegistry()
-	registerSwarmCommands(commands) // Exercise the retained, currently disabled command.
+	command := &commands.ReplCommandContext{Ctx: ctx, State: &engine.ConversationState{Swarm: runtime}}
+	reg := commands.NewReplCommandRegistry()
+	commands.RegisterSwarmCommands(reg) // Exercise the retained, currently disabled command.
 	for _, suffix := range []string{"", " 0", " -1", " nope", " 1 extra"} {
-		_, _, err := commands.Dispatch("/swarm resume "+result.Session+suffix, command)
+		_, _, err := reg.Dispatch("/swarm resume "+result.Session+suffix, command)
 		if err == nil {
 			t.Fatalf("invalid/unfunded continuation %q succeeded", suffix)
 		}
 	}
-	if handled, _, err := commands.Dispatch("/swarm resume "+result.Session+" 1", command); err != nil || !handled {
+	if handled, _, err := reg.Dispatch("/swarm resume "+result.Session+" 1", command); err != nil || !handled {
 		t.Fatalf("resume: handled=%v err=%v", handled, err)
 	}
 	for runtime.HasActive() {

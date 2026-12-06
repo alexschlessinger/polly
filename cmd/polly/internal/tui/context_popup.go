@@ -65,7 +65,7 @@ type contextPopover struct {
 // openContextPopover shows the context popover in a window (see
 // repl_pane_float.go), which opening it again closes. Caller holds the
 // visible model's lock.
-func (r *managedREPL) openContextPopover() {
+func (r *managedREPL) OpenContextPopover() {
 	if r.closeFloat(floatContext) {
 		return
 	}
@@ -88,7 +88,7 @@ func (r *managedREPL) newContextModal() *replModal {
 			d.snapshot, err = engine.CollectContextSnapshot(ctx, r.config, r.state, history)
 		}
 		d.err = err
-		d.lastTurn = r.model.lastTurnSummary()
+		d.lastTurn = r.model.LastTurnSummary()
 		d.updateStatus(&r.model.status, r.state, now)
 		d.updateDetails(m)
 	}
@@ -104,7 +104,7 @@ func (d *contextPopover) wantsTick(now time.Time) bool {
 func (r *managedREPL) refreshContext(m *replModal, now time.Time, native bool) {
 	d := m.context
 	d.now, d.native = now, native
-	d.lastTurn = r.model.lastTurnSummary()
+	d.lastTurn = r.model.LastTurnSummary()
 	d.updateStatus(&r.model.status, r.state, now)
 	if d.pending != nil {
 		select {

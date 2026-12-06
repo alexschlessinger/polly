@@ -3,8 +3,8 @@ package main
 import (
 	"bytes"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/commands"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/engine"
-	"github.com/alexschlessinger/pollytool/cmd/polly/internal/tui"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -78,7 +78,7 @@ func TestResumePlanDefersExecutionRuntime(t *testing.T) {
 			}
 
 			var out bytes.Buffer
-			command := tui.NewWriterReplCommandContext(config, state, &out)
+			command := commands.NewWriterReplCommandContext(config, state, &out)
 			turns := 0
 			command.StartTurn = func(_ string, _ messages.ChatMessage) error {
 				turns++
@@ -89,7 +89,7 @@ func TestResumePlanDefersExecutionRuntime(t *testing.T) {
 			}
 			dispatch := func(input string) {
 				t.Helper()
-				if handled, _, err := tui.DefaultReplCommands.Dispatch(input, command); !handled || err != nil {
+				if handled, _, err := commands.DefaultReplCommands.Dispatch(input, command); !handled || err != nil {
 					t.Fatalf("%s: handled=%v err=%v", input, handled, err)
 				}
 			}

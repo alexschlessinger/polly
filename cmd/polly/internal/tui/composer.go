@@ -3,6 +3,7 @@ package tui
 import (
 	"bytes"
 	"fmt"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/commands"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/engine"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnui"
 	"io"
@@ -608,7 +609,7 @@ func (r *managedREPL) runComposerCommandLocked(trimmed string) bool {
 		return true
 	}
 	if !handled {
-		m.appendNoticeLine(DefaultReplCommands.unknownCommandNotice(trimmed))
+		m.appendNoticeLine(commands.DefaultReplCommands.UnknownCommandNotice(trimmed))
 	}
 	return false
 }
@@ -646,10 +647,10 @@ func (r *managedREPL) submitComposerLocked() bool {
 	if f := strings.Fields(trimmed); !strings.Contains(trimmed, "\n") && len(f) > 0 && strings.EqualFold(f[0], "/plan") && r.state.WorkspaceChangesPending() {
 		return r.runComposerCommandLocked(trimmed)
 	}
-	if r.state.WorkspaceChangesPending() && startupSafeCommand(trimmed) {
+	if r.state.WorkspaceChangesPending() && commands.StartupSafeCommand(trimmed) {
 		return r.runComposerCommandLocked(trimmed)
 	}
-	if !r.state.WorkspaceChangesPending() && (m.busy || r.opening != "") && DefaultReplCommands.busySafeCommand(trimmed) {
+	if !r.state.WorkspaceChangesPending() && (m.busy || r.opening != "") && commands.DefaultReplCommands.BusySafeCommand(trimmed) {
 		return r.runComposerCommandLocked(trimmed)
 	}
 	if r.opening != "" {

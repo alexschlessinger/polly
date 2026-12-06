@@ -2,6 +2,7 @@ package tui
 
 import (
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/commands"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/engine"
 	"os"
 	"path/filepath"
@@ -203,18 +204,18 @@ func TestSandboxForgetSessionOnlyDoesNotClaimPersistence(t *testing.T) {
 
 func TestSandboxCommandBusySafetyAndCompletion(t *testing.T) {
 	for line, want := range map[string]bool{"/sandbox": true, "/sandbox show": true, "/sandbox allow read /x": false, "/sandbox forget 1": false, "/sandbox try make": false, "/sandbox try": false} {
-		if got := DefaultReplCommands.busySafeCommand(line); got != want {
+		if got := commands.DefaultReplCommands.BusySafeCommand(line); got != want {
 			t.Errorf("busySafeCommand(%q) = %v, want %v", line, got, want)
 		}
 	}
-	ctx := &ReplCommandContext{}
-	if got := completeSandboxCommand(ctx, []string{"/sandbox"}, ""); !slices.Equal(got, []string{"allow", "clean", "forget", "reset", "show", "storage", "try"}) {
+	ctx := &commands.ReplCommandContext{}
+	if got := commands.CompleteSandboxCommand(ctx, []string{"/sandbox"}, ""); !slices.Equal(got, []string{"allow", "clean", "forget", "reset", "show", "storage", "try"}) {
 		t.Errorf("subcommands = %v", got)
 	}
-	if got := completeSandboxCommand(ctx, []string{"/sandbox", "allow", "p"}, "p"); !slices.Equal(got, []string{"passenv"}) {
+	if got := commands.CompleteSandboxCommand(ctx, []string{"/sandbox", "allow", "p"}, "p"); !slices.Equal(got, []string{"passenv"}) {
 		t.Errorf("kinds = %v", got)
 	}
-	if got := completeSandboxCommand(ctx, []string{"/sandbox", "forget"}, ""); !slices.Equal(got, []string{"all"}) {
+	if got := commands.CompleteSandboxCommand(ctx, []string{"/sandbox", "forget"}, ""); !slices.Equal(got, []string{"all"}) {
 		t.Errorf("forget without a session = %v", got)
 	}
 }

@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"errors"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/commands"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/engine"
 	"strings"
 	"testing"
@@ -140,7 +141,7 @@ func TestSessionTitleUIReconcilesDelayedEvents(t *testing.T) {
 	tui := &gotuiTurnUI{repl: r, state: tab.state, model: tab.model}
 	r.inspect(tabViewTarget(tab))
 	waitInspector(t, r, 80)
-	r.openSessionsPicker()
+	r.OpenSessionsPicker()
 	r.model.modal.input.SetText("first-handle")
 	r.model.modal.selected = 0
 	tui.SessionTitleChanged(tab.state.Session)
@@ -222,7 +223,7 @@ func TestSessionTitlePickerSearchAndManualClaim(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	r.openSessionsPicker()
+	r.OpenSessionsPicker()
 	r.model.modal.input.SetText("search-tail")
 	items := r.model.modal.filteredItems()
 	if len(items) != 2 || items[0].value == items[1].value {
@@ -254,10 +255,10 @@ func TestTitleCommandPreservesHandleAndExpiry(t *testing.T) {
 	defer session.Close()
 	before, _ := session.GetMetadata(ctx)
 	state := &engine.ConversationState{Session: session, SessionStore: store}
-	c := &ReplCommandContext{Ctx: ctx, state: state, reply: func(line string) error { t.Errorf("unexpected notice: %s", line); return nil }}
-	result := replTitleCommand(c, []string{"/title", "Manual", "session", "title"})
-	if result.err != nil {
-		t.Fatal(result.err)
+	c := &commands.ReplCommandContext{Ctx: ctx, State: state, Reply: func(line string) error { t.Errorf("unexpected notice: %s", line); return nil }}
+	result := commands.ReplTitleCommand(c, []string{"/title", "Manual", "session", "title"})
+	if result.Err != nil {
+		t.Fatal(result.Err)
 	}
 	md, _ := session.GetMetadata(ctx)
 	if md.Title != "Manual session title" || md.TitleSource != sessions.TitleSourceUser || md.Name != before.Name || md.TTL != before.TTL || !md.LastUsed.Equal(before.LastUsed) {

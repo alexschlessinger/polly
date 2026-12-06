@@ -95,7 +95,7 @@ func SummarizeToolArgs(toolName, argsJSON string) string {
 	}
 }
 
-const GenericToolSummaryWidth = 120
+const genericToolSummaryWidth = 120
 
 // Keep the requested change legible both before approval and on replay. A
 // call row describes an intention; the dock reflects only committed changes.
@@ -121,7 +121,7 @@ func summarizeTodoArgs(args tools.Args) string {
 	default:
 		return summarizeGenericToolArgs(args)
 	}
-	return style.Truncate(turnfmt.CleanActivityText(label), GenericToolSummaryWidth)
+	return style.Truncate(turnfmt.CleanActivityText(label), genericToolSummaryWidth)
 }
 
 // summarizeSandboxProposeArgs names a proposal by how many items it holds
@@ -132,13 +132,13 @@ func summarizeSandboxProposeArgs(args tools.Args) string {
 	if command := summarizeBashCommand(args); command != "" {
 		summary += " for " + command
 	}
-	return style.Truncate(summary, GenericToolSummaryWidth)
+	return style.Truncate(summary, genericToolSummaryWidth)
 }
 
 // SummarizeAskUserArgs names a question by its first meaningful line, without
 // the Markdown that would be noise on a one-line row.
 func SummarizeAskUserArgs(args tools.Args) string {
-	return style.Truncate(askQuestionSummary(args.String("question")), GenericToolSummaryWidth)
+	return style.Truncate(askQuestionSummary(args.String("question")), genericToolSummaryWidth)
 }
 
 func askQuestionSummary(question string) string {
@@ -200,7 +200,7 @@ func summarizeGenericToolArgs(args map[string]any) string {
 		}
 		parts = append(parts, compactToolArgKey(key)+"="+value)
 	}
-	return style.Truncate(strings.Join(parts, ", "), GenericToolSummaryWidth)
+	return style.Truncate(strings.Join(parts, ", "), genericToolSummaryWidth)
 }
 
 func compactToolArgKey(key string) string {
@@ -343,7 +343,7 @@ func ToolLineBody(label, meta, duration string) string {
 // model, as a human count of lines. Empty output earns no annotation rather
 // than a noisy "0 lines". A tool whose result is a value rather than a body
 // says what it was instead, through ToolResultMeta.
-func ResultLineMeta(result string) string {
+func resultLineMeta(result string) string {
 	result = strings.TrimRight(result, "\n")
 	if strings.TrimSpace(result) == "" {
 		return ""
@@ -362,7 +362,7 @@ func ToolResultMeta(toolName, result string) string {
 			return meta
 		}
 	}
-	return ResultLineMeta(result)
+	return resultLineMeta(result)
 }
 
 // askUserAnswer is the parts of ask_user's JSON result the transcript shows.
@@ -438,7 +438,7 @@ func AskUserAnswerLine(result string) string {
 // process exit code when the error chain carries one (bash and shell tools),
 // nothing otherwise. Deliberately no output text — the ✗ line stays metadata
 // only, and the model still receives the full error.
-func ToolFailureMeta(err error) string {
+func toolFailureMeta(err error) string {
 	var exitErr *exec.ExitError
 	if errors.As(err, &exitErr) && exitErr.ExitCode() >= 0 {
 		return fmt.Sprintf("exit %d", exitErr.ExitCode())

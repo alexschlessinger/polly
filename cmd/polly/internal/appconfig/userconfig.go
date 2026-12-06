@@ -51,7 +51,7 @@ const (
 	EnvVarTheme     = "POLLYTOOL_THEME"
 	EnvVarNoSandbox = "POLLYTOOL_NOSANDBOX"
 	// A child-only policy is compatible with an unsandboxed parent.
-	EnvVarAgentSandbox = "POLLYTOOL_AGENT_SANDBOX"
+	envVarAgentSandbox = "POLLYTOOL_AGENT_SANDBOX"
 
 	// The variables that carry a sandbox policy. --nosandbox refuses to
 	// coexist with any of them, so they are named once and paired with their

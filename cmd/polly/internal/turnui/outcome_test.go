@@ -78,8 +78,8 @@ func TestTurnToolStatsConcurrentRecord(t *testing.T) {
 	if lastTool != "bash" {
 		t.Fatalf("lastTool = %q, want bash", lastTool)
 	}
-	if len(failures) != MaxEnumeratedToolErrors {
-		t.Fatalf("failures accumulation should stop at %d, got %d", MaxEnumeratedToolErrors, len(failures))
+	if len(failures) != maxEnumeratedToolErrors {
+		t.Fatalf("failures accumulation should stop at %d, got %d", maxEnumeratedToolErrors, len(failures))
 	}
 }
 
@@ -190,8 +190,8 @@ func TestWriteMetadataCapsFailures(t *testing.T) {
 	}
 	_, got := renderMetadataJSON(t, MetadataFields{StopReason: messages.StopReasonEndTurn, ToolFailures: fails})
 	list, ok := got["tool_failures"].([]any)
-	if !ok || len(list) != MaxEnumeratedToolErrors {
-		t.Fatalf("tool_failures len = %d, want %d: %#v", len(list), MaxEnumeratedToolErrors, got)
+	if !ok || len(list) != maxEnumeratedToolErrors {
+		t.Fatalf("tool_failures len = %d, want %d: %#v", len(list), maxEnumeratedToolErrors, got)
 	}
 }
 

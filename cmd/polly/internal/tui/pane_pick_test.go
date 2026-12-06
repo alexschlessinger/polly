@@ -46,7 +46,7 @@ func TestSessionsAreListedByTheHost(t *testing.T) {
 	})
 
 	r.model.mu.Lock()
-	r.openSessionsPicker()
+	r.OpenSessionsPicker()
 	modal := r.model.modal
 	r.model.mu.Unlock()
 	if modal != nil {
@@ -82,7 +82,7 @@ func TestSessionsAreListedByTheHost(t *testing.T) {
 		return here.ID, nil
 	})
 	r.model.mu.Lock()
-	r.openSessionsPicker()
+	r.OpenSessionsPicker()
 	r.model.mu.Unlock()
 	pumpUI(t, r, func() bool { return r.showTabRequest != 0 })
 	if fake.opens() != 1 {
@@ -99,9 +99,9 @@ func TestClosingTheHostsListChoosesNothing(t *testing.T) {
 	fake.setChoose(func([]panes.Choice) (string, error) { return <-answer, nil })
 
 	r.model.mu.Lock()
-	r.openSessionsPicker()
+	r.OpenSessionsPicker()
 	// Asked again while the list is up, polly does not ask twice.
-	r.openSessionsPicker()
+	r.OpenSessionsPicker()
 	r.model.mu.Unlock()
 	answer <- ""
 	pumpUI(t, r, func() bool { return r.panes.asked == nil })
@@ -113,7 +113,7 @@ func TestClosingTheHostsListChoosesNothing(t *testing.T) {
 	alone := newTabTestREPL(t, testOpenMemoryStore(t, nil), "only")
 	lonely := hostPanes(t, alone)
 	alone.model.mu.Lock()
-	alone.openSessionsPicker()
+	alone.OpenSessionsPicker()
 	alone.model.mu.Unlock()
 	if lonely.listed() != 0 || alone.model.modal != nil || !strings.Contains(notices(alone), "No other sessions") {
 		t.Fatalf("a polly with one session listed %d times:\n%s", lonely.listed(), notices(alone))
@@ -130,7 +130,7 @@ func TestPollysOwnPickerTakesOverFromAHostThatCannotList(t *testing.T) {
 		r.model.mu.Lock()
 		r.closeFloat(floatSessions)
 		r.closeModal()
-		r.openSessionsPicker()
+		r.OpenSessionsPicker()
 		r.model.mu.Unlock()
 	}
 
@@ -171,7 +171,7 @@ func TestChoosingAHeldSessionInTheHostsListBringsItsPollyForward(t *testing.T) {
 		return held.ID, nil
 	})
 	asker.model.mu.Lock()
-	asker.openSessionsPicker()
+	asker.OpenSessionsPicker()
 	asker.model.mu.Unlock()
 	pumpUI(t, asker, func() bool { return len(fake.focuses()) == 1 })
 	if got := fake.focuses(); got[0] != "block-of-holder" || fake.opens() != 0 || len(asker.tabs) != 1 {
@@ -181,7 +181,7 @@ func TestChoosingAHeldSessionInTheHostsListBringsItsPollyForward(t *testing.T) {
 	// Held by a polly nobody can find, it is refused rather than opened twice.
 	asker.panes.store = "elsewhere"
 	asker.model.mu.Lock()
-	asker.openSessionsPicker()
+	asker.OpenSessionsPicker()
 	asker.model.mu.Unlock()
 	pumpUI(t, asker, func() bool { return strings.Contains(notices(asker), "held is open in another polly") })
 	if fake.opens() != 0 || len(fake.focuses()) != 1 {
@@ -213,7 +213,7 @@ func TestATabTheHostLeavesBehindIsPointedOut(t *testing.T) {
 
 	// The reason is given once.
 	r.model.mu.Lock()
-	r.requestNewTabLocked()
+	r.RequestNewTabLocked()
 	r.model.mu.Unlock()
 	pumpUI(t, r, func() bool {
 		return strings.Contains(notices(r), "The new session opened in a Rex tab behind this one")

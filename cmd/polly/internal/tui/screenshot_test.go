@@ -2,6 +2,7 @@ package tui
 
 import (
 	"bytes"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/commands"
 	"image"
 	"image/color"
 	"image/png"
@@ -85,18 +86,18 @@ func TestScreenshotFitsImagesToCaptureCells(t *testing.T) {
 
 func TestScreenshotCommandRequiresTheManagedRepl(t *testing.T) {
 	var lines []string
-	ctx := &ReplCommandContext{reply: func(line string) error {
+	ctx := &commands.ReplCommandContext{Reply: func(line string) error {
 		lines = append(lines, line)
 		return nil
 	}}
-	if res := replScreenshotCommand(ctx, []string{"/screenshot"}); res.err != nil {
-		t.Fatalf("command error = %v", res.err)
+	if res := commands.ReplScreenshotCommand(ctx, []string{"/screenshot"}); res.Err != nil {
+		t.Fatalf("command error = %v", res.Err)
 	}
 	if got := strings.Join(lines, "\n"); !strings.Contains(got, "screenshots require the managed REPL") {
 		t.Fatalf("reply = %q, want the unavailable notice", got)
 	}
-	if res := replScreenshotCommand(nil, []string{"/screenshot"}); res.err != nil {
-		t.Fatalf("nil context error = %v", res.err)
+	if res := commands.ReplScreenshotCommand(nil, []string{"/screenshot"}); res.Err != nil {
+		t.Fatalf("nil context error = %v", res.Err)
 	}
 }
 

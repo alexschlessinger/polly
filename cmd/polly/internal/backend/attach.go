@@ -125,7 +125,7 @@ func (b *RemoteBackend) AttachSession(ctx context.Context, config *appconfig.Con
 		ui = turnui.Noop{}
 	}
 	turnui.SetTurnModel(ui, settings.Model, appconfig.TurnModelSpeed(config, nil, &settings))
-	view := NewRemoteTurnView(RemoteTurnViewConfig{
+	view := newRemoteTurnView(remoteTurnViewConfig{
 		Root:          id,
 		Settings:      settings,
 		Session:       sess,
@@ -169,7 +169,7 @@ func (b *RemoteBackend) AttachSession(ctx context.Context, config *appconfig.Con
 	} else {
 		reply, err = follow.Run(ctx, nil)
 	}
-	if errors.Is(err, ErrDetached) {
+	if errors.Is(err, errDetached) {
 		detached = true
 		fmt.Fprintln(os.Stderr, "\ndetached: the turn goes on in the backend")
 		return nil
@@ -258,7 +258,7 @@ func (r *RemoteSession) FollowTurn(ctx context.Context, req engine.RemoteFollowR
 	defer turnUI.Stop()
 	started := time.Now()
 	id := r.Session.ID()
-	view := NewRemoteTurnView(RemoteTurnViewConfig{
+	view := newRemoteTurnView(remoteTurnViewConfig{
 		Root:          id,
 		Settings:      req.Settings,
 		Session:       r.Session,
@@ -292,7 +292,7 @@ func (r *RemoteSession) FollowTurn(ctx context.Context, req engine.RemoteFollowR
 		return err
 	}
 	_, err = view.Finish(ctx, req.Config, nil, reply, complete, req.Settings.Model, started)
-	if errors.Is(err, ErrStoppedElsewhere) && view.Interrupted {
+	if errors.Is(err, errStoppedElsewhere) && view.Interrupted {
 		err = context.Cause(ctx)
 	}
 	return err

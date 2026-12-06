@@ -28,7 +28,7 @@ func TestAgentHistorySelectionAndDeferral(t *testing.T) {
 	r.model.mu.Lock()
 	defer r.model.mu.Unlock()
 	r.model.ed.SetText("unfinished main draft")
-	r.openSessionsPicker()
+	r.OpenSessionsPicker()
 	m := r.model.modal
 	if len(m.items) != 1 || m.items[0].identity != root.viewID() || m.nested() {
 		t.Fatalf("agent history leaked into sessions: %+v", m.items)
@@ -73,7 +73,7 @@ func TestHistoryOrdersAttemptsWithoutStartingRuntimes(t *testing.T) {
 	refreshPickerSwarm(t, r)
 	r.model.mu.Lock()
 	defer r.model.mu.Unlock()
-	r.openSessionsPicker()
+	r.OpenSessionsPicker()
 	m := r.model.modal
 	var order []string
 	for _, item := range m.items {
@@ -121,7 +121,7 @@ func TestAgentHistoryForExternallyLeasedRoot(t *testing.T) {
 	}
 	r.model.mu.Lock()
 	defer r.model.mu.Unlock()
-	r.openSessionsPicker()
+	r.OpenSessionsPicker()
 	item := pickerItem(t, r.model.modal, root.viewID())
 	if len(r.model.modal.items) != 1 || r.model.ed.Text() != "preserved draft" || len(r.tabs) != 1 {
 		t.Fatalf("read-only history: %+v", item)

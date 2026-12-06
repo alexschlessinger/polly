@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/commands"
 	"strings"
 	"testing"
 )
@@ -9,7 +10,7 @@ import (
 // binds once per phase, and every labeled binding shows up in the help.
 func TestKeyBindingsAreUniqueAndDocumented(t *testing.T) {
 	seen := map[keyPhase]map[string]string{}
-	help := strings.Join(DefaultReplCommands.helpLinesStyled(false), "\n")
+	help := strings.Join(commands.DefaultReplCommands.HelpLinesStyled(false), "\n")
 	for _, g := range keyTable {
 		for _, b := range g.bindings {
 			if len(b.keys) == 0 || b.run == nil {

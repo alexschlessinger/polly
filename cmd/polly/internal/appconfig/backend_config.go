@@ -37,7 +37,7 @@ type BackendConfig struct {
 // enabled reports a run on a control backend.
 func (b BackendConfig) Enabled() bool { return b.URL != "" }
 
-func BackendConfigFlags(tracker *FlagTracker) []cli.Flag {
+func backendConfigFlags(tracker *flagTracker) []cli.Flag {
 	return []cli.Flag{
 		&cli.StringFlag{
 			Name:    "backend",
@@ -60,7 +60,7 @@ func BackendConfigFlags(tracker *FlagTracker) []cli.Flag {
 	}
 }
 
-func ParseBackendConfig(cmd *cli.Command) BackendConfig {
+func parseBackendConfig(cmd *cli.Command) BackendConfig {
 	return BackendConfig{
 		URL:        strings.TrimSpace(cmd.String("backend")),
 		Workspace:  strings.TrimSpace(cmd.String("workspace")),
@@ -73,7 +73,7 @@ func ParseBackendConfig(cmd *cli.Command) BackendConfig {
 
 // normalizeOptionalValueFlags lets --attach and --stop stand alone: a flag
 // followed by no value, or by another flag, names the last session.
-func NormalizeOptionalValueFlags(args []string) []string {
+func normalizeOptionalValueFlags(args []string) []string {
 	out := make([]string, 0, len(args))
 	for i := 0; i < len(args); i++ {
 		arg := args[i]

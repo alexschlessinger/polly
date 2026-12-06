@@ -69,20 +69,15 @@ func exitMainError(err error) {
 	host.CleanupAndExit(code)
 }
 
-// normalizeCommandArgs treats the leading ask command exactly like -p,
-// leaving prompt values and arguments to other commands untouched.
+// normalizeCommandArgs delegates to appconfig.NormalizeCommandArgs.
 func normalizeCommandArgs(args []string) []string {
-	if len(args) > 1 && args[1] == "ask" {
-		args = append([]string(nil), args...)
-		args[1] = "-p"
-	}
-	return appconfig.NormalizeOptionalValueFlags(args)
+	return appconfig.NormalizeCommandArgs(args)
 }
 
 type commandRunner struct {
 	engine.ConversationOpener
 	controlBackend *backend.RemoteBackend
-	shot           *tui.LoadedShotFixture
+	shot           *engine.LoadedShotFixture
 	ctx            context.Context
 	contextID      string
 	// autoContext marks a generated REPL context name (no -c given): its
@@ -109,10 +104,10 @@ func newCommandRunner(ctx context.Context, cmd *cli.Command) (*commandRunner, er
 	if config.UseLastContext {
 		contextID = ""
 	}
-	var shot *tui.LoadedShotFixture
+	var shot *engine.LoadedShotFixture
 	if config.ShotFixture != "" {
 		var err error
-		if shot, err = tui.LoadShotFixture(config); err != nil {
+		if shot, err = engine.LoadShotFixture(config); err != nil {
 			return nil, err
 		}
 		if shot.Launch != "" {
@@ -167,7 +162,7 @@ func newCommandRunner(ctx context.Context, cmd *cli.Command) (*commandRunner, er
 		}
 	}
 	if shot != nil && shot.Fixture != nil {
-		if err := tui.SeedShotFixture(ctx, sessionStore, config, shot.Fixture); err != nil {
+		if err := engine.SeedShotFixture(ctx, sessionStore, config, shot.Fixture); err != nil {
 			return nil, closeStartup(err)
 		}
 	}
@@ -274,7 +269,7 @@ func (r *commandRunner) runManagement(op *appconfig.ManagementFlag, name string)
 	case "show":
 		return engine.HandleShowContext(r.ctx, r.SessionStore, name)
 	case "export":
-		return tui.HandleExportContext(r.ctx, r.SessionStore, name, r.Cmd.Bool("artifacts"))
+		return engine.HandleExportContext(r.ctx, r.SessionStore, name, r.Cmd.Bool("artifacts"))
 	case "login":
 		return appconfig.HandleLoginFlag(r.ctx, name, r.Cmd.Bool("device"))
 	case "logout":
@@ -450,7 +445,7 @@ func (r *commandRunner) runConversation() (retErr error) {
 		}
 		return nil
 	case turnui.ConversationModeREPL:
-		replErr := lineui.RunFallbackREPL(ctx, config, state, newFallbackCommands)
+		replErr := lineui.RunFallbackREPL(ctx, config, state)
 		if r.autoContext {
 			if err := discardUnusedAutoContext(ctx, state); replErr == nil && err != nil {
 				replErr = err
@@ -460,25 +455,6 @@ func (r *commandRunner) runConversation() (retErr error) {
 	default:
 		return fmt.Errorf("unknown conversation mode")
 	}
-}
-
-func newFallbackCommands(hooks lineui.FallbackCommandHooks) lineui.CommandSession {
-	commandCtx := tui.NewWriterReplCommandContext(hooks.Config, hooks.State, hooks.ErrWriter)
-	commandCtx.Ctx = hooks.Ctx
-	commandCtx.ReadInput = hooks.ReadInput
-	commandCtx.StorageWork = hooks.StorageWork
-	commandCtx.CompactConversation = hooks.CompactConversation
-	if hooks.RunUserMessageTurn != nil {
-		// A command's turn runs here, before the command returns, as the loop
-		// runs every turn; /sandbox-init's names its skill, which activates as
-		// it runs.
-		commandCtx.StartTurn = func(_ string, msg messages.ChatMessage) error {
-			return hooks.RunUserMessageTurn(func(turnCtx context.Context) (messages.ChatMessage, error) {
-				return tui.ActivateComposerSkills(turnCtx, hooks.State, msg)
-			})
-		}
-	}
-	return commandCtx
 }
 
 // discardUnusedAutoContext closes a generated context that never saw a turn,
@@ -561,7 +537,7 @@ func resolveConversationInput(config *appconfig.Config) (conversationInput, erro
 	return resolveConversationInputWithShot(config, nil)
 }
 
-func resolveConversationInputWithShot(config *appconfig.Config, shot *tui.LoadedShotFixture) (conversationInput, error) {
+func resolveConversationInputWithShot(config *appconfig.Config, shot *engine.LoadedShotFixture) (conversationInput, error) {
 	stdinAvailable := host.HasStdinData()
 	mode, err := selectConversationMode(config, stdinAvailable)
 	if err != nil {
@@ -595,7 +571,7 @@ func resolveConversationInputWithShot(config *appconfig.Config, shot *tui.Loaded
 			if err != nil {
 				return conversationInput{}, err
 			}
-			var fixture *tui.ShotFixture
+			var fixture *engine.ShotFixture
 			var bus *replay.Bus
 			if shot != nil {
 				fixture, bus = shot.Fixture, shot.Bus

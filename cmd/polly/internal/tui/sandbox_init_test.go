@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/commands"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/engine"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/lineui"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnui"
@@ -325,10 +326,10 @@ func TestSandboxInitCacheDirs(t *testing.T) {
 		{Kind: sandboxprofile.KindRead, Path: "/opt/build"},
 	}
 	want := "build (BUILD_CACHE), mod (MOD_CACHE, MOD_TMP), orphan (none)"
-	if got := sandboxInitCacheDirs(cache, items); got != want {
+	if got := commands.SandboxInitCacheDirs(cache, items); got != want {
 		t.Fatalf("sandboxInitCacheDirs = %q, want %q", got, want)
 	}
-	if got := sandboxInitCacheDirs(filepath.Join(cache, "missing"), items); got != "" {
+	if got := commands.SandboxInitCacheDirs(filepath.Join(cache, "missing"), items); got != "" {
 		t.Fatalf("sandboxInitCacheDirs(missing) = %q, want nothing", got)
 	}
 }
@@ -339,7 +340,7 @@ func TestInitCommandStartsTheSetupTurn(t *testing.T) {
 		t.Fatal("the setup tools exist before /sandbox-init")
 	}
 	var out bytes.Buffer
-	ctx := NewWriterReplCommandContext(&appconfig.Config{}, state, &out)
+	ctx := commands.NewWriterReplCommandContext(&appconfig.Config{}, state, &out)
 	var display string
 	var started messages.ChatMessage
 	ctx.StartTurn = func(d string, msg messages.ChatMessage) error {
@@ -349,13 +350,13 @@ func TestInitCommandStartsTheSetupTurn(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(state.SandboxProfile.WS.Cache, "tool-cache"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := DefaultReplCommands.Dispatch("/sandbox-init  the build is make ci", ctx); err != nil {
+	if _, _, err := commands.DefaultReplCommands.Dispatch("/sandbox-init  the build is make ci", ctx); err != nil {
 		t.Fatal(err)
 	}
 	if out.Len() != 0 || display != "/sandbox-init the build is make ci" {
 		t.Fatalf("/sandbox-init printed %q and started %q", out.String(), display)
 	}
-	md, ok := readComposerMetadata(started)
+	md, ok := commands.ReadComposerMetadata(started)
 	if !ok || md.Draft != display || !slices.Equal(md.Skills, []string{engine.SandboxSetupSkill}) {
 		t.Fatalf("the turn's metadata = %+v", md)
 	}
@@ -371,7 +372,7 @@ func TestInitCommandStartsTheSetupTurn(t *testing.T) {
 		}
 	}
 	// The skill activates as the turn runs, and teaches the tools.
-	prepared, err := ActivateComposerSkills(context.Background(), state, started)
+	prepared, err := commands.ActivateComposerSkills(context.Background(), state, started)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -400,12 +401,12 @@ func TestInitCommandStartsTheSetupTurn(t *testing.T) {
 		state := sandboxInitState(t)
 		c.setup(state)
 		out.Reset()
-		ctx := NewWriterReplCommandContext(&appconfig.Config{}, state, &out)
+		ctx := commands.NewWriterReplCommandContext(&appconfig.Config{}, state, &out)
 		ctx.StartTurn = func(string, messages.ChatMessage) error {
 			t.Fatalf("%s: /sandbox-init started a turn", c.name)
 			return nil
 		}
-		if _, _, err := DefaultReplCommands.Dispatch("/sandbox-init", ctx); err != nil {
+		if _, _, err := commands.DefaultReplCommands.Dispatch("/sandbox-init", ctx); err != nil {
 			t.Fatal(err)
 		}
 		if !strings.Contains(out.String(), c.want) {

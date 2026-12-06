@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/commands"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/engine"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnui"
 
@@ -33,7 +34,7 @@ func managedTurnRunner(config *appconfig.Config) turnRunner {
 		}
 		// The exit code is a one-shot concern; the REPL already rendered
 		// any warning.
-		prepared, err := ActivateComposerSkills(turnCtx, tui.state, tui.turn.userMessage.Clone())
+		prepared, err := commands.ActivateComposerSkills(turnCtx, tui.state, tui.turn.userMessage.Clone())
 		if err != nil {
 			return err
 		}

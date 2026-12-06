@@ -246,7 +246,7 @@ func (m *replModel) promptTrailerField(dock turnDockState) turnfmt.DockField {
 // the cache rate and the total turn cost, as far as they are known. A running
 // turn that has reported tokens is the latest; else the last settled one.
 // Empty until a turn has reported tokens.
-func (m *replModel) lastTurnSummary() string {
+func (m *replModel) LastTurnSummary() string {
 	dock := m.settledDock
 	if m.turnDock.visible {
 		live := m.turnDock

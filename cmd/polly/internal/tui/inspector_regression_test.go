@@ -141,7 +141,7 @@ func TestInspectorRegressionGrandchildCloseProtection(t *testing.T) {
 	r.tabs = append(r.tabs, child, grandchild)
 	defer func() { grandchild.turnDone = nil }()
 	r.model.mu.Lock()
-	r.requestCloseTabLocked()
+	r.RequestCloseTabLocked()
 	r.model.mu.Unlock()
 	if r.closeTabRequest {
 		t.Fatal("root workspace may close while its grandchild is running")
@@ -259,7 +259,7 @@ func TestInspectorRegressionAgentPickerReadsUnrelatedHistory(t *testing.T) {
 	}
 	counted := &countedInspectorViews{SessionStore: store, ViewStore: store.(sessions.ViewStore)}
 	r.state.SessionStore = counted
-	r.openSessionsPicker()
+	r.OpenSessionsPicker()
 	settleInspectorWork(r)
 	if count := counted.histories.Load(); count > 0 {
 		t.Fatalf("empty workspace agent picker deserialized %d unrelated history messages", count)

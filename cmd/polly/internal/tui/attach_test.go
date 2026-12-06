@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/commands"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnui"
 	"image"
 	"image/color"
@@ -46,7 +47,7 @@ func TestSplitDroppedPaths(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got := splitDroppedPaths(tc.in)
+			got := commands.SplitDroppedPaths(tc.in)
 			if len(got) != len(tc.want) {
 				t.Fatalf("splitDroppedPaths(%q) = %q, want %q", tc.in, got, tc.want)
 			}
@@ -655,8 +656,8 @@ func TestReplAttachCommand(t *testing.T) {
 		t.Fatalf("editor after /attach = %q", got)
 	}
 
-	res := replAttachCommand(ctx, []string{"/attach", filepath.Join(dir, "missing.png")})
-	if res.quit || res.err != nil {
+	res := commands.ReplAttachCommand(ctx, []string{"/attach", filepath.Join(dir, "missing.png")})
+	if res.Quit || res.Err != nil {
 		t.Fatalf("attach error path should reply, not fail: %+v", res)
 	}
 	if got := r.model.ed.Text(); got != "[image #1] " {

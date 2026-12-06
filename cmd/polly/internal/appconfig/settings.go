@@ -116,7 +116,7 @@ const DefaultThinkingEffort = "high"
 
 // effortFormerKey is what the effort setting and its flag used to be called.
 // Declared once so the settings row and the flag alias cannot drift apart.
-const EffortFormerKey = "thinking"
+const effortFormerKey = "thinking"
 
 // settingSpecs lists editable session preferences first, then launch-only
 // preferences, then the REPL-invisible maxiterations. This order drives /set
@@ -279,10 +279,10 @@ var SettingSpecs = []SettingSpec{
 	{
 		Key: "compactmodel",
 		Parse: func(s *Settings, value string) error {
-			if err := ValidateCompactModel(value); err != nil {
+			if err := validateCompactModel(value); err != nil {
 				return err
 			}
-			s.CompactModel = CompactModelValue(value)
+			s.CompactModel = compactModelValue(value)
 			return nil
 		},
 		Show: func(_ SettingContext, s *Settings) string {
@@ -299,13 +299,13 @@ var SettingSpecs = []SettingSpec{
 				env.Session.SetCompactionModel(s.CompactModel)
 			}
 		},
-		FromCmd:  func(s *Settings, cmd *cli.Command) { s.CompactModel = CompactModelValue(cmd.String("compactmodel")) },
+		FromCmd:  func(s *Settings, cmd *cli.Command) { s.CompactModel = compactModelValue(cmd.String("compactmodel")) },
 		FromMeta: func(s *Settings, md *sessions.Metadata) { s.CompactModel = md.CompactModel },
 		ToMeta:   func(s *Settings, md *sessions.Metadata) { md.CompactModel = s.CompactModel },
 	},
 	{
 		Key:   "effort",
-		Alias: EffortFormerKey,
+		Alias: effortFormerKey,
 		Parse: func(s *Settings, value string) error {
 			if _, err := llm.ParseThinkingEffort(value); err != nil {
 				return err
@@ -314,7 +314,7 @@ var SettingSpecs = []SettingSpec{
 			return nil
 		},
 		Show: func(env SettingContext, s *Settings) string {
-			display, err := ThinkingEffortDisplay(env, s)
+			display, err := thinkingEffortDisplay(env, s)
 			switch {
 			case err != nil:
 				return s.ThinkingEffort + " (" + MetadataDisplayText(err.Error(), false) + ")"
@@ -323,7 +323,7 @@ var SettingSpecs = []SettingSpec{
 			}
 			return MetadataDisplayText(display, false)
 		},
-		Validate: ValidateThinkingEffort,
+		Validate: validateThinkingEffort,
 		// A raw token budget is also accepted; "auto" is deliberately not
 		// offered. The completion narrows to the words the session's model
 		// accepts.
@@ -332,7 +332,7 @@ var SettingSpecs = []SettingSpec{
 			if s == nil {
 				s = &Settings{}
 			}
-			return llm.ThinkingEffortWordsFor(s.Model, CachedCapabilities(env, s))
+			return llm.ThinkingEffortWordsFor(s.Model, cachedCapabilities(env, s))
 		},
 		FromCmd:  func(s *Settings, cmd *cli.Command) { s.ThinkingEffort = cmd.String("effort") },
 		FromMeta: func(s *Settings, md *sessions.Metadata) { s.ThinkingEffort = md.ThinkingEffort },

@@ -55,7 +55,7 @@ func automaticHomeReadGrants(config *appconfig.Config, candidates []string, priv
 // prepareProjectSkillGrants freezes only winning automatic skills. Their
 // prepared identities must reach the final sandbox config intact: turning them
 // back into lexical roots would authorize a symlink's new target at startup.
-func PrepareProjectSkillGrants(config *appconfig.Config, catalog *skills.Catalog, policy *projectSkillPolicy, privatePaths []string) (map[*skills.Skill]sandbox.Config, error) {
+func prepareProjectSkillGrants(config *appconfig.Config, catalog *skills.Catalog, policy *projectSkillPolicy, privatePaths []string) (map[*skills.Skill]sandbox.Config, error) {
 	if policy == nil || catalog == nil || config.NoSandbox {
 		return nil, nil
 	}

@@ -19,16 +19,16 @@ const flagTrackerMetadataKey = "FlagTracker"
 // flagTracker records, for a single CLI parse, which environment or config-file
 // default keys supplied a flag's value. Scoping it per parse avoids
 // process-global state so interleaved or concurrent parses stay isolated.
-type FlagTracker struct {
+type flagTracker struct {
 	mu   sync.Mutex
 	keys map[string]bool
 }
 
-func NewFlagTracker() *FlagTracker {
-	return &FlagTracker{keys: map[string]bool{}}
+func NewFlagTracker() *flagTracker {
+	return &flagTracker{keys: map[string]bool{}}
 }
 
-func (t *FlagTracker) MarkUsed(key string) {
+func (t *flagTracker) MarkUsed(key string) {
 	if t == nil {
 		return
 	}
@@ -37,7 +37,7 @@ func (t *FlagTracker) MarkUsed(key string) {
 	t.mu.Unlock()
 }
 
-func (t *FlagTracker) Used(key string) bool {
+func (t *flagTracker) Used(key string) bool {
 	if t == nil {
 		return false
 	}
@@ -47,11 +47,11 @@ func (t *FlagTracker) Used(key string) bool {
 }
 
 // metadata returns a cli.Command Metadata map attaching t to the command tree.
-func (t *FlagTracker) Metadata() map[string]any {
+func (t *flagTracker) Metadata() map[string]any {
 	return map[string]any{flagTrackerMetadataKey: t}
 }
 
-func FlagTrackerFrom(cmd *cli.Command) *FlagTracker {
+func flagTrackerFrom(cmd *cli.Command) *flagTracker {
 	if cmd == nil {
 		return nil
 	}
@@ -59,7 +59,7 @@ func FlagTrackerFrom(cmd *cli.Command) *FlagTracker {
 	if root == nil || root.Metadata == nil {
 		return nil
 	}
-	t, _ := root.Metadata[flagTrackerMetadataKey].(*FlagTracker)
+	t, _ := root.Metadata[flagTrackerMetadataKey].(*flagTracker)
 	return t
 }
 
@@ -70,10 +70,10 @@ func FlagTrackerFrom(cmd *cli.Command) *FlagTracker {
 type envDefaultSource struct {
 	cli.ValueSource
 	cli.EnvValueSource
-	tracker *FlagTracker
+	tracker *flagTracker
 }
 
-func newEnvDefaultSource(tracker *FlagTracker, key string) *envDefaultSource {
+func newEnvDefaultSource(tracker *flagTracker, key string) *envDefaultSource {
 	env := cli.EnvVar(key)
 	return &envDefaultSource{
 		ValueSource:    env,
@@ -93,7 +93,7 @@ func (e *envDefaultSource) Lookup() (string, bool) {
 // fileDefaultSource reads the same variable from ~/.pollytool/config.
 type fileDefaultSource struct {
 	key     string
-	tracker *FlagTracker
+	tracker *flagTracker
 }
 
 func (f *fileDefaultSource) Lookup() (string, bool) {
@@ -111,7 +111,7 @@ func (f *fileDefaultSource) GoString() string { return "&fileDefaultSource{key:\
 // rather than an override: the environment first, then the file, for each key
 // in turn. Keys after the first are former spellings, still read so an
 // existing environment or configuration file keeps working.
-func (t *FlagTracker) EnvDefault(keys ...string) cli.ValueSourceChain {
+func (t *flagTracker) EnvDefault(keys ...string) cli.ValueSourceChain {
 	chain := cli.ValueSourceChain{}
 	for _, key := range keys {
 		chain.Chain = append(chain.Chain, newEnvDefaultSource(t, key), &fileDefaultSource{key: key, tracker: t})
@@ -122,7 +122,7 @@ func (t *FlagTracker) EnvDefault(keys ...string) cli.ValueSourceChain {
 // flagGiven reports whether the flag was set on the command line, as
 // opposed to defaulted from the environment or file or left at its built-in
 // value.
-func (t *FlagTracker) FlagGiven(cmd *cli.Command, name string) bool {
+func (t *flagTracker) FlagGiven(cmd *cli.Command, name string) bool {
 	if !cmd.IsSet(name) {
 		return false
 	}
@@ -141,5 +141,5 @@ func (t *FlagTracker) FlagGiven(cmd *cli.Command, name string) bool {
 // flagGiven reports whether the flag was set on the command line for cmd,
 // consulting the per-parse flagTracker attached to cmd's root command.
 func FlagGiven(cmd *cli.Command, name string) bool {
-	return FlagTrackerFrom(cmd).FlagGiven(cmd, name)
+	return flagTrackerFrom(cmd).FlagGiven(cmd, name)
 }

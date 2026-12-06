@@ -118,7 +118,7 @@ func TestContextSessionUsageLiveSwarmRefresh(t *testing.T) {
 	}
 	launch()
 	testAddMessages(t, r.state.Session, []messages.ChatMessage{turnUsageTestMessage(1200, 30)})
-	r.openContextPopover()
+	r.OpenContextPopover()
 	m := r.focusedPanelModal()
 	d := m.context
 	if got := d.snapshot.Usage.Subagents; got.Input.Tokens != 4000 || got.Output.Tokens != 40 {

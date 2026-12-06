@@ -3,6 +3,7 @@ package tui
 import (
 	"encoding/json"
 	"fmt"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/commands"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/engine"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnui"
 	"regexp"
@@ -876,7 +877,7 @@ func restorableHistoryTurn(msg messages.ChatMessage, display string, simpleConte
 	if contextOnly || msg.Role != messages.MessageRoleUser {
 		return managedTurnInput{}, false
 	}
-	if md, ok := readComposerMetadata(msg); ok && !contextOnly {
+	if md, ok := commands.ReadComposerMetadata(msg); ok && !contextOnly {
 		if err := messages.ValidateImageMessage(msg); err != nil {
 			return managedTurnInput{}, false
 		}
@@ -923,7 +924,7 @@ func restorableHistoryTurn(msg messages.ChatMessage, display string, simpleConte
 }
 
 func HistoryUserSummary(msg messages.ChatMessage) (display string, restorable, contextOnly, notice bool) {
-	if md, ok := readComposerMetadata(msg); ok {
+	if md, ok := commands.ReadComposerMetadata(msg); ok {
 		return md.Draft, false, false, false
 	}
 	display = msg.Content

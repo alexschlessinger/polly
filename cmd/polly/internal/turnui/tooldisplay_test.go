@@ -59,8 +59,8 @@ func TestSummarizeToolArgsGenericCapsWidthAndHidesNestedPayloads(t *testing.T) {
 	args := `{"payload":{"password":"nested secret","body":"nested body"},"query":"` + strings.Repeat("界", 100) + `"}`
 	got := SummarizeToolArgs("custom", args)
 
-	if rw.StringWidth(got) > GenericToolSummaryWidth {
-		t.Fatalf("summary width = %d, want <= %d: %q", rw.StringWidth(got), GenericToolSummaryWidth, got)
+	if rw.StringWidth(got) > genericToolSummaryWidth {
+		t.Fatalf("summary width = %d, want <= %d: %q", rw.StringWidth(got), genericToolSummaryWidth, got)
 	}
 	for _, hidden := range []string{"nested secret", "nested body"} {
 		if strings.Contains(got, hidden) {
@@ -100,7 +100,7 @@ func TestResultLineMeta(t *testing.T) {
 		{"a\nb\nc\n", "3 lines"},
 	}
 	for _, tc := range cases {
-		if got := ResultLineMeta(tc.result); got != tc.want {
+		if got := resultLineMeta(tc.result); got != tc.want {
 			t.Errorf("ResultLineMeta(%q) = %q, want %q", tc.result, got, tc.want)
 		}
 	}
@@ -114,11 +114,11 @@ func TestToolFailureMetaExtractsExitCode(t *testing.T) {
 	}
 	// Match bash.go's wrapping so the chain is representative.
 	wrapped := fmt.Errorf("command failed: %w (output: boom)", err)
-	if got := ToolFailureMeta(wrapped); got != "exit 3" {
+	if got := toolFailureMeta(wrapped); got != "exit 3" {
 		t.Fatalf("ToolFailureMeta = %q, want %q", got, "exit 3")
 	}
 	// Non-exec errors (MCP failures, timeouts) add nothing.
-	if got := ToolFailureMeta(fmt.Errorf("connection reset")); got != "" {
+	if got := toolFailureMeta(fmt.Errorf("connection reset")); got != "" {
 		t.Fatalf("non-exec error meta = %q, want empty", got)
 	}
 }

@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"fmt"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/commands"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/engine"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnui"
 	"path/filepath"
@@ -310,7 +311,7 @@ func (m *replModel) beginManagedTurnState(turn managedTurnInput) {
 }
 
 func editableTurnPrompt(turn managedTurnInput) string {
-	if md, ok := readComposerMetadata(turn.userMessage); ok {
+	if md, ok := commands.ReadComposerMetadata(turn.userMessage); ok {
 		return md.Draft
 	}
 	if turn.userMessage.Content != "" {
@@ -415,7 +416,7 @@ func (m *replModel) bindRestoredImageAttachment(part messages.ContentPart) strin
 
 func (m *replModel) acceptedRestoredTurn(prompt string) (managedTurnInput, *turnPersistenceAck, bool) {
 	if m.restoredDraft != nil {
-		if md, ok := readComposerMetadata(m.restoredDraft.userMessage); ok {
+		if md, ok := commands.ReadComposerMetadata(m.restoredDraft.userMessage); ok {
 			for _, binding := range md.Files {
 				if _, bound := m.referenceSnapshots[binding.Reference]; !bound {
 					return managedTurnInput{}, nil, false

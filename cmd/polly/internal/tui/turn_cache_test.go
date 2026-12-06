@@ -60,7 +60,7 @@ func TestSettledAndResumedCacheRate(t *testing.T) {
 	tui.CompleteTurn(turnfmt.Completion{Cache: cache})
 	r.endTurn(nil)
 	// The rate is /context's to report, never the transcript's.
-	if got := m.lastTurnSummary(); !strings.Contains(got, "75% cache hit") {
+	if got := m.LastTurnSummary(); !strings.Contains(got, "75% cache hit") {
 		t.Fatalf("settled: %s", got)
 	}
 	if got := plainStyledText(strings.Join(transcriptTexts(m), "\n")); strings.Contains(got, "cache hit") {
@@ -71,7 +71,7 @@ func TestSettledAndResumedCacheRate(t *testing.T) {
 	resumed := newReplModel()
 	resumed.hydrateHistory(history, "ctx")
 	// The latest resumed turn reported no cache, so none is claimed for it.
-	if got := resumed.lastTurnSummary(); strings.Contains(got, "cache hit") {
+	if got := resumed.LastTurnSummary(); strings.Contains(got, "cache hit") {
 		t.Fatalf("resumed: rate leaked to next turn: %s", got)
 	}
 	if got := plainStyledText(strings.Join(transcriptTexts(resumed), "\n")); strings.Contains(got, "cache hit") {

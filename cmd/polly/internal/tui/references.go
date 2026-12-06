@@ -3,10 +3,9 @@ package tui
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/alexschlessinger/pollytool/cmd/polly/internal/engine"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/commands"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnui"
 	"image"
 	"io/fs"
@@ -17,12 +16,10 @@ import (
 	"unicode/utf8"
 
 	"github.com/alexschlessinger/pollytool/messages"
-	"github.com/alexschlessinger/pollytool/sessions"
 	"github.com/alexschlessinger/pollytool/skills"
 	"github.com/alexschlessinger/pollytool/tools"
 )
 
-const composerMetadataKey = "polly_composer_v1"
 const maxContextFiles = 32
 const maxContextTextBytes = 256 << 10
 const maxContextTotalBytes = 1 << 20
@@ -31,17 +28,6 @@ const maxContextImageBytes = 32 << 20
 type composerReference struct {
 	start, end int
 	kind, name string
-}
-type composerFileBinding struct {
-	Reference string `json:"reference"`
-	Part      int    `json:"part"`
-}
-type composerMetadata struct {
-	Version   int                   `json:"version"`
-	Draft     string                `json:"draft"`
-	Skills    []string              `json:"skills,omitempty"`
-	Activated bool                  `json:"activated,omitempty"`
-	Files     []composerFileBinding `json:"files,omitempty"`
 }
 
 // scanComposerReferences uses rune offsets, matching the editor. Code spans,
@@ -148,24 +134,6 @@ func fileReference(path string) string {
 	return "@" + path
 }
 
-func readComposerMetadata(msg messages.ChatMessage) (composerMetadata, bool) {
-	var md composerMetadata
-	v, ok := msg.Metadata[composerMetadataKey]
-	if !ok {
-		return md, false
-	}
-	data, err := json.Marshal(v)
-	if err != nil || json.Unmarshal(data, &md) != nil || md.Version != 1 {
-		return composerMetadata{}, false
-	}
-	return md, true
-}
-func writeComposerMetadata(msg *messages.ChatMessage, md composerMetadata) {
-	if msg.Metadata == nil {
-		msg.Metadata = map[string]any{}
-	}
-	msg.Metadata[composerMetadataKey] = md
-}
 func referenceSkills(refs []composerReference, catalog *skills.Catalog) ([]string, error) {
 	var out []string
 	seen := map[string]bool{}
@@ -178,7 +146,7 @@ func referenceSkills(refs []composerReference, catalog *skills.Catalog) ([]strin
 			if ref.start != 0 {
 				continue
 			}
-			if _, reserved := DefaultReplCommands.get("/" + ref.name); reserved {
+			if _, reserved := commands.DefaultReplCommands.Get("/" + ref.name); reserved {
 				continue
 			}
 			// A skill a command activates has no bare spelling of its own.
@@ -215,7 +183,7 @@ func leadingSkillReference(prompt string, catalog *skills.Catalog) bool {
 	if refs[0].kind != "/" {
 		return false
 	}
-	if _, reserved := DefaultReplCommands.get("/" + refs[0].name); reserved {
+	if _, reserved := commands.DefaultReplCommands.Get("/" + refs[0].name); reserved {
 		return false
 	}
 	skill, ok := catalog.Get(refs[0].name)
@@ -278,7 +246,7 @@ func prepareComposerReferences(ctx context.Context, prompt, root string, registr
 	}
 	var parts []messages.ContentPart
 	seen := map[string]int{}
-	var bindings []composerFileBinding
+	var bindings []commands.ComposerFileBinding
 	baseParts := max(1, len(base.Parts))
 	total := 0
 	rs := []rune(prompt)
@@ -293,7 +261,7 @@ func prepareComposerReferences(ctx context.Context, prompt, root string, registr
 		}
 		key := filepath.Clean(path)
 		if index, ok := seen[key]; ok {
-			bindings = append(bindings, composerFileBinding{token, index})
+			bindings = append(bindings, commands.ComposerFileBinding{Reference: token, Part: index})
 			continue
 		}
 		part, ok := snapshots[token]
@@ -312,7 +280,7 @@ func prepareComposerReferences(ctx context.Context, prompt, root string, registr
 			}
 		}
 		seen[key] = baseParts + len(parts)
-		bindings = append(bindings, composerFileBinding{token, seen[key]})
+		bindings = append(bindings, commands.ComposerFileBinding{Reference: token, Part: seen[key]})
 		if len(seen)+max(0, len(base.Parts)-1) > maxContextFiles {
 			return messages.ChatMessage{}, fmt.Errorf("maximum is %d file attachments", maxContextFiles)
 		}
@@ -332,50 +300,8 @@ func prepareComposerReferences(ctx context.Context, prompt, root string, registr
 		base.Content = ""
 	}
 	base.Parts = append(base.Parts, parts...)
-	writeComposerMetadata(&base, composerMetadata{Version: 1, Draft: prompt, Skills: names, Files: bindings})
+	commands.WriteComposerMetadata(&base, commands.ComposerMetadata{Version: 1, Draft: prompt, Skills: names, Files: bindings})
 	return base, messages.ValidateImageMessage(base)
-}
-
-// Activation belongs to execution, never acceptance/queueing. Keep each
-// successful activation even if a later one fails, matching runtime semantics.
-func ActivateComposerSkills(ctx context.Context, state *engine.ConversationState, msg messages.ChatMessage) (messages.ChatMessage, error) {
-	md, ok := readComposerMetadata(msg)
-	if !ok || len(md.Skills) == 0 {
-		return msg, nil
-	}
-	if state == nil || state.SkillRuntime == nil {
-		return msg, fmt.Errorf("skill runtime is unavailable")
-	}
-	// Activating a skill may start tool loaders or widen the registry before
-	// the shared turn dispatcher runs. Never activate one in a planning turn.
-	plan, err := engine.CurrentPlan(ctx, state)
-	if err != nil {
-		return msg, err
-	}
-	if plan != nil && plan.Mode == sessions.PlanDraft {
-		return msg, fmt.Errorf("skills cannot be activated in plan mode")
-	}
-	var guidance []messages.ContentPart
-	for _, name := range md.Skills {
-		if err := ctx.Err(); err != nil {
-			return msg, err
-		}
-		result, err := state.SkillRuntime.Activate(name)
-		persistErr := engine.PersistActiveSkills(ctx, state.Session, state.SkillRuntime, state.SkillSources)
-		if err != nil {
-			return msg, fmt.Errorf("activate skill %s (earlier activations remain active): %w", name, err)
-		}
-		if persistErr != nil {
-			return msg, persistErr
-		}
-		guidance = append(guidance, messages.ContentPart{Type: "text", FileName: "skill:" + name, Text: "\n\nExplicitly requested skill instructions (activated by Polly):\n" + result + "\n"})
-	}
-	if !md.Activated {
-		msg.Parts = append(msg.Parts, guidance...)
-		md.Activated = true
-		writeComposerMetadata(&msg, md)
-	}
-	return msg, nil
 }
 
 func contextTextSize(part messages.ContentPart) int {

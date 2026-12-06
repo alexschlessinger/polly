@@ -131,13 +131,13 @@ func (t *TurnExecution) applyContracts(requestMessages []messages.ChatMessage) (
 
 // composeSessionContracts also serves the read-only context inspector. Warning
 // delivery belongs to the turn, so opening the inspector cannot consume it.
-func ComposeSessionContracts(ctx context.Context, state *ConversationState, settings *appconfig.Settings, requestMessages []messages.ChatMessage) ([]messages.ChatMessage, []string, error) {
+func composeSessionContracts(ctx context.Context, state *ConversationState, settings *appconfig.Settings, requestMessages []messages.ChatMessage) ([]messages.ChatMessage, []string, error) {
 	return composeSessionContractsOwned(ctx, state, settings, requestMessages, false)
 }
 
 func composeSessionContractsOwned(ctx context.Context, state *ConversationState, settings *appconfig.Settings, requestMessages []messages.ChatMessage, owned bool) ([]messages.ChatMessage, []string, error) {
 	contract := SendTimeContracts(state.DisplayContract)
-	if authorship := AuthorshipGuidance(settings); authorship != "" {
+	if authorship := authorshipGuidance(settings); authorship != "" {
 		contract = authorship + "\n\n" + contract
 	}
 	needTitle := sessionTitleGuidanceEnabled(state)
@@ -165,7 +165,7 @@ func composeSessionContractsOwned(ctx context.Context, state *ConversationState,
 		var instructions string
 		var instructionWarnings []string
 		profileReads, profileWrites := state.SandboxProfile.GrantedPaths()
-		instructions, instructionWarnings = LoadRepositoryInstructions(state.ToolRegistry, slices.Concat(extraDirs, profileReads), profileWrites)
+		instructions, instructionWarnings = loadRepositoryInstructions(state.ToolRegistry, slices.Concat(extraDirs, profileReads), profileWrites)
 		warnings = append(warnings, instructionWarnings...)
 		contract = CodingContract + "\n\n" + contract + "\n\n" + instructions
 		if state.ToolRegistry != nil {
@@ -337,10 +337,10 @@ func (t *TurnExecution) Callbacks() *llm.AgentCallbacks {
 		BeforeToolExecute: func(ctx context.Context, call messages.ChatMessageToolCall, _ map[string]any) context.Context {
 			// A denied or spoofed planning call (even one named bash) must
 			// not trigger a workspace snapshot via the session's full registry.
-			if call.Name == TodoToolName && t.todoSession != nil {
+			if call.Name == todoToolName && t.todoSession != nil {
 				// Never attach the todo capability to a worker launch or any
 				// other call that can propagate its context beyond this turn.
-				ctx = context.WithValue(ctx, TodoTurnKey{}, t)
+				ctx = context.WithValue(ctx, todoTurnKey{}, t)
 			} else if !t.drafting() {
 				t.NoteWorkspaceWriter(call.Name)
 			}

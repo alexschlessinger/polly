@@ -41,7 +41,7 @@ func TestModelFormShowsTheAccountForASignedInProvider(t *testing.T) {
 	_ = r.work.close()
 	r.work = nil
 	r.state = &engine.ConversationState{Agent: a, Settings: appconfig.Settings{Model: "codex/gpt-5.5"}}
-	r.openSetupForm()
+	r.OpenSetupForm()
 	f := r.model.modal.modelForm
 	if f.provider != "codex" || !f.login || f.hasKey {
 		t.Fatalf("form = provider %q, login %v, hasKey %v", f.provider, f.login, f.hasKey)
@@ -72,7 +72,7 @@ func TestModelFormShowsTheAccountForASignedInProvider(t *testing.T) {
 	// Signed out, the row says so and setup refuses to apply.
 	login.signedOut = true
 	r.closeModal()
-	r.openSetupForm()
+	r.OpenSetupForm()
 	f = r.model.modal.modelForm
 	text = plainStyledText(f.modal.text(30, 80))
 	if !strings.Contains(text, "Account   not signed in") || !strings.Contains(text, "/login codex") {
