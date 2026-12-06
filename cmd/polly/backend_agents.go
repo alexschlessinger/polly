@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnui"
 	"slices"
 	"strings"
 	"time"
@@ -187,7 +188,7 @@ func (c *remoteChildren) callOf(child control.ID, label string) string {
 
 // event shows a child's event on its row and feeds its usage/throughput into
 // the turn aggregate.
-func (c *remoteChildren) event(ui TurnUI, agg *turnfmt.Aggregate, ev control.Event) {
+func (c *remoteChildren) event(ui turnui.TurnUI, agg *turnfmt.Aggregate, ev control.Event) {
 	if ev.Parent == "" {
 		return
 	}
@@ -241,7 +242,7 @@ func (c *remoteChildren) event(ui TurnUI, agg *turnfmt.Aggregate, ev control.Eve
 }
 
 // result links a spawn_agent call's row to the session its result names.
-func (c *remoteChildren) result(ui TurnUI, call messages.ChatMessageToolCall, content string) {
+func (c *remoteChildren) result(ui turnui.TurnUI, call messages.ChatMessageToolCall, content string) {
 	if call.Name != subagent.ToolName {
 		return
 	}

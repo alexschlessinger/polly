@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -178,8 +179,8 @@ func TestReplCommandRegistryDispatchAliasesAndHelp(t *testing.T) {
 }
 
 func TestSetCommandGroupsPreferencesByScope(t *testing.T) {
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
-	r.state = &conversationState{settings: Settings{
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
+	r.state = &conversationState{settings: appconfig.Settings{
 		Model:            "openai/gpt-5.4",
 		Temperature:      0.7,
 		MaxTokens:        1234,
@@ -232,7 +233,7 @@ func TestToolsCommandListNamespaceAndShow(t *testing.T) {
 		&tools.Func{Name: "git__diff", Desc: "Show git diff"},
 		tools.NewUnsafeBashTool(""),
 	})
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	r.state = &conversationState{toolRegistry: registry}
 
 	if handled, quit := r.runCommand("/tools list git"); !handled || quit {
@@ -278,7 +279,7 @@ func stubSandboxRegistry(t *testing.T) *tools.ToolRegistry {
 }
 
 func TestSetCommandSeparatesStatus(t *testing.T) {
-	ctx := &replCommandContext{settings: &Settings{}}
+	ctx := &replCommandContext{settings: &appconfig.Settings{}}
 	for _, key := range []string{"display", "sandbox"} {
 		command := "/context text"
 		if key == "sandbox" {
@@ -313,7 +314,7 @@ func TestContextShowsDisplayStatus(t *testing.T) {
 func TestToolsListMarksSandboxed(t *testing.T) {
 	registry := stubSandboxRegistry(t)
 	registry.Register(&tools.Func{Name: "plain", Desc: "no sandbox support"})
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	r.state = &conversationState{toolRegistry: registry}
 
 	if handled, quit := r.runCommand("/tools list"); !handled || quit {
@@ -400,7 +401,7 @@ func TestToolsSandboxBadges(t *testing.T) {
 			if _, err := registry.LoadToolAuto("bash"); err != nil {
 				t.Fatalf("LoadToolAuto(bash) error = %v", err)
 			}
-			r := newManagedREPL(&Config{}, "ctx", 0, 0)
+			r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 			r.state = &conversationState{toolRegistry: registry}
 			if handled, quit := r.runCommand("/tools list"); !handled || quit {
 				t.Fatalf("/tools list handled=%v quit=%v", handled, quit)
@@ -434,12 +435,12 @@ func TestSandboxNoticeReportsMissingSSHAgent(t *testing.T) {
 	skipIfWindows(t)
 	state := &conversationState{toolRegistry: stubSandboxRegistry(t)}
 	t.Setenv("SSH_AUTH_SOCK", "/nonexistent/agent.sock")
-	got := sandboxNoticeLine(&Config{SandboxPreset: "workspace+net+git+ssh"}, state)
+	got := sandboxNoticeLine(&appconfig.Config{SandboxPreset: "workspace+net+git+ssh"}, state)
 	if !strings.Contains(got, "ssh agent unavailable") {
 		t.Fatalf("sandboxNoticeLine = %q, want an agent-unavailable hint", got)
 	}
 	// Without the ssh component the hint must not appear.
-	got = sandboxNoticeLine(&Config{SandboxPreset: "workspace+net+git"}, state)
+	got = sandboxNoticeLine(&appconfig.Config{SandboxPreset: "workspace+net+git"}, state)
 	if strings.Contains(got, "agent unavailable") {
 		t.Fatalf("sandboxNoticeLine = %q, hint must be scoped to the ssh component", got)
 	}
@@ -462,7 +463,7 @@ func TestSandboxNoticeReportsMissingSSHAgent(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("SSH_AUTH_SOCK", alias)
-	got = sandboxNoticeLine(&Config{SandboxPreset: "workspace+net+git+ssh"}, state)
+	got = sandboxNoticeLine(&appconfig.Config{SandboxPreset: "workspace+net+git+ssh"}, state)
 	if strings.Contains(got, "agent unavailable") {
 		t.Fatalf("sandboxNoticeLine = %q, symlinked live agent socket must not read as unavailable", got)
 	}
@@ -544,7 +545,7 @@ fi
 	if _, err := registry.LoadShellTool(scriptPath); err != nil {
 		t.Fatalf("LoadShellTool() error = %v", err)
 	}
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	r.state = &conversationState{toolRegistry: registry}
 	if handled, quit := r.runCommand("/tools list"); !handled || quit {
 		t.Fatalf("/tools list handled=%v quit=%v", handled, quit)
@@ -555,7 +556,7 @@ fi
 	}
 
 	registry = tools.NewToolRegistry([]tools.Tool{tools.NewUnsafeBashTool("").WithSandbox(probeFailSandbox{})})
-	r = newManagedREPL(&Config{}, "ctx", 0, 0)
+	r = newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	r.state = &conversationState{toolRegistry: registry}
 	if handled, quit := r.runCommand("/tools list"); !handled || quit {
 		t.Fatalf("/tools list handled=%v quit=%v", handled, quit)
@@ -567,16 +568,16 @@ fi
 }
 
 func TestSandboxNoticeLine(t *testing.T) {
-	if got := sandboxNoticeLine(&Config{NoSandbox: true}, nil); got != "Sandbox disabled (no sandbox policy)" {
+	if got := sandboxNoticeLine(&appconfig.Config{NoSandbox: true}, nil); got != "Sandbox disabled (no sandbox policy)" {
 		t.Fatalf("disabled notice = %q", got)
 	}
-	if got := sandboxNoticeLine(&Config{}, nil); got != "Sandbox unavailable" {
+	if got := sandboxNoticeLine(&appconfig.Config{}, nil); got != "Sandbox unavailable" {
 		t.Fatalf("nil-state notice = %q", got)
 	}
 
 	registry := stubSandboxRegistry(t)
 	state := &conversationState{toolRegistry: registry}
-	if got := sandboxNoticeLine(&Config{SandboxPreset: "workspace+net+git"}, state); got != "" {
+	if got := sandboxNoticeLine(&appconfig.Config{SandboxPreset: "workspace+net+git"}, state); got != "" {
 		t.Fatalf("healthy active sandbox printed a notice: %q", got)
 	}
 
@@ -587,7 +588,7 @@ func TestSandboxNoticeLine(t *testing.T) {
 	registry = tools.NewToolRegistry([]tools.Tool{tools.NewUnsafeBashTool("")},
 		tools.WithSandboxFactory(factory, sandbox.Config{}))
 	state = &conversationState{toolRegistry: registry}
-	if got := sandboxNoticeLine(&Config{SandboxPreset: "workspace+net+git"}, state); got != "Sandbox active · workspace, net, git · 0 tools sandboxed · not sandboxed: bash" {
+	if got := sandboxNoticeLine(&appconfig.Config{SandboxPreset: "workspace+net+git"}, state); got != "Sandbox active · workspace, net, git · 0 tools sandboxed · not sandboxed: bash" {
 		t.Fatalf("opt-out notice = %q", got)
 	}
 }
@@ -595,14 +596,14 @@ func TestSandboxNoticeLine(t *testing.T) {
 // The masthead's sandbox row always has something to say, in sentence case,
 // with the preset's parts and anything exceptional joined by dots.
 func TestSandboxSummaryLine(t *testing.T) {
-	if got := currentSandboxPosture(&Config{NoSandbox: true}, nil).summaryLine(false); got != "Sandbox disabled (no sandbox policy)" {
+	if got := currentSandboxPosture(&appconfig.Config{NoSandbox: true}, nil).summaryLine(false); got != "Sandbox disabled (no sandbox policy)" {
 		t.Fatalf("disabled summary = %q", got)
 	}
-	if got := currentSandboxPosture(&Config{}, nil).summaryLine(false); got != "Sandbox unavailable" {
+	if got := currentSandboxPosture(&appconfig.Config{}, nil).summaryLine(false); got != "Sandbox unavailable" {
 		t.Fatalf("unavailable summary = %q", got)
 	}
 	state := &conversationState{toolRegistry: stubSandboxRegistry(t)}
-	if got := currentSandboxPosture(&Config{SandboxPreset: "workspace+net+git"}, state).summaryLine(false); got != "Sandbox active · workspace, net, git" {
+	if got := currentSandboxPosture(&appconfig.Config{SandboxPreset: "workspace+net+git"}, state).summaryLine(false); got != "Sandbox active · workspace, net, git" {
 		t.Fatalf("healthy summary = %q", got)
 	}
 	posture := sandboxPosture{state: sandboxPostureActive, preset: "workspace+ssh", unsandboxed: []string{"bash"}, sshAgentUnavailable: true}
@@ -616,17 +617,17 @@ func TestSandboxSummaryLine(t *testing.T) {
 
 func TestWriteFallbackSandboxNotice(t *testing.T) {
 	var out bytes.Buffer
-	writeFallbackSandboxNotice(&out, &Config{SandboxPreset: "workspace+net+git"}, &conversationState{toolRegistry: stubSandboxRegistry(t)})
+	writeFallbackSandboxNotice(&out, &appconfig.Config{SandboxPreset: "workspace+net+git"}, &conversationState{toolRegistry: stubSandboxRegistry(t)})
 	if out.Len() != 0 {
 		t.Fatalf("active sandbox wrote a startup notice: %q", out.String())
 	}
-	writeFallbackSandboxNotice(&out, &Config{NoSandbox: true}, nil)
+	writeFallbackSandboxNotice(&out, &appconfig.Config{NoSandbox: true}, nil)
 	if got := out.String(); got != "Sandbox disabled (no sandbox policy)\n" {
 		t.Fatalf("fallback sandbox notice = %q", got)
 	}
 
 	out.Reset()
-	writeFallbackSandboxNotice(&out, &Config{NoSandbox: true, Quiet: true}, nil)
+	writeFallbackSandboxNotice(&out, &appconfig.Config{NoSandbox: true, Quiet: true}, nil)
 	if out.Len() != 0 {
 		t.Fatalf("quiet fallback wrote sandbox notice: %q", out.String())
 	}
@@ -769,7 +770,7 @@ func dispatchDefaultCommandForTest(t *testing.T, line string, ctx *replCommandCo
 func TestEffortCommand(t *testing.T) {
 	store := testOpenMemoryStore(t, nil)
 	session := testAcquireSession(t, store, "effort-test")
-	settings := &Settings{Model: "openai/gpt-5.4", ThinkingEffort: "low"}
+	settings := &appconfig.Settings{Model: "openai/gpt-5.4", ThinkingEffort: "low"}
 	applied := 0
 	ctx := &replCommandContext{
 		settings: settings,
@@ -798,7 +799,7 @@ func TestEffortCommand(t *testing.T) {
 func TestSetCommand(t *testing.T) {
 	store := testOpenMemoryStore(t, nil)
 	session := testAcquireSession(t, store, "set-test")
-	settings := &Settings{Model: "anthropic/claude-sonnet-4-6"}
+	settings := &appconfig.Settings{Model: "anthropic/claude-sonnet-4-6"}
 	applied := 0
 	ctx := &replCommandContext{
 		settings: settings,
@@ -957,8 +958,8 @@ func TestFallbackREPLDispatchesRegistryCommands(t *testing.T) {
 	store := testOpenMemoryStore(t, nil)
 	session := testAcquireSession(t, store, "fallback")
 	testAddMessage(t, session, messages.ChatMessage{Role: messages.MessageRoleUser, Content: "hi"})
-	state := &conversationState{session: session, toolRegistry: tools.NewToolRegistry(nil, tools.WithNativeTools()), settings: Settings{Model: "anthropic/claude-sonnet-4-6"}}
-	config := &Config{}
+	state := &conversationState{session: session, toolRegistry: tools.NewToolRegistry(nil, tools.WithNativeTools()), settings: appconfig.Settings{Model: "anthropic/claude-sonnet-4-6"}}
+	config := &appconfig.Config{}
 	var out bytes.Buffer
 	reader := bufio.NewReader(strings.NewReader("/set model\n/context\n/reset confirm\n/exit\n"))
 	err := runREPLLoopWithCommands(context.Background(), reader, &out, newWriterReplCommandContext(config, state, &out), func(prompt string) error {
@@ -1020,7 +1021,7 @@ func TestFallbackREPLRecoversFromCancelledTurn(t *testing.T) {
 
 func TestToolsCommandIncludesPrivateAgentBuiltins(t *testing.T) {
 	registry := tools.NewToolRegistry(nil, tools.WithNativeTools())
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	r.state = &conversationState{toolRegistry: registry, agent: llm.NewAgent(nil, registry, llm.AgentConfig{})}
 	defer r.state.Close()
 	r.runCommand("/tools list")
@@ -1084,7 +1085,7 @@ func TestAddDirCommandListsAndAppends(t *testing.T) {
 	}
 
 	// Without an active session both forms report it.
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	for _, line := range []string{"/add-dir", "/add-dir /opt"} {
 		if handled, quit := r.runCommand(line); !handled || quit {
 			t.Fatalf("%s handled=%v quit=%v", line, handled, quit)
@@ -1096,7 +1097,7 @@ func TestAddDirCommandListsAndAppends(t *testing.T) {
 
 	store := testOpenMemoryStore(t, nil)
 	session := testAcquireSession(t, store, "ctx")
-	r = newManagedREPL(&Config{}, "ctx", 0, 0)
+	r = newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	r.state = &conversationState{session: session, toolRegistry: addDirRegistry(t)}
 	if _, err := r.state.toolRegistry.LoadToolAuto("bash"); err != nil {
 		t.Fatal(err)
@@ -1221,7 +1222,7 @@ func TestToolsRestartCommandRestartsAnMCPServer(t *testing.T) {
 	if _, err := registry.LoadMCPServer(config); err != nil {
 		t.Fatal(err)
 	}
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	r.state = &conversationState{toolRegistry: registry}
 	ctx := &replCommandContext{state: r.state}
 	if got := completeToolsCommand(ctx, []string{"/tools", "restart"}, ""); !slices.Equal(got, []string{"srv"}) {
@@ -1254,7 +1255,7 @@ func TestToolsRestartCommandRestartsAnMCPServer(t *testing.T) {
 func TestAddDirCommandNotesSandboxOff(t *testing.T) {
 	store := testOpenMemoryStore(t, nil)
 	session := testAcquireSession(t, store, "ctx")
-	r := newManagedREPL(&Config{NoSandbox: true}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{NoSandbox: true}, "ctx", 0, 0)
 	registry := tools.NewToolRegistry(nil, tools.WithNativeTools(), tools.WithUnsafeNoSandbox())
 	t.Cleanup(func() { _ = registry.Close() })
 	r.state = &conversationState{session: session, toolRegistry: registry}
@@ -1285,7 +1286,7 @@ func TestManagedCommandUIWiringAndUnavailableMessages(t *testing.T) {
 	t.Setenv("USERPROFILE", home)
 	store := testOpenMemoryStore(t, nil)
 	session := testAcquireSession(t, store, "plan-markup")
-	r := newManagedREPL(&Config{}, "plan-markup", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "plan-markup", 0, 0)
 	r.state = &conversationState{session: session}
 	if handled, quit := r.runCommand("/plan"); !handled || quit {
 		t.Fatalf("/plan handled=%v quit=%v", handled, quit)

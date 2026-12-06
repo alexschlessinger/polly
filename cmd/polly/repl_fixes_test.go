@@ -6,6 +6,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/host"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnui"
 	"io"
 	"os"
 	"strings"
@@ -25,7 +28,7 @@ import (
 // denies everything. The test process has no controlling terminal, so
 // isTerminal() is false here.
 func TestLineTurnUIAutoApprovesWhenNotInteractive(t *testing.T) {
-	tui := newLineTurnUI(&Config{Confirm: true}, bufio.NewReader(strings.NewReader("")))
+	tui := newLineTurnUI(&appconfig.Config{Confirm: true}, bufio.NewReader(strings.NewReader("")))
 	approved := tui.ApproveToolCalls(context.Background(), "", []messages.ChatMessageToolCall{{Name: "bash"}})
 	if len(approved) != 1 || !approved[0] {
 		t.Fatalf("non-interactive --confirm should auto-approve, got %v", approved)
@@ -33,8 +36,8 @@ func TestLineTurnUIAutoApprovesWhenNotInteractive(t *testing.T) {
 }
 
 func TestLineTurnUIAutoApprovesWhenStdinIsNotTTY(t *testing.T) {
-	old := terminalFD
-	terminalFD = func(fd int) bool {
+	old := host.TerminalFD
+	host.TerminalFD = func(fd int) bool {
 		switch fd {
 		case int(os.Stdin.Fd()):
 			return false
@@ -44,9 +47,9 @@ func TestLineTurnUIAutoApprovesWhenStdinIsNotTTY(t *testing.T) {
 			return old(fd)
 		}
 	}
-	t.Cleanup(func() { terminalFD = old })
+	t.Cleanup(func() { host.TerminalFD = old })
 
-	tui := newLineTurnUI(&Config{Confirm: true}, bufio.NewReader(strings.NewReader("")))
+	tui := newLineTurnUI(&appconfig.Config{Confirm: true}, bufio.NewReader(strings.NewReader("")))
 	if tui.approver != nil {
 		t.Fatal("piped stdin must not create an approver, even when stdout/stderr are TTYs")
 	}
@@ -60,7 +63,7 @@ func TestLineTurnUIAutoApprovesWhenStdinIsNotTTY(t *testing.T) {
 // the LAST tool finishes; the first one to complete must not flip the bar back
 // to "waiting" while its siblings are still running.
 func TestStatusStaysToolUntilParallelToolsAllFinish(t *testing.T) {
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	m := r.model
 	m.busy = true
 	tui := &gotuiTurnUI{repl: r, model: r.model, config: r.config}
@@ -211,10 +214,10 @@ func TestRunREPLLoopTreatsTerminalStorageErrorsAsFatal(t *testing.T) {
 // Fix 4: empty/whitespace structured output is an error (e.g. all tool calls
 // denied), not a silently-printed blank line.
 func TestOutputStructuredEmptyContentErrors(t *testing.T) {
-	if err := outputStructured("", nil); err == nil {
+	if err := turnui.OutputStructured("", nil); err == nil {
 		t.Fatal("empty content should error, not print a blank line")
 	}
-	if err := outputStructured("  \n\t ", nil); err == nil {
+	if err := turnui.OutputStructured("  \n\t ", nil); err == nil {
 		t.Fatal("whitespace-only content should error")
 	}
 }
@@ -224,7 +227,7 @@ func TestOutputStructuredValidJSONReturnsNil(t *testing.T) {
 	old := os.Stdout
 	rp, wp, _ := os.Pipe()
 	os.Stdout = wp
-	err := outputStructured(`{"a":1}`, nil)
+	err := turnui.OutputStructured(`{"a":1}`, nil)
 	wp.Close()
 	os.Stdout = old
 	_, _ = io.Copy(io.Discard, rp)
@@ -307,13 +310,13 @@ func TestAppendAssistantAccumulatesManyChunks(t *testing.T) {
 // llm.ToolDeniedContent sentinel contract, rather than the bare string compare
 // previously duplicated across both tool-end renderers.
 func TestToolWasDenied(t *testing.T) {
-	if !toolWasDenied(llm.ToolDeniedContent) {
+	if !turnui.ToolWasDenied(llm.ToolDeniedContent) {
 		t.Fatal("the denial sentinel must be recognized as denied")
 	}
-	if toolWasDenied("real tool output") {
+	if turnui.ToolWasDenied("real tool output") {
 		t.Fatal("ordinary tool output must not be treated as denied")
 	}
-	if toolWasDenied("") {
+	if turnui.ToolWasDenied("") {
 		t.Fatal("empty output must not be treated as denied")
 	}
 }
@@ -321,11 +324,11 @@ func TestToolWasDenied(t *testing.T) {
 // Fix 8: the gotui renderer keeps reporting a denied tool as "denied" (behavior
 // preserved across the predicate extraction).
 func TestToolEndRendersDenialLine(t *testing.T) {
-	old := terminalFD
-	terminalFD = func(int) bool { return true }
-	t.Cleanup(func() { terminalFD = old })
+	old := host.TerminalFD
+	host.TerminalFD = func(int) bool { return true }
+	t.Cleanup(func() { host.TerminalFD = old })
 
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	r.model.busy = true
 	tui := &gotuiTurnUI{repl: r, model: r.model, config: r.config}
 
@@ -355,11 +358,11 @@ func TestToolEndRendersDenialLine(t *testing.T) {
 // with the status bar. A 90s tool must read "1m30s", not the hand-rolled
 // "%.1fs" that printed "90.0s" in the tool line while the bar showed "1m30s".
 func TestToolEndDurationUsesFormatElapsed(t *testing.T) {
-	old := terminalFD
-	terminalFD = func(int) bool { return true }
-	t.Cleanup(func() { terminalFD = old })
+	old := host.TerminalFD
+	host.TerminalFD = func(int) bool { return true }
+	t.Cleanup(func() { host.TerminalFD = old })
 
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	m := r.model
 	m.busy = true
 	tui := &gotuiTurnUI{repl: r, model: r.model, config: r.config}
@@ -382,11 +385,11 @@ func TestToolEndDurationUsesFormatElapsed(t *testing.T) {
 }
 
 func TestToolEndErrorDurationUsesFormatElapsed(t *testing.T) {
-	old := terminalFD
-	terminalFD = func(int) bool { return true }
-	t.Cleanup(func() { terminalFD = old })
+	old := host.TerminalFD
+	host.TerminalFD = func(int) bool { return true }
+	t.Cleanup(func() { host.TerminalFD = old })
 
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	r.model.busy = true
 	tui := &gotuiTurnUI{repl: r, model: r.model, config: r.config}
 
@@ -405,12 +408,12 @@ func TestToolEndErrorDurationUsesFormatElapsed(t *testing.T) {
 }
 
 func TestLineTurnUISuccessfulToolEndDoesNotPrintRow(t *testing.T) {
-	old := terminalFD
-	terminalFD = func(int) bool { return true }
-	t.Cleanup(func() { terminalFD = old })
+	old := host.TerminalFD
+	host.TerminalFD = func(int) bool { return true }
+	t.Cleanup(func() { host.TerminalFD = old })
 
 	var errOut bytes.Buffer
-	tui := newLineTurnUI(&Config{}, nil)
+	tui := newLineTurnUI(&appconfig.Config{}, nil)
 	tui.errWriter = &errOut
 
 	tui.AppendToolEnd(messages.ChatMessageToolCall{Name: "bash"}, "ok", 90*time.Second, nil)
@@ -423,7 +426,7 @@ func TestLineTurnUISuccessfulToolEndDoesNotPrintRow(t *testing.T) {
 // breathing tool arrow / elapsed timers animate); at idle nothing changes so
 // the tick is a no-op.
 func TestNeedsTickOnlyWhileBusy(t *testing.T) {
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	if r.needsTick() {
 		t.Fatal("idle REPL should not request animation ticks")
 	}
@@ -436,7 +439,7 @@ func TestNeedsTickOnlyWhileBusy(t *testing.T) {
 // Fix 7: bracketed-paste content is coalesced into a single repaint — no redraw
 // per pasted rune, one redraw when the paste closes.
 func TestWantsRenderForEventCoalescesPaste(t *testing.T) {
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 
 	if r.wantsRenderForEvent(ui.Event{Type: ui.KeyboardEvent, ID: pasteStartID}) {
 		t.Fatal("paste start should not trigger a repaint")

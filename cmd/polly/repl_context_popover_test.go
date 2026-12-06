@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
 	"image"
 	"strings"
 	"testing"
@@ -25,7 +26,7 @@ func TestContextStatusPopoverShowsMessageCountsWithoutChangingConversation(t *te
 		{Role: messages.MessageRoleUser, Content: "question"},
 		{Role: messages.MessageRoleAssistant, Content: "answer"},
 	})
-	r.state = &conversationState{session: session, settings: Settings{Model: "openai/test", MaxHistoryTokens: 256_000}}
+	r.state = &conversationState{session: session, settings: appconfig.Settings{Model: "openai/test", MaxHistoryTokens: 256_000}}
 	m := r.model
 	m.status.recordContextUsage(12_300, 1_000_000)
 	m.status.contextBudget = &turnfmt.BudgetDetails{Window: 1_000_000, Input: 936_000, Response: 64_000}
@@ -99,7 +100,7 @@ func TestContextPopoverScrollsOnShortTerminal(t *testing.T) {
 	r, screen := affordanceTestREPL(t)
 	store := testOpenMemoryStore(t, nil)
 	session := testAcquireSession(t, store, "ctx")
-	r.state = &conversationState{session: session, settings: Settings{MaxHistoryTokens: 256_000}}
+	r.state = &conversationState{session: session, settings: appconfig.Settings{MaxHistoryTokens: 256_000}}
 	r.openContextPopover()
 	r.render()
 	screen.SetSize(28, 10)
@@ -125,7 +126,7 @@ func TestContextPopoverScrollsOnShortTerminal(t *testing.T) {
 }
 
 func TestContextStatsIncludesComposedSystemAndSessionCache(t *testing.T) {
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	store := testOpenMemoryStore(t, nil)
 	session := testAcquireSession(t, store, "ctx")
 	first := cacheMessage(100, 0, true)
@@ -136,7 +137,7 @@ func TestContextStatsIncludesComposedSystemAndSessionCache(t *testing.T) {
 		{Role: messages.MessageRoleUser, Content: "two"}, second,
 	}
 	testAddMessages(t, session, history)
-	r.state = &conversationState{session: session, settings: Settings{SystemPrompt: "custom persona"}}
+	r.state = &conversationState{session: session, settings: appconfig.Settings{SystemPrompt: "custom persona"}}
 	details, err := contextStats(context.Background(), r.config, r.state, testSessionHistory(t, r.state.session))
 	if err != nil {
 		t.Fatal(err)
@@ -165,14 +166,14 @@ func TestContextStatsIncludesComposedSystemAndSessionCache(t *testing.T) {
 }
 
 func TestContextStatsCountsSandboxContextWithStructuredOutput(t *testing.T) {
-	r := newManagedREPL(&Config{SchemaPath: "schema.json"}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{SchemaPath: "schema.json"}, "ctx", 0, 0)
 	store := testOpenMemoryStore(t, nil)
 	session := testAcquireSession(t, store, "ctx")
 	history := []messages.ChatMessage{{Role: messages.MessageRoleSystem, Content: "custom persona"}, {Role: messages.MessageRoleUser, Content: "hello"}}
 	testAddMessages(t, session, history)
 	registry := tools.NewToolRegistry(nil, tools.WithSandboxFactory(sandbox.New, sandbox.Config{}))
 	defer registry.Close()
-	r.state = &conversationState{session: session, toolRegistry: registry, settings: Settings{SystemPrompt: "custom persona"}}
+	r.state = &conversationState{session: session, toolRegistry: registry, settings: appconfig.Settings{SystemPrompt: "custom persona"}}
 	model := &captureCompletionLLM{response: messages.ChatMessage{Role: messages.MessageRoleAssistant, Content: "{}", StopReason: messages.StopReasonEndTurn}}
 	agent := llm.NewAgent(model, registry, llm.AgentConfig{})
 	defer agent.Close()

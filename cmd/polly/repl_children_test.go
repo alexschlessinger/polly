@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnui"
 	"strings"
 	"testing"
 	"time"
@@ -20,7 +21,7 @@ type childTestRuns struct {
 	slow    chan struct{}
 }
 
-func (c *childTestRuns) run(ctx context.Context, prompt string, turnUI TurnUI) error {
+func (c *childTestRuns) run(ctx context.Context, prompt string, turnUI turnui.TurnUI) error {
 	switch {
 	case prompt == "delegate":
 		<-c.release

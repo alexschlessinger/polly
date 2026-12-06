@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/base64"
 	"fmt"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnui"
 	"image"
 	"image/color"
 	"image/gif"
@@ -134,7 +136,7 @@ func TestReadFileRejectsOversizeFile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := file.Truncate(int64(maxLocalImageBytes) + 1); err != nil {
+	if err := file.Truncate(int64(turnui.MaxLocalImageBytes) + 1); err != nil {
 		file.Close()
 		t.Fatal(err)
 	}
@@ -215,7 +217,7 @@ func TestFetchURLSniffsExtensionlessRasterAndRejectsOversize(t *testing.T) {
 			_, _ = w.Write(webpData)
 		case "/too-large":
 			w.Header().Set("Content-Type", "application/octet-stream")
-			w.Header().Set("Content-Length", fmt.Sprint(maxLocalImageBytes+1))
+			w.Header().Set("Content-Length", fmt.Sprint(turnui.MaxLocalImageBytes+1))
 		default:
 			http.NotFound(w, r)
 		}
@@ -264,7 +266,7 @@ func TestOneShotRejectsSeventeenImagesBeforeModelCall(t *testing.T) {
 	store := testOpenMemoryStore(t, nil)
 	session := testAcquireSession(t, store, "seventeen-one-shot")
 	state := &conversationState{session: session, artifactStore: session.ArtifactStore()}
-	_, err = executeTurnWithUserMessage(context.Background(), &Config{}, state, msg, nil, nil, nil, false)
+	_, err = executeTurnWithUserMessage(context.Background(), &appconfig.Config{}, state, msg, nil, nil, nil, false)
 	if err == nil || !strings.Contains(err.Error(), "portable maximum is 16") {
 		t.Fatalf("17-image one-shot error = %v", err)
 	}

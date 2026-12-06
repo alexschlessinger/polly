@@ -3,6 +3,7 @@ package main
 import (
 	"cmp"
 	"fmt"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnui"
 	"net/url"
 	"path"
 	"regexp"
@@ -526,9 +527,9 @@ func (m *replModel) describeChunk(c *activityChunk) {
 			byAction[a] = append(byAction[a], r)
 		}
 		switch {
-		case all.add(r.pres.outcome):
+		case all.add(r.pres.Outcome):
 			if !launch {
-				asked.add(r.pres.outcome)
+				asked.add(r.pres.Outcome)
 			}
 		case a == actionAgent: // the agent's ongoing state is independent of its launch
 		case !r.settled && !p.tools.complete:
@@ -537,7 +538,7 @@ func (m *replModel) describeChunk(c *activityChunk) {
 			} else {
 				running = append(running, r)
 			}
-		case r.pres.outcome != toolOutcomeOK && len(r.inspectionImages) == 0:
+		case r.pres.Outcome != turnui.ToolOutcomeOK && len(r.inspectionImages) == 0:
 			unknown++
 		}
 	}
@@ -662,15 +663,15 @@ func (c *activityChunk) actionOf(r *toolDisclosureRow) callAction {
 type outcomeCounts struct{ denied, failed, canceled, paused int }
 
 // add counts outcome when it is one of those, and reports whether it was.
-func (o *outcomeCounts) add(outcome toolOutcome) bool {
+func (o *outcomeCounts) add(outcome turnui.ToolOutcome) bool {
 	switch outcome {
-	case toolOutcomeDenied:
+	case turnui.ToolOutcomeDenied:
 		o.denied++
-	case toolOutcomeFailed:
+	case turnui.ToolOutcomeFailed:
 		o.failed++
-	case toolOutcomeCanceled:
+	case turnui.ToolOutcomeCanceled:
 		o.canceled++
-	case toolOutcomePaused:
+	case turnui.ToolOutcomePaused:
 		o.paused++
 	default:
 		return false
@@ -807,7 +808,7 @@ func actionLabel(a callAction, rows []*toolDisclosureRow, tense labelTense) stri
 			add("")
 		}
 		if a == actionEdit {
-			x, y := r.pres.changes.totals()
+			x, y := r.pres.Changes.Totals()
 			adds += x
 			dels += y
 		}

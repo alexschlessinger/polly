@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnui"
 	"maps"
 	"os"
 	"path/filepath"
@@ -41,7 +42,7 @@ func prepareReferenceTurn(ctx context.Context, state *conversationState, root, p
 			if e != nil {
 				return managedTurnInput{}, e
 			}
-			part, e := prepareImageBytesForUpload(data, att.Label)
+			part, e := turnui.PrepareImageBytesForUpload(data, att.Label)
 			if e != nil {
 				return managedTurnInput{}, e
 			}

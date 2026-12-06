@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
 	"image"
 	"io"
 	"strings"
@@ -66,7 +67,7 @@ func newScrollBenchmarkREPL(b *testing.B, w, h int) (*managedREPL, tcell.Screen,
 		ui.DefaultBackend.Screen = old
 		screen.Fini()
 	})
-	r := newManagedREPL(&Config{}, "scroll-benchmark", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "scroll-benchmark", 0, 0)
 	b.Cleanup(func() { _ = r.closeTabs() })
 	r.setupWidgets()
 	r.affordanceW = &affordanceLayer{}

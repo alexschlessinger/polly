@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -19,13 +20,13 @@ func TestParseSpeed(t *testing.T) {
 		"default": "", "off": "", "false": "", "no": "", "0": "", " off ": "", "F": "",
 		"ultrafast": "ultrafast", " UltraFast ": "ultrafast",
 	} {
-		if got, err := parseSpeed(value); err != nil || got != want {
-			t.Errorf("parseSpeed(%q) = %q, %v; want %q", value, got, err, want)
+		if got, err := appconfig.ParseSpeed(value); err != nil || got != want {
+			t.Errorf("appconfig.ParseSpeed(%q) = %q, %v; want %q", value, got, err, want)
 		}
 	}
 	for _, value := range []string{"", "maybe", "2"} {
-		if _, err := parseSpeed(value); err == nil || !strings.Contains(err.Error(), "default, fast, or ultrafast") {
-			t.Errorf("parseSpeed(%q) = %v, want a refusal", value, err)
+		if _, err := appconfig.ParseSpeed(value); err == nil || !strings.Contains(err.Error(), "default, fast, or ultrafast") {
+			t.Errorf("appconfig.ParseSpeed(%q) = %v, want a refusal", value, err)
 		}
 	}
 }
@@ -33,7 +34,7 @@ func TestParseSpeed(t *testing.T) {
 func TestSpeedCommand(t *testing.T) {
 	store := testOpenMemoryStore(t, nil)
 	session := testAcquireSession(t, store, "fast-test")
-	settings := &Settings{Model: "openai/gpt-6.2-astra", ThinkingEffort: "low"}
+	settings := &appconfig.Settings{Model: "openai/gpt-6.2-astra", ThinkingEffort: "low"}
 	applied := 0
 	ctx := &replCommandContext{
 		settings: settings,
@@ -93,7 +94,7 @@ func TestSpeedCommand(t *testing.T) {
 		{"openai/gpt-6.2-astra", "https://custom.example/v1", "ultrafast", "Chat Completions endpoints"},
 		{"anthropic/claude-sonnet-4-6", "", "fast", "not available for anthropic/ models"},
 	} {
-		settings.Model, ctx.config = target.model, &Config{BaseURL: target.endpoint}
+		settings.Model, ctx.config = target.model, &appconfig.Config{BaseURL: target.endpoint}
 		if msg := run("/speed " + target.choice); settings.ServiceTier != llm.ServiceTierUltrafast || applied != 6 || !strings.Contains(msg, target.reason) {
 			t.Fatalf("%+v accepted the tier or failed silently: %q", target, msg)
 		}
@@ -114,7 +115,7 @@ func TestSpeedCompletionUsesTheCurrentRoute(t *testing.T) {
 		{"anthropic/claude-sonnet-4-6", "", []string{"default"}},
 		{"codex/cold-catalog", "", []string{"default", "fast"}},
 	} {
-		ctx := &replCommandContext{settings: &Settings{Model: tc.model}, config: &Config{BaseURL: tc.endpoint}}
+		ctx := &replCommandContext{settings: &appconfig.Settings{Model: tc.model}, config: &appconfig.Config{BaseURL: tc.endpoint}}
 		if got := completeSpeedCommand(ctx, []string{"/speed"}, ""); !slices.Equal(got, tc.want) {
 			t.Errorf("/speed completion for %s at %q = %q, want %q", tc.model, tc.endpoint, got, tc.want)
 		}
@@ -142,15 +143,15 @@ func TestSpeedEditChecksColdCodexCatalogButReadsDoNot(t *testing.T) {
 	fixture := &codexTierFixture{}
 	agent := llm.NewAgent(fixture, nil, llm.AgentConfig{})
 	defer agent.Close()
-	settings := &Settings{Model: "codex/plan-model", ServiceTier: llm.ServiceTierUltrafast}
-	env := settingContext{session: (&conversationState{agent: agent}).settingSession()}
-	if got := speedWordsFor(env, settings); slices.Contains(got, "ultrafast") || fixture.reads != 0 {
+	settings := &appconfig.Settings{Model: "codex/plan-model", ServiceTier: llm.ServiceTierUltrafast}
+	env := appconfig.SettingContext{Session: (&conversationState{agent: agent}).settingSession()}
+	if got := appconfig.SpeedWordsFor(env, settings); slices.Contains(got, "ultrafast") || fixture.reads != 0 {
 		t.Fatalf("cold completions = %q; catalog reads = %d", got, fixture.reads)
 	}
-	if got := speedDisplay(env, settings); got != "Ultrafast saved · availability not yet confirmed for this account" || fixture.reads != 0 {
+	if got := appconfig.SpeedDisplay(env, settings); got != "Ultrafast saved · availability not yet confirmed for this account" || fixture.reads != 0 {
 		t.Fatalf("cold display = %q; catalog reads = %d", got, fixture.reads)
 	}
-	if err := validateSpeed(env, settings, "ultrafast"); err != nil || fixture.reads != 1 {
+	if err := appconfig.ValidateSpeed(env, settings, "ultrafast"); err != nil || fixture.reads != 1 {
 		t.Fatalf("cold catalog edit: reads=%d, err=%v", fixture.reads, err)
 	}
 }
@@ -170,8 +171,8 @@ func TestSpeedFlagSources(t *testing.T) {
 			t.Errorf("%q left positional args %q", flags, args)
 		}
 		req := createCompletionRequest(config, &config.Launch, nil, registry, nil, nil)
-		spec, _ := settingSpecFor("fast")
-		if given := spec.flagSet(cmd); req.ServiceTier != wantTier || given != wantGiven {
+		spec, _ := appconfig.SettingSpecFor("fast")
+		if given := spec.FlagSet(cmd); req.ServiceTier != wantTier || given != wantGiven {
 			t.Errorf("%q: tier=%q given=%v; want %q, %v", flags, req.ServiceTier, given, wantTier, wantGiven)
 		}
 	}
@@ -205,7 +206,7 @@ func TestSpeedFlagSources(t *testing.T) {
 		}
 	}
 
-	if err := writeUserConfig(filepath.Join(home, userConfigDirName, userConfigFileName), map[string]string{"POLLYTOOL_SPEED": "ultrafast"}); err != nil {
+	if err := appconfig.WriteUserConfig(filepath.Join(home, appconfig.UserConfigDirName, appconfig.UserConfigFileName), map[string]string{"POLLYTOOL_SPEED": "ultrafast"}); err != nil {
 		t.Fatal(err)
 	}
 	check("ultrafast", false)
@@ -227,7 +228,7 @@ func TestSpeedAndLegacyFlagsConflict(t *testing.T) {
 
 func TestSpeedStatusFollowsModelAndPreference(t *testing.T) {
 	const supported = "openai/gpt-6.2-astra"
-	r := newManagedREPL(&Config{Launch: Settings{Model: supported}}, "speed-status", 0, 0)
+	r := newManagedREPL(&appconfig.Config{Launch: appconfig.Settings{Model: supported}}, "speed-status", 0, 0)
 	r.state = &conversationState{settings: r.config.Launch}
 	for _, step := range []struct{ command, modelField string }{
 		{"/speed fast", "gpt-6.2-astra [Fast]"},

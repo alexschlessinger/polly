@@ -1,6 +1,7 @@
 package main
 
 import (
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
 	"strings"
 	"testing"
 
@@ -44,7 +45,7 @@ func TestHelpModalLeavesRoomAboveAndBelow(t *testing.T) {
 }
 
 func TestHelpModalFiltersAndShowsCommandDetails(t *testing.T) {
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	r.model.busy = true
 	openHelpPage(r)
 	m := r.model.modal

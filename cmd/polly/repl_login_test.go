@@ -2,6 +2,8 @@ package main
 
 import (
 	"fmt"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/host"
 	"strings"
 	"testing"
 	"time"
@@ -46,7 +48,7 @@ func TestLoginCommandsAreListedAndSignOutAsText(t *testing.T) {
 	flow, signedIn := fakeLoginFlow(nil, nil)
 	useFakeLoginFlow(t, flow)
 	var out strings.Builder
-	ctx := newWriterReplCommandContext(&Config{}, nil, &out)
+	ctx := newWriterReplCommandContext(&appconfig.Config{}, nil, &out)
 	if handled, _, err := defaultReplCommands.dispatch("/logout", ctx); err != nil || !handled {
 		t.Fatalf("handled = %v, err = %v", handled, err)
 	}
@@ -71,11 +73,11 @@ func TestLoginCommandSignsInAsTextInTheFallbackREPL(t *testing.T) {
 	useFakeLoginFlow(t, flow)
 	// The fallback command uses the text frontend's opener, not r.openURL.
 	var opened []string
-	old := browserOpener
-	browserOpener = func(u string) error { opened = append(opened, u); return nil }
-	t.Cleanup(func() { browserOpener = old })
+	old := host.BrowserOpener
+	host.BrowserOpener = func(u string) error { opened = append(opened, u); return nil }
+	t.Cleanup(func() { host.BrowserOpener = old })
 	var out strings.Builder
-	ctx := newWriterReplCommandContext(&Config{}, nil, &out)
+	ctx := newWriterReplCommandContext(&appconfig.Config{}, nil, &out)
 	ctx.readInput = func(string) (string, error) {
 		browser.finish(testAccount)
 		return "", nil
@@ -97,7 +99,7 @@ func loginREPL(t *testing.T, browser *fakeBrowserLogin, device *fakeDeviceLogin)
 	t.Helper()
 	flow, _ := fakeLoginFlow(browser, device)
 	useFakeLoginFlow(t, flow)
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	t.Cleanup(func() { _ = r.work.close() })
 	var opened []string
 	r.openURL = func(u string) error { opened = append(opened, u); return nil }

@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
 	"sync"
 	"testing"
 	"time"
@@ -24,7 +25,7 @@ func TestThemeApplyConcurrentWithTurnAndChildViews(t *testing.T) {
 	}
 	def := style.DefaultTheme()
 
-	cfg := &Config{Launch: Settings{Model: "openai/gpt-4o"}}
+	cfg := &appconfig.Config{Launch: appconfig.Settings{Model: "openai/gpt-4o"}}
 	m := newReplModel()
 	m.followBottom = false
 	m.scrollAnchor = 0

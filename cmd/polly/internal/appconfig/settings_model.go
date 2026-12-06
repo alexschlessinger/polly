@@ -1,4 +1,4 @@
-package main
+package appconfig
 
 import (
 	"fmt"
@@ -9,7 +9,7 @@ import (
 )
 
 // parseSpeed maps UI names and legacy Fast spellings to the provider tier.
-func parseSpeed(value string) (string, error) {
+func ParseSpeed(value string) (string, error) {
 	switch strings.ToLower(strings.TrimSpace(value)) {
 	case "fast", "on", "true", "t", "yes", "1":
 		return llm.ServiceTierPriority, nil
@@ -21,7 +21,7 @@ func parseSpeed(value string) (string, error) {
 	return "", fmt.Errorf("speed must be default, fast, or ultrafast, got %q", value)
 }
 
-func speedName(tier string) string {
+func SpeedName(tier string) string {
 	switch tier {
 	case "":
 		return "Default"
@@ -36,21 +36,29 @@ func speedName(tier string) string {
 
 // paidSpeed reports the saved paid tier and whether Polly can send it for the
 // current route. It only consults in-memory metadata.
-func paidSpeed(env settingContext, s *Settings) (name string, usable, unconfirmed bool) {
+func PaidSpeed(env SettingContext, s *Settings) (name string, usable, unconfirmed bool) {
 	if s == nil || s.ServiceTier == "" {
 		return "", false, false
 	}
-	caps := cachedCapabilities(env, s)
-	err := llm.ServiceTierFor(s.Model, env.baseURL(), caps, s.ServiceTier)
-	return speedName(s.ServiceTier), err == nil, needsSpeedCatalog(s.Model, s.ServiceTier, caps)
+	caps := CachedCapabilities(env, s)
+	err := llm.ServiceTierFor(s.Model, env.BaseURL(), caps, s.ServiceTier)
+	return SpeedName(s.ServiceTier), err == nil, needsSpeedCatalog(s.Model, s.ServiceTier, caps)
+}
+
+func TurnModelSpeed(config *Config, session SettingSession, settings *Settings) string {
+	name, usable, _ := PaidSpeed(SettingContext{Config: config, Session: session}, settings)
+	if usable {
+		return name
+	}
+	return ""
 }
 
 func needsSpeedCatalog(model, tier string, caps llm.ModelCapabilities) bool {
 	return tier == llm.ServiceTierUltrafast && caps.ServiceTiers == nil && !caps.ServiceTierRuledOut() && llm.ProviderRequiresLogin(model)
 }
 
-func speedDisplay(env settingContext, s *Settings) string {
-	name, usable, unconfirmed := paidSpeed(env, s)
+func SpeedDisplay(env SettingContext, s *Settings) string {
+	name, usable, unconfirmed := PaidSpeed(env, s)
 	switch {
 	case usable:
 		return name
@@ -63,48 +71,48 @@ func speedDisplay(env settingContext, s *Settings) string {
 	}
 }
 
-func speedWordsFor(env settingContext, s *Settings) []string {
+func SpeedWordsFor(env SettingContext, s *Settings) []string {
 	if s == nil {
 		s = &Settings{}
 	}
-	caps := cachedCapabilities(env, s)
-	baseURL := env.baseURL()
+	caps := CachedCapabilities(env, s)
+	BaseURL := env.BaseURL()
 	words := []string{"default"}
-	if llm.ServiceTierFor(s.Model, baseURL, caps, llm.ServiceTierPriority) == nil {
+	if llm.ServiceTierFor(s.Model, BaseURL, caps, llm.ServiceTierPriority) == nil {
 		words = append(words, "fast")
 	}
-	if llm.ServiceTierFor(s.Model, baseURL, caps, llm.ServiceTierUltrafast) == nil {
+	if llm.ServiceTierFor(s.Model, BaseURL, caps, llm.ServiceTierUltrafast) == nil {
 		words = append(words, "ultrafast")
 	}
 	return words
 }
 
-func validateSpeed(env settingContext, s *Settings, value string) error {
-	tier, err := parseSpeed(value)
+func ValidateSpeed(env SettingContext, s *Settings, value string) error {
+	tier, err := ParseSpeed(value)
 	if err != nil || tier == "" || s == nil {
 		return err
 	}
-	caps := cachedCapabilities(env, s)
+	caps := CachedCapabilities(env, s)
 	// An explicit edit can be the first command after sign-in. Check the
 	// account catalog then, without turning settings display into a fetch.
-	if needsSpeedCatalog(s.Model, tier, caps) && env.session != nil {
-		if info, host, ok := env.session.modelInfoFor(env.operationContext(), s.Model, s.ModelHost); ok {
+	if needsSpeedCatalog(s.Model, tier, caps) && env.Session != nil {
+		if info, host, ok := env.Session.ModelInfoFor(env.OperationContext(), s.Model, s.ModelHost); ok {
 			caps = info.EffectiveCapabilities(host)
 		}
 	}
-	return llm.ServiceTierFor(s.Model, env.baseURL(), caps, tier)
+	return llm.ServiceTierFor(s.Model, env.BaseURL(), caps, tier)
 }
 
 // cachedCapabilities returns what the session already knows about the
 // settings' model and route, without network work: the zero value when
 // nothing is cached, which every caller reads as "unknown".
-func cachedCapabilities(env settingContext, settings *Settings) llm.ModelCapabilities {
-	if settings == nil || env.session == nil {
+func CachedCapabilities(env SettingContext, settings *Settings) llm.ModelCapabilities {
+	if settings == nil || env.Session == nil {
 		return llm.ModelCapabilities{}
 	}
 	provider, model, _ := strings.Cut(settings.Model, "/")
-	target := llm.ModelTarget{Provider: provider, Model: model, Host: settings.ModelHost, BaseURL: env.baseURL()}
-	if info := env.session.cachedModelInfo(target); info != nil {
+	target := llm.ModelTarget{Provider: provider, Model: model, Host: settings.ModelHost, BaseURL: env.BaseURL()}
+	if info := env.Session.CachedModelInfo(target); info != nil {
 		return info.EffectiveCapabilities(settings.ModelHost)
 	}
 	return llm.ModelCapabilities{}
@@ -113,7 +121,7 @@ func cachedCapabilities(env settingContext, settings *Settings) llm.ModelCapabil
 // thinkingEffortDisplay renders the saved effort as the model's provider
 // resolves it: an empty string when the provider has nothing to add, and the
 // reason when it would reject the effort outright.
-func thinkingEffortDisplay(env settingContext, settings *Settings) (string, error) {
+func ThinkingEffortDisplay(env SettingContext, settings *Settings) (string, error) {
 	if settings == nil {
 		return "", nil
 	}
@@ -121,13 +129,13 @@ func thinkingEffortDisplay(env settingContext, settings *Settings) (string, erro
 	if err != nil {
 		return "", err
 	}
-	return llm.ResolveThinkingFor(settings.Model, effort, cachedCapabilities(env, settings))
+	return llm.ResolveThinkingFor(settings.Model, effort, CachedCapabilities(env, settings))
 }
 
 // validateThinkingEffort rejects an effort the session's model would refuse,
 // the check /set runs before storing one and the setup form runs before
 // saving one.
-func validateThinkingEffort(env settingContext, settings *Settings, value string) error {
+func ValidateThinkingEffort(env SettingContext, settings *Settings, value string) error {
 	if settings == nil {
 		return nil
 	}
@@ -135,11 +143,11 @@ func validateThinkingEffort(env settingContext, settings *Settings, value string
 	if err != nil {
 		return err
 	}
-	_, err = llm.ResolveThinkingFor(settings.Model, effort, cachedCapabilities(env, settings))
+	_, err = llm.ResolveThinkingFor(settings.Model, effort, CachedCapabilities(env, settings))
 	return err
 }
 
-func metadataDisplayText(s string, multiline bool) string {
+func MetadataDisplayText(s string, multiline bool) string {
 	return strings.Map(func(r rune) rune {
 		if r == '\n' || r == '\t' {
 			if multiline {

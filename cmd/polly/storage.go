@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/host"
 	"os"
 	"path/filepath"
 	"strings"
@@ -25,8 +27,8 @@ var defaultNativeToolNames = []string{
 }
 
 // needsFileStore determines whether the unified store should use disk mode.
-func needsFileStore(config *Config, contextID string) bool {
-	return contextID != "" || config.UseLastContext || (config.Management != nil && config.Management.store)
+func needsFileStore(config *appconfig.Config, contextID string) bool {
+	return contextID != "" || config.UseLastContext || (config.Management != nil && config.Management.Store)
 }
 
 // defaultStorePath is the on-disk session database, also the destination an
@@ -42,7 +44,7 @@ func defaultStorePath() (string, error) {
 // setupSessionStore opens the unified SQLite store. forceFile selects disk
 // mode even when no flag demands persistence (used for auto-named REPL
 // contexts).
-func setupSessionStore(config *Config, contextID string, forceFile bool) (sessions.SessionStore, error) {
+func setupSessionStore(config *appconfig.Config, contextID string, forceFile bool) (sessions.SessionStore, error) {
 	// New sessions must start with the fully resolved invocation settings.
 	// Existing sessions restore every persisted value, including meaningful
 	// zeros, so a partial default would make a freshly named context look like
@@ -65,11 +67,11 @@ func setupSessionStore(config *Config, contextID string, forceFile bool) (sessio
 	return sessions.OpenStore(storeConfig)
 }
 
-func metadataFromConfig(config *Config) *sessions.Metadata {
+func metadataFromConfig(config *appconfig.Config) *sessions.Metadata {
 	metadata := &sessions.Metadata{}
-	for _, spec := range settingSpecs {
-		if spec.toMeta != nil {
-			spec.toMeta(&config.Launch, metadata)
+	for _, spec := range appconfig.SettingSpecs {
+		if spec.ToMeta != nil {
+			spec.ToMeta(&config.Launch, metadata)
 		}
 	}
 	if len(config.Tools) == 0 {
@@ -173,7 +175,7 @@ func handleDeleteContext(ctx context.Context, store sessions.SessionStore, conte
 // confirmDestructive asks prompt with a default of no, printing cancelled
 // when the user declines.
 func confirmDestructive(prompt, cancelled string) bool {
-	if !promptYesNo(prompt, false) {
+	if !host.PromptYesNo(prompt, false) {
 		fmt.Println(cancelled)
 		return false
 	}
@@ -191,7 +193,7 @@ func deleteContext(ctx context.Context, store sessions.SessionStore, contextID s
 }
 
 // handleAddToContext adds stdin content or file content to a context without making an API call
-func handleAddToContext(ctx context.Context, store sessions.SessionStore, config *Config, contextID string) (retErr error) {
+func handleAddToContext(ctx context.Context, store sessions.SessionStore, config *appconfig.Config, contextID string) (retErr error) {
 	if contextID == "" {
 		// Offer the last context when there is one.
 		lastContext, err := store.GetLast(ctx)
@@ -209,7 +211,7 @@ func handleAddToContext(ctx context.Context, store sessions.SessionStore, config
 		if info != nil && info.Name != "" {
 			contextDisplay = info.Name
 		}
-		if !promptYesNo(fmt.Sprintf("No context specified. Use last context '%s'?", contextDisplay), true) {
+		if !host.PromptYesNo(fmt.Sprintf("No context specified. Use last context '%s'?", contextDisplay), true) {
 			return fmt.Errorf("--add requires a context ID (use --context or POLLYTOOL_CONTEXT)")
 		}
 		contextID = lastContext
@@ -233,12 +235,12 @@ func handleAddToContext(ctx context.Context, store sessions.SessionStore, config
 		if err != nil {
 			return fmt.Errorf("error processing files: %w", err)
 		}
-	} else if !hasStdinData() {
+	} else if !host.HasStdinData() {
 		return fmt.Errorf("--add requires input from stdin or files via --file")
 	}
 	var msgs []messages.ChatMessage
-	if hasStdinData() {
-		content, err := readFromStdin()
+	if host.HasStdinData() {
+		content, err := host.ReadFromStdin()
 		if err != nil {
 			return err
 		}
@@ -306,7 +308,7 @@ func getOrCreateSession(ctx context.Context, store sessions.SessionStore, contex
 }
 
 // handleCreateContext creates a new context with the specified configuration
-func handleCreateContext(ctx context.Context, store sessions.SessionStore, config *Config, contextID string) (retErr error) {
+func handleCreateContext(ctx context.Context, store sessions.SessionStore, config *appconfig.Config, contextID string) (retErr error) {
 	if contextID == "" {
 		return fmt.Errorf("--create requires a context name (use -c or POLLYTOOL_CONTEXT)")
 	}
@@ -371,7 +373,7 @@ func handleCreateContext(ctx context.Context, store sessions.SessionStore, confi
 // the same sandbox policy, and returns the loader records to persist; the
 // registry itself is discarded once the tools are known. extraReadDirs are
 // the validated --add-dir entries, granted read-only while the tools resolve.
-func resolveCreateTools(ctx context.Context, config *Config, store sessions.SessionStore, extraReadDirs []string) ([]tools.ToolLoaderInfo, error) {
+func resolveCreateTools(ctx context.Context, config *appconfig.Config, store sessions.SessionStore, extraReadDirs []string) ([]tools.ToolLoaderInfo, error) {
 	privatePaths, err := sessionPrivatePaths(store)
 	if err != nil {
 		return nil, err
@@ -467,7 +469,7 @@ func showContext(ctx context.Context, store sessions.SessionStore, contextID str
 }
 
 // handleResetContext resets a context (clears conversation, keeps settings)
-func handleResetContext(ctx context.Context, store sessions.SessionStore, config *Config, cmd *cli.Command, contextID string) (retErr error) {
+func handleResetContext(ctx context.Context, store sessions.SessionStore, config *appconfig.Config, cmd *cli.Command, contextID string) (retErr error) {
 	if contextID == "" {
 		return fmt.Errorf("--reset requires a context name")
 	}

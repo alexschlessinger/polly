@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnui"
 	"os"
 	"path/filepath"
 	"slices"
@@ -285,7 +286,7 @@ func sandboxProfileForget(ctx *replCommandContext, args []string) string {
 		scope = "; saved to the workspace profile"
 	}
 	if selector == "all" {
-		return fmt.Sprintf("sandbox profile: forgot all %d %s%s", len(forget), pluralWord(len(forget), "item", "items"), scope)
+		return fmt.Sprintf("sandbox profile: forgot all %d %s%s", len(forget), turnui.PluralWord(len(forget), "item", "items"), scope)
 	}
 	names := make([]string, len(forget))
 	for i, item := range forget {

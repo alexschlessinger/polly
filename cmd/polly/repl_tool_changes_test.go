@@ -3,6 +3,8 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnui"
 	"strings"
 	"testing"
 	"time"
@@ -38,22 +40,22 @@ func editChanges(path string) tools.FileChanges {
 
 func TestFileChangesFromResultDecodesEditAndBashShapes(t *testing.T) {
 	call := messages.ChatMessageToolCall{ID: "e", Name: "edit_file"}
-	edit := fileChangesFromResult(toolDataResult(t, call, "Edited", editChanges("main.go")))
-	if edit == nil || !edit.tracked || edit.root != "/w" || len(edit.changes) != 1 || edit.changes[0].additions != 2 || edit.changes[0].deletions != 1 || edit.changes[0].kind != "modified" || !strings.Contains(edit.changes[0].diff, "+delta") {
+	edit := turnui.FileChangesFromResult(toolDataResult(t, call, "Edited", editChanges("main.go")))
+	if edit == nil || !edit.Tracked || edit.Root != "/w" || len(edit.Changes) != 1 || edit.Changes[0].Additions != 2 || edit.Changes[0].Deletions != 1 || edit.Changes[0].Kind != "modified" || !strings.Contains(edit.Changes[0].Diff, "+delta") {
 		t.Fatalf("edit: %+v", edit)
 	}
 	bash := messages.ChatMessageToolCall{ID: "b", Name: "bash"}
-	cmd := fileChangesFromResult(toolDataResult(t, bash, "", tools.CommandResult{ExitCode: 0, Changes: &tools.FileChanges{Reason: "not a git repository"}}))
-	if cmd == nil || cmd.tracked || cmd.reason != "not a git repository" {
+	cmd := turnui.FileChangesFromResult(toolDataResult(t, bash, "", tools.CommandResult{ExitCode: 0, Changes: &tools.FileChanges{Reason: "not a git repository"}}))
+	if cmd == nil || cmd.Tracked || cmd.Reason != "not a git repository" {
 		t.Fatalf("bash untracked: %+v", cmd)
 	}
-	if got := fileChangesFromResult(toolDataResult(t, bash, "", tools.CommandResult{ExitCode: 1})); got != nil {
+	if got := turnui.FileChangesFromResult(toolDataResult(t, bash, "", tools.CommandResult{ExitCode: 1})); got != nil {
 		t.Fatalf("bash without changes: %+v", got)
 	}
-	if got := fileChangesFromResult(messages.ChatMessage{Metadata: map[string]any{"tool_data": "text"}}); got != nil {
+	if got := turnui.FileChangesFromResult(messages.ChatMessage{Metadata: map[string]any{"tool_data": "text"}}); got != nil {
 		t.Fatal("malformed data decoded")
 	}
-	if got := fileChangesFromResult(messages.ChatMessage{}); got != nil {
+	if got := turnui.FileChangesFromResult(messages.ChatMessage{}); got != nil {
 		t.Fatal("no metadata decoded")
 	}
 }
@@ -70,48 +72,48 @@ func TestToolDataFromOtherToolsIsNotReadAsChangesOrExitCodes(t *testing.T) {
 		call := messages.ChatMessageToolCall{ID: "x", Name: name}
 		for shape, data := range shapes {
 			msg := toolDataResult(t, call, "", data)
-			if got := fileChangesFromResult(msg); got != nil {
+			if got := turnui.FileChangesFromResult(msg); got != nil {
 				t.Fatalf("%q: %s-shaped data read as changes: %+v", name, shape, got)
 			}
-			if code := exitCodeFromResult(msg); code != 0 {
+			if code := turnui.ExitCodeFromResult(msg); code != 0 {
 				t.Fatalf("%q: %s-shaped data read as exit code %d", name, shape, code)
 			}
 			msg.SetToolSucceeded(false)
-			if p := newToolPresentation(toolPresentationInput{call: call, result: msg, complete: true}); p.changes != nil || p.counts != "" || p.failure != "" {
+			if p := turnui.NewToolPresentation(turnui.ToolPresentationInput{Call: call, Result: msg, Complete: true}); p.Changes != nil || p.Counts != "" || p.Failure != "" {
 				t.Fatalf("%q: %s-shaped data presented: %+v", name, shape, p)
 			}
 		}
 	}
 	// Each built-in reads only the shape it stores.
 	bash := messages.ChatMessageToolCall{ID: "b", Name: "bash"}
-	if got := fileChangesFromResult(toolDataResult(t, bash, "", changes)); got != nil {
+	if got := turnui.FileChangesFromResult(toolDataResult(t, bash, "", changes)); got != nil {
 		t.Fatalf("bash read a whole-payload record: %+v", got)
 	}
 	edit := messages.ChatMessageToolCall{ID: "e", Name: "edit_file"}
 	command := toolDataResult(t, edit, "", shapes["command"])
-	if got := fileChangesFromResult(command); got != nil {
+	if got := turnui.FileChangesFromResult(command); got != nil {
 		t.Fatalf("edit_file read a command record: %+v", got)
 	}
-	if code := exitCodeFromResult(command); code != 0 {
+	if code := turnui.ExitCodeFromResult(command); code != 0 {
 		t.Fatalf("edit_file read an exit code: %d", code)
 	}
 }
 
 func TestChangeCountText(t *testing.T) {
 	cases := []struct {
-		changes fileChanges
+		changes turnui.FileChanges
 		want    string
 	}{
-		{fileChanges{tracked: true, changes: []fileChange{{kind: "modified", additions: 3, deletions: 1}}}, "+3 −1"},
-		{fileChanges{tracked: true, changes: []fileChange{{kind: "created", additions: 12}}}, "new +12"},
-		{fileChanges{tracked: true, changes: []fileChange{{kind: "deleted", deletions: 4}}}, "deleted −4"},
-		{fileChanges{tracked: true, changes: []fileChange{{kind: "modified", binary: true}}}, "binary"},
-		{fileChanges{tracked: true, changes: []fileChange{{kind: "created", additions: 1}, {kind: "modified", additions: 2, deletions: 2}}}, "+3 −2"},
-		{fileChanges{tracked: true}, ""},
-		{fileChanges{reason: "not a git repository", changes: []fileChange{{additions: 1}}}, ""},
+		{turnui.FileChanges{Tracked: true, Changes: []turnui.FileChange{{Kind: "modified", Additions: 3, Deletions: 1}}}, "+3 −1"},
+		{turnui.FileChanges{Tracked: true, Changes: []turnui.FileChange{{Kind: "created", Additions: 12}}}, "new +12"},
+		{turnui.FileChanges{Tracked: true, Changes: []turnui.FileChange{{Kind: "deleted", Deletions: 4}}}, "deleted −4"},
+		{turnui.FileChanges{Tracked: true, Changes: []turnui.FileChange{{Kind: "modified", Binary: true}}}, "binary"},
+		{turnui.FileChanges{Tracked: true, Changes: []turnui.FileChange{{Kind: "created", Additions: 1}, {Kind: "modified", Additions: 2, Deletions: 2}}}, "+3 −2"},
+		{turnui.FileChanges{Tracked: true}, ""},
+		{turnui.FileChanges{Reason: "not a git repository", Changes: []turnui.FileChange{{Additions: 1}}}, ""},
 	}
 	for _, c := range cases {
-		if got := c.changes.countText(); got != c.want {
+		if got := c.changes.CountText(); got != c.want {
 			t.Fatalf("%+v: %q, want %q", c.changes, got, c.want)
 		}
 	}
@@ -167,7 +169,7 @@ func TestEditToolRowShowsDiffOnlyAfterClick(t *testing.T) {
 	tui.AppendToolEnd(call, "Edited main.go: 1 replacement(s).", 1200*time.Millisecond, nil)
 	tui.AppendToolResult(call, toolDataResult(t, call, "Edited", editChanges("main.go")))
 	record, row := m.toolDisclosureRowForCall(call.ID)
-	if row.pres.changes == nil || row.inline.counts != "+2 −1" {
+	if row.pres.Changes == nil || row.inline.counts != "+2 −1" {
 		t.Fatalf("row: %+v", row)
 	}
 	collapsed := plainStyledText(m.transcript[record.transcriptIndex].text)
@@ -221,7 +223,7 @@ func TestEditToolRowShowsDiffOnlyAfterClick(t *testing.T) {
 
 func TestInlineHunkWrapsAtPaintWidth(t *testing.T) {
 	withDisplayTTY(t)
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	m := r.model
 	m.beginTurn("edit")
 	tui := &gotuiTurnUI{repl: r, model: m, config: r.config, turnID: m.turnID}
@@ -268,7 +270,7 @@ func TestInlineHunkWrapsAtPaintWidth(t *testing.T) {
 
 func TestBashMultiFileChangesShowsEveryRecordedHunk(t *testing.T) {
 	withDisplayTTY(t)
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	m := r.model
 	m.beginTurn("run")
 	tui := &gotuiTurnUI{repl: r, model: m, config: r.config, turnID: m.turnID}
@@ -308,7 +310,7 @@ func TestBashMultiFileChangesShowsEveryRecordedHunk(t *testing.T) {
 
 func TestBashUntrackedChangesSilent(t *testing.T) {
 	withDisplayTTY(t)
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	m := r.model
 	m.beginTurn("run")
 	tui := &gotuiTurnUI{repl: r, model: m, config: r.config, turnID: m.turnID}
@@ -323,7 +325,7 @@ func TestBashUntrackedChangesSilent(t *testing.T) {
 		t.Fatalf("notice count wrong:\n%s", flat)
 	}
 	_, row := m.toolDisclosureRowForCall("b2")
-	if row.pres.changes != nil || row.inline.counts != "" {
+	if row.pres.Changes != nil || row.inline.counts != "" {
 		t.Fatalf("untracked row gained counts: %+v", row)
 	}
 	// Results for unknown calls are ignored rather than synthesizing rows.
@@ -336,7 +338,7 @@ func TestBashUntrackedChangesSilent(t *testing.T) {
 
 func TestFailedToolResultKeepsRecordedChanges(t *testing.T) {
 	withDisplayTTY(t)
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	m := r.model
 	m.beginTurn("edit")
 	tui := &gotuiTurnUI{repl: r, model: m, config: r.config, turnID: m.turnID}
@@ -345,7 +347,7 @@ func TestFailedToolResultKeepsRecordedChanges(t *testing.T) {
 	tui.AppendToolEnd(call, "old_string not found", time.Second, errors.New("edit failed"))
 	tui.AppendToolResult(call, toolDataResult(t, call, "", editChanges("main.go")))
 	_, row := m.toolDisclosureRowForCall(call.ID)
-	if row.pres.changes == nil || !strings.Contains(row.changeText, "+delta") {
+	if row.pres.Changes == nil || !strings.Contains(row.changeText, "+delta") {
 		t.Fatalf("failed row lost changes: %+v", row)
 	}
 }
@@ -356,7 +358,7 @@ func TestHistoryHydratorRestoresChanges(t *testing.T) {
 	call := messages.ChatMessageToolCall{ID: "one", Name: "edit_file", Arguments: `{"path":"main.go"}`}
 	h.assistant(messages.ChatMessage{Role: messages.MessageRoleAssistant, ToolCalls: []messages.ChatMessageToolCall{call}})
 	h.tool(toolDataResult(t, call, "Edited", editChanges("main.go")))
-	if h.toolRows[0].pres.changes == nil || h.toolRows[0].inline.counts != "+2 −1" || !strings.Contains(h.toolRows[0].changeText, "+delta") {
+	if h.toolRows[0].pres.Changes == nil || h.toolRows[0].inline.counts != "+2 −1" || !strings.Contains(h.toolRows[0].changeText, "+delta") {
 		t.Fatalf("hydrated row: %+v", h.toolRows[0])
 	}
 	h.flushTools()

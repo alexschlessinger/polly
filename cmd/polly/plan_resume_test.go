@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -56,9 +57,9 @@ func TestResumePlanDefersExecutionRuntime(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			config := &Config{NoSandbox: true, NoSkills: !tc.skill}
+			config := &appconfig.Config{NoSandbox: true, NoSkills: !tc.skill}
 			opener := &conversationOpener{config: config, sessionStore: store}
-			state, err := opener.open(ctx, session, Settings{}, false)
+			state, err := opener.open(ctx, session, appconfig.Settings{}, false)
 			if err != nil {
 				t.Fatalf("draft resume: %v", err)
 			}

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnui"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -30,8 +31,8 @@ import (
 const (
 	sandboxInitIterations = 20
 	sandboxSetupSkill     = "sandbox-setup"
-	sandboxTrialTool      = "sandbox_trial"
-	sandboxProposeTool    = "sandbox_propose"
+	sandboxTrialTool      = turnui.SandboxTrialTool
+	sandboxProposeTool    = turnui.SandboxProposeTool
 	sandboxPrepareTool    = "sandbox_prepare"
 	// sandboxInitCancels is how many proposals the user can cancel before
 	// the run ends, and the tools refuse until the next /sandbox-init.

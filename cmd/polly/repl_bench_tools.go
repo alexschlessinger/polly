@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnui"
 	"os"
 	"slices"
 	"strings"
@@ -275,7 +277,7 @@ func seedBenchDemoSessions(ctx context.Context, store sessions.SessionStore, mod
 	return nil
 }
 
-func openBenchConversation(ctx context.Context, config *Config, ctrl *bench.Controller, headless bool) (*conversationState, func() error, error) {
+func openBenchConversation(ctx context.Context, config *appconfig.Config, ctrl *bench.Controller, headless bool) (*conversationState, func() error, error) {
 	tempDir, err := os.MkdirTemp("", "polly-bench-*")
 	if err != nil {
 		return nil, nil, fmt.Errorf("create bench workspace dir: %w", err)
@@ -326,12 +328,12 @@ func openBenchConversation(ctx context.Context, config *Config, ctrl *bench.Cont
 	client := llm.NewMultiPass(nil)
 	registry := newBenchToolRegistry(ctrl, headless, tempDir)
 	artifactStore := session.ArtifactStore()
-	agentCfg := config.Launch.agentConfig()
+	agentCfg := config.Launch.AgentConfig()
 	agentCfg.ArtifactStore = artifactStore
 	state := &conversationState{
 		sessionStore:    store,
 		session:         session,
-		settings:        config.Launch.clone(),
+		settings:        config.Launch.Clone(),
 		artifactStore:   artifactStore,
 		toolRegistry:    registry,
 		skillCatalog:    new(skills.Catalog),
@@ -371,8 +373,8 @@ func openBenchConversation(ctx context.Context, config *Config, ctrl *bench.Cont
 					ui = run.ui
 				}
 			}
-			agg.MemberPauseGen(e.Member)
-			if host, ok := ui.(memberActivityHost); ok {
+			agg.MemberEndAttempt(e.Member)
+			if host, ok := ui.(turnui.MemberActivityHost); ok {
 				status := "done"
 				switch e.Kind {
 				case "paused":
@@ -391,7 +393,7 @@ func openBenchConversation(ctx context.Context, config *Config, ctrl *bench.Cont
 						}
 					}
 				}
-				host.finishMember(e.Member, status)
+				host.FinishMember(e.Member, status)
 			}
 		},
 	}

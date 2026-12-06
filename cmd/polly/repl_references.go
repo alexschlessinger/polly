@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnui"
 	"image"
 	"io/fs"
 	"path/filepath"
@@ -234,7 +235,7 @@ func contextFilePart(ctx context.Context, registry *tools.ToolRegistry, path, re
 	// Recognize images by bytes, not just filename. The existing normalizer
 	// remains authoritative for supported image formats and upload limits.
 	if isContextImage(data) {
-		part, err := prepareImageBytesForUpload(data, filepath.Base(abs))
+		part, err := turnui.PrepareImageBytesForUpload(data, filepath.Base(abs))
 		if err != nil {
 			return messages.ContentPart{}, err
 		}

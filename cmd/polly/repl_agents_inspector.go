@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnui"
 	"slices"
 	"strings"
 	"time"
@@ -656,7 +657,7 @@ func (r *managedREPL) openAgentApproval(target viewTarget) bool {
 	if remaining > 1 {
 		items = append(items, replModalItem{label: "Allow remaining calls in this batch", value: "a"})
 	}
-	body := approvalCallBlock(call, strings.Split(expandToolCall(call), "\n"), width-4, approvalPromptMaxRows)
+	body := approvalCallBlock(call, strings.Split(turnui.ExpandToolCall(call), "\n"), width-4, approvalPromptMaxRows)
 	dialog := &replModal{
 		title: fmt.Sprintf("Approval · %s · %s", target.session.Name, call.Name), width: width,
 		body:  body,

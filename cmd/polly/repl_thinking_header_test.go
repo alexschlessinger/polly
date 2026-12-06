@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
 	"slices"
 	"strings"
 	"testing"
@@ -23,7 +24,7 @@ func thinkFor(m *replModel, d time.Duration) {
 func TestStreamingThoughtIsTheNewestHeadersLabel(t *testing.T) {
 	const width = 80
 	withDisplayTTY(t)
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	m := r.model
 	m.beginTurn("work")
 	tui := &gotuiTurnUI{repl: r, model: m, config: r.config, turnID: m.turnID}
@@ -106,7 +107,7 @@ func TestStreamingThoughtIsTheNewestHeadersLabel(t *testing.T) {
 func TestStreamingThoughtIsTheLastRowOfAnOpenRun(t *testing.T) {
 	const width = 80
 	withDisplayTTY(t)
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	m := r.model
 	m.beginTurn("work")
 	tui := &gotuiTurnUI{repl: r, model: m, config: r.config, turnID: m.turnID}
@@ -132,7 +133,7 @@ func TestStreamingThoughtIsTheLastRowOfAnOpenRun(t *testing.T) {
 // is thinking, as it does beside a call in flight.
 func TestThinkingHeaderKeepsTheFailureCue(t *testing.T) {
 	withDisplayTTY(t)
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	m := r.model
 	m.beginTurn("work")
 	tui := &gotuiTurnUI{repl: r, model: m, config: r.config, turnID: m.turnID}
@@ -170,7 +171,7 @@ func TestThinkingHeaderKeepsTheFailureCue(t *testing.T) {
 func TestThoughtThatLedNoCallClosesTheRunBeforeIt(t *testing.T) {
 	const width = 80
 	withDisplayTTY(t)
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	m := r.model
 	m.beginTurn("check")
 	tui := &gotuiTurnUI{repl: r, model: m, config: r.config, turnID: m.turnID}
@@ -226,7 +227,7 @@ func TestThoughtThatLedNoCallClosesTheRunBeforeIt(t *testing.T) {
 func TestThoughtAfterWorkingAgentsHasItsOwnRow(t *testing.T) {
 	const width = 80
 	withDisplayTTY(t)
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	m := r.model
 	m.beginTurn("delegate")
 	tui := &gotuiTurnUI{repl: r, model: m, config: r.config, turnID: m.turnID}
@@ -252,7 +253,7 @@ func TestThoughtAfterWorkingAgentsHasItsOwnRow(t *testing.T) {
 func TestShortThoughtNeverTakesTheHeader(t *testing.T) {
 	const width = 80
 	withDisplayTTY(t)
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	m := r.model
 	m.beginTurn("work")
 	tui := &gotuiTurnUI{repl: r, model: m, config: r.config, turnID: m.turnID}

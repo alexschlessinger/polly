@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnui"
 	"regexp"
 	"slices"
 	"strings"
@@ -278,7 +279,7 @@ func (h *historyHydrator) assistant(msg messages.ChatMessage) {
 	for _, call := range msg.ToolCalls {
 		// The stored call keeps its arguments, so the row reads like it did
 		// live: the tool name plus its argument summary.
-		row := toolDisclosureRow{callID: call.ID, label: toolLabel(call), step: h.step}
+		row := toolDisclosureRow{callID: call.ID, label: turnui.ToolLabel(call), step: h.step}
 		row.setCall(call)
 		if row.agent != nil {
 			row.agent.setLocal("unknown", false)
@@ -366,7 +367,7 @@ func (h *historyHydrator) tool(msg messages.ChatMessage) {
 		}
 	}
 	if row == nil {
-		h.toolRows = append(h.toolRows, toolDisclosureRow{callID: msg.ToolCallID, label: toolDisplayName(msg.ToolName), step: h.step})
+		h.toolRows = append(h.toolRows, toolDisclosureRow{callID: msg.ToolCallID, label: turnui.ToolDisplayName(msg.ToolName), step: h.step})
 		row = &h.toolRows[len(h.toolRows)-1]
 		row.setCall(messages.ChatMessageToolCall{ID: msg.ToolCallID, DisplayID: msg.DisplayID(), Name: msg.ToolName})
 		// Without the original arguments, success only proves launch success.
@@ -375,8 +376,8 @@ func (h *historyHydrator) tool(msg messages.ChatMessage) {
 		}
 	}
 	row.hydrateAgentResult(msg)
-	row.setPresentation(newToolPresentation(toolPresentationInput{call: messages.ChatMessageToolCall{ID: msg.ToolCallID, DisplayID: msg.DisplayID(), Name: msg.ToolName}, result: msg, complete: true}))
-	row.inspectionImages = inspectionTranscriptImages(msg, h.m.artifactStore)
+	row.setPresentation(turnui.NewToolPresentation(turnui.ToolPresentationInput{Call: messages.ChatMessageToolCall{ID: msg.ToolCallID, DisplayID: msg.DisplayID(), Name: msg.ToolName}, Result: msg, Complete: true}))
+	row.inspectionImages = turnui.InspectionTranscriptImages(msg, h.m.artifactStore)
 	if group != nil && len(row.inspectionImages) > 0 {
 		h.m.trackToolDisclosureImages(group.id)
 	}
@@ -520,7 +521,7 @@ func (h *historyHydrator) foldTools() {
 		base = len(h.tools.rows)
 		for i := range h.toolRows {
 			if h.toolRows[i].line == "" {
-				h.toolRows[i].setPresentation(toolPresentation{})
+				h.toolRows[i].setPresentation(turnui.ToolPresentation{})
 			}
 		}
 		h.tools.rows = append(h.tools.rows, h.toolRows...)
@@ -577,7 +578,7 @@ func (idx *displayCallIndex) add(pos int, row *toolDisclosureRow) {
 		idx.byDisplayID[row.displayID] = append(idx.byDisplayID[row.displayID], pos)
 		return
 	}
-	name := toolDisplayName(row.toolName)
+	name := turnui.ToolDisplayName(row.toolName)
 	if idx.byNameNoDisplayID == nil {
 		idx.byNameNoDisplayID = map[string][]int{}
 	}
@@ -623,7 +624,7 @@ func (idx *displayCallIndex) matchFirstOrder(call durableDisplayToolCall, used [
 	if call.DisplayID != "" {
 		return popUnused(idx.byDisplayID, call.DisplayID, used)
 	}
-	name := toolDisplayName(call.Name)
+	name := turnui.ToolDisplayName(call.Name)
 	if call.ID == "" {
 		return popUnused(idx.byNameNoDisplayID, name, used)
 	}
@@ -647,9 +648,9 @@ func (idx *displayCallIndex) matchPreferExact(call durableDisplayToolCall, used 
 		if pick := popUnused(idx.byCallID, call.ID, used); pick >= 0 {
 			return pick
 		}
-		return popUnused(idx.byNameNoCallID, toolDisplayName(call.Name), used)
+		return popUnused(idx.byNameNoCallID, turnui.ToolDisplayName(call.Name), used)
 	}
-	return popUnused(idx.byNameNoDisplayID, toolDisplayName(call.Name), used)
+	return popUnused(idx.byNameNoDisplayID, turnui.ToolDisplayName(call.Name), used)
 }
 
 // applyToolOrder reorders the turn's disclosure to the durable display
@@ -722,7 +723,7 @@ func (h *historyHydrator) applyToolOrder(order []durableDisplayToolCall) {
 	used := make([]bool, len(existing))
 	ordered := make([]toolDisclosureRow, 0, max(len(order), len(existing)))
 	for _, displayCall := range order {
-		name := toolDisplayName(displayCall.Name)
+		name := turnui.ToolDisplayName(displayCall.Name)
 		pick := idx.matchPreferExact(displayCall, used)
 		step := h.step
 		if displayCall.Response > 0 {
@@ -739,10 +740,10 @@ func (h *historyHydrator) applyToolOrder(order []durableDisplayToolCall) {
 		}
 		if displayCall.Denied {
 			row.finishAgentCall(messages.ChatMessageToolCall{}, true, nil)
-			row.setPresentation(toolPresentation{outcome: toolOutcomeDenied})
+			row.setPresentation(turnui.ToolPresentation{Outcome: turnui.ToolOutcomeDenied})
 			row.settled = true
 		} else if row.line == "" {
-			row.setPresentation(toolPresentation{})
+			row.setPresentation(turnui.ToolPresentation{})
 		}
 		ordered = append(ordered, row)
 	}

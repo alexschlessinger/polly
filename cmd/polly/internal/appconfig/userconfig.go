@@ -1,4 +1,4 @@
-package main
+package appconfig
 
 import (
 	"bufio"
@@ -23,17 +23,17 @@ import (
 // then the built-in default. Provider keys never live here: the reader
 // skips POLLYTOOL_*KEY lines, and the form does not write them.
 const (
-	userConfigDirName  = ".pollytool"
-	userConfigFileName = "config"
+	UserConfigDirName  = ".pollytool"
+	UserConfigFileName = "config"
 )
 
 // userConfigHeader opens every file this process writes. A header-only file
 // is a valid, empty configuration: it records that setup ran (or was
 // skipped) so the first-run form does not reopen.
-const userConfigHeader = "# polly defaults · one POLLYTOOL_* variable per line · flags and the environment override\n"
+const UserConfigHeader = "# polly defaults · one POLLYTOOL_* variable per line · flags and the environment override\n"
 
 // userConfigDisplayPath is the path as notices spell it.
-const userConfigDisplayPath = "~/" + userConfigDirName + "/" + userConfigFileName
+const UserConfigDisplayPath = "~/" + UserConfigDirName + "/" + UserConfigFileName
 
 var userConfigKeyPattern = regexp.MustCompile(`^POLLYTOOL_[A-Z0-9_]+$`)
 
@@ -41,22 +41,22 @@ var userConfigKeyPattern = regexp.MustCompile(`^POLLYTOOL_[A-Z0-9_]+$`)
 // the names their flags read through envDefault, declared once so the
 // writer and the reader cannot drift.
 const (
-	envVarModel     = "POLLYTOOL_MODEL"
-	envVarModelHost = "POLLYTOOL_MODELHOST"
-	envVarBaseURL   = "POLLYTOOL_BASEURL"
-	envVarEffort    = "POLLYTOOL_EFFORT"
+	EnvVarModel     = "POLLYTOOL_MODEL"
+	EnvVarModelHost = "POLLYTOOL_MODELHOST"
+	EnvVarBaseURL   = "POLLYTOOL_BASEURL"
+	EnvVarEffort    = "POLLYTOOL_EFFORT"
 	// envVarThinking is the former spelling of envVarEffort, still read so
 	// an existing configuration file keeps working. Saving replaces it.
-	envVarThinking  = "POLLYTOOL_THINKING"
-	envVarTheme     = "POLLYTOOL_THEME"
-	envVarNoSandbox = "POLLYTOOL_NOSANDBOX"
+	EnvVarThinking  = "POLLYTOOL_THINKING"
+	EnvVarTheme     = "POLLYTOOL_THEME"
+	EnvVarNoSandbox = "POLLYTOOL_NOSANDBOX"
 	// A child-only policy is compatible with an unsandboxed parent.
-	envVarAgentSandbox = "POLLYTOOL_AGENT_SANDBOX"
+	EnvVarAgentSandbox = "POLLYTOOL_AGENT_SANDBOX"
 
 	// The variables that carry a sandbox policy. --nosandbox refuses to
 	// coexist with any of them, so they are named once and paired with their
 	// flags in sandboxPolicyFlags.
-	envVarSandbox    = "POLLYTOOL_SANDBOX"
+	EnvVarSandbox    = "POLLYTOOL_SANDBOX"
 	envVarDenyPaths  = "POLLYTOOL_DENYPATHS"
 	envVarWritePaths = "POLLYTOOL_WRITEPATHS"
 	envVarReadPaths  = "POLLYTOOL_READPATHS"
@@ -64,17 +64,17 @@ const (
 )
 
 // userConfigPath is ~/.pollytool/config.
-func userConfigPath() (string, error) {
+func UserConfigPath() (string, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return "", fmt.Errorf("resolve home directory: %w", err)
 	}
-	return filepath.Join(home, userConfigDirName, userConfigFileName), nil
+	return filepath.Join(home, UserConfigDirName, UserConfigFileName), nil
 }
 
 // userConfigExists reports whether the file is present, whatever it holds.
-func userConfigExists() bool {
-	path, err := userConfigPath()
+func UserConfigExists() bool {
+	path, err := UserConfigPath()
 	if err != nil {
 		return false
 	}
@@ -90,7 +90,7 @@ func isProviderKeyVar(name string) bool {
 // readUserConfig parses the file into its variables. A missing file is an
 // empty configuration. Malformed and key lines are skipped and reported in
 // problems so one bad line cannot take every default with it.
-func readUserConfig(path string) (values map[string]string, problems []string, err error) {
+func ReadUserConfig(path string) (values map[string]string, problems []string, err error) {
 	values = map[string]string{}
 	f, err := os.Open(path)
 	if err != nil {
@@ -147,21 +147,21 @@ var userConfigCache struct {
 	values map[string]string
 }
 
-func userConfigValue(key string) (string, bool) {
-	path, err := userConfigPath()
+func UserConfigValue(key string) (string, bool) {
+	path, err := UserConfigPath()
 	if err != nil {
 		return "", false
 	}
 	userConfigCache.Lock()
 	defer userConfigCache.Unlock()
 	if !userConfigCache.loaded || userConfigCache.path != path {
-		values, problems, err := readUserConfig(path)
+		values, problems, err := ReadUserConfig(path)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "polly: %s: %v\n", userConfigDisplayPath, err)
+			fmt.Fprintf(os.Stderr, "polly: %s: %v\n", UserConfigDisplayPath, err)
 			values = map[string]string{}
 		}
 		for _, problem := range problems {
-			fmt.Fprintf(os.Stderr, "polly: %s: %s\n", userConfigDisplayPath, problem)
+			fmt.Fprintf(os.Stderr, "polly: %s: %s\n", UserConfigDisplayPath, problem)
 		}
 		userConfigCache.path, userConfigCache.loaded, userConfigCache.values = path, true, values
 	}
@@ -172,8 +172,8 @@ func userConfigValue(key string) (string, bool) {
 // writeUserConfig merges updates into the file and rewrites it: a non-empty
 // value replaces the key, an empty value removes it, and keys not mentioned
 // keep their stored value.
-func writeUserConfig(path string, updates map[string]string) error {
-	values, _, err := readUserConfig(path)
+func WriteUserConfig(path string, updates map[string]string) error {
+	values, _, err := ReadUserConfig(path)
 	if err != nil {
 		return err
 	}
@@ -188,7 +188,7 @@ func writeUserConfig(path string, updates map[string]string) error {
 		}
 	}
 	var b strings.Builder
-	b.WriteString(userConfigHeader)
+	b.WriteString(UserConfigHeader)
 	for _, key := range slices.Sorted(maps.Keys(values)) {
 		fmt.Fprintf(&b, "%s=%s\n", key, values[key])
 	}
@@ -241,7 +241,7 @@ func writeFileAtomically(path string, data []byte, perm os.FileMode) error {
 
 // shadowedByEnvironment lists the saved keys the environment overrides on
 // every launch, since it is read before the file.
-func shadowedByEnvironment(updates map[string]string) []string {
+func ShadowedByEnvironment(updates map[string]string) []string {
 	var keys []string
 	for key := range updates {
 		if _, ok := os.LookupEnv(key); ok {
@@ -257,27 +257,27 @@ func shadowedByEnvironment(updates map[string]string) []string {
 // environment values still apply; the form opens with them as its draft.
 // Keys play no part; a missing key is a separate startup gate
 // (missingKeyError).
-func firstRunPending() bool { return !userConfigExists() }
+func FirstRunPending() bool { return !UserConfigExists() }
 
 // missingKeyError is the startup refusal when the provider of the model the
 // session will run on needs a credential and none is configured. Keys come
 // only from the environment, so every frontend fails the same way; the
 // check runs after the session opens so a resumed session is judged by its
 // own stored model rather than the launch default.
-func missingKeyError(client *llm.MultiPass, model, baseURL string) error {
+func MissingKeyError(client *llm.MultiPass, model, BaseURL string) error {
 	if client == nil {
 		return nil
 	}
-	envVar, missing := client.MissingAPIKey(model, baseURL)
+	envVar, missing := client.MissingAPIKey(model, BaseURL)
 	if !missing {
 		return nil
 	}
-	return errors.New(missingKeyNotice(model, envVar))
+	return errors.New(MissingKeyNotice(model, envVar))
 }
 
 // missingKeyNotice is the wording of the missing-key refusal, shared by the
 // startup gate and the notice a dismissed setup form leaves behind.
-func missingKeyNotice(model, envVar string) string {
+func MissingKeyNotice(model, envVar string) string {
 	provider, _, _ := strings.Cut(model, "/")
 	return fmt.Sprintf("no API key configured for provider '%s': export %s, or pick another provider with polly --setup", provider, envVar)
 }
@@ -285,15 +285,15 @@ func missingKeyNotice(model, envVar string) string {
 // loginRequiredError is the startup refusal when the provider of the model
 // the session will run on is served on a sign-in and none is on file: the
 // counterpart of missingKeyError for the providers that take no key.
-func loginRequiredError(client *llm.MultiPass, model string) error {
+func LoginRequiredError(client *llm.MultiPass, model string) error {
 	if client == nil || !client.LoginRequired(model) {
 		return nil
 	}
-	return errors.New(missingLoginNotice(model))
+	return errors.New(MissingLoginNotice(model))
 }
 
 // missingLoginNotice is the wording of the missing sign-in refusal.
-func missingLoginNotice(model string) string {
+func MissingLoginNotice(model string) string {
 	provider, _, _ := strings.Cut(model, "/")
 	return fmt.Sprintf("provider '%s' needs a sign-in: run polly --login %s (or /login in the TUI), or pick another provider with polly --setup", provider, provider)
 }

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
 	"image"
 	"path/filepath"
 	"strings"
@@ -47,7 +48,7 @@ func TestComposerBoundaryRoles(t *testing.T) {
 func TestComposerBoundaryDoesNotAcknowledgeSubmission(t *testing.T) {
 	for _, busy := range []bool{false, true} {
 		for _, attachment := range []bool{false, true} {
-			r := newManagedREPL(&Config{}, "ctx", 0, 0)
+			r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 			m := r.model
 			m.affordances.enabled, m.busy = true, busy
 			prompt := "hello"
@@ -75,7 +76,7 @@ func TestComposerBoundaryDoesNotAcknowledgeSubmission(t *testing.T) {
 }
 
 func TestComposerBoundaryCharacterRuleAndCallerLink(t *testing.T) {
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	m := r.model
 	m.affordances.enabled = true
 	for _, width := range []int{1, 2, 4, 24, 80} {

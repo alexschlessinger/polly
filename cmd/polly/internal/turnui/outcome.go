@@ -1,4 +1,4 @@
-package main
+package turnui
 
 import (
 	"encoding/json"
@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"os"
 	"slices"
+	"strings"
 	"sync"
 
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnfmt"
@@ -14,46 +16,46 @@ import (
 	"github.com/alexschlessinger/pollytool/messages"
 )
 
-// maxEnumeratedToolErrors caps how many tool-failure lines the trailer emits.
+// MaxEnumeratedToolErrors caps how many tool-failure lines the trailer emits.
 // tool_errors still reports the true total.
-const maxEnumeratedToolErrors = 10
+const MaxEnumeratedToolErrors = 10
 
-// exitError carries the process exit code a run should produce. main() unwraps
+// ExitError carries the process exit code a run should produce. main() unwraps
 // it; any other error maps to exit 1.
-type exitError struct {
-	code int
-	err  error // optional; nil for a nonzero-but-not-an-error outcome (e.g. truncation)
+type ExitError struct {
+	Code int
+	Err  error // optional; nil for a nonzero-but-not-an-error outcome (e.g. truncation)
 }
 
-func (e *exitError) Error() string {
-	if e.err != nil {
-		return e.err.Error()
+func (e *ExitError) Error() string {
+	if e.Err != nil {
+		return e.Err.Error()
 	}
-	return fmt.Sprintf("exit status %d", e.code)
+	return fmt.Sprintf("exit status %d", e.Code)
 }
 
-func (e *exitError) Unwrap() error { return e.err }
+func (e *ExitError) Unwrap() error { return e.Err }
 
-// turnProgressSavedError wraps a failed turn's error once the work generated
+// TurnProgressSavedError wraps a failed turn's error once the work generated
 // before the failure has been durably persisted. Outcome classification is
 // unchanged — Unwrap keeps errors.Is/As working on the cause — while UIs use
 // the marker to avoid falsely labeling persisted progress "not saved".
-type turnProgressSavedError struct{ cause error }
+type TurnProgressSavedError struct{ Cause error }
 
-func (e *turnProgressSavedError) Error() string { return e.cause.Error() }
-func (e *turnProgressSavedError) Unwrap() error { return e.cause }
+func (e *TurnProgressSavedError) Error() string { return e.Cause.Error() }
+func (e *TurnProgressSavedError) Unwrap() error { return e.Cause }
 
-// turnProgressSaved reports whether err records that the failed turn's
+// TurnProgressSaved reports whether err records that the failed turn's
 // completed work was persisted to the session.
-func turnProgressSaved(err error) bool {
-	var saved *turnProgressSavedError
+func TurnProgressSaved(err error) bool {
+	var saved *TurnProgressSavedError
 	return errors.As(err, &saved)
 }
 
-// turnToolStats accumulates per-turn tool telemetry. The agent executes tool
+// TurnToolStats accumulates per-turn tool telemetry. The agent executes tool
 // batches on parallel goroutines, so OnToolEnd fires concurrently; all access
 // goes through the mutex.
-type turnToolStats struct {
+type TurnToolStats struct {
 	mu       sync.Mutex
 	calls    int
 	errors   int
@@ -61,31 +63,31 @@ type turnToolStats struct {
 	failures []string // "name: message" per failure; sanitized at write time
 }
 
-func (s *turnToolStats) record(name string, err error) {
+func (s *TurnToolStats) Record(name string, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.calls++
 	s.lastTool = name
 	if err != nil {
 		s.errors++
-		// The trailer enumerates at most maxEnumeratedToolErrors failures;
+		// The trailer enumerates at most MaxEnumeratedToolErrors failures;
 		// stop accumulating past that so a pathological run stays bounded.
-		if len(s.failures) < maxEnumeratedToolErrors {
+		if len(s.failures) < MaxEnumeratedToolErrors {
 			s.failures = append(s.failures, name+": "+err.Error())
 		}
 	}
 }
 
-func (s *turnToolStats) snapshot() (calls, errCount int, lastTool string, failures []string) {
+func (s *TurnToolStats) Snapshot() (calls, errCount int, lastTool string, failures []string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.calls, s.errors, s.lastTool, slices.Clone(s.failures)
 }
 
-// classifyOutcome maps an agent run's (response, error) to a terminal stop
+// ClassifyOutcome maps an agent run's (response, error) to a terminal stop
 // reason and the process exit code per the documented contract:
 // 0 end_turn, 2 max_tokens, 3 max_iterations, 1 hard error.
-func classifyOutcome(resp *llm.AgentResponse, err error) (messages.StopReason, int) {
+func ClassifyOutcome(resp *llm.AgentResponse, err error) (messages.StopReason, int) {
 	switch {
 	case !turnfmt.ActivityCanceled(err) && llm.IsIterationLimit(err):
 		return messages.StopReasonMaxIterations, 3
@@ -100,8 +102,8 @@ func classifyOutcome(resp *llm.AgentResponse, err error) (messages.StopReason, i
 	}
 }
 
-// metadataFields is the run-outcome record emitted as JSON under --metadata.
-type metadataFields struct {
+// MetadataFields is the run-outcome record emitted as JSON under --metadata.
+type MetadataFields struct {
 	StopReason       messages.StopReason
 	Model            string
 	Iterations       int
@@ -138,10 +140,10 @@ type metadataJSON struct {
 	Error            string              `json:"error,omitempty"`
 }
 
-// buildMetadata assembles the metadata record from a turn's final state.
-// stopReason must come from the same classifyOutcome call that produced the
+// BuildMetadata assembles the metadata record from a turn's final state.
+// stopReason must come from the same ClassifyOutcome call that produced the
 // turn's exit code, so the metadata and exit code cannot diverge.
-func buildMetadata(stopReason messages.StopReason, resp *llm.AgentResponse, err error, model string, stats *turnToolStats, inTokens, outTokens int, cost turnfmt.Cost, throughput turnfmt.Throughput, durationMS int64) metadataFields {
+func BuildMetadata(stopReason messages.StopReason, resp *llm.AgentResponse, err error, model string, stats *TurnToolStats, inTokens, outTokens int, cost turnfmt.Cost, throughput turnfmt.Throughput, durationMS int64) MetadataFields {
 	iterations := 0
 	cacheRead, cacheWrite := 0, 0
 	if resp != nil {
@@ -153,8 +155,8 @@ func buildMetadata(stopReason messages.StopReason, resp *llm.AgentResponse, err 
 	if stopReason == messages.StopReasonError && err != nil {
 		errStr = err.Error()
 	}
-	toolCalls, toolErrors, lastTool, toolFailures := stats.snapshot()
-	return metadataFields{
+	toolCalls, toolErrors, lastTool, toolFailures := stats.Snapshot()
+	return MetadataFields{
 		StopReason:       stopReason,
 		Model:            model,
 		Iterations:       iterations,
@@ -173,12 +175,12 @@ func buildMetadata(stopReason messages.StopReason, resp *llm.AgentResponse, err 
 	}
 }
 
-// writeMetadata emits the run outcome as a single JSON object line to w
+// WriteMetadata emits the run outcome as a single JSON object line to w
 // (stderr in practice), leaving stdout as the pure answer.
-func writeMetadata(w io.Writer, m metadataFields) {
+func WriteMetadata(w io.Writer, m MetadataFields) {
 	failures := m.ToolFailures
-	if len(failures) > maxEnumeratedToolErrors {
-		failures = failures[:maxEnumeratedToolErrors]
+	if len(failures) > MaxEnumeratedToolErrors {
+		failures = failures[:MaxEnumeratedToolErrors]
 	}
 	rec := metadataJSON{
 		StopReason:       m.StopReason,
@@ -207,4 +209,39 @@ func writeMetadata(w io.Writer, m metadataFields) {
 	enc := json.NewEncoder(w)
 	enc.SetEscapeHTML(false)
 	_ = enc.Encode(rec)
+}
+
+// OutputStructured validates and prints a structured response. Only output
+// that parses as JSON and satisfies the schema reaches stdout; anything else
+// is an error, with the raw reply on stderr for inspection, so a pipeline
+// reading --schema output never mistakes a malformed or off-schema reply for
+// success.
+func OutputStructured(content string, schema *llm.Schema) error {
+	return WriteStructured(os.Stdout, os.Stderr, content, schema)
+}
+
+func WriteStructured(stdout, stderr io.Writer, content string, schema *llm.Schema) error {
+	// Empty content means no structured output was produced — e.g. the model
+	// emitted a tool call that was denied and the turn short-circuited. Report
+	// it instead of printing a silent blank line that looks like success.
+	if strings.TrimSpace(content) == "" {
+		return fmt.Errorf("no structured output produced")
+	}
+	var data any
+	if err := json.Unmarshal([]byte(content), &data); err != nil {
+		fmt.Fprintln(stderr, content)
+		return fmt.Errorf("structured output is not valid JSON: %w", err)
+	}
+	if schema != nil {
+		if err := schema.Validate(content); err != nil {
+			fmt.Fprintln(stderr, content)
+			return fmt.Errorf("structured output does not match the schema: %w", err)
+		}
+	}
+	jsonBytes, err := json.MarshalIndent(data, "", "  ")
+	if err != nil {
+		return fmt.Errorf("format structured output: %w", err)
+	}
+	fmt.Fprintln(stdout, string(jsonBytes))
+	return nil
 }

@@ -5,6 +5,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnui"
 	"io"
 	"strings"
 	"testing"
@@ -25,7 +27,7 @@ func TestTurnCompletionParity(t *testing.T) {
 		{"done", turnfmt.Completion{}, turnfmt.OutcomeDone},
 		{"tokens", turnfmt.Completion{Reason: messages.StopReasonMaxTokens}, turnfmt.OutcomeIncomplete},
 		{"iterations", turnfmt.Completion{Err: llm.ErrMaxIterations}, turnfmt.OutcomeIncomplete},
-		{"saved iterations", turnfmt.Completion{Err: &turnProgressSavedError{cause: llm.ErrMaxIterations}, ProgressSaved: true}, turnfmt.OutcomeIncomplete},
+		{"saved iterations", turnfmt.Completion{Err: &turnui.TurnProgressSavedError{Cause: llm.ErrMaxIterations}, ProgressSaved: true}, turnfmt.OutcomeIncomplete},
 		{"cancel", turnfmt.Completion{Err: context.Canceled}, turnfmt.OutcomeCanceled},
 		{"cancel wins", turnfmt.Completion{Reason: messages.StopReasonMaxTokens, Err: errors.Join(context.Canceled, io.ErrClosedPipe)}, turnfmt.OutcomeCanceled},
 		{"save failure", turnfmt.Completion{Reason: messages.StopReasonMaxTokens, Err: errors.New("save failed")}, turnfmt.OutcomeFailed},
@@ -33,14 +35,14 @@ func TestTurnCompletionParity(t *testing.T) {
 		{"output failure", turnfmt.Completion{Reason: messages.StopReasonMaxTokens, Err: io.ErrClosedPipe}, turnfmt.OutcomeFailed},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			line, _, _ := activityTestUI(t, false, &Config{})
-			r := newManagedREPL(&Config{}, "ctx", 0, 0)
+			line, _, _ := activityTestUI(t, false, &appconfig.Config{})
+			r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 			r.model.beginTurn("question")
 			r.model.turnID = 9
 			tui := &gotuiTurnUI{repl: r, model: r.model, config: r.config, turnID: r.model.turnID}
 			completion := tc.completion
 			completion.Elapsed = 7 * time.Second
-			for _, ui := range []TurnUI{line, tui} {
+			for _, ui := range []turnui.TurnUI{line, tui} {
 				ui.AppendAssistantText("partial answer")
 				ui.CompleteTurn(completion)
 				ui.CompleteTurn(turnfmt.Completion{Err: errors.New("late failure"), Elapsed: time.Hour})
@@ -63,7 +65,7 @@ func TestTurnCompletionParity(t *testing.T) {
 
 func TestHydratedCapsKeepIncompleteOutcome(t *testing.T) {
 	for _, reason := range []messages.StopReason{messages.StopReasonMaxTokens, messages.StopReasonMaxIterations} {
-		m := newManagedREPL(&Config{}, "ctx", 0, 0).model
+		m := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0).model
 		history := []messages.ChatMessage{{Role: messages.MessageRoleUser, Content: "question"}, {Role: messages.MessageRoleAssistant, Content: "partial", StopReason: reason}}
 		if reason == messages.StopReasonMaxIterations {
 			history[1].StopReason = messages.StopReasonToolUse
@@ -86,12 +88,12 @@ func TestOutputFailureOverridesTokenCapAfterFlush(t *testing.T) {
 			message := messages.ChatMessage{Role: messages.MessageRoleAssistant, Content: "answer", StopReason: messages.StopReasonMaxTokens}
 			state, _ := newInterruptedTurnState(t, &scriptedStreamLLM{responses: []messages.ChatMessage{message}}, nil)
 			state.settings.SystemPrompt = "fixture"
-			config := &Config{}
+			config := &appconfig.Config{}
 			ui := newLineTurnUI(config, nil)
 			var status bytes.Buffer
 			ui.writer, ui.errWriter = failingTurnWriter{}, &status
 			if rich {
-				ui.capabilities.surface = outputSurfaceLineANSI
+				ui.capabilities.Surface = turnui.OutputSurfaceLineANSI
 			}
 			code, err := executeTurnWithUserMessage(context.Background(), config, state, messages.ChatMessage{Role: messages.MessageRoleUser, Content: "hi"}, nil, nil, ui, false)
 			if code != 1 || !errors.Is(err, io.ErrClosedPipe) || ui.activity.outcome != turnfmt.OutcomeFailed {
@@ -110,12 +112,12 @@ func TestStderrWriteFailureKeepsDeliveredAnswerExitZero(t *testing.T) {
 			message := messages.ChatMessage{Role: messages.MessageRoleAssistant, Content: "answer", StopReason: messages.StopReasonEndTurn}
 			state, _ := newInterruptedTurnState(t, &scriptedStreamLLM{responses: []messages.ChatMessage{message}}, nil)
 			state.settings.SystemPrompt = "fixture"
-			config := &Config{}
+			config := &appconfig.Config{}
 			ui := newLineTurnUI(config, nil)
 			var answer bytes.Buffer
 			ui.writer, ui.errWriter = &answer, failingTurnWriter{}
 			if rich {
-				ui.capabilities.surface = outputSurfaceLineANSI
+				ui.capabilities.Surface = turnui.OutputSurfaceLineANSI
 			}
 			code, err := executeTurnWithUserMessage(context.Background(), config, state, messages.ChatMessage{Role: messages.MessageRoleUser, Content: "hi"}, nil, nil, ui, false)
 			if code != 0 || err != nil || ui.activity.outcome != turnfmt.OutcomeDone {
@@ -130,7 +132,7 @@ func TestStderrWriteFailureKeepsDeliveredAnswerExitZero(t *testing.T) {
 
 func TestActivityRawAnswerBytesAcrossQuietModes(t *testing.T) {
 	for _, interrupted := range []bool{false, true} {
-		for _, config := range []*Config{{}, {Quiet: true}} {
+		for _, config := range []*appconfig.Config{{}, {Quiet: true}} {
 			line, out, _ := activityTestUI(t, true, config)
 			line.ShowThinking("preview")
 			line.AppendAssistantText("before")
@@ -160,19 +162,19 @@ func TestActivityRawAnswerBytesAcrossQuietModes(t *testing.T) {
 
 func TestTurnActivityScopeParity(t *testing.T) {
 	withDisplayTTY(t)
-	line, _, _ := activityTestUI(t, false, &Config{})
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	line, _, _ := activityTestUI(t, false, &appconfig.Config{})
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	r.model.beginTurn("question")
 	tui := &gotuiTurnUI{repl: r, model: r.model, config: r.config}
 	read := messages.ChatMessageToolCall{ID: "shared", Name: "read_file", Arguments: `{"path":"a.go"}`}
 	spawn := messages.ChatMessageToolCall{ID: "agent", Name: "spawn_agent", Arguments: `{"label":"review"}`}
-	for _, ui := range []TurnUI{line, tui} {
+	for _, ui := range []turnui.TurnUI{line, tui} {
 		ui.ShowThinking("reasoning")
 		ui.AppendToolStart([]messages.ChatMessageToolCall{read, spawn})
 		ui.AppendToolEnd(read, "one\ntwo", time.Second, nil)
 		ui.AppendToolMedia(read, []style.Image{{Alt: "parent", Inspection: true}})
 	}
-	child := &childTurnUI{parent: line, activity: line.childActivity(spawn)}
+	child := &childTurnUI{parent: line, activity: line.ChildActivity(spawn)}
 	child.ShowThinking("private")
 	child.AppendToolStart([]messages.ChatMessageToolCall{read})
 	child.AppendToolMedia(read, []style.Image{{Alt: "child", Inspection: true}})
@@ -181,7 +183,7 @@ func TestTurnActivityScopeParity(t *testing.T) {
 	child.RecordTurnTokens(900, 300, false)
 	child.AppendToolEnd(read, "child result", time.Second, nil)
 	child.CompleteTurn(turnfmt.Completion{Err: context.Canceled})
-	for _, ui := range []TurnUI{line, tui} {
+	for _, ui := range []turnui.TurnUI{line, tui} {
 		ui.AppendToolEnd(spawn, "", time.Second, context.Canceled)
 		ui.RecordTurnTokens(100, 30, false)
 		ui.RecordTurnCost(0.0125, true)

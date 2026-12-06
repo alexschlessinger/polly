@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
 	"reflect"
 	"strings"
 	"testing"
@@ -40,8 +41,8 @@ func TestContextSnapshotTrendOrderingAndLimit(t *testing.T) {
 				want = append(want, contextTrendPoint{tokens: input, compacted: compacted})
 			}
 			want = want[max(0, len(want)-32):]
-			state := &conversationState{settings: Settings{Model: "second/model", MaxHistoryTokens: 256_000}}
-			snapshot, err := collectContextSnapshot(context.Background(), &Config{SchemaPath: "schema.json"}, state, history)
+			state := &conversationState{settings: appconfig.Settings{Model: "second/model", MaxHistoryTokens: 256_000}}
+			snapshot, err := collectContextSnapshot(context.Background(), &appconfig.Config{SchemaPath: "schema.json"}, state, history)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -49,7 +50,7 @@ func TestContextSnapshotTrendOrderingAndLimit(t *testing.T) {
 				t.Fatalf("trend = %+v, want %+v", snapshot.trend, want)
 			}
 			state.settings.Model, state.settings.MaxHistoryTokens = "third/model", 4_000
-			switched, err := collectContextSnapshot(context.Background(), &Config{SchemaPath: "schema.json"}, state, history)
+			switched, err := collectContextSnapshot(context.Background(), &appconfig.Config{SchemaPath: "schema.json"}, state, history)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -86,7 +87,7 @@ func TestContextSnapshotTrendMarksNextReportedRequest(t *testing.T) {
 				cacheMessage(600, 0, true), cacheMessage(750, 0, true),
 				clear, unreported,
 			)
-			snapshot, err := collectContextSnapshot(context.Background(), &Config{SchemaPath: "schema.json"}, &conversationState{}, history)
+			snapshot, err := collectContextSnapshot(context.Background(), &appconfig.Config{SchemaPath: "schema.json"}, &conversationState{}, history)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -112,7 +113,7 @@ func TestContextSnapshotTrendDoesNotInventCounts(t *testing.T) {
 		{messages.Compaction{Summary: "earlier work"}.Message(), estimated},
 		{cacheMessage(500, 0, true).UsageRecord()},
 	} {
-		snapshot, err := collectContextSnapshot(context.Background(), &Config{SchemaPath: "schema.json"}, &conversationState{}, history)
+		snapshot, err := collectContextSnapshot(context.Background(), &appconfig.Config{SchemaPath: "schema.json"}, &conversationState{}, history)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -138,7 +139,7 @@ func TestContextSnapshotCacheAccounting(t *testing.T) {
 		{"invalid", []messages.ChatMessage{cacheMessage(100, 101, true)}, "unknown", 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			snapshot, err := collectContextSnapshot(context.Background(), &Config{SchemaPath: "schema.json"}, &conversationState{}, tc.history)
+			snapshot, err := collectContextSnapshot(context.Background(), &appconfig.Config{SchemaPath: "schema.json"}, &conversationState{}, tc.history)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -155,11 +156,11 @@ func TestContextSnapshotCacheAccounting(t *testing.T) {
 func TestContextSnapshotRequestViewAndReadOnly(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
-		config *Config
+		config *appconfig.Config
 	}{
 		{"nil config", nil},
-		{"free text", &Config{}},
-		{"structured output", &Config{SchemaPath: "schema.json"}},
+		{"free text", &appconfig.Config{}},
+		{"structured output", &appconfig.Config{SchemaPath: "schema.json"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
@@ -169,7 +170,7 @@ func TestContextSnapshotRequestViewAndReadOnly(t *testing.T) {
 			defer registry.Close()
 			state := &conversationState{
 				session: session, toolRegistry: registry, skillCatalog: referenceTestCatalog(t),
-				settings: Settings{SystemPrompt: "custom persona"}, displayContract: richTerminalDisplayContract,
+				settings: appconfig.Settings{SystemPrompt: "custom persona"}, displayContract: richTerminalDisplayContract,
 				instructionWarnings: []string{"not yet delivered"},
 			}
 			registerSessionTitleTool(state)

@@ -2,6 +2,8 @@ package main
 
 import (
 	"encoding/json"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnui"
 	"slices"
 	"strings"
 	"testing"
@@ -23,9 +25,9 @@ func TestInlineBashDetailsRetainOriginalCommandLiveAndSaved(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			for _, command := range []string{
 				"cd /workspace/staging-checkout && MODE=staging go test ./...",
-				"cd /workspace/staging-checkout\nMODE=staging go test ./...\n" + strings.Repeat("printf 'wide 界 é [literal](fg:red) with spaces'\n", approvalViewMaxLines+2) + "printf 'last command'",
+				"cd /workspace/staging-checkout\nMODE=staging go test ./...\n" + strings.Repeat("printf 'wide 界 é [literal](fg:red) with spaces'\n", turnui.ApprovalViewMaxLines+2) + "printf 'last command'",
 			} {
-				r := newManagedREPL(&Config{}, "ctx", 0, 0)
+				r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 				m := r.model
 				args, err := json.Marshal(map[string]string{"command": command})
 				if err != nil {

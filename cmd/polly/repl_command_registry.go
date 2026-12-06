@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
 	"sort"
 	"strings"
 
@@ -146,7 +147,7 @@ func (r *replCommandRegistry) dispatch(line string, ctx *replCommandContext) (ha
 	ctx = r.withContext(ctx)
 	ctx.line = strings.TrimSpace(line)
 	if ctx.state != nil && ctx.state.remote != nil {
-		if why, refused := remoteUnsupportedCommands[cmd.name]; refused {
+		if why, refused := appconfig.RemoteUnsupportedCommands[cmd.name]; refused {
 			return true, false, ctx.replyLine(cmd.name + " is not available on a --backend session: " + why)
 		}
 	}

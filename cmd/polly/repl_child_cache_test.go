@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"fmt"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnui"
 	"strings"
 	"sync"
 	"testing"
@@ -214,7 +216,7 @@ func TestChildViewDraftSurvivesRefreshAndFollowupStartup(t *testing.T) {
 			driveChildView(t, r, func() bool { return !child.viewLoading })
 			original := r.opener.open
 			entered, release := make(chan struct{}), make(chan struct{})
-			r.opener.open = func(ctx context.Context, name string, settings Settings, auto bool) (*conversationState, error) {
+			r.opener.open = func(ctx context.Context, name string, settings appconfig.Settings, auto bool) (*conversationState, error) {
 				close(entered)
 				<-release
 				return original(ctx, name, settings, auto)
@@ -291,7 +293,7 @@ func TestChildViewRestoresUnansweredPromptAndReusesItOnResend(t *testing.T) {
 		t.Fatalf("unchanged resend did not reuse the restored turn: ok %v, reuse %v", ok, child.model.restoreDraftNext)
 	}
 	persisted := make(chan error, 1)
-	r.startManagedTurn(ctx, child, pending.turn, func(ctx context.Context, _ string, turnUI TurnUI) error {
+	r.startManagedTurn(ctx, child, pending.turn, func(ctx context.Context, _ string, turnUI turnui.TurnUI) error {
 		tui := turnUI.(*gotuiTurnUI)
 		persisted <- persistUserMessageForTurn(ctx, tui.state.session, tui.turn.userMessage, tui.reuseUser)
 		return nil
@@ -313,7 +315,7 @@ func TestChildViewRestoresUnansweredPromptAndReusesItOnResend(t *testing.T) {
 
 func TestRetiredChildResendsUnpersistedRestoredPrompt(t *testing.T) {
 	r, _, activity := savedChildViewFixture(t)
-	state, err := r.opener.open(context.Background(), "child", Settings{}, false)
+	state, err := r.opener.open(context.Background(), "child", appconfig.Settings{}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -390,7 +392,7 @@ func TestClearedChildViewLoadsColdOnNextInspection(t *testing.T) {
 
 func TestClearedLeasedChildIsNotCachedOnRetirement(t *testing.T) {
 	r, _, activity := savedChildViewFixture(t)
-	state, err := r.opener.open(context.Background(), "child", Settings{}, false)
+	state, err := r.opener.open(context.Background(), "child", appconfig.Settings{}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -444,7 +446,7 @@ func TestChildViewStartupShutdownReleasesUnadoptedRuntime(t *testing.T) {
 	driveChildView(t, r, func() bool { return !child.viewLoading })
 	original := r.opener.open
 	entered, release := make(chan struct{}), make(chan struct{})
-	r.opener.open = func(ctx context.Context, name string, settings Settings, auto bool) (*conversationState, error) {
+	r.opener.open = func(ctx context.Context, name string, settings appconfig.Settings, auto bool) (*conversationState, error) {
 		close(entered)
 		<-release
 		return original(context.WithoutCancel(ctx), name, settings, auto)
@@ -471,7 +473,7 @@ func TestChildViewStartupShutdownReleasesUnadoptedRuntime(t *testing.T) {
 
 func TestRetiredChildWarmsViewAfterReleasingRuntime(t *testing.T) {
 	r, store, activity := savedChildViewFixture(t)
-	state, err := r.opener.open(context.Background(), "child", Settings{}, false)
+	state, err := r.opener.open(context.Background(), "child", appconfig.Settings{}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -537,7 +539,7 @@ func TestChildViewFollowupRefusesReusedName(t *testing.T) {
 	child := clickChildView(t, r, activity)
 	driveChildView(t, r, func() bool { return !child.viewLoading })
 	original := r.opener.open
-	r.opener.open = func(ctx context.Context, name string, settings Settings, auto bool) (*conversationState, error) {
+	r.opener.open = func(ctx context.Context, name string, settings appconfig.Settings, auto bool) (*conversationState, error) {
 		if err := store.Delete(ctx, name); err != nil {
 			return nil, err
 		}
@@ -579,7 +581,7 @@ func (s *viewCloseMutation) Close() error {
 
 func TestRetiredChildRevisionPrecedesLeaseRelease(t *testing.T) {
 	r, store, activity := savedChildViewFixture(t)
-	state, err := r.opener.open(context.Background(), "child", Settings{}, false)
+	state, err := r.opener.open(context.Background(), "child", appconfig.Settings{}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -710,7 +712,7 @@ func TestRetiredGrandchildIdentityLandsUnderRetiringChildLock(t *testing.T) {
 	r, store, _ := savedChildViewFixture(t)
 	savedGrandchild(t, store)
 	ctx := context.Background()
-	childState, err := r.opener.open(ctx, "child", Settings{}, false)
+	childState, err := r.opener.open(ctx, "child", appconfig.Settings{}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -720,7 +722,7 @@ func TestRetiredGrandchildIdentityLandsUnderRetiringChildLock(t *testing.T) {
 	child := r.visibleTab()
 	child.keepOpen = true // a continued conversation stays open while hidden
 	grandActivity := linkGrandchildRow(child.model)
-	grandState, err := r.opener.open(ctx, "grandchild", Settings{}, false)
+	grandState, err := r.opener.open(ctx, "grandchild", appconfig.Settings{}, false)
 	if err != nil {
 		t.Fatal(err)
 	}

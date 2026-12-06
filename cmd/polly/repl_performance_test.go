@@ -2,6 +2,8 @@ package main
 
 import (
 	"fmt"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnui"
 	"reflect"
 	"strings"
 	"testing"
@@ -93,7 +95,7 @@ func TestLongStreamingCodeHighlightsOffTheLoop(t *testing.T) {
 }
 
 func TestHiddenModelLockDoesNotBlockVisibleNotifications(t *testing.T) {
-	r := newManagedREPL(&Config{}, "visible", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "visible", 0, 0)
 	defer r.closeTabs()
 	hidden := newReplModel()
 	hidden.hidden = true
@@ -160,12 +162,12 @@ func buildHistoryModelWithCallIDs(turns int, callID func(int) string) *replModel
 		thought.elapsed = time.Second
 		m.refreshReasoningRecord(thought, 100)
 		call := messages.ChatMessageToolCall{ID: callID(i), Name: "read_file", Arguments: fmt.Sprintf(`{"path":"pkg/file_%d.go"}`, i)}
-		row := toolDisclosureRow{callID: call.ID, label: toolLabel(call), settled: true, step: 0}
+		row := toolDisclosureRow{callID: call.ID, label: turnui.ToolLabel(call), settled: true, step: 0}
 		row.setCall(call)
-		row.setPresentation(newToolPresentation(toolPresentationInput{
-			call:     call,
-			result:   messages.ChatMessage{Role: messages.MessageRoleTool, ToolCallID: call.ID, ToolName: call.Name, Content: "package pkg\n"},
-			complete: true,
+		row.setPresentation(turnui.NewToolPresentation(turnui.ToolPresentationInput{
+			Call:     call,
+			Result:   messages.ChatMessage{Role: messages.MessageRoleTool, ToolCallID: call.ID, ToolName: call.Name, Content: "package pkg\n"},
+			Complete: true,
 		}))
 		m.appendCompletedToolDisclosure([]toolDisclosureRow{row})
 		m.appendAssistant(fmt.Sprintf("Reviewed `pkg/file_%d.go` and verified behavior.\n", i))
@@ -325,7 +327,7 @@ func TestTranscriptWritesKeepActivityCaches(t *testing.T) {
 	m.renderPendingMarkdown()
 	check("assistant block settled")
 	call := messages.ChatMessageToolCall{ID: "c-new", Name: "read_file", Arguments: `{"path":"pkg/new.go"}`}
-	row := toolDisclosureRow{callID: call.ID, label: toolLabel(call), settled: true}
+	row := toolDisclosureRow{callID: call.ID, label: turnui.ToolLabel(call), settled: true}
 	row.setCall(call)
 	m.appendCompletedToolDisclosure([]toolDisclosureRow{row})
 	check("new run of calls")

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -41,7 +42,7 @@ func TestSandboxRegistryOptionsFailsWhenProbeFails(t *testing.T) {
 	}
 	t.Cleanup(func() { newSandbox = originalNewSandbox })
 
-	_, err := sandboxRegistryOptions(&Config{})
+	_, err := sandboxRegistryOptions(&appconfig.Config{})
 	if err == nil {
 		t.Fatal("sandboxRegistryOptions() error = nil, want failure when the sandbox can't start")
 	}
@@ -80,7 +81,7 @@ func TestSandboxRegistryOptionsAppliesPresetAndOverrides(t *testing.T) {
 	t.Chdir(work)
 
 	extraRead := t.TempDir()
-	opts, err := sandboxRegistryOptions(&Config{
+	opts, err := sandboxRegistryOptions(&appconfig.Config{
 		SandboxPreset: "workspace+net",
 		DenyPaths:     []string{"~/.config/secrets"},
 		WritePaths:    []string{extraWrite},
@@ -161,7 +162,7 @@ func TestSandboxRegistryOptionsDefaultPresetUsesGitLeafMode(t *testing.T) {
 	t.Setenv("GIT_CONFIG_PARAMETERS", "")
 	t.Chdir(work)
 
-	if _, err := sandboxRegistryOptions(&Config{SandboxPreset: defaultSandboxPreset}); err != nil {
+	if _, err := sandboxRegistryOptions(&appconfig.Config{SandboxPreset: appconfig.DefaultSandboxPreset}); err != nil {
 		t.Fatalf("sandboxRegistryOptions() error = %v", err)
 	}
 	cwd, err := os.Getwd()
@@ -217,7 +218,7 @@ func TestSandboxRegistryOptionsRevalidatesGitPolicyAfterWritePath(t *testing.T) 
 
 	// The home directory itself is never a grant; the external location under
 	// it is what --writepath makes host-writable.
-	_, err = sandboxRegistryOptions(&Config{
+	_, err = sandboxRegistryOptions(&appconfig.Config{
 		SandboxPreset: "workspace",
 		WritePaths:    []string{filepath.Dir(externalConfig)},
 	})
@@ -250,13 +251,13 @@ func TestSandboxRegistryOptionsRefusesConfigWriteGrant(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		_, _, _, err := sandboxRegistryOptionsWithWarnings(&Config{SandboxPreset: "base", WritePaths: []string{grant}}, nil, nil, nil)
+		_, _, _, err := sandboxRegistryOptionsWithWarnings(&appconfig.Config{SandboxPreset: "base", WritePaths: []string{grant}}, nil, nil, nil)
 		if err == nil || !strings.Contains(err.Error(), "polly's configuration") || !strings.Contains(err.Error(), "--nosandbox") {
 			t.Fatalf("--writepath %s: error = %v, want the configuration refusal pointing at --nosandbox", grant, err)
 		}
 	}
 
-	opts, _, _, err := sandboxRegistryOptionsWithWarnings(&Config{SandboxPreset: "base"}, nil, nil, nil)
+	opts, _, _, err := sandboxRegistryOptionsWithWarnings(&appconfig.Config{SandboxPreset: "base"}, nil, nil, nil)
 	if err != nil {
 		t.Fatalf("sandboxRegistryOptions() error = %v", err)
 	}
@@ -314,14 +315,14 @@ func TestSandboxPostureNamesCredentialsALayerExposes(t *testing.T) {
 	registry := tools.NewToolRegistry(nil, tools.WithSandboxFactory(factory, sandbox.Config{}),
 		tools.WithSandboxLayer("profile", tools.SandboxLayer{Config: sandbox.Config{ReadPaths: []string{aws}, PassEnv: []string{"NPM_TOKEN"}}}))
 	t.Cleanup(func() { _ = registry.Close() })
-	posture := currentSandboxPosture(&Config{}, &conversationState{toolRegistry: registry})
+	posture := currentSandboxPosture(&appconfig.Config{}, &conversationState{toolRegistry: registry})
 	if want := []string{"~/.aws", "NPM_TOKEN"}; !slices.Equal(posture.credentials, want) {
 		t.Fatalf("posture credentials = %v, want the layer's %v", posture.credentials, want)
 	}
 }
 
 func TestSandboxRegistryOptionsRejectsUnknownPreset(t *testing.T) {
-	if _, err := sandboxRegistryOptions(&Config{SandboxPreset: "everything"}); err == nil {
+	if _, err := sandboxRegistryOptions(&appconfig.Config{SandboxPreset: "everything"}); err == nil {
 		t.Fatal("sandboxRegistryOptions() error = nil, want unknown-preset failure")
 	}
 }
@@ -335,7 +336,7 @@ func TestSandboxRegistryOptionsWarnsBroadBaseOnce(t *testing.T) {
 	t.Cleanup(func() { newSandbox = originalNewSandbox })
 
 	warnings := newBroadWritablePathWarner()
-	opts, _, _, err := sandboxRegistryOptionsWithWarnings(&Config{
+	opts, _, _, err := sandboxRegistryOptionsWithWarnings(&appconfig.Config{
 		SandboxPreset: "base",
 		WritePaths:    []string{string(filepath.Separator)},
 	}, warnings, nil, nil)
@@ -366,7 +367,7 @@ func TestQuietSilencesBroadWritablePathWarnings(t *testing.T) {
 	t.Cleanup(func() { newSandbox = originalNewSandbox })
 
 	warnings := newBroadWritablePathWarner()
-	opts, _, _, err := sandboxRegistryOptionsWithWarnings(&Config{
+	opts, _, _, err := sandboxRegistryOptionsWithWarnings(&appconfig.Config{
 		SandboxPreset: "base",
 		WritePaths:    []string{string(filepath.Separator)},
 		Quiet:         true,
@@ -393,7 +394,7 @@ func TestSandboxRegistryOptionsWarnsBroadPerToolOverlay(t *testing.T) {
 	t.Cleanup(func() { newSandbox = originalNewSandbox })
 
 	warnings := newBroadWritablePathWarner()
-	opts, _, _, err := sandboxRegistryOptionsWithWarnings(&Config{SandboxPreset: "base"}, warnings, nil, nil)
+	opts, _, _, err := sandboxRegistryOptionsWithWarnings(&appconfig.Config{SandboxPreset: "base"}, warnings, nil, nil)
 	if err != nil {
 		t.Fatalf("sandboxRegistryOptions() error = %v", err)
 	}
@@ -442,7 +443,7 @@ func TestSandboxRegistryOptionsDoesNotWarnForIneffectiveBroadWrite(t *testing.T)
 		{WritablePaths: []string{root}, DenyWritePaths: []string{root}},
 	} {
 		warnings := newBroadWritablePathWarner()
-		opts, _, _, err := sandboxRegistryOptionsWithWarnings(&Config{SandboxPreset: "base"}, warnings, nil, nil)
+		opts, _, _, err := sandboxRegistryOptionsWithWarnings(&appconfig.Config{SandboxPreset: "base"}, warnings, nil, nil)
 		if err != nil {
 			t.Fatalf("sandboxRegistryOptions() error = %v", err)
 		}
@@ -466,7 +467,7 @@ func TestSandboxRegistryOptionsDoesNotWarnWhenFactoryFails(t *testing.T) {
 	t.Cleanup(func() { newSandbox = originalNewSandbox })
 
 	warnings := newBroadWritablePathWarner()
-	_, _, _, err := sandboxRegistryOptionsWithWarnings(&Config{
+	_, _, _, err := sandboxRegistryOptionsWithWarnings(&appconfig.Config{
 		SandboxPreset: "base",
 		WritePaths:    []string{string(filepath.Separator)},
 	}, warnings, nil, nil)
@@ -516,7 +517,7 @@ func TestInitializeSessionFailsWhenSandboxRequestedButUnavailable(t *testing.T) 
 	})
 
 	store := testOpenMemoryStore(t, nil)
-	state, err := (&conversationOpener{config: &Config{
+	state, err := (&conversationOpener{config: &appconfig.Config{
 		NoSkills: true,
 	}, sessionStore: store, cmd: getCommand()}).openNew(context.Background(), "", false)
 	if err == nil {
@@ -542,7 +543,7 @@ func TestInitializeSessionSucceedsWithoutSandboxWhenBackendUnavailable(t *testin
 	})
 
 	store := testOpenMemoryStore(t, nil)
-	state, err := (&conversationOpener{config: &Config{
+	state, err := (&conversationOpener{config: &appconfig.Config{
 		NoSandbox: true,
 		NoSkills:  true,
 	}, sessionStore: store, cmd: getCommand()}).openNew(context.Background(), "", false)
@@ -579,7 +580,7 @@ func TestInitializeSessionClosesRegistryWhenSkillRuntimeFails(t *testing.T) {
 	t.Cleanup(func() { newSkillRuntimeImpl = originalNewSkillRuntime })
 
 	store := testOpenMemoryStore(t, nil)
-	state, err := (&conversationOpener{config: &Config{
+	state, err := (&conversationOpener{config: &appconfig.Config{
 		NoSandbox: true,
 		NoSkills:  true,
 		Tools:     []string{"bash"},
@@ -609,7 +610,7 @@ func TestSandboxProbeFailureLandsOnTheFirstTurn(t *testing.T) {
 	t.Cleanup(func() { newSandbox = originalNewSandbox })
 	t.Chdir(t.TempDir())
 
-	opts, probe, _, err := sandboxRegistryOptionsWithWarnings(&Config{}, newBroadWritablePathWarner(), nil, nil)
+	opts, probe, _, err := sandboxRegistryOptionsWithWarnings(&appconfig.Config{}, newBroadWritablePathWarner(), nil, nil)
 	if err != nil || probe == nil {
 		t.Fatalf("sandboxRegistryOptionsWithWarnings() = %v, %v; want options and a pending probe", probe, err)
 	}
@@ -623,8 +624,8 @@ func TestSandboxProbeFailureLandsOnTheFirstTurn(t *testing.T) {
 		session: session, artifactStore: artifactStore, toolRegistry: registry, sandboxProbe: probe,
 		agent: llm.NewAgent(model, registry, llm.AgentConfig{ArtifactStore: artifactStore}),
 	}
-	state.settings = Settings{Model: "test/model", MaxTokens: 128}
-	config := &Config{}
+	state.settings = appconfig.Settings{Model: "test/model", MaxTokens: 128}
+	config := &appconfig.Config{}
 	var stdout, stderr bytes.Buffer
 	ui := newLineTurnUI(config, nil)
 	ui.writer, ui.errWriter = &stdout, &stderr
@@ -649,7 +650,7 @@ func TestOpenConversationStateDefersSandboxProbeFailureToTurns(t *testing.T) {
 	t.Cleanup(func() { newSandbox = originalNewSandbox })
 
 	store := testOpenMemoryStore(t, nil)
-	state, err := (&conversationOpener{config: &Config{NoSkills: true, SandboxPreset: "base"}, sessionStore: store}).open(context.Background(), "probe-open", Settings{}, false)
+	state, err := (&conversationOpener{config: &appconfig.Config{NoSkills: true, SandboxPreset: "base"}, sessionStore: store}).open(context.Background(), "probe-open", appconfig.Settings{}, false)
 	if err != nil {
 		t.Fatalf("open() error = %v, want the open to succeed with the probe pending", err)
 	}
@@ -699,12 +700,12 @@ func TestOpenConversationStateReportsSandboxFailureOverToolLoadFailure(t *testin
 
 	t.Run("command-line tools", func(t *testing.T) {
 		store := testOpenMemoryStore(t, nil)
-		_, err := (&conversationOpener{config: &Config{NoSkills: true, SandboxPreset: "base", Tools: []string{script}}, sessionStore: store}).open(context.Background(), "probe-tools", Settings{}, false)
+		_, err := (&conversationOpener{config: &appconfig.Config{NoSkills: true, SandboxPreset: "base", Tools: []string{script}}, sessionStore: store}).open(context.Background(), "probe-tools", appconfig.Settings{}, false)
 		assertSandboxStartFailure(t, err)
 	})
 	t.Run("persisted tools", func(t *testing.T) {
 		store := testOpenMemoryStore(t, &sessions.Metadata{ActiveTools: []tools.ToolLoaderInfo{{Name: "probe_tool", Type: "shell", Source: script}}})
-		_, err := (&conversationOpener{config: &Config{NoSkills: true, SandboxPreset: "base"}, sessionStore: store}).open(context.Background(), "probe-resume", Settings{}, false)
+		_, err := (&conversationOpener{config: &appconfig.Config{NoSkills: true, SandboxPreset: "base"}, sessionStore: store}).open(context.Background(), "probe-resume", appconfig.Settings{}, false)
 		assertSandboxStartFailure(t, err)
 	})
 }
@@ -738,7 +739,7 @@ func TestSandboxRegistryOptionsExposesCwdWhenNotWritable(t *testing.T) {
 	}
 	t.Chdir(project)
 	for _, preset := range []string{"base", "readonly"} {
-		if _, err := sandboxRegistryOptions(&Config{SandboxPreset: preset}); err != nil {
+		if _, err := sandboxRegistryOptions(&appconfig.Config{SandboxPreset: preset}); err != nil {
 			t.Fatalf("sandboxRegistryOptions(%s) error = %v", preset, err)
 		}
 		if err := sandbox.ReadAllowed(*captured, filepath.Join(project, "notes.txt")); err != nil {
@@ -757,7 +758,7 @@ func TestSandboxRegistryOptionsSkipsCwdExposureForHome(t *testing.T) {
 	t.Setenv("HOME", home)
 	t.Chdir(home)
 	warnings := newBroadWritablePathWarner()
-	_, probe, _, err := sandboxRegistryOptionsWithWarnings(&Config{SandboxPreset: "base+private-home"}, warnings, nil, nil)
+	_, probe, _, err := sandboxRegistryOptionsWithWarnings(&appconfig.Config{SandboxPreset: "base+private-home"}, warnings, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -801,7 +802,7 @@ func TestSandboxRegistryOptionsExposesLinkedWorktreeGit(t *testing.T) {
 	t.Chdir(linked)
 	common := filepath.Join(repo, ".git")
 
-	if _, err := sandboxRegistryOptions(&Config{SandboxPreset: defaultSandboxPreset + "+private-home"}); err != nil {
+	if _, err := sandboxRegistryOptions(&appconfig.Config{SandboxPreset: appconfig.DefaultSandboxPreset + "+private-home"}); err != nil {
 		t.Fatalf("sandboxRegistryOptions() error = %v", err)
 	}
 	for _, path := range []string{filepath.Join(common, "HEAD"), filepath.Join(common, "worktrees", "linked", "HEAD")} {
@@ -818,7 +819,7 @@ func TestSandboxRegistryOptionsExposesLinkedWorktreeGit(t *testing.T) {
 
 	// A denied path wins, with a warning saying Git fails.
 	warnings := newBroadWritablePathWarner()
-	_, probe, _, err := sandboxRegistryOptionsWithWarnings(&Config{SandboxPreset: defaultSandboxPreset + "+private-home", DenyPaths: []string{repo}}, warnings, nil, nil)
+	_, probe, _, err := sandboxRegistryOptionsWithWarnings(&appconfig.Config{SandboxPreset: appconfig.DefaultSandboxPreset + "+private-home", DenyPaths: []string{repo}}, warnings, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -849,7 +850,7 @@ func TestHomeReadGrantsIncludeSkillsAndAttachmentCache(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	got := homeReadGrants(&Config{ReadPaths: []string{"~/docs"}}, []string{skillRoot, "/nonexistent/skill"})
+	got := homeReadGrants(&appconfig.Config{ReadPaths: []string{"~/docs"}}, []string{skillRoot, "/nonexistent/skill"})
 	want := []string{skillRoot, filepath.Join(home, ".pollytool", "skills"), cache, attachments, "~/docs"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("homeReadGrants() = %v, want %v", got, want)
@@ -881,7 +882,7 @@ func TestSandboxRegistryOptionsNeverExposesDeniedCwd(t *testing.T) {
 	t.Chdir(project)
 	for _, denied := range []string{project, filepath.Dir(project)} {
 		warnings := newBroadWritablePathWarner()
-		_, probe, _, err := sandboxRegistryOptionsWithWarnings(&Config{SandboxPreset: "base", DenyPaths: []string{denied}}, warnings, nil, nil)
+		_, probe, _, err := sandboxRegistryOptionsWithWarnings(&appconfig.Config{SandboxPreset: "base", DenyPaths: []string{denied}}, warnings, nil, nil)
 		if err != nil {
 			t.Fatalf("sandboxRegistryOptions(--denypath %s) error = %v", denied, err)
 		}
@@ -910,7 +911,7 @@ func TestSandboxCreatesPrivateRuntimeRootBeforeFactory(t *testing.T) {
 	calls := 0
 	newSandbox = func(cfg sandbox.Config) (sandbox.Sandbox, error) {
 		calls++
-		path := filepath.Join(home, userConfigDirName)
+		path := filepath.Join(home, appconfig.UserConfigDirName)
 		if info, err := os.Stat(path); err != nil || !info.IsDir() {
 			t.Fatalf("runtime root missing when sandbox constructed: %v", err)
 		}
@@ -919,7 +920,7 @@ func TestSandboxCreatesPrivateRuntimeRootBeforeFactory(t *testing.T) {
 		}
 		return passthroughSandbox{}, nil
 	}
-	_, probe, _, err := sandboxRegistryOptionsWithWarnings(&Config{SandboxPreset: "base"}, nil, nil, nil)
+	_, probe, _, err := sandboxRegistryOptionsWithWarnings(&appconfig.Config{SandboxPreset: "base"}, nil, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -1,6 +1,8 @@
 package main
 
 import (
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/host"
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,7 +14,7 @@ import (
 // savedDefaults reads the configuration file the setup wrote.
 func savedDefaults(t *testing.T, home string) map[string]string {
 	t.Helper()
-	values, _, err := readUserConfig(filepath.Join(home, userConfigDirName, userConfigFileName))
+	values, _, err := appconfig.ReadUserConfig(filepath.Join(home, appconfig.UserConfigDirName, appconfig.UserConfigFileName))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -20,7 +22,7 @@ func savedDefaults(t *testing.T, home string) map[string]string {
 }
 
 // flagSetupConfig parses args and builds a config + client with the given keys.
-func flagSetupConfig(t *testing.T, keys map[string]string, args ...string) (*Config, *llm.MultiPass) {
+func flagSetupConfig(t *testing.T, keys map[string]string, args ...string) (*appconfig.Config, *llm.MultiPass) {
 	t.Helper()
 	config, _ := parseEnvTestConfig(t, args...)
 	return config, llm.NewMultiPass(keys)
@@ -49,7 +51,7 @@ func TestSetupFlagsComplete(t *testing.T) {
 	}
 	for _, c := range cases {
 		_, cmd := parseEnvTestConfig(t, c.args...)
-		if got := setupFlagsComplete(cmd); got != c.want {
+		if got := appconfig.SetupFlagsComplete(cmd); got != c.want {
 			t.Fatalf("%v: complete = %v, want %v", c.args, got, c.want)
 		}
 	}
@@ -61,25 +63,25 @@ func TestSetupFromFlagsSavesDefaults(t *testing.T) {
 	openai := map[string]string{"openai": "sk-1"}
 	cfg, client := flagSetupConfig(t, openai, "--setup", "--model", "openai/gpt-5.4", "--effort", "low", "--theme", "default", "--sandbox", "workspace", "--baseurl", "http://localhost:8080/v1")
 	var out strings.Builder
-	if err := saveSetupFromFlags(cfg, client, &out); err != nil {
+	if err := appconfig.SaveSetupFromFlags(cfg, client, &out); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(out.String(), "defaults saved") {
 		t.Fatalf("output: %q", out.String())
 	}
 	expectDefaults(t, savedDefaults(t, home), map[string]string{
-		envVarModel: "openai/gpt-5.4", envVarEffort: "low", envVarTheme: "default", envVarSandbox: "workspace", envVarBaseURL: "http://localhost:8080/v1",
+		appconfig.EnvVarModel: "openai/gpt-5.4", appconfig.EnvVarEffort: "low", appconfig.EnvVarTheme: "default", appconfig.EnvVarSandbox: "workspace", appconfig.EnvVarBaseURL: "http://localhost:8080/v1",
 	})
 	// No sandbox saves no policy line.
 	cfg, client = flagSetupConfig(t, openai, "--setup", "--model", "openai/gpt-5.4", "--effort", "low", "--theme", "default", "--nosandbox")
-	if err := saveSetupFromFlags(cfg, client, &strings.Builder{}); err != nil {
+	if err := appconfig.SaveSetupFromFlags(cfg, client, &strings.Builder{}); err != nil {
 		t.Fatal(err)
 	}
 	got := savedDefaults(t, home)
-	if _, ok := got[envVarSandbox]; ok {
+	if _, ok := got[appconfig.EnvVarSandbox]; ok {
 		t.Fatalf("no-sandbox default left a sandbox line: %v", got)
 	}
-	if _, ok := got[envVarNoSandbox]; ok {
+	if _, ok := got[appconfig.EnvVarNoSandbox]; ok {
 		t.Fatalf("no-sandbox default wrote the former spelling: %v", got)
 	}
 }
@@ -88,11 +90,11 @@ func TestSetupFromFlagsRefusesAKeylessProvider(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	cfg, client := flagSetupConfig(t, map[string]string{}, "--setup", "--model", "anthropic/claude-sonnet-4-6", "--effort", "low", "--theme", "default", "--nosandbox")
-	err := saveSetupFromFlags(cfg, client, &strings.Builder{})
+	err := appconfig.SaveSetupFromFlags(cfg, client, &strings.Builder{})
 	if err == nil || !strings.Contains(err.Error(), "POLLYTOOL_ANTHROPICKEY") {
 		t.Fatalf("err = %v, want the missing-key refusal", err)
 	}
-	if _, err := os.Stat(filepath.Join(home, userConfigDirName, userConfigFileName)); err == nil {
+	if _, err := os.Stat(filepath.Join(home, appconfig.UserConfigDirName, appconfig.UserConfigFileName)); err == nil {
 		t.Fatal("a refused setup wrote the configuration file")
 	}
 }
@@ -101,11 +103,11 @@ func TestTextSetupSavesAnswersAndAppliesThem(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	client := llm.NewMultiPass(map[string]string{"openai": "sk-1"})
-	config := &Config{Launch: Settings{Model: "openai/gpt-5.4", ModelHost: "", ThinkingEffort: "high"}, NoSandbox: true}
+	config := &appconfig.Config{Launch: appconfig.Settings{Model: "openai/gpt-5.4", ModelHost: "", ThinkingEffort: "high"}, NoSandbox: true}
 	// provider, model, endpoint kept, key, effort, theme kept, sandbox.
 	in := strings.NewReader("anthropic\nclaude-sonnet-4-6\n\nsk-typed\nnope\nlow\n\nworkspace\n")
 	var out strings.Builder
-	if err := runTextSetup(t.Context(), config, client, in, &out); err != nil {
+	if err := appconfig.RunTextSetup(t.Context(), config, client, in, &out); err != nil {
 		t.Fatalf("%v\n%s", err, out.String())
 	}
 	text := out.String()
@@ -118,8 +120,8 @@ func TestTextSetupSavesAnswersAndAppliesThem(t *testing.T) {
 		t.Fatalf("a bad effort should ask again:\n%s", text)
 	}
 	got := savedDefaults(t, home)
-	expectDefaults(t, got, map[string]string{envVarModel: "anthropic/claude-sonnet-4-6", envVarEffort: "low", envVarSandbox: "workspace", envVarTheme: "default"})
-	if _, ok := got[envVarBaseURL]; ok {
+	expectDefaults(t, got, map[string]string{appconfig.EnvVarModel: "anthropic/claude-sonnet-4-6", appconfig.EnvVarEffort: "low", appconfig.EnvVarSandbox: "workspace", appconfig.EnvVarTheme: "default"})
+	if _, ok := got[appconfig.EnvVarBaseURL]; ok {
 		t.Fatalf("a kept empty endpoint wrote a line: %v", got)
 	}
 	if config.Launch.Model != "anthropic/claude-sonnet-4-6" || config.Launch.ThinkingEffort != "low" || config.NoSandbox || config.SandboxPreset != "workspace" {
@@ -133,17 +135,17 @@ func TestTextSetupSavesAnswersAndAppliesThem(t *testing.T) {
 func TestTextSetupEndOfInputRecordsTheSkip(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
-	config := &Config{Launch: Settings{Model: "openai/gpt-5.4"}, NoSandbox: true}
+	config := &appconfig.Config{Launch: appconfig.Settings{Model: "openai/gpt-5.4"}, NoSandbox: true}
 	client := llm.NewMultiPass(map[string]string{"openai": "sk-1"})
 	var out strings.Builder
-	if err := runTextSetup(t.Context(), config, client, strings.NewReader("anthropic\n"), &out); err != nil {
+	if err := appconfig.RunTextSetup(t.Context(), config, client, strings.NewReader("anthropic\n"), &out); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(out.String(), "Setup skipped") {
 		t.Fatalf("output: %q", out.String())
 	}
-	raw, err := os.ReadFile(filepath.Join(home, userConfigDirName, userConfigFileName))
-	if err != nil || string(raw) != userConfigHeader {
+	raw, err := os.ReadFile(filepath.Join(home, appconfig.UserConfigDirName, appconfig.UserConfigFileName))
+	if err != nil || string(raw) != appconfig.UserConfigHeader {
 		t.Fatalf("skip should write a header-only file: %q %v", raw, err)
 	}
 	if config.Launch.Model != "openai/gpt-5.4" {
@@ -161,15 +163,15 @@ func TestTextSetupSignsInForACodexProvider(t *testing.T) {
 	flow, _ := fakeLoginFlow(browser, nil)
 	useFakeLoginFlow(t, flow)
 	var opened []string
-	old := browserOpener
-	browserOpener = func(u string) error { opened = append(opened, u); return nil }
-	t.Cleanup(func() { browserOpener = old })
-	config := &Config{Launch: Settings{Model: "openai/gpt-5.4", ThinkingEffort: "high"}, NoSandbox: true}
+	old := host.BrowserOpener
+	host.BrowserOpener = func(u string) error { opened = append(opened, u); return nil }
+	t.Cleanup(func() { host.BrowserOpener = old })
+	config := &appconfig.Config{Launch: appconfig.Settings{Model: "openai/gpt-5.4", ThinkingEffort: "high"}, NoSandbox: true}
 	// provider, model, endpoint kept, Enter once the browser came back,
 	// effort kept, theme kept, sandbox.
 	in := strings.NewReader("codex\ngpt-5.5\n\n\n\n\nnone\n")
 	var out strings.Builder
-	if err := runTextSetup(t.Context(), config, client, in, &out); err != nil {
+	if err := appconfig.RunTextSetup(t.Context(), config, client, in, &out); err != nil {
 		t.Fatalf("%v\n%s", err, out.String())
 	}
 	text := out.String()
@@ -184,7 +186,7 @@ func TestTextSetupSignsInForACodexProvider(t *testing.T) {
 	if len(opened) != 1 || opened[0] != browser.url {
 		t.Fatalf("opened %v", opened)
 	}
-	expectDefaults(t, savedDefaults(t, home), map[string]string{envVarModel: "codex/gpt-5.5", envVarEffort: "high"})
+	expectDefaults(t, savedDefaults(t, home), map[string]string{appconfig.EnvVarModel: "codex/gpt-5.5", appconfig.EnvVarEffort: "high"})
 	if config.Launch.Model != "codex/gpt-5.5" {
 		t.Fatalf("answers not applied to the launch: %+v", config)
 	}
@@ -194,11 +196,11 @@ func TestSetupFromFlagsRefusesASignedOutProvider(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	cfg, client := flagSetupConfig(t, map[string]string{}, "--setup", "--model", "codex/gpt-5.5", "--effort", "low", "--theme", "default", "--nosandbox")
-	err := saveSetupFromFlags(cfg, client, &strings.Builder{})
+	err := appconfig.SaveSetupFromFlags(cfg, client, &strings.Builder{})
 	if err == nil || !strings.Contains(err.Error(), "polly --login codex") {
 		t.Fatalf("err = %v, want the missing sign-in refusal", err)
 	}
-	if _, err := os.Stat(filepath.Join(home, userConfigDirName, userConfigFileName)); err == nil {
+	if _, err := os.Stat(filepath.Join(home, appconfig.UserConfigDirName, appconfig.UserConfigFileName)); err == nil {
 		t.Fatal("a refused setup wrote the configuration file")
 	}
 }

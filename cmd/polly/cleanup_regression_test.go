@@ -5,6 +5,8 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/host"
 	"io"
 	"os"
 	"path/filepath"
@@ -31,7 +33,7 @@ func TestPausedTabActivityCountsAsSettled(t *testing.T) {
 	if tabActivityBusy("paused") {
 		t.Fatal("tabActivityBusy(\"paused\") = true, want false")
 	}
-	r := newManagedREPL(&Config{}, "root", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "root", 0, 0)
 	root := r.visibleTab()
 	childModel := newReplModel()
 	childModel.unseenOutcome = turnfmt.OutcomePaused
@@ -78,7 +80,7 @@ func TestUTF8SafeTruncationAndShortRemoteAgentID(t *testing.T) {
 }
 
 func TestModalEmptyListSelectionNeverGoesNegative(t *testing.T) {
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	m := &replModal{
 		title: "Picker",
 		items: []replModalItem{{label: "alpha", value: "alpha"}},
@@ -111,7 +113,7 @@ func TestModalEmptyListSelectionNeverGoesNegative(t *testing.T) {
 }
 
 func TestClearDisplayClearsReferenceAndImagePlacements(t *testing.T) {
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	m := r.model
 	m.appendLine("hello")
 	m.referenceFilePlacements = []referenceFilePlacement{{index: 0, y: 1, width: 10}}
@@ -130,7 +132,7 @@ func TestClearDisplayClearsReferenceAndImagePlacements(t *testing.T) {
 }
 
 func TestRunOrQueueCommandOnQueuesWhenBusy(t *testing.T) {
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	tab := r.visibleTab()
 	tab.model.busy = true
 
@@ -141,7 +143,7 @@ func TestRunOrQueueCommandOnQueuesWhenBusy(t *testing.T) {
 }
 
 func TestApplyModelFormRefusesWhileBusy(t *testing.T) {
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	r.model.busy = true
 	f := &modelForm{}
 
@@ -153,7 +155,7 @@ func TestApplyModelFormRefusesWhileBusy(t *testing.T) {
 
 func TestParkedSandboxTryDialogReceivesTrialCompletion(t *testing.T) {
 	profileTestHome(t)
-	r := sandboxCommandREPL(t, &Config{})
+	r := sandboxCommandREPL(t, &appconfig.Config{})
 	try, err := newSandboxTry(r.state, "make")
 	if err != nil {
 		t.Fatal(err)
@@ -260,8 +262,8 @@ func TestHasStdinDataHandlesClosedStdin(t *testing.T) {
 	os.Stdin = r
 	defer func() { os.Stdin = prev }()
 
-	if hasStdinData() {
-		t.Fatal("hasStdinData() = true on closed stdin, want false")
+	if host.HasStdinData() {
+		t.Fatal("host.HasStdinData() = true on closed stdin, want false")
 	}
 }
 
@@ -291,7 +293,7 @@ func TestRefreshWorkspaceChangesPreservesReportAfterCancel(t *testing.T) {
 
 func TestWriteUserConfigRejectsNewlines(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config")
-	if err := writeUserConfig(path, map[string]string{"POLLYTOOL_MODEL": "openai/gpt-5.4\nPOLLYTOOL_THEME=evil"}); err == nil {
+	if err := appconfig.WriteUserConfig(path, map[string]string{"POLLYTOOL_MODEL": "openai/gpt-5.4\nPOLLYTOOL_THEME=evil"}); err == nil {
 		t.Fatal("expected error for config value containing newline")
 	}
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
@@ -334,7 +336,7 @@ func TestFallbackLineReaderSerializesCanceledReads(t *testing.T) {
 func TestLineChildActivityIgnoresLateEventsAfterComplete(t *testing.T) {
 	var errBuf bytes.Buffer
 	ui := &lineTurnUI{
-		config:      &Config{},
+		config:      &appconfig.Config{},
 		interactive: true,
 		writer:      io.Discard,
 		errWriter:   &errBuf,
@@ -352,10 +354,10 @@ func TestLineChildActivityIgnoresLateEventsAfterComplete(t *testing.T) {
 		launch: launch,
 	}
 
-	child.complete(turnfmt.Completion{})
-	child.tools([]messages.ChatMessageToolCall{{ID: "c1", Name: "bash"}})
-	child.toolEnd(messages.ChatMessageToolCall{ID: "c1", Name: "bash"}, "ok", time.Millisecond, nil)
-	child.media([]style.Image{{Path: "x.png"}})
+	child.Complete(turnfmt.Completion{})
+	child.Tools([]messages.ChatMessageToolCall{{ID: "c1", Name: "bash"}})
+	child.ToolEnd(messages.ChatMessageToolCall{ID: "c1", Name: "bash"}, "ok", time.Millisecond, nil)
+	child.Media([]style.Image{{Path: "x.png"}})
 
 	if len(ui.activity.active) != 0 {
 		t.Fatalf("late tools added active items after complete: %+v", ui.activity.active)
@@ -376,10 +378,10 @@ func TestSandboxInitProposalReleasesLockOnPanic(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(home, ".cache", "tool"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	r := sandboxCommandREPL(t, &Config{})
+	r := sandboxCommandREPL(t, &appconfig.Config{})
 	startSandboxInit(r.state)
 	si := r.state.sandboxInit
-	ctx := withParentTurnUI(context.Background(), panickingSandboxReviewer{&lineTurnUI{config: &Config{}}})
+	ctx := withParentTurnUI(context.Background(), panickingSandboxReviewer{&lineTurnUI{config: &appconfig.Config{}}})
 
 	var recovered any
 	func() {

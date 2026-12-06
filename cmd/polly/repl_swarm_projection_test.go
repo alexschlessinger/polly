@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
 	"strings"
 	"testing"
 	"time"
@@ -185,7 +186,7 @@ func TestSwarmProjectionRestoresMembersWithoutToolHistoryAndKeepsStreaming(t *te
 
 func TestSwarmProjectionKeepsInterleavedWorkflowsGrouped(t *testing.T) {
 	withDisplayTTY(t)
-	r := newManagedREPL(&Config{}, "parent", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "parent", 0, 0)
 	m := r.model
 	m.beginTurn("review")
 	tui := &gotuiTurnUI{repl: r, model: m, config: r.config, turnID: m.turnID}

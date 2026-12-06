@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
 	"path/filepath"
 	"slices"
 	"sync"
@@ -35,7 +36,7 @@ func TestContextProfileConcurrentUpdates(t *testing.T) {
 	readSnapshot := func() error {
 		// Empty SystemPrompt and no schema keep the contract composition path
 		// that reads the profile's current grants on a background UI worker.
-		snapshot, err := collectContextSnapshot(context.Background(), &Config{}, state, history)
+		snapshot, err := collectContextSnapshot(context.Background(), &appconfig.Config{}, state, history)
 		if err != nil {
 			return err
 		}

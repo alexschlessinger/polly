@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
 	"slices"
 	"strings"
 	"testing"
@@ -89,7 +90,7 @@ func noDetailOpen(m *replModel) bool {
 func TestChunksStartFoldedLiveAndReloaded(t *testing.T) {
 	const width = 80
 	withDisplayTTY(t)
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	m := r.model
 	m.beginTurn("fix")
 	tui := &gotuiTurnUI{repl: r, model: m, config: r.config, turnID: m.turnID}
@@ -222,7 +223,7 @@ func TestHeaderClickFoldsOneChunkAlone(t *testing.T) {
 func TestCtrlOAppliesTheOtherStateAndClearsHandFolds(t *testing.T) {
 	const width = 80
 	withDisplayTTY(t)
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	m := r.model
 	if m.toggleAllDisclosures(width) || m.depth != depthCollapsed {
 		t.Fatal("a view with no activity took the press")
@@ -307,7 +308,7 @@ func TestCtrlOAppliesTheOtherStateAndClearsHandFolds(t *testing.T) {
 func TestNewChunksFollowTheBulkStateAndJoiningCallsTheirChunk(t *testing.T) {
 	const width = 80
 	withDisplayTTY(t)
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	m := r.model
 	m.beginTurn("work")
 	tui := &gotuiTurnUI{repl: r, model: m, config: r.config, turnID: m.turnID}
@@ -396,7 +397,7 @@ func TestHundredCallsStayBehindOneHeaderUntilAsked(t *testing.T) {
 func TestOpeningTheLiveThoughtFollowsTheTurnsThinking(t *testing.T) {
 	const width = 80
 	withDisplayTTY(t)
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	m := r.model
 	m.beginTurn("inspect")
 	tui := &gotuiTurnUI{repl: r, model: m, config: r.config, turnID: m.turnID}
@@ -469,7 +470,7 @@ func TestOpeningTheLiveThoughtFollowsTheTurnsThinking(t *testing.T) {
 func TestQueuedTurnsHaveIndependentAdjacentChunks(t *testing.T) {
 	const width = 80
 	withDisplayTTY(t)
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	m := r.model
 	m.beginTurn("first")
 	first := &gotuiTurnUI{repl: r, model: m, config: r.config, turnID: m.turnID}
@@ -632,7 +633,7 @@ func TestInspectedViewOpensCollapsedAndCtrlOStaysInItsPane(t *testing.T) {
 // a moment; then the slot is as it was.
 func TestCtrlONamesTheStateInTheStatusBar(t *testing.T) {
 	withDisplayTTY(t)
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	m := r.model
 	m.beginTurn("inspect")
 	tui := &gotuiTurnUI{repl: r, model: m, config: r.config, turnID: m.turnID}
@@ -661,7 +662,7 @@ func TestCtrlONamesTheStateInTheStatusBar(t *testing.T) {
 		t.Fatalf("the clock wants its slot back: %q", word)
 	}
 	// A press that changes nothing, in a view with no activity, names nothing.
-	empty := newManagedREPL(&Config{}, "ctx", 0, 0)
+	empty := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	empty.handleEvent(ui.Event{Type: ui.KeyboardEvent, ID: "<C-o>"})
 	if plain := plainStyledText(empty.model.statusRow(120)); strings.Contains(plain, "expanded") || strings.Contains(plain, "collapsed") {
 		t.Fatalf("a refused press named a state: %q", plain)

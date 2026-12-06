@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnui"
 	"io"
 	"strings"
 	"testing"
@@ -173,11 +174,11 @@ func TestInlineOutputPageRefreshKeepsHeldViewportAndRejectsOldPage(t *testing.T)
 }
 
 func TestInlineChangesRevealsEveryRecordedFile(t *testing.T) {
-	changes := &fileChanges{tracked: true, omitted: 2}
+	changes := &turnui.FileChanges{Tracked: true, Omitted: 2}
 	for i := range 7 {
-		changes.changes = append(changes.changes, fileChange{path: fmt.Sprintf("file-%d", i), diff: fmt.Sprintf("--- old\n+++ new\n@@ -0 +1 @@\n+body-%d\n", i)})
+		changes.Changes = append(changes.Changes, turnui.FileChange{Path: fmt.Sprintf("file-%d", i), Diff: fmt.Sprintf("--- old\n+++ new\n@@ -0 +1 @@\n+body-%d\n", i)})
 	}
-	row := toolDisclosureRow{pres: toolPresentation{changes: changes}}
+	row := toolDisclosureRow{pres: turnui.ToolPresentation{Changes: changes}}
 	text := plainStyledText(row.changeDetail(20))
 	for i := range 7 {
 		if !strings.Contains(text, fmt.Sprintf("file-%d", i)) || !strings.Contains(text, fmt.Sprintf("+body-%d", i)) {

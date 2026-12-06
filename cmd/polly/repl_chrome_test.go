@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnui"
 	"image"
 	"os"
 	"path/filepath"
@@ -404,7 +405,7 @@ func TestChromeNativeMediaAndDisclosureOrigins(t *testing.T) {
 	tui := &gotuiTurnUI{model: m, config: r.config, repl: r}
 	tui.AppendToolStart([]messages.ChatMessageToolCall{call})
 	tui.AppendToolEnd(call, "image ready", time.Second, nil)
-	m.currentToolDisclosure().rows[0].inspectionImages = inspectionTranscriptImages(messages.ChatMessage{Role: messages.MessageRoleTool, Parts: []messages.ContentPart{{Type: "image_artifact", Artifact: &ref}}}, m.artifactStore)
+	m.currentToolDisclosure().rows[0].inspectionImages = turnui.InspectionTranscriptImages(messages.ChatMessage{Role: messages.MessageRoleTool, Parts: []messages.ContentPart{{Type: "image_artifact", Artifact: &ref}}}, m.artifactStore)
 	m.setLineOpenOf(m.currentToolDisclosure(), true)
 	m.refreshToolDisclosure(m.currentToolDisclosure())
 	r.endTurn(nil)

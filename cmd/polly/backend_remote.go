@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
 	"os"
 	"path/filepath"
 	"strings"
@@ -23,7 +24,7 @@ import (
 // socket; nothing of the backend's files is read here.
 type remoteBackend struct {
 	target  control.Target
-	config  *Config
+	config  *appconfig.Config
 	environ []string
 	cwd     string
 
@@ -62,7 +63,7 @@ type remoteWorker struct {
 
 var errBackendClosed = errors.New("the control backend is closed")
 
-func newRemoteBackend(config *Config) (*remoteBackend, error) {
+func newRemoteBackend(config *appconfig.Config) (*remoteBackend, error) {
 	target, err := control.ParseTarget(config.Backend.URL)
 	if err != nil {
 		return nil, err
@@ -85,7 +86,7 @@ func providerOf(model string) string {
 }
 
 func (b *remoteBackend) launchOptions(provider string) control.LaunchOptions {
-	servers, scripts, _ := backendToolSelection(b.config.Tools)
+	servers, scripts, _ := appconfig.BackendToolSelection(b.config.Tools)
 	return control.LaunchOptions{
 		Target:    b.target,
 		Provider:  provider,
@@ -103,7 +104,7 @@ func (b *remoteBackend) launchOptions(provider string) control.LaunchOptions {
 // so a /model switch to another provider reaches a second worker on the
 // same daemon.
 func (b *remoteBackend) workerFor(ctx context.Context, model string) (*remoteWorker, error) {
-	if err := validateBackendModel(model); err != nil {
+	if err := appconfig.ValidateBackendModel(model); err != nil {
 		return nil, err
 	}
 	provider := providerOf(model)
@@ -362,8 +363,8 @@ func (r *remoteSession) StopChild(ctx context.Context, childID control.ID) error
 }
 
 // Open opens contextID on the backend and returns its session plus remote handle.
-func (b *remoteBackend) Open(ctx context.Context, contextID string, settings Settings, auto, followRunning bool) (_ sessions.Session, _ remoteSessionHandle, retErr error) {
-	if err := validateBackendModel(settings.Model); err != nil {
+func (b *remoteBackend) Open(ctx context.Context, contextID string, settings appconfig.Settings, auto, followRunning bool) (_ sessions.Session, _ remoteSessionHandle, retErr error) {
+	if err := appconfig.ValidateBackendModel(settings.Model); err != nil {
 		return nil, nil, err
 	}
 	sess, err := b.store.Acquire(ctx, contextID, sessions.AcquireOptions{Auto: auto})
@@ -405,31 +406,31 @@ func (b *remoteBackend) Open(ctx context.Context, contextID string, settings Set
 // runs with: the launch's, with what this process set on it before (/set,
 // /model), and the model its record names where no flag names one. The
 // backend's record holds no settings of polly's: a prompt carries them.
-func (b *remoteBackend) Prepare(ctx context.Context, contextID string, settings Settings, cmd *cli.Command) (string, Settings, error) {
+func (b *remoteBackend) Prepare(ctx context.Context, contextID string, settings appconfig.Settings, cmd *cli.Command) (string, appconfig.Settings, error) {
 	md, err := b.store.GetMetadata(ctx, contextID)
 	if errors.Is(err, sessions.ErrSessionNotFound) {
 		return contextID, settings, nil
 	}
 	if err != nil {
-		return "", Settings{}, fmt.Errorf("read context metadata: %w", err)
+		return "", appconfig.Settings{}, fmt.Errorf("read context metadata: %w", err)
 	}
 	if b.store.Kept(md.Name) {
-		for _, spec := range settingSpecs {
-			if spec.flagged() && !spec.flagSet(cmd) && spec.fromMeta != nil {
-				spec.fromMeta(&settings, md)
+		for _, spec := range appconfig.SettingSpecs {
+			if spec.Flagged() && !spec.FlagSet(cmd) && spec.FromMeta != nil {
+				spec.FromMeta(&settings, md)
 			}
 		}
-	} else if md.Model != "" && !flagGiven(cmd, "model") && validateBackendModel(md.Model) == nil {
+	} else if md.Model != "" && !appconfig.FlagGiven(cmd, "model") && appconfig.ValidateBackendModel(md.Model) == nil {
 		settings.Model = md.Model
 	}
 	return md.Name, settings, nil
 }
 
 // applySettingsToMetadata records settings in md as polly's store keeps them.
-func applySettingsToMetadata(md *sessions.Metadata, settings *Settings) {
-	for _, spec := range settingSpecs {
-		if spec.toMeta != nil {
-			spec.toMeta(settings, md)
+func applySettingsToMetadata(md *sessions.Metadata, settings *appconfig.Settings) {
+	for _, spec := range appconfig.SettingSpecs {
+		if spec.ToMeta != nil {
+			spec.ToMeta(settings, md)
 		}
 	}
 }

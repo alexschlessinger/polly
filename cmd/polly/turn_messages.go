@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnui"
 	"strings"
 	"time"
 
@@ -79,7 +80,7 @@ func externalizeMessageImages(ctx context.Context, msg messages.ChatMessage, sto
 			msg.Parts[i] = part
 			continue
 		}
-		ref, err := storeImagePart(ctx, store, part, part.Reference)
+		ref, err := turnui.StoreImagePart(ctx, store, part, part.Reference)
 		if err != nil {
 			return messages.ChatMessage{}, fmt.Errorf("store image artifact %d: %w", i+1, err)
 		}
@@ -172,7 +173,7 @@ func displayToolIdentity(providerID, displayID string) string {
 func deniedToolCallIDs(generated []messages.ChatMessage) map[string]struct{} {
 	deniedIDs := make(map[string]struct{})
 	for _, msg := range generated {
-		if msg.Role == messages.MessageRoleTool && toolWasDenied(msg.Content) {
+		if msg.Role == messages.MessageRoleTool && turnui.ToolWasDenied(msg.Content) {
 			deniedIDs[displayToolIdentity(msg.ToolCallID, msg.DisplayID())] = struct{}{}
 		}
 	}
@@ -192,7 +193,7 @@ func deniedDisplayToolCalls(generated []messages.ChatMessage, deniedIDs map[stri
 		response++
 		for _, call := range msg.ToolCalls {
 			_, denied := deniedIDs[displayToolIdentity(call.ID, call.DisplayID)]
-			calls = append(calls, durableDisplayToolCall{ID: call.ID, DisplayID: call.DisplayID, Name: toolDisplayName(call.Name), Denied: denied, Response: response})
+			calls = append(calls, durableDisplayToolCall{ID: call.ID, DisplayID: call.DisplayID, Name: turnui.ToolDisplayName(call.Name), Denied: denied, Response: response})
 		}
 	}
 	if len(calls) == 0 {
@@ -265,7 +266,7 @@ func terminalToolBatchAllDenied(generated []messages.ChatMessage) bool {
 			continue
 		}
 		seen = true
-		if !toolWasDenied(msg.Content) {
+		if !turnui.ToolWasDenied(msg.Content) {
 			return false
 		}
 	}

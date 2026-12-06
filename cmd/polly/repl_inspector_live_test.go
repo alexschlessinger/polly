@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
 	"slices"
 	"strings"
 	"testing"
@@ -212,7 +213,7 @@ func TestInspectorLiveContinuationKeepsReadingAndDisclosureAtCheckpoint(t *testi
 	result := messages.ChatMessage{Role: messages.MessageRoleTool, ToolCallID: call.ID, ToolName: call.Name, Content: "tool output", Metadata: map[string]any{messages.MetadataKeyDisplayID: "host-result"}}
 	result.SetToolSucceeded(true)
 	info := &sessions.SessionView{Metadata: &sessions.Metadata{Name: "child"}, History: []messages.ChatMessage{user}}
-	base := prepareChildDisplay(info, &Config{}, 70)
+	base := prepareChildDisplay(info, &appconfig.Config{}, 70)
 	before := fmt.Sprint(transcriptTexts(base))
 	live := prepareLiveDisplay(base, []messages.ChatMessage{assistant, result})
 	live.renderPendingMarkdown()
@@ -226,7 +227,7 @@ func TestInspectorLiveContinuationKeepsReadingAndDisclosureAtCheckpoint(t *testi
 		t.Fatal("live display has no reading anchor")
 	}
 	info.History = []messages.ChatMessage{user, assistant, result}
-	durable := prepareChildDisplay(info, &Config{}, 70)
+	durable := prepareChildDisplay(info, &appconfig.Config{}, 70)
 	applyViewSections(durable, *state)
 	durable.transcriptRows(70)
 	restoreViewPosition(durable, state)

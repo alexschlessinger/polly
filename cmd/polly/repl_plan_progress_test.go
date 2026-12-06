@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
 	"image"
 	"strings"
 	"testing"
@@ -177,7 +178,7 @@ func TestTodoDividerClearsOnCompletion(t *testing.T) {
 }
 
 func TestTodoDividerFitsNarrowWidths(t *testing.T) {
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	m := r.model
 	plan := progressFixture()
 	todos := append(plan.Todos, make([]sessions.PlanTodo, 20)...)
@@ -530,7 +531,7 @@ func TestPlanReviewPresentationAtNarrowWidth(t *testing.T) {
 }
 
 func TestPlanProgressRemainsOnOriginatingGeneration(t *testing.T) {
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	origin := newReplModel()
 	origin.turnID = 7
 	tui := &gotuiTurnUI{repl: r, model: origin, turnID: 7}

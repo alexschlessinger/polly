@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"fmt"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnui"
 	"image"
 	"os"
 	"path/filepath"
@@ -736,7 +738,7 @@ func TestInspectorMediaFramesAndResize(t *testing.T) {
 	}
 	call := messages.ChatMessageToolCall{ID: "image", Name: "view_image"}
 	r.model.appendToolCallStart(call)
-	r.model.currentToolDisclosure().rows[0].inspectionImages = inspectionTranscriptImages(messages.ChatMessage{Role: messages.MessageRoleTool, Parts: []messages.ContentPart{{Type: "image_artifact", Artifact: &ref}}}, r.model.artifactStore)
+	r.model.currentToolDisclosure().rows[0].inspectionImages = turnui.InspectionTranscriptImages(messages.ChatMessage{Role: messages.MessageRoleTool, Parts: []messages.ContentPart{{Type: "image_artifact", Artifact: &ref}}}, r.model.artifactStore)
 	r.model.setLineOpenOf(r.model.currentToolDisclosure(), true)
 	r.model.refreshToolDisclosure(r.model.currentToolDisclosure())
 	agent := childDisplayCopy(r.model)
@@ -816,7 +818,7 @@ func TestWorkspaceNestedAgentUnderLeasedParentIsReadOnly(t *testing.T) {
 	}
 	defer leaf.Close()
 	r := newTabTestREPL(t, store, "local")
-	r.opener.open = func(context.Context, string, Settings, bool) (*conversationState, error) {
+	r.opener.open = func(context.Context, string, appconfig.Settings, bool) (*conversationState, error) {
 		t.Error("inspection started runtime")
 		return nil, fmt.Errorf("unexpected runtime")
 	}

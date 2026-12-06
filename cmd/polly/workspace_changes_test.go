@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnui"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -101,7 +103,7 @@ func TestWorkspaceChangesArtifactReload(t *testing.T) {
 		t.Fatal(err)
 	}
 	restored := loadWorkspaceChanges(ctx, md, session.ArtifactStore())
-	if restored == nil || !restored.tracked || len(restored.changes) != 1 || restored.changes[0].path != "new.txt" {
+	if restored == nil || !restored.Tracked || len(restored.Changes) != 1 || restored.Changes[0].Path != "new.txt" {
 		t.Fatalf("restored: %+v", restored)
 	}
 	copy := childDisplayCopy(&replModel{replTranscriptState: replTranscriptState{workspaceChanges: restored}})
@@ -183,7 +185,7 @@ func TestWorkspaceChangesSessionResumeAndClear(t *testing.T) {
 		t.Fatal(err)
 	}
 	restored := loadWorkspaceChanges(ctx, md, second.artifactStore)
-	if restored == nil || !restored.tracked || len(restored.changes) != 2 || !strings.Contains(restored.changes[0].diff, "-before\n+after\n") {
+	if restored == nil || !restored.Tracked || len(restored.Changes) != 2 || !strings.Contains(restored.Changes[0].Diff, "-before\n+after\n") {
 		t.Fatalf("resumed baseline: %+v", restored)
 	}
 	write("a.txt", "before\n")
@@ -195,9 +197,9 @@ func TestWorkspaceChangesSessionResumeAndClear(t *testing.T) {
 
 func TestWorkspaceChangesIgnoreOlderAsyncReport(t *testing.T) {
 	m := newReplModel()
-	latest := &fileChanges{tracked: true, observedAt: time.Now()}
+	latest := &turnui.FileChanges{Tracked: true, ObservedAt: time.Now()}
 	m.setWorkspaceChanges(latest)
-	m.setWorkspaceChanges(&fileChanges{tracked: true, observedAt: latest.observedAt.Add(-time.Second)})
+	m.setWorkspaceChanges(&turnui.FileChanges{Tracked: true, ObservedAt: latest.ObservedAt.Add(-time.Second)})
 	if m.workspaceChanges != latest {
 		t.Fatal("older background refresh replaced a newer report")
 	}
@@ -263,7 +265,7 @@ func TestWorkspaceStartupAsync(t *testing.T) {
 			if !state.workspaceChangesPending() || state.finishWorkspaceChanges(context.Background()) {
 				t.Fatal("startup completed before baseline was ready")
 			}
-			r := newManagedREPL(&Config{}, "-", 0, 0)
+			r := newManagedREPL(&appconfig.Config{}, "-", 0, 0)
 			t.Cleanup(func() { _ = r.work.close() })
 			if err := r.addTab(state); err != nil {
 				t.Fatal(err)
@@ -278,7 +280,7 @@ func TestWorkspaceStartupAsync(t *testing.T) {
 				t.Fatal("input was not held during startup")
 			}
 			runs := make(chan struct{}, 1)
-			runTurn := func(context.Context, string, TurnUI) error { runs <- struct{}{}; return nil }
+			runTurn := func(context.Context, string, turnui.TurnUI) error { runs <- struct{}{}; return nil }
 			r.startQueued(context.Background(), r.visibleTab(), runTurn)
 			if len(runs) != 0 || r.visibleTab().turnDone != nil {
 				t.Fatal("queued turn ran before baseline")

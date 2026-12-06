@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnui"
 	"slices"
 	"strconv"
 	"strings"
@@ -114,7 +115,7 @@ func reviewSandboxProposalLines(ctx *replCommandContext, try *sandboxTry) string
 func trialSandboxTryLines(ctx *replCommandContext, try *sandboxTry) error {
 	start := fmt.Sprintf("%s: trial %d: running %s", try.name(), len(try.trials)+1, commandLine(try.command))
 	if with := try.ticked(); with > 0 {
-		start += fmt.Sprintf(" with %d ticked %s", with, pluralWord(with, "item", "items"))
+		start += fmt.Sprintf(" with %d ticked %s", with, turnui.PluralWord(with, "item", "items"))
 	}
 	if err := ctx.replyLine(start); err != nil {
 		return err
@@ -154,7 +155,7 @@ func answerSandboxTryLines(ctx *replCommandContext, try *sandboxTry) (outcome st
 			_ = ctx.replyLines(sandboxTryRowLines(try, false))
 		case "reads":
 			n := try.tickReads()
-			_ = ctx.replyLine(fmt.Sprintf("%s: ticked %d %s", try.name(), n, pluralWord(n, "read", "reads")))
+			_ = ctx.replyLine(fmt.Sprintf("%s: ticked %d %s", try.name(), n, turnui.PluralWord(n, "read", "reads")))
 			_ = ctx.replyLines(sandboxTryRowLines(try, false))
 		case "try", "again":
 			if err := trialSandboxTryLines(ctx, try); err != nil {
@@ -193,7 +194,7 @@ func sandboxTryReviewLines(try *sandboxTry) []string {
 	var lines []string
 	if n == 0 {
 		lines = append(lines, fmt.Sprintf("%s: the model proposes %d %s for %s; nothing is allowed until you tick it and save",
-			try.name(), len(try.rows), pluralWord(len(try.rows), "item", "items"), commandLine(try.command)))
+			try.name(), len(try.rows), turnui.PluralWord(len(try.rows), "item", "items"), commandLine(try.command)))
 	} else {
 		lines = append(lines, "  "+try.trials[n-1].summary(n))
 	}

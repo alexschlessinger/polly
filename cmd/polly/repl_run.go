@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnui"
 
 	"github.com/alexschlessinger/pollytool/sessions"
 )
@@ -17,8 +19,8 @@ import (
 // path a later /resume takes. A nil script is the interactive run on the
 // user's terminal; a shot script plays that same TUI off-screen and writes the
 // PNGs it asks for (see repl_headless.go).
-func managedTurnRunner(config *Config) turnRunner {
-	return func(turnCtx context.Context, _ string, turnUI TurnUI) error {
+func managedTurnRunner(config *appconfig.Config) turnRunner {
+	return func(turnCtx context.Context, _ string, turnUI turnui.TurnUI) error {
 		// The turn binds the session of the tab it started on: a tab shown
 		// while this goroutine runs must not redirect its writes.
 		tui, ok := turnUI.(*gotuiTurnUI)
@@ -45,7 +47,7 @@ func managedTurnRunner(config *Config) turnRunner {
 	}
 }
 
-func runManagedREPL(ctx context.Context, config *Config, first openResult, opener *sessionOpener, script *headlessRun) (retErr error) {
+func runManagedREPL(ctx context.Context, config *appconfig.Config, first openResult, opener *sessionOpener, script *headlessRun) (retErr error) {
 	repl := newManagedREPL(config, "-", 0, 0)
 	repl.opener = opener
 	repl.headless = script
@@ -75,7 +77,7 @@ func (r *managedREPL) newTabModelContext(ctx context.Context, state *conversatio
 	return newTabModelContextWithConfig(ctx, r.config, state)
 }
 
-func newTabModelContextWithConfig(ctx context.Context, cfg *Config, state *conversationState) (string, *replModel, error) {
+func newTabModelContextWithConfig(ctx context.Context, cfg *appconfig.Config, state *conversationState) (string, *replModel, error) {
 	name, err := state.session.GetName(ctx)
 	if err != nil {
 		return "", nil, fmt.Errorf("read session name: %w", err)
@@ -131,6 +133,6 @@ func newTabModelContextWithConfig(ctx context.Context, cfg *Config, state *conve
 	if !counted {
 		used = estimatedRequestSize(history, state.viewTools())
 	}
-	m.status.seedContextUsage(used, !counted, state.currentBudget(settings))
+	m.status.seedContextUsage(used, !counted, state.CurrentBudget(settings))
 	return name, m, nil
 }

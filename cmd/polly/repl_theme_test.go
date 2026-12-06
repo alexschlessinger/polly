@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"fmt"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
 	"image"
 	"os"
 	"path/filepath"
@@ -31,7 +32,7 @@ func themeReloadFixture(t *testing.T, home, name, accent, muted, code, bird stri
 	t.Helper()
 	body := fmt.Sprintf(`{"name":%q,"colors":{"accent":%q,"muted":%q,"code":%q,"polly-green":%q}}`,
 		name, accent, muted, code, bird)
-	path := themeTestWriteFixture(t, home, name+themeFileNameSuffix, body)
+	path := themeTestWriteFixture(t, home, name+appconfig.ThemeFileNameSuffix, body)
 	return path, themeReloadColors{
 		accent: themeTestWantColor(t, accent),
 		muted:  themeTestWantColor(t, muted),
@@ -120,11 +121,11 @@ func touchThemeFile(t *testing.T, path string, when time.Time) {
 // writeThemeConfig writes ~/.pollytool/config under home.
 func writeThemeConfig(t *testing.T, home, line string) {
 	t.Helper()
-	dir := filepath.Join(home, userConfigDirName)
+	dir := filepath.Join(home, appconfig.UserConfigDirName)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, userConfigFileName), []byte(line+"\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, appconfig.UserConfigFileName), []byte(line+"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -273,7 +274,7 @@ func TestThemeReloadFollowsTheConfigSelection(t *testing.T) {
 	}
 	// Warm userConfigValue before the config names anything, the way a process
 	// that resolved its flags at startup would have.
-	if name, ok := userConfigValue("POLLYTOOL_THEME"); ok && name != "" {
+	if name, ok := appconfig.UserConfigValue("POLLYTOOL_THEME"); ok && name != "" {
 		t.Fatalf("POLLYTOOL_THEME leaked into the test from the developer's config: %q", name)
 	}
 	start := time.Now()
@@ -350,11 +351,11 @@ func TestThemeCommandListsAndSwitches(t *testing.T) {
 	if got := themeTestResolvedColor("accent"); got != solar.accent {
 		t.Fatalf("preview accent=%v, want %v", got, solar.accent)
 	}
-	if _, saved := themeSelectionFromConfig(); saved {
+	if _, saved := appconfig.ThemeSelectionFromConfig(); saved {
 		t.Fatal("preview saved a launch default")
 	}
 	r.handleModalEvent(ui.Event{Type: ui.KeyboardEvent, ID: "<Escape>"})
-	if _, saved := themeSelectionFromConfig(); saved {
+	if _, saved := appconfig.ThemeSelectionFromConfig(); saved {
 		t.Fatal("cancel saved a launch default")
 	}
 	if got := themeTestResolvedColor("accent"); r.model.modal != nil || got != before {
@@ -391,7 +392,7 @@ func TestThemeCommandListsAndSwitches(t *testing.T) {
 		t.Fatalf("after /theme solar accent=%v, want %v", got, solar.accent)
 	}
 	// A deliberate switch is saved as the launch default; a preview is not.
-	if name, ok := themeSelectionFromConfig(); !ok || name != "solar" {
+	if name, ok := appconfig.ThemeSelectionFromConfig(); !ok || name != "solar" {
 		t.Fatalf("saved theme = %q, %v, want solar", name, ok)
 	}
 	r.model.clearDisplay()
@@ -410,7 +411,7 @@ func TestThemeCommandListsAndSwitches(t *testing.T) {
 	if got := r.activeThemeName(); r.model.modal != nil || got != "azure-parrot" {
 		t.Fatalf("after Enter modal=%v active=%q, want closed and azure-parrot", r.model.modal != nil, got)
 	}
-	if name, _ := themeSelectionFromConfig(); name != "azure-parrot" {
+	if name, _ := appconfig.ThemeSelectionFromConfig(); name != "azure-parrot" {
 		t.Fatalf("saved theme after the picker = %q, want azure-parrot", name)
 	}
 	confirmed := strings.Join(transcriptTexts(r.model), "\n")
@@ -459,7 +460,7 @@ func TestThemeCommandIsUnavailableOutsideTheTUI(t *testing.T) {
 	home := themeTestHome(t)
 	themeReloadFixture(t, home, "solar", "#ff00aa", "#00ff88", "#123456", "#654321")
 	var out bytes.Buffer
-	ctx := newWriterReplCommandContext(&Config{}, nil, &out)
+	ctx := newWriterReplCommandContext(&appconfig.Config{}, nil, &out)
 	for _, line := range []string{"/theme", "/theme solar"} {
 		handled, quit, err := defaultReplCommands.dispatch(line, ctx)
 		if err != nil {

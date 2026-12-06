@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"errors"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/host"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -49,21 +51,21 @@ func TestGenerateContextNameReturnsStoreError(t *testing.T) {
 }
 
 func TestWantsAutoREPLContext(t *testing.T) {
-	if wantsAutoREPLContext(&Config{PromptSet: true}) {
+	if wantsAutoREPLContext(&appconfig.Config{PromptSet: true}) {
 		t.Fatal("one-shot prompt run must not auto-create a context")
 	}
-	if wantsAutoREPLContext(&Config{Management: managementFlagNamed("list")}) {
+	if wantsAutoREPLContext(&appconfig.Config{Management: managementFlagNamed("list")}) {
 		t.Fatal("context management flags must not auto-create a context")
 	}
-	if wantsAutoREPLContext(&Config{Management: managementFlagNamed("add")}) {
+	if wantsAutoREPLContext(&appconfig.Config{Management: managementFlagNamed("add")}) {
 		t.Fatal("--add must not auto-create a context")
 	}
-	if wantsAutoREPLContext(&Config{Files: []string{"x"}}) {
+	if wantsAutoREPLContext(&appconfig.Config{Files: []string{"x"}}) {
 		t.Fatal("a REPL-incompatible flag set must not auto-create a context")
 	}
 	// The positive case depends on stdin being a terminal/char device, which
 	// holds under plain `go test` but not when the harness pipes stdin.
-	if !hasStdinData() && !wantsAutoREPLContext(&Config{}) {
+	if !host.HasStdinData() && !wantsAutoREPLContext(&appconfig.Config{}) {
 		t.Fatal("a bare interactive run should auto-create a context")
 	}
 }
@@ -112,7 +114,7 @@ func TestReplRenameCommand(t *testing.T) {
 	var replies []string
 	var uiName string
 	ctx := &replCommandContext{
-		config:   &Config{},
+		config:   &appconfig.Config{},
 		state:    &conversationState{session: session},
 		registry: defaultReplCommands,
 		reply:    func(line string) error { replies = append(replies, line); return nil },
@@ -156,9 +158,9 @@ func TestReplRenameCommand(t *testing.T) {
 	}
 }
 
-func managementFlagNamed(name string) *managementFlag {
-	for _, flag := range managementFlags {
-		if flag.name == name {
+func managementFlagNamed(name string) *appconfig.ManagementFlag {
+	for _, flag := range appconfig.ManagementFlags {
+		if flag.Name == name {
 			return flag
 		}
 	}

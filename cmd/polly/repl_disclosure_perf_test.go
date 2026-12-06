@@ -2,6 +2,8 @@ package main
 
 import (
 	"fmt"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnui"
 	"strings"
 	"testing"
 	"time"
@@ -137,7 +139,7 @@ func newDisclosureBenchmarkREPL(b *testing.B, count int, dense, held bool) *mana
 		ui.DefaultBackend.Screen = old
 		screen.Fini()
 	})
-	r := newManagedREPL(&Config{}, "disclosure-benchmark", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "disclosure-benchmark", 0, 0)
 	b.Cleanup(func() {
 		r.cancelWheelPaint()
 		if err := r.closeTabs(); err != nil {
@@ -166,7 +168,7 @@ func newDisclosureBenchmarkREPL(b *testing.B, count int, dense, held bool) *mana
 		for line := range 12 {
 			fmt.Fprintf(&output, "ok package%06d TestTranscriptCase%02d: completed multiline output validation; preserved the viewport and checked the expected result.\n", group, line)
 		}
-		row := toolDisclosureRow{callID: call.ID, label: toolLabel(call), settled: true}
+		row := toolDisclosureRow{callID: call.ID, label: turnui.ToolLabel(call), settled: true}
 		row.setCall(call)
 		row.sectionKey = m.displayCatalog.ensureTool(call).key
 		row.setLine(inlineToolLine{glyph: "✓", tone: "ok", modifier: "bold", meta: "12 lines", duration: "23ms"})

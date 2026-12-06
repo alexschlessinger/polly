@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnui"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -18,11 +20,11 @@ import (
 
 // themeToolTestState is the cheapest conversation state registerThemeTool
 // needs: a registry and the resolved surface.
-func themeToolTestState(t *testing.T, surface outputSurface) *conversationState {
+func themeToolTestState(t *testing.T, surface turnui.OutputSurface) *conversationState {
 	t.Helper()
 	registry := tools.NewToolRegistry(nil, tools.WithNativeTools(), tools.WithUnsafeNoSandbox())
 	t.Cleanup(func() { _ = registry.Close() })
-	return &conversationState{toolRegistry: registry, outputCapabilities: outputCapabilities{surface: surface}}
+	return &conversationState{toolRegistry: registry, outputCapabilities: turnui.OutputCapabilities{Surface: surface}}
 }
 
 // themeToolTestREPL is the cheapest REPL that can take a posted theme apply:
@@ -30,7 +32,7 @@ func themeToolTestState(t *testing.T, surface outputSurface) *conversationState 
 // context, and the model whose resolved caches an apply drops.
 func themeToolTestREPL(t *testing.T) *managedREPL {
 	t.Helper()
-	r := newManagedREPL(&Config{}, "theme", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "theme", 0, 0)
 	t.Cleanup(func() { _ = r.work.close() })
 	return r
 }
@@ -108,7 +110,7 @@ func activateThemeTestSkill(t *testing.T, registry *tools.ToolRegistry) {
 
 func TestThemeToolRegistrationBySurface(t *testing.T) {
 	t.Run("managed tui", func(t *testing.T) {
-		state := themeToolTestState(t, outputSurfaceManagedTUI)
+		state := themeToolTestState(t, turnui.OutputSurfaceManagedTUI)
 		registerThemeTool(state)
 		tool, ok := state.toolRegistry.Get(themeToolName)
 		if !ok {
@@ -150,7 +152,7 @@ func TestThemeToolRegistrationBySurface(t *testing.T) {
 			t.Fatal("the test skill did not narrow the registry")
 		}
 	})
-	for _, surface := range []outputSurface{outputSurfaceLineRaw, outputSurfaceLineANSI} {
+	for _, surface := range []turnui.OutputSurface{turnui.OutputSurfaceLineRaw, turnui.OutputSurfaceLineANSI} {
 		t.Run(fmt.Sprintf("surface %d", surface), func(t *testing.T) {
 			state := themeToolTestState(t, surface)
 			registerThemeTool(state)
@@ -164,7 +166,7 @@ func TestThemeToolRegistrationBySurface(t *testing.T) {
 func TestThemeToolAppliesWithoutPersisting(t *testing.T) {
 	home := themeTestHome(t)
 	r := themeToolTestREPL(t)
-	state := themeToolTestState(t, outputSurfaceManagedTUI)
+	state := themeToolTestState(t, turnui.OutputSurfaceManagedTUI)
 	registerThemeTool(state)
 	themeTestRestoreDefault(t)
 	tool, ok := state.toolRegistry.Get(themeToolName)
@@ -184,8 +186,8 @@ func TestThemeToolAppliesWithoutPersisting(t *testing.T) {
 	if result := decodeThemeReply(t, reply); result.Status != themeStatusApplied {
 		t.Fatalf("status = %q, want %q", result.Status, themeStatusApplied)
 	}
-	if _, err := os.Stat(filepath.Join(home, userConfigDirName)); !errors.Is(err, fs.ErrNotExist) {
-		t.Fatalf("a session-only set_theme created %s: %v", filepath.Join(home, userConfigDirName), err)
+	if _, err := os.Stat(filepath.Join(home, appconfig.UserConfigDirName)); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("a session-only set_theme created %s: %v", filepath.Join(home, appconfig.UserConfigDirName), err)
 	}
 	// The tool goroutine must not have written the parser map: the apply is only
 	// visible once the event-loop task it posted runs.
@@ -207,7 +209,7 @@ func TestThemeToolAppliesWithoutPersisting(t *testing.T) {
 	if got := r.activeThemeName(); got != "session" {
 		t.Fatalf("followed theme after set_theme = %q, want session", got)
 	}
-	if active := r.config.activeTheme; active.theme.Name != "session" || active.path != "" {
+	if active := r.config.ActiveTheme; active.Theme.Name != "session" || active.Path != "" {
 		t.Fatalf("active selection after set_theme = %+v, want the session-only theme", active)
 	}
 }
@@ -215,7 +217,7 @@ func TestThemeToolAppliesWithoutPersisting(t *testing.T) {
 func TestThemeToolPersistTwoCallProtocol(t *testing.T) {
 	home := themeTestHome(t)
 	r := themeToolTestREPL(t)
-	state := themeToolTestState(t, outputSurfaceManagedTUI)
+	state := themeToolTestState(t, turnui.OutputSurfaceManagedTUI)
 	registerThemeTool(state)
 	themeTestRestoreDefault(t)
 	tool, _ := state.toolRegistry.Get(themeToolName)
@@ -226,7 +228,7 @@ func TestThemeToolPersistTwoCallProtocol(t *testing.T) {
 		"persist": true,
 	}
 
-	path := filepath.Join(home, userConfigDirName, "themes", "custom.json")
+	path := filepath.Join(home, appconfig.UserConfigDirName, "themes", "custom.json")
 	reply, err := tool.Execute(ctx, args)
 	if err != nil {
 		t.Fatalf("persist without confirm: %v", err)
@@ -244,7 +246,7 @@ func TestThemeToolPersistTwoCallProtocol(t *testing.T) {
 	if _, err := os.Stat(path); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("persist without confirm wrote %s", path)
 	}
-	if values, _, err := readUserConfig(filepath.Join(home, userConfigDirName, userConfigFileName)); err == nil && values["POLLYTOOL_THEME"] != "" {
+	if values, _, err := appconfig.ReadUserConfig(filepath.Join(home, appconfig.UserConfigDirName, appconfig.UserConfigFileName)); err == nil && values["POLLYTOOL_THEME"] != "" {
 		t.Fatalf("persist without confirm set POLLYTOOL_THEME=%q", values["POLLYTOOL_THEME"])
 	}
 	if ran := drainThemeTasks(r); ran != 0 {
@@ -284,7 +286,7 @@ func TestThemeToolPersistTwoCallProtocol(t *testing.T) {
 	if perm := dirInfo.Mode().Perm(); perm != 0o700 {
 		t.Fatalf("themes directory mode = %#o, want 0700", perm)
 	}
-	values, _, err := readUserConfig(filepath.Join(home, userConfigDirName, userConfigFileName))
+	values, _, err := appconfig.ReadUserConfig(filepath.Join(home, appconfig.UserConfigDirName, appconfig.UserConfigFileName))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -292,11 +294,11 @@ func TestThemeToolPersistTwoCallProtocol(t *testing.T) {
 		t.Fatalf("POLLYTOOL_THEME = %q after persist, want custom", values["POLLYTOOL_THEME"])
 	}
 	// The restart: the next launch resolves the name through the file it saved.
-	selection, err := resolveThemeSelection("custom")
+	selection, err := appconfig.ResolveThemeSelection("custom")
 	if err != nil {
 		t.Fatalf("the persisted theme does not load: %v", err)
 	}
-	if selection.path != path || selection.builtin || selection.theme.Colors["accent"] != "#123456" {
+	if selection.Path != path || selection.Builtin || selection.Theme.Colors["accent"] != "#123456" {
 		t.Fatalf("resolved %+v, want the persisted %s", selection, path)
 	}
 	// And the session is restyled through the event loop, not here.
@@ -312,7 +314,7 @@ func TestThemeToolPersistTwoCallProtocol(t *testing.T) {
 func TestThemeToolPersistRequiresOverwrite(t *testing.T) {
 	themeTestHome(t)
 	r := themeToolTestREPL(t)
-	state := themeToolTestState(t, outputSurfaceManagedTUI)
+	state := themeToolTestState(t, turnui.OutputSurfaceManagedTUI)
 	registerThemeTool(state)
 	themeTestRestoreDefault(t)
 	tool, _ := state.toolRegistry.Get(themeToolName)
@@ -390,7 +392,7 @@ func TestThemeToolErrorCodes(t *testing.T) {
 		},
 		{
 			name: "reserved name",
-			args: map[string]any{"name": themeNameDefault, "colors": map[string]any{"accent": "#123456"}},
+			args: map[string]any{"name": appconfig.ThemeNameDefault, "colors": map[string]any{"accent": "#123456"}},
 			code: themeCodeInvalidTheme,
 		},
 		{
@@ -424,7 +426,7 @@ func TestThemeToolErrorCodes(t *testing.T) {
 		{
 			name: "write fails",
 			prepare: func(t *testing.T, home string) {
-				if err := os.WriteFile(filepath.Join(home, userConfigDirName), []byte("not a directory\n"), 0o644); err != nil {
+				if err := os.WriteFile(filepath.Join(home, appconfig.UserConfigDirName), []byte("not a directory\n"), 0o644); err != nil {
 					t.Fatal(err)
 				}
 			},
@@ -439,7 +441,7 @@ func TestThemeToolErrorCodes(t *testing.T) {
 				tc.prepare(t, home)
 			}
 			r := themeToolTestREPL(t)
-			state := themeToolTestState(t, outputSurfaceManagedTUI)
+			state := themeToolTestState(t, turnui.OutputSurfaceManagedTUI)
 			registerThemeTool(state)
 			tool, _ := state.toolRegistry.Get(themeToolName)
 
@@ -458,7 +460,7 @@ func TestThemeToolErrorCodes(t *testing.T) {
 // never happened.
 func TestThemeToolWithoutTurnUIReportsTheSkippedApply(t *testing.T) {
 	themeTestHome(t)
-	state := themeToolTestState(t, outputSurfaceManagedTUI)
+	state := themeToolTestState(t, turnui.OutputSurfaceManagedTUI)
 	registerThemeTool(state)
 	themeTestRestoreDefault(t)
 	tool, _ := state.toolRegistry.Get(themeToolName)

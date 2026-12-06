@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
 	"strings"
 	"sync"
 	"testing"
@@ -89,42 +90,42 @@ func (d *fakeDeviceLogin) Wait(ctx context.Context) (llm.Account, error) {
 var testAccount = llm.Account{ID: "acct_1", Email: "user@example.com", Plan: "plus"}
 
 // fakeLoginFlow is a flow on fakes, with a sign-in the test can set.
-func fakeLoginFlow(browser *fakeBrowserLogin, device *fakeDeviceLogin) (loginFlow, *bool) {
+func fakeLoginFlow(browser *fakeBrowserLogin, device *fakeDeviceLogin) (appconfig.LoginFlow, *bool) {
 	signedIn := true
-	flow := loginFlow{
-		browser: func() (browserLogin, error) {
+	flow := appconfig.LoginFlow{
+		Browser: func() (appconfig.BrowserLogin, error) {
 			if browser == nil {
 				return nil, errors.New("no browser sign-in")
 			}
 			return browser, nil
 		},
-		device: func(context.Context) (deviceLogin, error) {
+		Device: func(context.Context) (appconfig.DeviceLogin, error) {
 			if device == nil {
 				return nil, errors.New("no device sign-in")
 			}
 			return device, nil
 		},
-		account: func() (llm.Account, bool) {
+		Account: func() (llm.Account, bool) {
 			if !signedIn {
 				return llm.Account{}, false
 			}
 			return testAccount, true
 		},
-		signOut: func() error { signedIn = false; return nil },
+		SignOut: func() error { signedIn = false; return nil },
 	}
 	return flow, &signedIn
 }
 
 // useFakeLoginFlow makes every sign-in command in the test use flow.
-func useFakeLoginFlow(t *testing.T, flow loginFlow) {
+func useFakeLoginFlow(t *testing.T, flow appconfig.LoginFlow) {
 	t.Helper()
-	old := newLoginFlow
-	newLoginFlow = func(provider string) (loginFlow, error) {
+	old := appconfig.NewLoginFlow
+	appconfig.NewLoginFlow = func(provider string) (appconfig.LoginFlow, error) {
 		f := flow
-		f.label = cmp.Or(f.label, llm.LoginProviderLabel(provider))
+		f.Label = cmp.Or(f.Label, llm.LoginProviderLabel(provider))
 		return f, nil
 	}
-	t.Cleanup(func() { newLoginFlow = old })
+	t.Cleanup(func() { appconfig.NewLoginFlow = old })
 }
 
 func TestRunTextLoginWaitsForTheCallback(t *testing.T) {
@@ -142,7 +143,7 @@ func TestRunTextLoginWaitsForTheCallback(t *testing.T) {
 		return answer, nil
 	}
 	browser.finish(testAccount)
-	acct, err := runTextLogin(context.Background(), flow, false, readInput, func(s string) { said = append(said, s) }, func(u string) error { opened = u; return nil })
+	acct, err := appconfig.RunTextLogin(context.Background(), flow, false, readInput, func(s string) { said = append(said, s) }, func(u string) error { opened = u; return nil })
 	if err != nil || acct != testAccount {
 		t.Fatalf("account = %+v, err = %v", acct, err)
 	}
@@ -170,7 +171,7 @@ func TestRunTextLoginTakesAPastedRedirect(t *testing.T) {
 		}
 		return answer, nil
 	}
-	acct, err := runTextLogin(context.Background(), flow, false, readInput, func(s string) { said = append(said, s) }, func(string) error { return errors.New("no browser") })
+	acct, err := appconfig.RunTextLogin(context.Background(), flow, false, readInput, func(s string) { said = append(said, s) }, func(string) error { return errors.New("no browser") })
 	if err != nil || acct != testAccount {
 		t.Fatalf("account = %+v, err = %v", acct, err)
 	}
@@ -188,7 +189,7 @@ func TestRunTextLoginDeviceAndWithoutInput(t *testing.T) {
 	flow, _ := fakeLoginFlow(nil, device)
 	var said []string
 	device.done <- testAccount
-	acct, err := runTextLogin(context.Background(), flow, true, nil, func(s string) { said = append(said, s) }, nil)
+	acct, err := appconfig.RunTextLogin(context.Background(), flow, true, nil, func(s string) { said = append(said, s) }, nil)
 	if err != nil || acct != testAccount {
 		t.Fatalf("account = %+v, err = %v", acct, err)
 	}
@@ -200,10 +201,10 @@ func TestRunTextLoginDeviceAndWithoutInput(t *testing.T) {
 	flow, _ = fakeLoginFlow(browser, nil)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if _, err := runTextLogin(ctx, flow, false, nil, func(string) {}, nil); !errors.Is(err, context.Canceled) {
+	if _, err := appconfig.RunTextLogin(ctx, flow, false, nil, func(string) {}, nil); !errors.Is(err, context.Canceled) {
 		t.Fatalf("err = %v", err)
 	}
-	if _, err := runTextLogin(context.Background(), loginFlow{browser: func() (browserLogin, error) { return nil, errors.New("port busy") }}, false, nil, func(string) {}, nil); err == nil || !strings.Contains(err.Error(), "port busy") {
+	if _, err := appconfig.RunTextLogin(context.Background(), appconfig.LoginFlow{Browser: func() (appconfig.BrowserLogin, error) { return nil, errors.New("port busy") }}, false, nil, func(string) {}, nil); err == nil || !strings.Contains(err.Error(), "port busy") {
 		t.Fatalf("err = %v", err)
 	}
 }
@@ -215,21 +216,21 @@ func TestLoginProviderAndNotice(t *testing.T) {
 		{"openai", "", "takes an API key"},
 		{"nope", "", "unknown provider"},
 	} {
-		got, err := loginProvider(tc.in)
+		got, err := appconfig.LoginProvider(tc.in)
 		if tc.err == "" && (err != nil || got != tc.want) {
-			t.Errorf("loginProvider(%q) = %q, %v", tc.in, got, err)
+			t.Errorf("appconfig.LoginProvider(%q) = %q, %v", tc.in, got, err)
 		}
 		if tc.err != "" && (err == nil || !strings.Contains(err.Error(), tc.err)) {
-			t.Errorf("loginProvider(%q) = %q, %v; want %q", tc.in, got, err, tc.err)
+			t.Errorf("appconfig.LoginProvider(%q) = %q, %v; want %q", tc.in, got, err, tc.err)
 		}
 	}
-	if got := signedInNotice("codex", testAccount); got != "signed in to codex as user@example.com (plus plan)" {
+	if got := appconfig.SignedInNotice("codex", testAccount); got != "signed in to codex as user@example.com (plus plan)" {
 		t.Fatalf("notice = %q", got)
 	}
-	if got := signedInNotice("codex", llm.Account{ID: "acct_2"}); got != "signed in to codex as acct_2" {
+	if got := appconfig.SignedInNotice("codex", llm.Account{ID: "acct_2"}); got != "signed in to codex as acct_2" {
 		t.Fatalf("notice = %q", got)
 	}
-	if got := missingLoginNotice("codex/gpt-5.5"); !strings.Contains(got, "polly --login codex") || !strings.Contains(got, "/login") {
+	if got := appconfig.MissingLoginNotice("codex/gpt-5.5"); !strings.Contains(got, "polly --login codex") || !strings.Contains(got, "/login") {
 		t.Fatalf("notice = %q", got)
 	}
 }

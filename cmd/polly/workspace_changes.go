@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnui"
 	"io"
 	"log/slog"
 	"os"
@@ -294,12 +295,12 @@ func (s *conversationState) adoptWorkspaceBaseline(ctx context.Context) {
 	state.reason = ""
 }
 
-func loadWorkspaceChanges(ctx context.Context, md *sessions.Metadata, store artifacts.Store) *fileChanges {
+func loadWorkspaceChanges(ctx context.Context, md *sessions.Metadata, store artifacts.Store) *turnui.FileChanges {
 	if md == nil || md.WorkspaceChanges == nil {
 		return nil
 	}
-	unavailable := func(err error) *fileChanges {
-		return &fileChanges{reason: "saved workspace changes unavailable: " + err.Error()}
+	unavailable := func(err error) *turnui.FileChanges {
+		return &turnui.FileChanges{Reason: "saved workspace changes unavailable: " + err.Error()}
 	}
 	if store == nil {
 		return unavailable(fmt.Errorf("artifact store unavailable"))
@@ -316,13 +317,13 @@ func loadWorkspaceChanges(ctx context.Context, md *sessions.Metadata, store arti
 	return workspaceChangesPresentation(&report)
 }
 
-func workspaceChangesPresentation(report *tools.FileChanges) *fileChanges {
+func workspaceChangesPresentation(report *tools.FileChanges) *turnui.FileChanges {
 	if report == nil {
 		return nil
 	}
-	changes := &fileChanges{observedAt: report.ObservedAt, root: report.Root, tracked: report.Tracked, reason: report.Reason, truncated: report.Truncated, omitted: report.Omitted}
+	changes := &turnui.FileChanges{ObservedAt: report.ObservedAt, Root: report.Root, Tracked: report.Tracked, Reason: report.Reason, Truncated: report.Truncated, Omitted: report.Omitted}
 	for _, c := range report.Changes {
-		changes.changes = append(changes.changes, fileChange{path: c.Path, kind: c.Kind, additions: c.Additions, deletions: c.Deletions, diff: c.Diff, truncated: c.Truncated, binary: c.Binary, countsUnknown: c.CountsUnknown})
+		changes.Changes = append(changes.Changes, turnui.FileChange{Path: c.Path, Kind: c.Kind, Additions: c.Additions, Deletions: c.Deletions, Diff: c.Diff, Truncated: c.Truncated, Binary: c.Binary, CountsUnknown: c.CountsUnknown})
 	}
 	return changes
 }

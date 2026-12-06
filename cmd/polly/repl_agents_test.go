@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnui"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -50,7 +52,7 @@ func activityBlocks(m *replModel, width int) []transcriptDisplayBlock {
 
 func TestAgentsMixedGroupingAndIndependentDisclosures(t *testing.T) {
 	withDisplayTTY(t)
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	m := r.model
 	m.beginTurn("delegate")
 	tui := &gotuiTurnUI{repl: r, model: m, config: r.config, turnID: m.turnID}
@@ -68,7 +70,7 @@ func TestAgentsMixedGroupingAndIndependentDisclosures(t *testing.T) {
 	}
 	path := filepath.Join(t.TempDir(), "frame.png")
 	writeImageFixture(t, path, 8, 4)
-	tui.AppendToolMedia(calls[4], inspectionTranscriptImages(testToolImageResult(t, path, calls[4].ID), nil))
+	tui.AppendToolMedia(calls[4], turnui.InspectionTranscriptImages(testToolImageResult(t, path, calls[4].ID), nil))
 	blocks := activityBlocks(m, 120)
 	if len(blocks) != 1 {
 		t.Fatalf("adjacent activity split: %+v", blocks)
@@ -141,7 +143,7 @@ func TestAgentsMixedGroupingAndIndependentDisclosures(t *testing.T) {
 // the state, and no press opens an output.
 func TestBulkStateAppliesToAgentsAndImages(t *testing.T) {
 	withDisplayTTY(t)
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	m := r.model
 	m.beginTurn("delegate")
 	tui := &gotuiTurnUI{repl: r, model: m, config: r.config, turnID: m.turnID}
@@ -169,7 +171,7 @@ func TestBulkStateAppliesToAgentsAndImages(t *testing.T) {
 	for _, c := range later {
 		tui.AppendToolEnd(c, "ok", time.Millisecond, nil)
 	}
-	tui.AppendToolMedia(later[1], inspectionTranscriptImages(testToolImageResult(t, path, later[1].ID), nil))
+	tui.AppendToolMedia(later[1], turnui.InspectionTranscriptImages(testToolImageResult(t, path, later[1].ID), nil))
 	laterRecord := m.currentToolDisclosure()
 	if laterRecord == nil || laterRecord.id == record.id || !m.lineOpenOf(laterRecord) {
 		t.Fatalf("later batch did not follow the expanded state: %#v", laterRecord)
@@ -216,7 +218,7 @@ func TestAgentLaunchFailuresAndFallbacks(t *testing.T) {
 		{"background", `{"task":"look","background":true}`, "started", "look", "unknown", nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			r := newManagedREPL(&Config{}, "ctx", 0, 0)
+			r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 			m := r.model
 			m.beginTurn("go")
 			tui := &gotuiTurnUI{repl: r, model: m, config: r.config, turnID: m.turnID}
@@ -238,7 +240,7 @@ func TestAgentLaunchFailuresAndFallbacks(t *testing.T) {
 
 func TestAgentOnlyContinuationInvalidatesRenderedCount(t *testing.T) {
 	withDisplayTTY(t)
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	m := r.model
 	m.beginTurn("delegate")
 	tui := &gotuiTurnUI{repl: r, model: m, config: r.config, turnID: m.turnID}
@@ -304,7 +306,7 @@ func TestAgentLabelHitboxesWithToolAndViewedImages(t *testing.T) {
 	for _, native := range []bool{false, true} {
 		for _, width := range []int{25, 100} {
 			t.Run(fmt.Sprintf("native-%v-width-%d", native, width), func(t *testing.T) {
-				r := newManagedREPL(&Config{}, "ctx", 0, 0)
+				r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 				m := r.model
 				m.beginTurn("images and agents")
 				m.nativeImages, m.imageCellWidth, m.imageCellHeight = native, 9, 18
@@ -316,7 +318,7 @@ func TestAgentLabelHitboxesWithToolAndViewedImages(t *testing.T) {
 				m.appendLine("prose above chunks")
 				tui.AppendToolStart([]messages.ChatMessageToolCall{call})
 				tui.AppendToolEnd(call, "ok", time.Millisecond, nil)
-				images := inspectionTranscriptImages(testToolImageResult(t, path, call.ID), nil)
+				images := turnui.InspectionTranscriptImages(testToolImageResult(t, path, call.ID), nil)
 				tui.AppendToolMedia(call, images)
 				// A separate agent batch follows the image slots on the same line.
 				launch, read := agentCall("a", `{"label":"linked agent task"}`), readCall("target")
@@ -543,7 +545,7 @@ func TestAgentLabelCountsRunningAndOutcomes(t *testing.T) {
 	header := func(m *replModel) string {
 		return strings.SplitN(plainStyledText(activityBlocks(m, 100)[0].text), "\n", 2)[0]
 	}
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	m := r.model
 	m.beginTurn("delegate")
 	tui := &gotuiTurnUI{repl: r, model: m, config: r.config, turnID: m.turnID}
@@ -568,7 +570,7 @@ func TestAgentLabelCountsRunningAndOutcomes(t *testing.T) {
 		t.Fatalf("settled = %q", got)
 	}
 
-	r = newManagedREPL(&Config{}, "ctx", 0, 0)
+	r = newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	m = r.model
 	m.beginTurn("delegate")
 	tui = &gotuiTurnUI{repl: r, model: m, config: r.config, turnID: m.turnID}

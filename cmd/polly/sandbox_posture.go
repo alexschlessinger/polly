@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
 	"os"
 	"path/filepath"
 	"sort"
@@ -61,10 +62,10 @@ type sandboxPosture struct {
 	profile string
 }
 
-func currentSandboxPosture(config *Config, state *conversationState) sandboxPosture {
+func currentSandboxPosture(config *appconfig.Config, state *conversationState) sandboxPosture {
 	cfg := config
 	if cfg == nil {
-		cfg = &Config{}
+		cfg = &appconfig.Config{}
 	}
 	if cfg.NoSandbox {
 		return sandboxPosture{state: sandboxPostureDisabled}
@@ -333,6 +334,6 @@ func isTempWritablePath(path string) bool {
 
 // sandboxNoticeLine reports exceptional sandbox posture at REPL startup.
 // An active sandbox with no issues needs no notice.
-func sandboxNoticeLine(config *Config, state *conversationState) string {
+func sandboxNoticeLine(config *appconfig.Config, state *conversationState) string {
 	return currentSandboxPosture(config, state).noticeString()
 }

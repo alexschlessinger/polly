@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -83,7 +84,7 @@ func TestSettledOutputPrintsEveryAnswerBlock(t *testing.T) {
 				t.Fatal(err)
 			}
 			taskID.Store(task.ID)
-			config := &Config{}
+			config := &appconfig.Config{}
 			ui := newLineTurnUI(config, nil)
 			var stdout, stderr bytes.Buffer
 			ui.writer, ui.errWriter = &stdout, &stderr

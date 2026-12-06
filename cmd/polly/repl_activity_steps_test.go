@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
 	"strings"
 	"testing"
 	"time"
@@ -33,7 +34,7 @@ func readCall(id string) messages.ChatMessageToolCall {
 // since the prompt in the right column of its first row.
 func TestOpenChunkLaysStepsOutInOrder(t *testing.T) {
 	withDisplayTTY(t)
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	m := r.model
 	m.beginTurn("review")
 	tui := &gotuiTurnUI{repl: r, model: m, config: r.config, turnID: m.turnID}
@@ -76,7 +77,7 @@ func TestOpenChunkLaysStepsOutInOrder(t *testing.T) {
 // the text again.
 func TestOpenedThoughtShowsItsStepAlone(t *testing.T) {
 	withDisplayTTY(t)
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	m := r.model
 	m.beginTurn("think")
 	tui := &gotuiTurnUI{repl: r, model: m, config: r.config, turnID: m.turnID}
@@ -208,7 +209,7 @@ func TestHydratedTurnLaysStepsOutWithAuditTimes(t *testing.T) {
 // leads them; their starts in the right column tell them apart.
 func TestStepsRunOnWithoutBlankRows(t *testing.T) {
 	withDisplayTTY(t)
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	m := r.model
 	m.beginTurn("review")
 	tui := &gotuiTurnUI{repl: r, model: m, config: r.config, turnID: m.turnID}
@@ -243,7 +244,7 @@ func TestStepsRunOnWithoutBlankRows(t *testing.T) {
 // without an attempt hook. It supplies no step clock, though.
 func TestUntaggedActivityPreservesObservedOrderWithoutOffsets(t *testing.T) {
 	withDisplayTTY(t)
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	m := r.model
 	m.beginTurn("inspect")
 	tui := &gotuiTurnUI{repl: r, model: m, config: r.config, turnID: m.turnID}
@@ -305,7 +306,7 @@ func TestReasoningSegmentsSurviveCompaction(t *testing.T) {
 func TestStepColumnHoldsEveryRow(t *testing.T) {
 	withDisplayTTY(t)
 	const width = 80
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	m := r.model
 	m.beginTurn("review")
 	tui := &gotuiTurnUI{repl: r, model: m, config: r.config, turnID: m.turnID}
@@ -365,7 +366,7 @@ func TestStepColumnHoldsEveryRow(t *testing.T) {
 // one row; one-line summaries stack, so they add text and no blank rows.
 func TestOpenedThoughtStacksOneLineSummaries(t *testing.T) {
 	withDisplayTTY(t)
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	m := r.model
 	m.beginTurn("velocity")
 	tui := &gotuiTurnUI{repl: r, model: m, config: r.config, turnID: m.turnID}

@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
 	"image"
 	"strings"
 
@@ -35,12 +36,12 @@ const loginPasteRow = -1
 type loginDialog struct {
 	modal    *replModal
 	provider string
-	flow     loginFlow
+	flow     appconfig.LoginFlow
 	// device selects the device sign-in; browser and code are whichever is
 	// in progress.
 	device  bool
-	browser browserLogin
-	code    deviceLogin
+	browser appconfig.BrowserLogin
+	code    appconfig.DeviceLogin
 	// running is set while a sign-in waits off the event loop; cancel ends
 	// it. attempt counts the sign-ins started, so a superseded one's end
 	// is ignored when it arrives.
@@ -63,7 +64,7 @@ type loginDialog struct {
 
 // openLogin opens the /login dialog and starts the sign-in.
 func (r *managedREPL) openLogin(provider string, device bool) {
-	flow, err := newLoginFlow(provider)
+	flow, err := appconfig.NewLoginFlow(provider)
 	if err != nil {
 		r.model.appendNoticeLine("sign-in: " + err.Error())
 		return
@@ -108,7 +109,7 @@ func (r *managedREPL) startLogin(d *loginDialog) {
 	var wait func(context.Context) (llm.Account, error)
 	if d.device {
 		wait = func(ctx context.Context) (llm.Account, error) {
-			code, err := d.flow.device(ctx)
+			code, err := d.flow.Device(ctx)
 			if err != nil {
 				return llm.Account{}, err
 			}
@@ -123,7 +124,7 @@ func (r *managedREPL) startLogin(d *loginDialog) {
 			return code.Wait(ctx)
 		}
 	} else {
-		l, err := d.flow.browser()
+		l, err := d.flow.Browser()
 		if err != nil {
 			cancel()
 			r.finishLogin(m, d, llm.Account{}, err)
@@ -173,7 +174,7 @@ func (r *managedREPL) finishLogin(m *replModel, d *loginDialog, acct llm.Account
 		return
 	}
 	r.removeModalLocked(m, d.modal, true)
-	m.appendNoticeLine(signedInNotice(d.provider, acct))
+	m.appendNoticeLine(appconfig.SignedInNotice(d.provider, acct))
 }
 
 // stop ends a running sign-in; closing the dialog calls it.
@@ -351,7 +352,7 @@ func (d *loginDialog) text(maxRows, modalWidth int) string {
 			lines = append(lines, style.Styled(row, role, mod))
 		}
 	}
-	label := cmp.Or(d.flow.label, llm.LoginProviderLabel(d.provider), d.provider)
+	label := cmp.Or(d.flow.Label, llm.LoginProviderLabel(d.provider), d.provider)
 	switch {
 	case d.device && d.userCode == "":
 		add("Asking "+label+" for a device code…", "muted", "")

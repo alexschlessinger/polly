@@ -1,6 +1,7 @@
 package main
 
 import (
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
 	"strings"
 	"testing"
 
@@ -50,7 +51,7 @@ func TestSettledAndResumedCacheRate(t *testing.T) {
 	for _, msg := range msgs {
 		cache.Add(msg)
 	}
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	m := r.model
 	m.beginTurn("work")
 	tui := &gotuiTurnUI{repl: r, model: m, config: r.config, turnID: m.turnID}

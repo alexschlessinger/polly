@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"context"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnui"
 	"strings"
 	"testing"
 
@@ -13,7 +15,7 @@ import (
 )
 
 type contextUsageRecorder struct {
-	TurnUI
+	turnui.TurnUI
 	used, limit, peakInput, output int
 }
 
@@ -81,9 +83,9 @@ func TestContextMeterUsesLatestRequestAfterCompaction(t *testing.T) {
 				// A persona keeps the coding defaults and any AGENTS.md out of
 				// the request; their size would otherwise decide when this
 				// fixture compacts.
-				settings: Settings{Model: "test/model", MaxTokens: 128, MaxHistoryTokens: 30_000, SystemPrompt: "context meter"},
+				settings: appconfig.Settings{Model: "test/model", MaxTokens: 128, MaxHistoryTokens: 30_000, SystemPrompt: "context meter"},
 			}
-			config := &Config{}
+			config := &appconfig.Config{}
 			var stdout, stderr bytes.Buffer
 			baseUI := newLineTurnUI(config, nil)
 			baseUI.writer, baseUI.errWriter = &stdout, &stderr
@@ -131,12 +133,12 @@ func TestContextMeterShowsTheInputBudgetDuringTurn(t *testing.T) {
 			agent := llm.NewAgent(model, registry, llm.AgentConfig{})
 			defer agent.Close()
 			state := &conversationState{session: session, toolRegistry: registry, artifactStore: session.ArtifactStore(), agent: agent,
-				settings: Settings{Model: "test/model", MaxTokens: 64000, AutoMaxContext: tc.auto, MaxHistoryTokens: tc.configured, SystemPrompt: "test"}}
+				settings: appconfig.Settings{Model: "test/model", MaxTokens: 64000, AutoMaxContext: tc.auto, MaxHistoryTokens: tc.configured, SystemPrompt: "test"}}
 			var stdout, stderr bytes.Buffer
-			base := newLineTurnUI(&Config{}, nil)
+			base := newLineTurnUI(&appconfig.Config{}, nil)
 			base.writer, base.errWriter = &stdout, &stderr
 			ui := &contextUsageRecorder{TurnUI: base}
-			code, err := executeTurnWithUserMessage(ctx, &Config{}, state, messages.ChatMessage{Role: messages.MessageRoleUser, Content: "hello"}, nil, nil, ui, false)
+			code, err := executeTurnWithUserMessage(ctx, &appconfig.Config{}, state, messages.ChatMessage{Role: messages.MessageRoleUser, Content: "hello"}, nil, nil, ui, false)
 			if code != 0 || err != nil {
 				t.Fatalf("turn: %d %v", code, err)
 			}

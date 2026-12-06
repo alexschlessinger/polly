@@ -1,6 +1,7 @@
 package main
 
 import (
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
 	"strings"
 	"testing"
 
@@ -11,7 +12,7 @@ import (
 func TestCancellationWarningPreservesDraftAndStreaming(t *testing.T) {
 	for _, key := range []string{"<Escape>", "<C-c>"} {
 		t.Run(key, func(t *testing.T) {
-			r := newManagedREPL(&Config{}, "ctx", 0, 0)
+			r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 			m := r.model
 			m.beginTurn("question")
 			m.ed.SetText("unfinished\ndraft")
@@ -51,7 +52,7 @@ func TestCancellationWarningPreservesDraftAndStreaming(t *testing.T) {
 }
 
 func TestCancellationConfirmationRequiresSameKeyAndCurrentTurn(t *testing.T) {
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	r.model.beginTurn("question")
 	press := func(id string) { r.handleEvent(ui.Event{Type: ui.KeyboardEvent, ID: id}) }
 	press("<Escape>")
@@ -89,7 +90,7 @@ func TestCancellationConfirmationDoesNotFollowTabSwitch(t *testing.T) {
 }
 
 func TestEscapeDismissalDoesNotArmCancellation(t *testing.T) {
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	r.model.beginTurn("question")
 	r.inspect(tabViewTarget(r.visibleTab()))
 	r.workspace().inspector.focused = true

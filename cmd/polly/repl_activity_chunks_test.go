@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
 	"reflect"
 	"slices"
 	"strings"
@@ -79,7 +80,7 @@ func (turn chunkTurn) run(t *testing.T) *replModel {
 func (turn chunkTurn) start(t *testing.T) (*managedREPL, *gotuiTurnUI) {
 	t.Helper()
 	withDisplayTTY(t)
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	m := r.model
 	m.beginTurn("work")
 	ui := &gotuiTurnUI{repl: r, model: m, config: r.config, turnID: m.turnID}
@@ -259,7 +260,7 @@ func TestBatchesFoldIntoTheRunsAroundThem(t *testing.T) {
 // asked beside another command is a command in both.
 func TestBatchLiveHeaderCountsThenNamesTheCallInFlight(t *testing.T) {
 	withDisplayTTY(t)
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	m := r.model
 	m.beginTurn("check")
 	ui := &gotuiTurnUI{repl: r, model: m, config: r.config, turnID: m.turnID}
@@ -309,7 +310,7 @@ func TestChunksLiveAndHydrated(t *testing.T) {
 		{call("a", "C", "edit_file", `{"path":"src/n.go"}`), call("d", "D", "write_file", `{"path":"test/n.go"}`)},
 		{call("t", "T", "bash", `{"command":"go test ./..."}`)},
 	}
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	m := r.model
 	m.beginTurn("inspect")
 	ui := &gotuiTurnUI{repl: r, model: m, config: r.config, turnID: m.turnID}
@@ -384,7 +385,7 @@ func TestChunksLiveAndHydrated(t *testing.T) {
 // chunk later.
 func TestThoughtsGoWithTheCallsTheyLed(t *testing.T) {
 	withDisplayTTY(t)
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	m := r.model
 	m.beginTurn("inspect")
 	ui := &gotuiTurnUI{repl: r, model: m, config: r.config, turnID: m.turnID}
@@ -446,7 +447,7 @@ func TestThoughtsGoWithTheCallsTheyLed(t *testing.T) {
 // later thought stays with the later calls.
 func TestNoticeKeepsLaterCallsWithLaterThought(t *testing.T) {
 	withDisplayTTY(t)
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	m := r.model
 	m.beginTurn("inspect")
 	u := &gotuiTurnUI{repl: r, model: m, config: r.config, turnID: m.turnID}
@@ -557,7 +558,7 @@ func TestStrippedDeniedBatchReloadsAfterItsThought(t *testing.T) {
 func TestWorkedExampleFoldsToThreeRows(t *testing.T) {
 	const width = 80
 	withDisplayTTY(t)
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	m := r.model
 	m.beginTurn("simplify the fold")
 	tui := &gotuiTurnUI{repl: r, model: m, config: r.config, turnID: m.turnID}

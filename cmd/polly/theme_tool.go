@@ -26,6 +26,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnui"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -84,7 +86,7 @@ type themeToolResult struct {
 // changes only reaches a running TUI, so the other surfaces must not advertise
 // a tool that would either do nothing or mislead the model.
 func registerThemeTool(state *conversationState) {
-	if state == nil || state.toolRegistry == nil || state.outputCapabilities.surface != outputSurfaceManagedTUI {
+	if state == nil || state.toolRegistry == nil || state.outputCapabilities.Surface != turnui.OutputSurfaceManagedTUI {
 		return
 	}
 	state.toolRegistry.Register(&tools.Func{
@@ -115,7 +117,9 @@ func registerThemeTool(state *conversationState) {
 // themeUI is the parent TurnUI capability this tool needs: a theme handed to
 // the event loop that owns the parser map. The selection carries the file the
 // theme was persisted to, or none for a session-only apply.
-type themeUI interface{ ThemeChanged(themeSelection) }
+type themeUI interface {
+	ThemeChanged(appconfig.ThemeSelection)
+}
 
 // runSetTheme is the tool body. It runs on a worker goroutine, so it does no
 // more than validate, write files, and post the apply.
@@ -126,12 +130,12 @@ func runSetTheme(ctx context.Context, args tools.Args) (string, error) {
 	}
 	if !args.Bool("persist") {
 		result := themeToolResult{Status: themeStatusApplied, Name: theme.Name, Theme: &document}
-		if !applySessionTheme(ctx, themeSelection{theme: theme}) {
+		if !applySessionTheme(ctx, appconfig.ThemeSelection{Theme: theme}) {
 			result.Warnings = append(result.Warnings, themeNoEventLoopWarning)
 		}
 		return themeToolResultJSON(result)
 	}
-	path, err := themeUserPath(theme.Name)
+	path, err := appconfig.ThemeUserPath(theme.Name)
 	if err != nil {
 		return "", tools.NewToolError(err.Error(), themeCodeWriteFailed)
 	}
@@ -161,12 +165,12 @@ func runSetTheme(ctx context.Context, args tools.Args) (string, error) {
 		// The file is on disk but nothing would load it, so this is a failure
 		// the model must report rather than a partial success.
 		return "", tools.NewToolError(fmt.Sprintf("wrote %s, but %s could not be updated, so the theme will not load on the next launch: %v",
-			path, userConfigDisplayPath, err), themeCodeWriteFailed)
+			path, appconfig.UserConfigDisplayPath, err), themeCodeWriteFailed)
 	}
-	if warning := themeShadowedWarning(theme.Name); warning != "" {
+	if warning := appconfig.ThemeShadowedWarning(theme.Name); warning != "" {
 		result.Warnings = append(result.Warnings, warning)
 	}
-	if !applySessionTheme(ctx, themeSelection{theme: theme, path: path}) {
+	if !applySessionTheme(ctx, appconfig.ThemeSelection{Theme: theme, Path: path}) {
 		result.Warnings = append(result.Warnings, themeNoEventLoopWarning)
 	}
 	return themeToolResultJSON(result)
@@ -208,9 +212,9 @@ func themeToolThemeName(args tools.Args) (string, error) {
 	switch {
 	case name == "":
 		return "", tools.NewToolError("a theme needs a name", themeCodeInvalidTheme)
-	case isThemePath(name) || name != filepath.Base(name) || name == "." || name == "..":
-		return "", tools.NewToolError(fmt.Sprintf("theme name %q: want a single file name, not a path and not a name ending in %s", name, themeFileNameSuffix), themeCodeInvalidTheme)
-	case name == themeNameDefault:
+	case appconfig.IsThemePath(name) || name != filepath.Base(name) || name == "." || name == "..":
+		return "", tools.NewToolError(fmt.Sprintf("theme name %q: want a single file name, not a path and not a name ending in %s", name, appconfig.ThemeFileNameSuffix), themeCodeInvalidTheme)
+	case name == appconfig.ThemeNameDefault:
 		return "", tools.NewToolError(fmt.Sprintf("theme name %q is reserved for the built-in preset, whose user file is ignored: pick another name", name), themeCodeInvalidTheme)
 	}
 	return name, nil
@@ -257,7 +261,7 @@ func themeToolParseError(err error) error {
 // only registered where every turn has a gotuiTurnUI, so it is unreachable in a
 // real run, and the caller reports it in the reply instead of failing work that
 // already succeeded.
-func applySessionTheme(ctx context.Context, selection themeSelection) bool {
+func applySessionTheme(ctx context.Context, selection appconfig.ThemeSelection) bool {
 	ui, ok := parentTurnUIFrom(ctx).(themeUI)
 	if !ok {
 		return false
@@ -291,23 +295,11 @@ func writeThemeFile(path string, document themeToolDocument) error {
 // file's cache, which is what lets the reload watcher see the new selection on
 // its next look.
 func saveThemeSelection(name string) error {
-	path, err := userConfigPath()
+	path, err := appconfig.UserConfigPath()
 	if err != nil {
 		return err
 	}
-	return writeUserConfig(path, map[string]string{envVarTheme: name})
-}
-
-// themeShadowedWarning reports the exported variable that would keep the saved
-// theme from loading on the next launch. An exported POLLYTOOL_THEME naming the
-// very theme just saved is not a shadow — the environment resolves to the file
-// that was written — so only a different value is reported.
-func themeShadowedWarning(name string) string {
-	value, ok := os.LookupEnv(envVarTheme)
-	if !ok || strings.TrimSpace(value) == name {
-		return ""
-	}
-	return envVarTheme + " is set in your environment and overrides the saved default on the next launch: export " + envVarTheme + "=" + name + " to keep this theme"
+	return appconfig.WriteUserConfig(path, map[string]string{appconfig.EnvVarTheme: name})
 }
 
 // themeToolResultJSON renders the reply. Encoding this struct cannot fail, and

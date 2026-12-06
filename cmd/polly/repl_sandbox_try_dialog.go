@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnui"
 	"image"
 	"strings"
 
@@ -297,7 +298,7 @@ func (r *managedREPL) handleSandboxTryEvent(d *sandboxTryDialog, e ui.Event) boo
 		r.pressSandboxTryButton(d, d.focus)
 	case "a":
 		n := d.try.tickReads()
-		d.setStatus(fmt.Sprintf("ticked %d %s", n, pluralWord(n, "read", "reads")), "muted")
+		d.setStatus(fmt.Sprintf("ticked %d %s", n, turnui.PluralWord(n, "read", "reads")), "muted")
 	case "o":
 		d.output, d.outputTop = true, 1<<30
 	}
@@ -388,7 +389,7 @@ func (d *sandboxTryDialog) text(maxRows, modalWidth int) string {
 	if d.running {
 		status := fmt.Sprintf("trial %d running", d.runningTrial)
 		if d.runningWith > 0 {
-			status += fmt.Sprintf(" with %d ticked %s", d.runningWith, pluralWord(d.runningWith, "item", "items"))
+			status += fmt.Sprintf(" with %d ticked %s", d.runningWith, turnui.PluralWord(d.runningWith, "item", "items"))
 		}
 		lines = append(lines, style.Styled(status+"…", "muted", ""), "", centeredModalHelper("Esc stop and close", modalWidth))
 		d.rowsShown, d.buttonsX = 0, nil
@@ -399,7 +400,7 @@ func (d *sandboxTryDialog) text(maxRows, modalWidth int) string {
 		lines = append(lines, style.Styled(d.try.trials[n-1].summary(n), "muted", ""))
 	} else if d.review != nil {
 		proposed := fmt.Sprintf("The model proposes %d %s. Nothing is allowed until you tick it and save; Try again runs the command with what you ticked.",
-			len(d.try.rows), pluralWord(len(d.try.rows), "item", "items"))
+			len(d.try.rows), turnui.PluralWord(len(d.try.rows), "item", "items"))
 		for _, row := range wrapModalText(proposed, inner) {
 			lines = append(lines, style.Styled(row, "muted", ""))
 		}

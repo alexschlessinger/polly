@@ -226,7 +226,7 @@ func (r *managedREPL) beginWorkspaceTarget(target sessions.ViewTarget) bool {
 	ctx, cancel := context.WithCancel(r.runCtx)
 	r.openCancel = cancel
 	opener := r.opener
-	cfg := r.config.backgroundSnapshot()
+	cfg := r.config.BackgroundSnapshot()
 	// Snapshot the local runtime IDs before leaving the event loop.
 	local := make(map[string]bool)
 	for _, tab := range r.tabs {

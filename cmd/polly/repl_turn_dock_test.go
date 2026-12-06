@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"errors"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnui"
 	"maps"
 	"regexp"
 	"slices"
@@ -18,7 +20,7 @@ import (
 
 func TestSettledTurnRidesOnItsPromptRow(t *testing.T) {
 	withDisplayTTY(t)
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	m := r.model
 	m.beginTurn("explain")
 	tui := &gotuiTurnUI{repl: r, model: r.model, config: r.config, turnID: m.turnID}
@@ -84,7 +86,7 @@ func TestPromptTrailerFitsItsRowOrStaysOff(t *testing.T) {
 		{"two lines", "explain the layout\nand the folds under it", nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			r := newManagedREPL(&Config{}, "ctx", 0, 0)
+			r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 			m := r.model
 			m.beginTurn(tc.prompt)
 			tui := &gotuiTurnUI{repl: r, model: m, config: r.config, turnID: m.turnID}
@@ -148,7 +150,7 @@ func TestPromptTrailerFitsItsRowOrStaysOff(t *testing.T) {
 // A turn that echoed no prompt has no row to carry its time; it keeps a row
 // of its own, as before.
 func TestTurnWithoutAPromptRowKeepsItsTrailerRow(t *testing.T) {
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	m := r.model
 	m.beginManagedTurnState(textManagedTurn("unechoed"))
 	tui := &gotuiTurnUI{repl: r, model: m, config: r.config, turnID: m.turnID}
@@ -171,7 +173,7 @@ func TestTurnWithoutAPromptRowKeepsItsTrailerRow(t *testing.T) {
 
 func TestLiveActivityRendersInlineNotInDock(t *testing.T) {
 	withDisplayTTY(t)
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	m := r.model
 	m.beginTurn("work")
 	tui := &gotuiTurnUI{repl: r, model: r.model, config: r.config, turnID: m.turnID}
@@ -191,7 +193,7 @@ func TestLiveActivityRendersInlineNotInDock(t *testing.T) {
 }
 
 func TestAttachedTrailerRemainsWhenNextTurnStarts(t *testing.T) {
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	m := r.model
 	m.beginTurn("first")
 	tui := &gotuiTurnUI{repl: r, model: r.model, config: r.config, turnID: m.turnID}
@@ -219,7 +221,7 @@ func TestAttachedTrailerRemainsWhenNextTurnStarts(t *testing.T) {
 
 func TestLiveTurnDockIsStatusOnly(t *testing.T) {
 	withDisplayTTY(t)
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	m := r.model
 	m.beginTurn("work")
 	tui := &gotuiTurnUI{repl: r, model: r.model, config: r.config, turnID: m.turnID}
@@ -256,7 +258,7 @@ func TestLiveTurnDockIsStatusOnly(t *testing.T) {
 
 func TestPriorThoughtExpandsInlineWithoutCoveringCurrentDock(t *testing.T) {
 	withDisplayTTY(t)
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	m := r.model
 	m.beginTurn("first")
 	firstUI := &gotuiTurnUI{repl: r, model: r.model, config: r.config, turnID: m.turnID}
@@ -284,7 +286,7 @@ func TestPriorThoughtExpandsInlineWithoutCoveringCurrentDock(t *testing.T) {
 
 func TestExpandedToolsPreserveLiteralBracketsWithoutLeakingStyleMarkup(t *testing.T) {
 	withDisplayTTY(t)
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	m := r.model
 	m.beginTurn("inspect")
 	tui := &gotuiTurnUI{repl: r, model: r.model, config: r.config, turnID: m.turnID}
@@ -328,7 +330,7 @@ func TestExpandedToolsPreserveLiteralBracketsWithoutLeakingStyleMarkup(t *testin
 }
 
 func TestQueuedTurnSwitchesDockWithoutAddingTrailer(t *testing.T) {
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	m := r.model
 	m.beginTurn("first")
 	first := &gotuiTurnUI{repl: r, model: r.model, config: r.config, turnID: m.turnID}
@@ -342,7 +344,7 @@ func TestQueuedTurnSwitchesDockWithoutAddingTrailer(t *testing.T) {
 	r.endTurn(nil)
 	transcriptLen := len(m.transcript)
 
-	done := r.startNextQueued(context.Background(), func(context.Context, string, TurnUI) error { return nil })
+	done := r.startNextQueued(context.Background(), func(context.Context, string, turnui.TurnUI) error { return nil })
 	if done == nil {
 		t.Fatal("queued turn did not start")
 	}
@@ -418,7 +420,7 @@ func TestHydratedTurnWithoutUsageLeavesNoTrailer(t *testing.T) {
 }
 
 func TestQuietModeSuppressesTurnDock(t *testing.T) {
-	r := newManagedREPL(&Config{Quiet: true}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{Quiet: true}, "ctx", 0, 0)
 	r.model.beginTurn("quiet")
 	if r.model.turnDock.visible {
 		t.Fatalf("quiet turn exposed dock: %#v", r.model.turnDock)
@@ -442,7 +444,7 @@ func rowsText(rows [][]ui.Cell) []string {
 
 func TestLastTurnSummaryShowsEstimatesAndCost(t *testing.T) {
 	withDisplayTTY(t)
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	m := r.model
 	m.beginTurn("explain")
 	tui := &gotuiTurnUI{repl: r, model: r.model, config: r.config, turnID: m.turnID}
@@ -475,7 +477,7 @@ func TestTUIStatusBarAndLastTurnSummaryShowAggregateThroughputAndAgents(t *testi
 	now := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
 	agg := &turnfmt.Aggregate{Now: func() time.Time { return now }}
 
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	m := r.model
 	m.status.modelName = "openai/gpt-5.4"
 	m.beginTurn("check")
@@ -569,7 +571,7 @@ func TestStatusRowKeepsSpendPrecisionStable(t *testing.T) {
 
 func TestStatusRowShowsSessionSpend(t *testing.T) {
 	withDisplayTTY(t)
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	m := r.model
 	if strings.Contains(plainStyledText(m.statusRow(120)), "$") {
 		t.Fatal("status row shows a cost with no spend")
@@ -599,7 +601,7 @@ func TestQueuedPromptEchoNeverTakesAnotherTurnsTime(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			withDisplayTTY(t)
-			r := newManagedREPL(&Config{}, "ctx", 0, 0)
+			r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 			m := r.model
 			m.beginTurn("first")
 			tui := &gotuiTurnUI{repl: r, model: m, config: r.config, turnID: m.turnID}
@@ -659,7 +661,7 @@ func TestQueuedPromptEchoNeverTakesAnotherTurnsTime(t *testing.T) {
 // the last turn's aggregate still holds.
 func TestTurnFailingBeforeItsAggregateSettlesWithoutTheLastTurnsUsage(t *testing.T) {
 	withDisplayTTY(t)
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	m := r.model
 	m.beginTurn("first")
 	agg := turnfmt.NewAggregate()

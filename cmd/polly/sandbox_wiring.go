@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"fmt"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/host"
 	"os"
 	"path/filepath"
 	"sync"
@@ -22,7 +24,7 @@ var newSandbox = sandbox.New
 // parsing (see validateSandboxPresetSpec): management commands and
 // --nosandbox never construct a sandbox, and the open is what fails, naming
 // the offending path and the rejection reason.
-func resolveConfigAddDirs(config *Config) ([]string, error) {
+func resolveConfigAddDirs(config *appconfig.Config) ([]string, error) {
 	if len(config.AddDirs) == 0 {
 		return nil, nil
 	}
@@ -48,7 +50,7 @@ func resolveConfigAddDirs(config *Config) ([]string, error) {
 // when nothing else exposes it, and a linked worktree's Git metadata. The
 // workspace's sandbox profile, whatever of it applies, is layered over the
 // base; the returned state is nil under --nosandbox.
-func sandboxRegistryOptionsWithWarnings(config *Config, warnings *broadWritablePathWarner, skillResult *skillCatalogResult, extraReadDirs []string, privatePaths ...string) ([]tools.RegistryOption, *sandboxProbe, *sandboxprofile.State, error) {
+func sandboxRegistryOptionsWithWarnings(config *appconfig.Config, warnings *broadWritablePathWarner, skillResult *skillCatalogResult, extraReadDirs []string, privatePaths ...string) ([]tools.RegistryOption, *sandboxProbe, *sandboxprofile.State, error) {
 	if config.NoSandbox {
 		return []tools.RegistryOption{tools.WithNativeTools(), tools.WithUnsafeNoSandbox()}, nil, nil, nil
 	}
@@ -59,7 +61,7 @@ func sandboxRegistryOptionsWithWarnings(config *Config, warnings *broadWritableP
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("resolve runtime storage: %w", err)
 	}
-	if err := os.MkdirAll(filepath.Join(home, userConfigDirName), 0700); err != nil {
+	if err := os.MkdirAll(filepath.Join(home, appconfig.UserConfigDirName), 0700); err != nil {
 		return nil, nil, nil, fmt.Errorf("prepare private runtime root: %w", err)
 	}
 	if err := envstorage.EnsurePrivateRoots(); err != nil {
@@ -279,7 +281,7 @@ func (w *broadWritablePathWarner) emit(path, body string) {
 	}
 	w.seen[path] = true
 	w.pending = append(w.pending, body)
-	nudge(w.notify)
+	host.Nudge(w.notify)
 }
 
 func canonicalWarningPath(path string) string {

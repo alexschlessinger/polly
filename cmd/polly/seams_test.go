@@ -7,6 +7,9 @@ package main
 import (
 	"bufio"
 	"context"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/host"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnui"
 	"io"
 	"strings"
 
@@ -25,7 +28,7 @@ func renderMarkdown(src string) string {
 
 // sandboxRegistryOptions waits for the probe, so tests of the options keep
 // the synchronous failure the open used to have.
-func sandboxRegistryOptions(config *Config) ([]tools.RegistryOption, error) {
+func sandboxRegistryOptions(config *appconfig.Config) ([]tools.RegistryOption, error) {
 	opts, probe, _, err := sandboxRegistryOptionsWithWarnings(config, newBroadWritablePathWarner(), nil, nil)
 	if err != nil {
 		return nil, err
@@ -37,12 +40,12 @@ func sandboxRegistryOptions(config *Config) ([]tools.RegistryOption, error) {
 }
 
 func signalExitCode(err error) (int, bool) {
-	code, _, ok := splitSignalError(err)
+	code, _, ok := host.SplitSignalError(err)
 	return code, ok
 }
 
 func preparedMessageTranscriptImages(msg messages.ChatMessage) []style.Image {
-	return preparedMessageTranscriptImagesWithStore(msg, nil)
+	return turnui.PreparedMessageTranscriptImagesWithStore(msg, nil)
 }
 
 func (m *replModel) appendHelp() {
@@ -233,11 +236,11 @@ func runREPLLoop(ctx context.Context, reader *bufio.Reader, promptWriter io.Writ
 	return runREPLLoopWithCommands(ctx, reader, promptWriter, newWriterReplCommandContext(nil, nil, promptWriter), runTurn)
 }
 
-func newLineTurnUI(config *Config, inputReader *bufio.Reader) *lineTurnUI {
+func newLineTurnUI(config *appconfig.Config, inputReader *bufio.Reader) *lineTurnUI {
 	return newLineTurnUIWithCapabilities(
 		config,
 		inputReader,
-		outputCapabilities{surface: outputSurfaceLineRaw, columns: 80},
+		turnui.OutputCapabilities{Surface: turnui.OutputSurfaceLineRaw, Columns: 80},
 	)
 }
 

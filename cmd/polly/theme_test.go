@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -35,7 +36,7 @@ func themeTestRestoreDefault(t *testing.T) {
 // themeTestWriteFixture writes a theme file under home's themes directory.
 func themeTestWriteFixture(t *testing.T, home, name, body string) string {
 	t.Helper()
-	dir := filepath.Join(home, userConfigDirName, "themes")
+	dir := filepath.Join(home, appconfig.UserConfigDirName, "themes")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -90,8 +91,8 @@ func TestThemeFlagsListVariablesInHelp(t *testing.T) {
 
 func TestThemeSelectionPrecedence(t *testing.T) {
 	home := themeTestHome(t)
-	configPath := filepath.Join(home, userConfigDirName, userConfigFileName)
-	if err := writeUserConfig(configPath, map[string]string{"POLLYTOOL_THEME": "from-file"}); err != nil {
+	configPath := filepath.Join(home, appconfig.UserConfigDirName, appconfig.UserConfigFileName)
+	if err := appconfig.WriteUserConfig(configPath, map[string]string{"POLLYTOOL_THEME": "from-file"}); err != nil {
 		t.Fatal(err)
 	}
 	themeTestUnsetEnv(t, "POLLYTOOL_THEME")
@@ -119,12 +120,12 @@ func TestThemeSelectionPrecedence(t *testing.T) {
 	// With no file entry either, the built-in default stands. writeUserConfig
 	// clears the parsed-file cache, so removing the key is visible here the
 	// way a hand edit would be to a fresh process.
-	if err := writeUserConfig(configPath, map[string]string{"POLLYTOOL_THEME": ""}); err != nil {
+	if err := appconfig.WriteUserConfig(configPath, map[string]string{"POLLYTOOL_THEME": ""}); err != nil {
 		t.Fatal(err)
 	}
 	themeTestUnsetEnv(t, "POLLYTOOL_THEME")
 	config, _ = parseEnvTestConfig(t)
-	if config.Theme != themeNameDefault {
+	if config.Theme != appconfig.ThemeNameDefault {
 		t.Fatalf("config with no theme source = theme %q, want default", config.Theme)
 	}
 }
@@ -172,13 +173,13 @@ func TestResolveThemeSelection(t *testing.T) {
 	// A user file shadows a same-named preset: this is asserted before the
 	// table because the file has to be removed before the preset rows can
 	// resolve to the compiled-in preset again.
-	selection, err := resolveThemeSelection("midnight-parrot")
+	selection, err := appconfig.ResolveThemeSelection("midnight-parrot")
 	if err != nil {
 		t.Fatalf("resolve shadowed preset: %v", err)
 	}
-	if selection.path != shadowPath || selection.builtin || selection.theme.Colors["accent"] != "#123456" {
+	if selection.Path != shadowPath || selection.Builtin || selection.Theme.Colors["accent"] != "#123456" {
 		t.Fatalf("shadowed preset = path %q builtin %v accent %q, want the user file",
-			selection.path, selection.builtin, selection.theme.Colors["accent"])
+			selection.Path, selection.Builtin, selection.Theme.Colors["accent"])
 	}
 	if err := os.Remove(shadowPath); err != nil {
 		t.Fatal(err)
@@ -190,28 +191,28 @@ func TestResolveThemeSelection(t *testing.T) {
 
 	for _, tt := range cases {
 		t.Run(tt.name, func(t *testing.T) {
-			selection, err := resolveThemeSelection(tt.value)
+			selection, err := appconfig.ResolveThemeSelection(tt.value)
 			if tt.wantErr != nil {
 				if !errors.Is(err, tt.wantErr) {
-					t.Fatalf("resolveThemeSelection(%q) error = %v, want %v", tt.value, err, tt.wantErr)
+					t.Fatalf("appconfig.ResolveThemeSelection(%q) error = %v, want %v", tt.value, err, tt.wantErr)
 				}
 				return
 			}
 			if tt.wantErrText != "" {
 				if err == nil || !strings.Contains(err.Error(), tt.wantErrText) {
-					t.Fatalf("resolveThemeSelection(%q) error = %v, want it to mention %q", tt.value, err, tt.wantErrText)
+					t.Fatalf("appconfig.ResolveThemeSelection(%q) error = %v, want it to mention %q", tt.value, err, tt.wantErrText)
 				}
 				return
 			}
 			if err != nil {
-				t.Fatalf("resolveThemeSelection(%q) = %v", tt.value, err)
+				t.Fatalf("appconfig.ResolveThemeSelection(%q) = %v", tt.value, err)
 			}
-			if selection.path != tt.wantPath || selection.builtin != tt.wantBuiltin || selection.theme.Name != tt.wantName {
-				t.Fatalf("resolveThemeSelection(%q) = path %q builtin %v name %q, want path %q builtin %v name %q",
-					tt.value, selection.path, selection.builtin, selection.theme.Name, tt.wantPath, tt.wantBuiltin, tt.wantName)
+			if selection.Path != tt.wantPath || selection.Builtin != tt.wantBuiltin || selection.Theme.Name != tt.wantName {
+				t.Fatalf("appconfig.ResolveThemeSelection(%q) = path %q builtin %v name %q, want path %q builtin %v name %q",
+					tt.value, selection.Path, selection.Builtin, selection.Theme.Name, tt.wantPath, tt.wantBuiltin, tt.wantName)
 			}
-			if tt.wantAccent != "" && selection.theme.Colors["accent"] != tt.wantAccent {
-				t.Fatalf("resolveThemeSelection(%q) accent = %q, want %q", tt.value, selection.theme.Colors["accent"], tt.wantAccent)
+			if tt.wantAccent != "" && selection.Theme.Colors["accent"] != tt.wantAccent {
+				t.Fatalf("appconfig.ResolveThemeSelection(%q) accent = %q, want %q", tt.value, selection.Theme.Colors["accent"], tt.wantAccent)
 			}
 		})
 	}
@@ -219,31 +220,31 @@ func TestResolveThemeSelection(t *testing.T) {
 
 func TestThemeSelectionFromConfigRereadsTheFile(t *testing.T) {
 	home := themeTestHome(t)
-	configPath := filepath.Join(home, userConfigDirName, userConfigFileName)
-	if err := writeUserConfig(configPath, map[string]string{"POLLYTOOL_THEME": "first"}); err != nil {
+	configPath := filepath.Join(home, appconfig.UserConfigDirName, appconfig.UserConfigFileName)
+	if err := appconfig.WriteUserConfig(configPath, map[string]string{"POLLYTOOL_THEME": "first"}); err != nil {
 		t.Fatal(err)
 	}
 	// Populate the process-lifetime cache the flag sources use, so the
 	// difference between the two readers is observable.
-	if value, ok := userConfigValue("POLLYTOOL_THEME"); !ok || value != "first" {
-		t.Fatalf("userConfigValue = %q, %v, want first, true", value, ok)
+	if value, ok := appconfig.UserConfigValue("POLLYTOOL_THEME"); !ok || value != "first" {
+		t.Fatalf("appconfig.UserConfigValue = %q, %v, want first, true", value, ok)
 	}
-	if err := os.WriteFile(configPath, []byte(userConfigHeader+"POLLYTOOL_THEME=second\n"), 0o644); err != nil {
+	if err := os.WriteFile(configPath, []byte(appconfig.UserConfigHeader+"POLLYTOOL_THEME=second\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if value, _ := userConfigValue("POLLYTOOL_THEME"); value != "first" {
-		t.Fatalf("userConfigValue after a hand edit = %q, want the cached first", value)
+	if value, _ := appconfig.UserConfigValue("POLLYTOOL_THEME"); value != "first" {
+		t.Fatalf("appconfig.UserConfigValue after a hand edit = %q, want the cached first", value)
 	}
-	name, ok := themeSelectionFromConfig()
+	name, ok := appconfig.ThemeSelectionFromConfig()
 	if !ok || name != "second" {
-		t.Fatalf("themeSelectionFromConfig = %q, %v, want second, true", name, ok)
+		t.Fatalf("appconfig.ThemeSelectionFromConfig = %q, %v, want second, true", name, ok)
 	}
 	// A missing file is simply no selection.
 	if err := os.Remove(configPath); err != nil {
 		t.Fatal(err)
 	}
-	if name, ok := themeSelectionFromConfig(); ok {
-		t.Fatalf("themeSelectionFromConfig with no file = %q, %v, want no selection", name, ok)
+	if name, ok := appconfig.ThemeSelectionFromConfig(); ok {
+		t.Fatalf("appconfig.ThemeSelectionFromConfig with no file = %q, %v, want no selection", name, ok)
 	}
 }
 
@@ -254,11 +255,11 @@ func TestResolveStartupThemeAppliesAndNotices(t *testing.T) {
 	themeTestWriteFixture(t, home, "solar.json", `{"colors":{"accent":"#0b5cad"}}`)
 
 	t.Run("preset", func(t *testing.T) {
-		selection, notices := resolveStartupTheme("midnight-parrot")
+		selection, notices := appconfig.ResolveStartupTheme("midnight-parrot")
 		if len(notices) != 0 {
 			t.Fatalf("notices = %q, want none", notices)
 		}
-		if !selection.builtin || selection.theme.Name != "midnight-parrot" {
+		if !selection.Builtin || selection.Theme.Name != "midnight-parrot" {
 			t.Fatalf("selection = %+v, want the shipped preset", selection)
 		}
 		if got, want := themeTestResolvedColor("accent"), themeTestWantColor(t, "#7aa2f7"); got != want {
@@ -267,11 +268,11 @@ func TestResolveStartupThemeAppliesAndNotices(t *testing.T) {
 	})
 
 	t.Run("user file", func(t *testing.T) {
-		selection, notices := resolveStartupTheme("solar")
+		selection, notices := appconfig.ResolveStartupTheme("solar")
 		if len(notices) != 0 {
 			t.Fatalf("notices = %q, want none", notices)
 		}
-		if selection.builtin || selection.path == "" {
+		if selection.Builtin || selection.Path == "" {
 			t.Fatalf("selection = %+v, want a user file", selection)
 		}
 		if got, want := themeTestResolvedColor("accent"), themeTestWantColor(t, "#0b5cad"); got != want {
@@ -280,32 +281,32 @@ func TestResolveStartupThemeAppliesAndNotices(t *testing.T) {
 	})
 
 	t.Run("unknown name", func(t *testing.T) {
-		selection, notices := resolveStartupTheme("nope")
+		selection, notices := appconfig.ResolveStartupTheme("nope")
 		if len(notices) != 1 || !strings.HasPrefix(notices[0], "polly: ~/.pollytool/themes/nope.json: ") {
 			t.Fatalf("notices = %q, want one notice about the themes path", notices)
 		}
-		if !selection.builtin || selection.theme.Name != themeNameDefault {
+		if !selection.Builtin || selection.Theme.Name != appconfig.ThemeNameDefault {
 			t.Fatalf("selection = %+v, want the built-in default", selection)
 		}
 	})
 
 	t.Run("missing file path", func(t *testing.T) {
 		missing := filepath.Join(home, "gone.json")
-		selection, notices := resolveStartupTheme(missing)
+		selection, notices := appconfig.ResolveStartupTheme(missing)
 		if len(notices) != 1 || !strings.HasPrefix(notices[0], "polly: "+missing+": ") {
 			t.Fatalf("notices = %q, want one notice about %s", notices, missing)
 		}
-		if !selection.builtin || selection.theme.Name != themeNameDefault {
+		if !selection.Builtin || selection.Theme.Name != appconfig.ThemeNameDefault {
 			t.Fatalf("selection = %+v, want the built-in default", selection)
 		}
 	})
 
 	t.Run("broken json", func(t *testing.T) {
-		selection, notices := resolveStartupTheme("broken")
+		selection, notices := appconfig.ResolveStartupTheme("broken")
 		if len(notices) != 1 || !strings.HasPrefix(notices[0], "polly: ~/.pollytool/themes/broken.json: ") {
 			t.Fatalf("notices = %q, want one notice about the broken file", notices)
 		}
-		if !selection.builtin || selection.theme.Name != themeNameDefault {
+		if !selection.Builtin || selection.Theme.Name != appconfig.ThemeNameDefault {
 			t.Fatalf("selection = %+v, want the built-in default", selection)
 		}
 	})
@@ -315,11 +316,11 @@ func TestResolveStartupThemeAppliesAndNotices(t *testing.T) {
 		// and only colors applies.
 		themeTestWriteFixture(t, home, "layers.json",
 			`{"variant":"light","colors":{"accent":"#000000"},"light":{"accent":"#0b5cad"}}`)
-		selection, notices := resolveStartupTheme("layers")
+		selection, notices := appconfig.ResolveStartupTheme("layers")
 		if len(notices) != 1 || !strings.Contains(notices[0], "retired key(s) variant, light") {
 			t.Fatalf("notices = %q, want one notice naming the retired keys", notices)
 		}
-		if selection.builtin {
+		if selection.Builtin {
 			t.Fatalf("selection = %+v, want the user file", selection)
 		}
 		if got, want := themeTestResolvedColor("accent"), themeTestWantColor(t, "#000000"); got != want {
@@ -333,30 +334,30 @@ func TestApplyStartupThemeStoresSelectionAndHonorsQuiet(t *testing.T) {
 	home := themeTestHome(t)
 	themeTestWriteFixture(t, home, "solar.json", `{"colors":{"accent":"#0b5cad"}}`)
 
-	cfg := &Config{Theme: "solar"}
+	cfg := &appconfig.Config{Theme: "solar"}
 	var out bytes.Buffer
-	applyStartupTheme(cfg, &out)
+	appconfig.ApplyStartupTheme(cfg, &out)
 	if out.Len() != 0 {
 		t.Fatalf("stderr = %q, want no notice for a valid theme", out.String())
 	}
-	wantPath := filepath.Join(home, userConfigDirName, "themes", "solar.json")
-	if cfg.activeTheme.builtin || cfg.activeTheme.path != wantPath {
-		t.Fatalf("runner theme = %+v, want the solar file", cfg.activeTheme)
+	wantPath := filepath.Join(home, appconfig.UserConfigDirName, "themes", "solar.json")
+	if cfg.ActiveTheme.Builtin || cfg.ActiveTheme.Path != wantPath {
+		t.Fatalf("runner theme = %+v, want the solar file", cfg.ActiveTheme)
 	}
 
-	quiet := &Config{Theme: "nope", Quiet: true}
+	quiet := &appconfig.Config{Theme: "nope", Quiet: true}
 	out.Reset()
-	applyStartupTheme(quiet, &out)
+	appconfig.ApplyStartupTheme(quiet, &out)
 	if out.Len() != 0 {
 		t.Fatalf("stderr with --quiet = %q, want nothing", out.String())
 	}
-	if !quiet.activeTheme.builtin || quiet.activeTheme.theme.Name != themeNameDefault {
-		t.Fatalf("quiet runner theme = %+v, want the default fallback", quiet.activeTheme)
+	if !quiet.ActiveTheme.Builtin || quiet.ActiveTheme.Theme.Name != appconfig.ThemeNameDefault {
+		t.Fatalf("quiet runner theme = %+v, want the default fallback", quiet.ActiveTheme)
 	}
 
-	loud := &Config{Theme: "nope"}
+	loud := &appconfig.Config{Theme: "nope"}
 	out.Reset()
-	applyStartupTheme(loud, &out)
+	appconfig.ApplyStartupTheme(loud, &out)
 	if !strings.HasPrefix(out.String(), "polly: ~/.pollytool/themes/nope.json: ") {
 		t.Fatalf("stderr = %q, want the startup notice", out.String())
 	}
@@ -365,13 +366,13 @@ func TestApplyStartupThemeStoresSelectionAndHonorsQuiet(t *testing.T) {
 // Every committed theme file parses, paints its own surface, and resolves by
 // its base name like any other preset.
 func TestShippedThemesParse(t *testing.T) {
-	entries, err := fs.ReadDir(shippedThemeFS, "themes")
+	entries, err := fs.ReadDir(appconfig.ShippedThemeFS, "themes")
 	if err != nil || len(entries) == 0 {
 		t.Fatalf("shipped themes: %v (%d files)", err, len(entries))
 	}
 	for _, entry := range entries {
-		name := strings.TrimSuffix(entry.Name(), themeFileNameSuffix)
-		theme, ok := shippedThemes()[name]
+		name := strings.TrimSuffix(entry.Name(), appconfig.ThemeFileNameSuffix)
+		theme, ok := appconfig.ShippedThemes()[name]
 		if !ok {
 			t.Fatalf("%s did not parse", entry.Name())
 		}
@@ -391,7 +392,7 @@ func TestShippedThemesParse(t *testing.T) {
 func TestMaterializeShippedThemesKeepsUserEdits(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
-	dir := filepath.Join(home, userConfigDirName, "themes")
+	dir := filepath.Join(home, appconfig.UserConfigDirName, "themes")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -399,12 +400,12 @@ func TestMaterializeShippedThemesKeepsUserEdits(t *testing.T) {
 	if err := os.WriteFile(edited, []byte(`{"colors":{"accent":"#123456"}}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	materializeShippedThemes()
+	appconfig.MaterializeShippedThemes()
 	if data, _ := os.ReadFile(edited); string(data) != `{"colors":{"accent":"#123456"}}` {
 		t.Fatalf("user edit overwritten: %s", data)
 	}
-	selection, err := resolveThemeSelection("azure-parrot")
-	if err != nil || selection.builtin || selection.path == "" {
+	selection, err := appconfig.ResolveThemeSelection("azure-parrot")
+	if err != nil || selection.Builtin || selection.Path == "" {
 		t.Fatalf("azure-parrot = %+v, %v; want the materialized file", selection, err)
 	}
 }

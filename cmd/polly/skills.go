@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
 	"os"
 	"path/filepath"
 	"strings"
@@ -44,7 +45,7 @@ func resolveSkillSources(sources []string) (dirs, names []string, err error) {
 // loadDefaultSkillCatalog overlays project skills on the user's directory.
 // Each nearer directory wins. Automatic paths are rediscovered on launch, not
 // persisted as explicit --skilldir settings.
-func loadDefaultSkillCatalog(config *Config, privatePaths []string) (*skills.Catalog, *projectSkillPolicy, error) {
+func loadDefaultSkillCatalog(config *appconfig.Config, privatePaths []string) (*skills.Catalog, *projectSkillPolicy, error) {
 	catalog, err := skills.LoadCatalog(nil)
 	if err != nil {
 		return nil, nil, err
@@ -117,7 +118,7 @@ func loadDefaultSkillCatalog(config *Config, privatePaths []string) (*skills.Cat
 	return catalog, policy, nil
 }
 
-func loadSkillCatalog(config *Config, skillDirs []string, persistedSources []string, privatePaths ...string) (*skillCatalogResult, error) {
+func loadSkillCatalog(config *appconfig.Config, skillDirs []string, persistedSources []string, privatePaths ...string) (*skillCatalogResult, error) {
 	if config.NoSkills {
 		return &skillCatalogResult{}, nil
 	}
@@ -225,7 +226,7 @@ func persistActiveSkills(ctx context.Context, session sessions.Session, skillRun
 	})
 }
 
-func handleListSkills(config *Config) error {
+func handleListSkills(config *appconfig.Config) error {
 	if config.NoSkills {
 		fmt.Println("Skills are disabled")
 		return nil

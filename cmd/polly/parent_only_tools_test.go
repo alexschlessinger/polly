@@ -1,6 +1,7 @@
 package main
 
 import (
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnui"
 	"testing"
 
 	"github.com/alexschlessinger/pollytool/sessions"
@@ -23,7 +24,7 @@ func TestParentOnlyHostToolsExcludedFromChildRegistry(t *testing.T) {
 		session:            session,
 		sessionStore:       store,
 		toolRegistry:       registry,
-		outputCapabilities: outputCapabilities{surface: outputSurfaceManagedTUI},
+		outputCapabilities: turnui.OutputCapabilities{Surface: turnui.OutputSurfaceManagedTUI},
 	}
 	registerSessionTitleTool(state)
 	registerThemeTool(state)

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -14,15 +15,15 @@ import (
 )
 
 func TestConfigBackgroundSnapshotIsolatesMutations(t *testing.T) {
-	cfg := &Config{
+	cfg := &appconfig.Config{
 		BaseURL: "https://one.example",
-		Launch: Settings{
+		Launch: appconfig.Settings{
 			Model:     "openai/gpt-5.4",
 			SkillDirs: []string{"/a"},
 		},
 		ReadPaths: []string{"/r1"},
 	}
-	snap := cfg.backgroundSnapshot()
+	snap := cfg.BackgroundSnapshot()
 	cfg.BaseURL = "https://two.example"
 	cfg.Launch.Model = "anthropic/claude-sonnet-4-6"
 	cfg.Launch.SkillDirs[0] = "/b"
@@ -108,12 +109,12 @@ func TestInlineToolOutputQuestionBodyConcurrentRenderAndSize(t *testing.T) {
 }
 
 func TestThemeChangedDoesNotRaceWithModelSwap(t *testing.T) {
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	defer r.work.close()
 	tui := &gotuiTurnUI{repl: r}
 	m1 := r.model
 	m2 := newReplModel()
-	sel := themeSelection{theme: style.DefaultTheme()}
+	sel := appconfig.ThemeSelection{Theme: style.DefaultTheme()}
 
 	done := make(chan struct{})
 	go func() {
@@ -169,7 +170,7 @@ func TestPreparePathPasteDoesNotExternalizeImages(t *testing.T) {
 }
 
 func TestScheduleHostAskWakeReschedulesEarlierDeadline(t *testing.T) {
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	defer r.work.close()
 	now := time.Now()
 

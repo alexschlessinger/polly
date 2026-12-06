@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
 	"strings"
 	"testing"
 	"time"
@@ -40,7 +41,7 @@ func askKey(r *managedREPL, id string) {
 }
 
 func TestAskDialogShowsTheQuestionAndAnswers(t *testing.T) {
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	tui := &gotuiTurnUI{repl: r, model: r.model}
 	d, answers := openAskDialog(t, r, tui, context.Background(), askTestRequest())
 	paint := func() string { return plainStyledText(r.model.modal.text(30, 100)) }
@@ -88,7 +89,7 @@ func TestAskDialogShowsTheQuestionAndAnswers(t *testing.T) {
 }
 
 func TestAskDialogNumberKeysPickDirectly(t *testing.T) {
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	tui := &gotuiTurnUI{repl: r, model: r.model}
 	_, answers := openAskDialog(t, r, tui, context.Background(), askTestRequest())
 	r.model.modal.text(30, 100)
@@ -104,7 +105,7 @@ func TestAskDialogNumberKeysPickDirectly(t *testing.T) {
 }
 
 func TestAskDialogIgnoresKeysUntilItIsPainted(t *testing.T) {
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	tui := &gotuiTurnUI{repl: r, model: r.model}
 	_, answers := openAskDialog(t, r, tui, context.Background(), askTestRequest())
 	askKey(r, "<Enter>")
@@ -126,7 +127,7 @@ func TestAskDialogIgnoresKeysUntilItIsPainted(t *testing.T) {
 }
 
 func TestAskDialogIgnoresPastedText(t *testing.T) {
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	tui := &gotuiTurnUI{repl: r, model: r.model}
 	_, answers := openAskDialog(t, r, tui, context.Background(), askTestRequest())
 	r.model.modal.text(30, 100)
@@ -151,7 +152,7 @@ func TestAskDialogIgnoresPastedText(t *testing.T) {
 }
 
 func TestAskDialogEscapeDismisses(t *testing.T) {
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	tui := &gotuiTurnUI{repl: r, model: r.model}
 	_, answers := openAskDialog(t, r, tui, context.Background(), askTestRequest())
 	r.model.modal.text(30, 100)
@@ -170,7 +171,7 @@ func TestAskDialogEscapeDismisses(t *testing.T) {
 }
 
 func TestAskDialogTakesAFreeTextAnswer(t *testing.T) {
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	tui := &gotuiTurnUI{repl: r, model: r.model}
 	d, answers := openAskDialog(t, r, tui, context.Background(), askTestRequest())
 	paint := func() string { return plainStyledText(r.model.modal.text(30, 100)) }
@@ -212,7 +213,7 @@ func TestAskDialogTakesAFreeTextAnswer(t *testing.T) {
 }
 
 func TestAskDialogScrollsALongQuestion(t *testing.T) {
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	tui := &gotuiTurnUI{repl: r, model: r.model}
 	req := askTestRequest()
 	req.Question = strings.Repeat("A line of the question.\n\n", 30)
@@ -246,7 +247,7 @@ func TestAskDialogScrollsALongQuestion(t *testing.T) {
 }
 
 func TestAskDialogStaysPendingBehindAnotherModal(t *testing.T) {
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	tui := &gotuiTurnUI{repl: r, model: r.model}
 	d, answers := openAskDialog(t, r, tui, context.Background(), askTestRequest())
 	if !r.model.modal.awaited() {
@@ -273,7 +274,7 @@ func TestAskDialogStaysPendingBehindAnotherModal(t *testing.T) {
 }
 
 func TestAskUserRefusesASecondQuestionOnTheTab(t *testing.T) {
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	tui := &gotuiTurnUI{repl: r, model: r.model}
 	_, first := openAskDialog(t, r, tui, context.Background(), askTestRequest())
 	r.model.modal.text(30, 100)
@@ -297,7 +298,7 @@ func TestAskUserRefusesASecondQuestionOnTheTab(t *testing.T) {
 }
 
 func TestAskUserWithdrawsWhenTheTurnEnds(t *testing.T) {
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	tui := &gotuiTurnUI{repl: r, model: r.model}
 	ctx, cancel := context.WithCancel(context.Background())
 	_, answers := openAskDialog(t, r, tui, ctx, askTestRequest())
@@ -317,7 +318,7 @@ func TestAskUserWithdrawsWhenTheTurnEnds(t *testing.T) {
 }
 
 func TestAskUserLabelsAMemberQuestion(t *testing.T) {
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	r.model.hidden = true
 	tui := &gotuiTurnUI{repl: r, model: r.model}
 	req := askTestRequest()
@@ -341,7 +342,7 @@ func TestAskUserLabelsAMemberQuestion(t *testing.T) {
 }
 
 func TestAskDialogFitsANarrowWidth(t *testing.T) {
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	tui := &gotuiTurnUI{repl: r, model: r.model}
 	req := askTestRequest()
 	req.Options[0].Label = strings.Repeat("Long label ", 8)
@@ -365,7 +366,7 @@ func TestAskDialogFitsANarrowWidth(t *testing.T) {
 }
 
 func TestAskDialogDropsTheDetailPaneOnATightBudget(t *testing.T) {
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	tui := &gotuiTurnUI{repl: r, model: r.model}
 	_, answers := openAskDialog(t, r, tui, context.Background(), askTestRequest())
 	got := plainStyledText(r.model.modal.text(6, 100))
@@ -388,7 +389,7 @@ func TestAskDialogDropsTheDetailPaneOnATightBudget(t *testing.T) {
 // it, unanswerable. It is refused as busy; a docked Sessions sidebar, which
 // stays beside the session, is not in the way.
 func TestAskUserRefusesAQuestionUnderAHostedDialog(t *testing.T) {
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	tui := &gotuiTurnUI{repl: r, model: r.model}
 	hosted := &satellitePane{panel: &floatPanel{kind: floatSetup, modal: &replModal{}, owner: r.model, dialog: true}}
 	r.panes.floats = []*satellitePane{hosted}

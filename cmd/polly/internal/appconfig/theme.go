@@ -1,4 +1,4 @@
-package main
+package appconfig
 
 import (
 	"embed"
@@ -34,10 +34,10 @@ const (
 	// themeNameDefault is the built-in default preset and the reserved theme
 	// name: every load failure falls back to it, so a user file of that name
 	// would be unreachable behind the fallback and is ignored.
-	themeNameDefault = "default"
+	ThemeNameDefault = "default"
 	// themeFileNameSuffix is the extension a theme file carries. A --theme
 	// value ending in it is read as a path rather than looked up by name.
-	themeFileNameSuffix = ".json"
+	ThemeFileNameSuffix = ".json"
 
 	// themePathSeparator is what makes a --theme value a path rather than a
 	// name: a value containing it, or ending in themeFileNameSuffix, is read
@@ -48,10 +48,10 @@ const (
 // themeSelection is a resolved theme and where it came from: path is the file
 // it was read from (empty for a compiled-in preset), and builtin marks the
 // presets polly ships. The reload watcher stats path to notice edits.
-type themeSelection struct {
-	theme   style.Theme
-	path    string
-	builtin bool
+type ThemeSelection struct {
+	Theme   style.Theme
+	Path    string
+	Builtin bool
 }
 
 // themeConfigFlags is the theme flag: --theme names a preset, a user theme, or
@@ -61,13 +61,13 @@ type themeSelection struct {
 //
 // The flag has no Validator: an unknown theme must be a load-time notice plus
 // a fallback, never a flag-parse failure that stops polly starting.
-func themeConfigFlags(tracker *flagTracker) []cli.Flag {
+func ThemeConfigFlags(tracker *FlagTracker) []cli.Flag {
 	return []cli.Flag{
 		&cli.StringFlag{
 			Name:    "theme",
-			Value:   themeNameDefault,
+			Value:   ThemeNameDefault,
 			Usage:   "Theme: a preset (default or a shipped theme), a name under ~/.pollytool/themes, or a path to a theme file",
-			Sources: tracker.envDefault(envVarTheme),
+			Sources: tracker.EnvDefault(EnvVarTheme),
 		},
 	}
 }
@@ -80,22 +80,22 @@ func themeDir() (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("resolve home directory: %w", err)
 	}
-	return filepath.Join(home, userConfigDirName, "themes"), nil
+	return filepath.Join(home, UserConfigDirName, "themes"), nil
 }
 
 // themeDisplayPath spells the theme a notice is about the way the notices for
 // ~/.pollytool/config spell theirs: a path as given, a plain name as the user
 // file it was looked for.
-func themeDisplayPath(name string) string {
-	if isThemePath(name) {
+func ThemeDisplayPath(name string) string {
+	if IsThemePath(name) {
 		return name
 	}
-	return "~/" + userConfigDirName + "/themes/" + name + themeFileNameSuffix
+	return "~/" + UserConfigDirName + "/themes/" + name + ThemeFileNameSuffix
 }
 
 // isThemePath reports whether a --theme value is a path rather than a name.
-func isThemePath(name string) bool {
-	return strings.Contains(name, themePathSeparator) || strings.HasSuffix(name, themeFileNameSuffix)
+func IsThemePath(name string) bool {
+	return strings.Contains(name, themePathSeparator) || strings.HasSuffix(name, ThemeFileNameSuffix)
 }
 
 // resolveThemeSelection resolves a --theme value to the theme to apply. A value
@@ -106,47 +106,47 @@ func isThemePath(name string) bool {
 //
 // A returned error is a notice, never fatal: the caller falls back to the
 // built-in default preset.
-func resolveThemeSelection(name string) (themeSelection, error) {
+func ResolveThemeSelection(name string) (ThemeSelection, error) {
 	if name == "" {
-		name = themeNameDefault
+		name = ThemeNameDefault
 	}
-	if isThemePath(name) {
-		theme, err := loadThemeFile(name, strings.TrimSuffix(filepath.Base(name), themeFileNameSuffix))
+	if IsThemePath(name) {
+		theme, err := loadThemeFile(name, strings.TrimSuffix(filepath.Base(name), ThemeFileNameSuffix))
 		if err != nil {
-			return themeSelection{}, err
+			return ThemeSelection{}, err
 		}
-		return themeSelection{theme: theme, path: name}, nil
+		return ThemeSelection{Theme: theme, Path: name}, nil
 	}
-	if name != themeNameDefault {
-		path, err := themeUserPath(name)
+	if name != ThemeNameDefault {
+		path, err := ThemeUserPath(name)
 		if err != nil {
-			return themeSelection{}, err
+			return ThemeSelection{}, err
 		}
 		theme, err := loadThemeFile(path, name)
 		switch {
 		case err == nil:
-			return themeSelection{theme: theme, path: path}, nil
+			return ThemeSelection{Theme: theme, Path: path}, nil
 		case !errors.Is(err, fs.ErrNotExist):
 			// A present but unreadable or invalid user file is the load
 			// error the spec describes: notice plus the default preset, not
 			// the same-named preset it shadows.
-			return themeSelection{}, err
+			return ThemeSelection{}, err
 		}
 	}
 	if preset, ok := builtinThemes()[name]; ok {
-		return themeSelection{theme: preset, builtin: true}, nil
+		return ThemeSelection{Theme: preset, Builtin: true}, nil
 	}
-	return themeSelection{}, fmt.Errorf("unknown theme %q: want a preset (%s), a file in ~/.pollytool/themes, or a path",
+	return ThemeSelection{}, fmt.Errorf("unknown theme %q: want a preset (%s), a file in ~/.pollytool/themes, or a path",
 		name, strings.Join(builtinThemeNames(), ", "))
 }
 
 // themeUserPath is the user theme file for a plain name.
-func themeUserPath(name string) (string, error) {
+func ThemeUserPath(name string) (string, error) {
 	dir, err := themeDir()
 	if err != nil {
 		return "", err
 	}
-	return filepath.Join(dir, name+themeFileNameSuffix), nil
+	return filepath.Join(dir, name+ThemeFileNameSuffix), nil
 }
 
 // loadThemeFile reads and validates one theme file. name is the fallback for a
@@ -167,17 +167,17 @@ func loadThemeFile(path, name string) (style.Theme, error) {
 // files, named by their base name, each painting its own background.
 //
 //go:embed themes/*.json
-var shippedThemeFS embed.FS
+var ShippedThemeFS embed.FS
 
 // shippedThemes parses the embedded theme files once. A file that fails to
 // parse is left out rather than fatal; TestShippedThemesParse keeps that from
 // ever happening to a committed file.
-var shippedThemes = sync.OnceValue(func() map[string]style.Theme {
+var ShippedThemes = sync.OnceValue(func() map[string]style.Theme {
 	themes := map[string]style.Theme{}
-	entries, _ := fs.ReadDir(shippedThemeFS, "themes")
+	entries, _ := fs.ReadDir(ShippedThemeFS, "themes")
 	for _, entry := range entries {
-		name := strings.TrimSuffix(entry.Name(), themeFileNameSuffix)
-		data, err := shippedThemeFS.ReadFile("themes/" + entry.Name())
+		name := strings.TrimSuffix(entry.Name(), ThemeFileNameSuffix)
+		data, err := ShippedThemeFS.ReadFile("themes/" + entry.Name())
 		if err != nil {
 			continue
 		}
@@ -194,15 +194,15 @@ var shippedThemes = sync.OnceValue(func() map[string]style.Theme {
 // existing file is never touched — it may hold the user's edits — and deleting
 // one brings the shipped version back on the next launch. Failure is silent:
 // the embedded copy still resolves by name.
-func materializeShippedThemes() {
+func MaterializeShippedThemes() {
 	dir, err := themeDir()
 	if err != nil {
 		return
 	}
-	entries, _ := fs.ReadDir(shippedThemeFS, "themes")
+	entries, _ := fs.ReadDir(ShippedThemeFS, "themes")
 	dirReady := false
 	for _, entry := range entries {
-		data, err := shippedThemeFS.ReadFile("themes/" + entry.Name())
+		data, err := ShippedThemeFS.ReadFile("themes/" + entry.Name())
 		if err != nil {
 			continue
 		}
@@ -224,17 +224,17 @@ func materializeShippedThemes() {
 
 // themeFollowFlag is the name the watcher starts with: the --theme value, or
 // the selection's own file when a REPL was handed one without a name.
-func themeFollowFlag(config *Config) string {
+func ThemeFollowFlag(config *Config) string {
 	if config == nil {
-		return themeNameDefault
+		return ThemeNameDefault
 	}
 	if config.Theme != "" {
 		return config.Theme
 	}
-	if config.activeTheme.path != "" {
-		return config.activeTheme.path
+	if config.ActiveTheme.Path != "" {
+		return config.ActiveTheme.Path
 	}
-	return themeNameDefault
+	return ThemeNameDefault
 }
 
 // userThemeNames lists the theme files under ~/.pollytool/themes by base name,
@@ -252,11 +252,11 @@ func userThemeNames() []string {
 	}
 	var names []string
 	for _, entry := range entries {
-		if entry.IsDir() || !strings.HasSuffix(entry.Name(), themeFileNameSuffix) {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ThemeFileNameSuffix) {
 			continue
 		}
-		name := strings.TrimSuffix(entry.Name(), themeFileNameSuffix)
-		if name == "" || name == themeNameDefault {
+		name := strings.TrimSuffix(entry.Name(), ThemeFileNameSuffix)
+		if name == "" || name == ThemeNameDefault {
 			continue
 		}
 		names = append(names, name)
@@ -270,15 +270,15 @@ func userThemeNames() []string {
 // terminal alike); the rest are the shipped theme files.
 func builtinThemes() map[string]style.Theme {
 	themes := map[string]style.Theme{
-		themeNameDefault: style.DefaultTheme(),
+		ThemeNameDefault: style.DefaultTheme(),
 	}
-	maps.Copy(themes, shippedThemes())
+	maps.Copy(themes, ShippedThemes())
 	return themes
 }
 
-// allThemeNames lists every name /theme accepts without a path: the presets
+// allThemeNames lists every name /theme accepts without a Path: the presets
 // and the user theme files, sorted, a user file that shadows a preset once.
-func allThemeNames() []string {
+func AllThemeNames() []string {
 	names := append(builtinThemeNames(), userThemeNames()...)
 	sort.Strings(names)
 	return slices.Compact(names)
@@ -297,16 +297,16 @@ func builtinThemeNames() []string {
 // writeUserConfig: a hand edit would otherwise be invisible to the reload
 // watcher. Malformed lines are ignored here; the flag sources already report
 // them once.
-func themeSelectionFromConfig() (string, bool) {
-	path, err := userConfigPath()
+func ThemeSelectionFromConfig() (string, bool) {
+	path, err := UserConfigPath()
 	if err != nil {
 		return "", false
 	}
-	values, _, err := readUserConfig(path)
+	values, _, err := ReadUserConfig(path)
 	if err != nil {
 		return "", false
 	}
-	name, ok := values[envVarTheme]
+	name, ok := values[EnvVarTheme]
 	return name, ok
 }
 
@@ -316,30 +316,30 @@ func themeSelectionFromConfig() (string, bool) {
 // Every failure is a notice: an unknown name, a missing file, or malformed
 // JSON leaves polly running on the built-in default preset, because a bad
 // theme must never prevent polly from starting.
-func resolveStartupTheme(name string) (themeSelection, []string) {
+func ResolveStartupTheme(name string) (ThemeSelection, []string) {
 	var notices []string
-	selection, err := resolveThemeSelection(name)
+	selection, err := ResolveThemeSelection(name)
 	if err != nil {
-		notices = append(notices, fmt.Sprintf("polly: %s: %v", themeDisplayPath(name), err))
-		selection = themeSelection{theme: style.DefaultTheme(), builtin: true}
+		notices = append(notices, fmt.Sprintf("polly: %s: %v", ThemeDisplayPath(name), err))
+		selection = ThemeSelection{Theme: style.DefaultTheme(), Builtin: true}
 	} else if notice := themeLegacyNotice(selection); notice != "" {
 		notices = append(notices, notice)
 	}
 	// The parser map is process-global and gotui reads it lock-free on the
 	// draw path, so this runs before the terminal belongs to any frontend.
-	style.Apply(selection.theme)
+	style.Apply(selection.Theme)
 	return selection, notices
 }
 
 // themeLegacyNotice reports a theme file that still carries retired keys. They
 // are ignored rather than refused, so the file keeps loading; a theme that
 // relied on a light or dark layer wants splitting into two themes.
-func themeLegacyNotice(selection themeSelection) string {
-	if selection.path == "" || len(selection.theme.Legacy) == 0 {
+func themeLegacyNotice(selection ThemeSelection) string {
+	if selection.Path == "" || len(selection.Theme.Legacy) == 0 {
 		return ""
 	}
 	return fmt.Sprintf("polly: %s: theme %q: ignoring retired key(s) %s: a theme is one look now, only \"colors\" applies",
-		selection.path, selection.theme.Name, strings.Join(selection.theme.Legacy, ", "))
+		selection.Path, selection.Theme.Name, strings.Join(selection.Theme.Legacy, ", "))
 }
 
 // applyStartupTheme resolves and applies the configured theme and records the
@@ -351,16 +351,28 @@ func themeLegacyNotice(selection themeSelection) string {
 // apply both frontends see. --quiet keeps the notices off stderr; after the TUI
 // owns the screen a raw stderr write would be wiped by the alternate screen
 // anyway, so later failures go through the transcript notice line instead.
-func applyStartupTheme(config *Config, w io.Writer) {
+func ApplyStartupTheme(config *Config, w io.Writer) {
 	// Before the resolve, so a shipped theme selected by name is followed as
 	// the editable file from the first launch on.
-	materializeShippedThemes()
-	selection, notices := resolveStartupTheme(config.Theme)
-	config.activeTheme = selection
+	MaterializeShippedThemes()
+	selection, notices := ResolveStartupTheme(config.Theme)
+	config.ActiveTheme = selection
 	if config.Quiet {
 		return
 	}
 	for _, notice := range notices {
 		fmt.Fprintln(w, notice)
 	}
+}
+
+// ThemeShadowedWarning reports the exported variable that would keep the saved
+// theme from loading on the next launch. An exported POLLYTOOL_THEME naming the
+// very theme just saved is not a shadow — the environment resolves to the file
+// that was written — so only a different value is reported.
+func ThemeShadowedWarning(name string) string {
+	value, ok := os.LookupEnv(EnvVarTheme)
+	if !ok || strings.TrimSpace(value) == name {
+		return ""
+	}
+	return EnvVarTheme + " is set in your environment and overrides the saved default on the next launch: export " + EnvVarTheme + "=" + name + " to keep this theme"
 }

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -81,7 +82,7 @@ func TestStorageAssemblySharesExclusionsWithSwarm(t *testing.T) {
 		t.Fatal(err)
 	}
 	state := &conversationState{sessionStore: store, storage: storage, session: parent, toolRegistry: registry,
-		settings: Settings{Model: "test/model", MaxTokens: 128, MaxIterations: 3}}
+		settings: appconfig.Settings{Model: "test/model", MaxTokens: 128, MaxIterations: 3}}
 	var result string
 	model := integrationModel(func(_ context.Context, req *llm.CompletionRequest) messages.ChatMessage {
 		for _, m := range req.Messages {
@@ -93,7 +94,7 @@ func TestStorageAssemblySharesExclusionsWithSwarm(t *testing.T) {
 		return messages.ChatMessage{Role: messages.MessageRoleAssistant, StopReason: messages.StopReasonToolUse,
 			ToolCalls: []messages.ChatMessageToolCall{{ID: "private-read", Name: "read_file", Arguments: tools.Result(map[string]any{"path": private})}}}
 	})
-	if err := registerSwarm(state, &Config{SwarmDirectory: filepath.Join(t.TempDir(), "runtime")}, model); err != nil {
+	if err := registerSwarm(state, &appconfig.Config{SwarmDirectory: filepath.Join(t.TempDir(), "runtime")}, model); err != nil {
 		t.Fatal(err)
 	}
 	defer state.swarm.Close()

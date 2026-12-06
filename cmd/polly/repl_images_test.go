@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnui"
 	"image"
 	"image/color"
 	"image/png"
@@ -84,7 +86,7 @@ func TestExpandedReasoningCannotClaimAdjacentToolImage(t *testing.T) {
 	path := filepath.Join(dir, "shot.png")
 	writeImageFixture(t, path, 8, 4)
 
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	m := r.model
 	m.imageBaseDir = dir
 	m.beginTurn("inspect image")
@@ -100,7 +102,7 @@ func TestExpandedReasoningCannotClaimAdjacentToolImage(t *testing.T) {
 	call := messages.ChatMessageToolCall{ID: "image", Name: "screenshot"}
 	tui.AppendToolStart([]messages.ChatMessageToolCall{call})
 	tui.AppendToolEnd(call, "wrote shot.png", time.Millisecond, nil)
-	tui.AppendToolMedia(call, inspectionTranscriptImages(testToolImageResult(t, path, call.ID), nil))
+	tui.AppendToolMedia(call, turnui.InspectionTranscriptImages(testToolImageResult(t, path, call.ID), nil))
 	tool := m.currentToolDisclosure()
 	if tool == nil || !m.lineOpenOf(tool) {
 		t.Fatal("the tool record did not open with its line")
@@ -187,7 +189,7 @@ func TestToolOutputPathDoesNotAttachImageSidecar(t *testing.T) {
 	path := filepath.Join(dir, "result.png")
 	writeImageFixture(t, path, 4, 4)
 
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	r.model.imageBaseDir = dir
 	r.model.busy = true
 	tui := &gotuiTurnUI{repl: r, model: r.model, config: r.config}
@@ -219,12 +221,12 @@ func TestTypedToolImageUsesIndependentCollapsedDisclosure(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "inspected.png")
 	writeImageFixture(t, path, 8, 4)
 	result := testToolImageResult(t, path, "view-call")
-	images := inspectionTranscriptImages(result, nil)
+	images := turnui.InspectionTranscriptImages(result, nil)
 	if len(images) != 1 || !images[0].Inspection || images[0].MaxCols != style.InspectionThumbnailCols || images[0].MaxRows != style.InspectionThumbnailRows {
 		t.Fatalf("inspection images = %#v", images)
 	}
 
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	r.model.busy = true
 	tui := &gotuiTurnUI{repl: r, model: r.model, config: r.config}
 	call := messages.ChatMessageToolCall{ID: "view-call", Name: "view_image", Arguments: `{"source":"inspected.png"}`}
@@ -364,14 +366,14 @@ func TestImagesDisclosureTogglePreservesHeldViewport(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "anchor.png")
 	writeImageFixture(t, path, 8, 4)
 
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	m := r.model
 	m.beginTurn("inspect")
 	tui := &gotuiTurnUI{repl: r, model: r.model, config: r.config, turnID: m.turnID}
 	call := messages.ChatMessageToolCall{ID: "anchor-view", Name: "view_image"}
 	tui.AppendToolStart([]messages.ChatMessageToolCall{call})
 	tui.AppendToolEnd(call, "attached", time.Millisecond, nil)
-	tui.AppendToolMedia(call, inspectionTranscriptImages(testToolImageResult(t, path, call.ID), nil))
+	tui.AppendToolMedia(call, turnui.InspectionTranscriptImages(testToolImageResult(t, path, call.ID), nil))
 	record := m.currentToolDisclosure()
 	if record == nil {
 		t.Fatal("image tool did not create a disclosure")
@@ -522,7 +524,7 @@ func TestTypedToolImageKeepsReceiptWhenPreviewCannotMaterialize(t *testing.T) {
 	result := messages.ChatMessage{Parts: []messages.ContentPart{{
 		Type: "image_url", ImageURL: "https://example.invalid/frame.png", FileName: "frame.png",
 	}}}
-	images := inspectionTranscriptImages(result, nil)
+	images := turnui.InspectionTranscriptImages(result, nil)
 	if len(images) != 1 || !images[0].Inspection || images[0].Path != "" {
 		t.Fatalf("fallback inspection images = %#v", images)
 	}

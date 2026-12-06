@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"fmt"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnui"
 	"io"
 	"os"
 	"path/filepath"
@@ -78,7 +79,7 @@ func (m *replModel) approvalCallLines() []string {
 	if a == nil || a.index >= len(a.calls) {
 		return nil
 	}
-	return strings.Split(expandToolCall(a.calls[a.index]), "\n")
+	return strings.Split(turnui.ExpandToolCall(a.calls[a.index]), "\n")
 }
 
 // approvalCallBlock renders a call as a titled payload, "╭─ name" over "│ "
@@ -270,7 +271,7 @@ func (m *replModel) approvalPrompt(width int) string {
 	}
 	hints, hintsText := style.KeyHints(pairs...), style.KeyHintsText(pairs...)
 	const gap = "?  "
-	label := toolLabel(call)
+	label := turnui.ToolLabel(call)
 	if width > 0 {
 		budget := width - rw.StringWidth(prefix) - rw.StringWidth(gap) - rw.StringWidth(hintsText)
 		if budget < 0 {
@@ -282,7 +283,7 @@ func (m *replModel) approvalPrompt(width int) string {
 		}
 		label = ""
 		if budget > 0 {
-			label = rw.Truncate(toolLabel(call), budget, "…")
+			label = rw.Truncate(turnui.ToolLabel(call), budget, "…")
 		}
 	}
 	return style.Styled(prefix, "", "bold") + style.Escape(label) + gap + hints
@@ -563,7 +564,7 @@ func (r *managedREPL) captureClipboardToComposer() {
 	}
 	m.clipboardCapture = true
 	if !r.background(func() {
-		dir, err := attachmentCacheDir()
+		dir, err := turnui.AttachmentCacheDir()
 		var path string
 		if err == nil {
 			path, err = capture(r.work.ctx, dir)

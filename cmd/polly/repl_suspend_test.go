@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
 	"reflect"
 	"testing"
 
@@ -27,7 +28,7 @@ func (s suspendTrackingScreen) Resume() error {
 }
 
 func TestCtrlZRequestsSuspendWithoutChangingComposerState(t *testing.T) {
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	r.model.ed.SetText("unfinished draft")
 	r.model.hist.StartSearch()
 

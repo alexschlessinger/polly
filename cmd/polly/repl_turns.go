@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/host"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnui"
 	"time"
 
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/style"
@@ -18,13 +20,13 @@ import (
 
 // turnRunner executes one turn for the managed REPL: the prompt's turn on
 // the session behind turnUI, reporting through it.
-type turnRunner func(ctx context.Context, prompt string, turnUI TurnUI) error
+type turnRunner func(ctx context.Context, prompt string, turnUI turnui.TurnUI) error
 
 // wakeTabs asks the event loop to scan the tabs. Callable from any
 // goroutine; a wake already pending covers this one, since the scan looks at
 // every tab.
 func (r *managedREPL) wakeTabs() {
-	nudge(r.tabEvents)
+	host.Nudge(r.tabEvents)
 }
 
 // settleTabs handles what changed on any tab: a turn that returned settles
@@ -393,7 +395,7 @@ func (r *managedREPL) settleTurn(tab *replTab, err error) {
 	if !m.turnStarted.IsZero() {
 		m.lastElapsed = time.Since(m.turnStarted)
 	}
-	completion := turnfmt.Completion{Err: err, Elapsed: m.lastElapsed, ProgressSaved: err == nil || turnProgressSaved(err)}
+	completion := turnfmt.Completion{Err: err, Elapsed: m.lastElapsed, ProgressSaved: err == nil || turnui.TurnProgressSaved(err)}
 	if m.completion != nil {
 		completion = *m.completion
 		if err != nil {

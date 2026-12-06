@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"errors"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnui"
 	"strings"
 	"testing"
 	"time"
@@ -97,7 +99,7 @@ func TestLineTerminalFXRespectsTerminalGatingAndQuiet(t *testing.T) {
 	t.Setenv("REX_SESSION", "sess-1")
 	t.Setenv("TERM_PROGRAM", "ghostty")
 	var out, errBuf bytes.Buffer
-	ui := newLineTurnUIWithCapabilities(&Config{Quiet: true}, nil, outputCapabilities{columns: 80})
+	ui := newLineTurnUIWithCapabilities(&appconfig.Config{Quiet: true}, nil, turnui.OutputCapabilities{Columns: 80})
 	ui.writer, ui.errWriter = &out, &errBuf
 	ui.stderrTTY = true
 	ui.Start()
@@ -184,7 +186,7 @@ func TestLineOneShotSplitCalmLineAndSettledTrailer(t *testing.T) {
 	t.Run("split left/right anchors metadata and keeps dim settled trailer", func(t *testing.T) {
 		t.Setenv("TERM", "xterm-256color")
 		t.Setenv("NO_COLOR", "")
-		ui := newLineTurnUIWithCapabilities(&Config{}, nil, outputCapabilities{columns: 100})
+		ui := newLineTurnUIWithCapabilities(&appconfig.Config{}, nil, turnui.OutputCapabilities{Columns: 100})
 		var out, status bytes.Buffer
 		ui.writer, ui.errWriter = &out, &status
 		ui.stderrTTY = true
@@ -221,7 +223,7 @@ func TestLineOneShotSplitCalmLineAndSettledTrailer(t *testing.T) {
 		// keeping model, elapsed, tok/s, and cost pinned to the exact same columns.
 		bashCall := messages.ChatMessageToolCall{ID: "t1", Name: "bash", Arguments: `{"command":"go test ./cmd/polly"}`}
 		ui.AppendToolStart([]messages.ChatMessageToolCall{bashCall})
-		ui.memberActivity(messages.ChatMessageToolCall{ID: "wf", Name: "workflow_run"}, "w-review", "review")
+		ui.MemberActivity(messages.ChatMessageToolCall{ID: "wf", Name: "workflow_run"}, "w-review", "review")
 		ui.toolMu.Lock()
 		busyRows := ui.activityRowsLocked(false)
 		ui.toolMu.Unlock()
@@ -233,7 +235,7 @@ func TestLineOneShotSplitCalmLineAndSettledTrailer(t *testing.T) {
 		}
 
 		ui.AppendToolEnd(bashCall, "ok", time.Second, nil)
-		ui.finishMember("w-review", "done")
+		ui.FinishMember("w-review", "done")
 		ui.ShowWriting()
 		ui.toolMu.Lock()
 		writingRows := ui.activityRowsLocked(false)
@@ -356,7 +358,7 @@ func TestLineLiveRowDropsFieldsByPriority(t *testing.T) {
 	agg.SetParent(20000, 400, 400, false, false, turnfmt.Cost{USD: 0.12, Known: true})
 	agg.ParentGeneratingPause()
 
-	ui := newLineTurnUIWithCapabilities(&Config{}, nil, outputCapabilities{columns: 120})
+	ui := newLineTurnUIWithCapabilities(&appconfig.Config{}, nil, turnui.OutputCapabilities{Columns: 120})
 	ui.writer, ui.errWriter = &bytes.Buffer{}, &bytes.Buffer{}
 	ui.stderrTTY = true
 	ui.SetTurnModel("openai/gpt-5.4", "Fast")
@@ -409,7 +411,7 @@ func TestOneShotAsyncSpawnAgentDedupAndCleanSettlement(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("TERM", "xterm-256color")
 			t.Setenv("NO_COLOR", "1")
-			ui := newLineTurnUIWithCapabilities(&Config{}, nil, outputCapabilities{columns: 100})
+			ui := newLineTurnUIWithCapabilities(&appconfig.Config{}, nil, turnui.OutputCapabilities{Columns: 100})
 			var out, status bytes.Buffer
 			ui.writer, ui.errWriter = &out, &status
 			ui.stderrTTY = true
@@ -425,13 +427,13 @@ func TestOneShotAsyncSpawnAgentDedupAndCleanSettlement(t *testing.T) {
 			spawnResult := `{"task_name":"/root/audit_logs","member":"m-1"}`
 			ui.AppendToolStart([]messages.ChatMessageToolCall{spawn})
 
-			var child childActivity
+			var child turnui.ChildActivity
 			if tc.memberStartsBefore {
-				child = ui.memberActivity(messages.ChatMessageToolCall{}, "m-1", "audit logs")
+				child = ui.MemberActivity(messages.ChatMessageToolCall{}, "m-1", "audit logs")
 				ui.AppendToolEnd(spawn, spawnResult, 2*time.Millisecond, nil)
 			} else {
 				ui.AppendToolEnd(spawn, spawnResult, 2*time.Millisecond, nil)
-				child = ui.memberActivity(messages.ChatMessageToolCall{}, "m-1", "audit logs")
+				child = ui.MemberActivity(messages.ChatMessageToolCall{}, "m-1", "audit logs")
 			}
 			if child == nil {
 				t.Fatal("expected child activity for spawned member")
@@ -440,8 +442,8 @@ func TestOneShotAsyncSpawnAgentDedupAndCleanSettlement(t *testing.T) {
 			// A transient tool error inside the worker must not flash a red
 			// failure notice onto the parent's one-shot status line.
 			childTool := messages.ChatMessageToolCall{ID: "c-bash", Name: "bash", Arguments: `{"command":"rg nope"}`}
-			child.tools([]messages.ChatMessageToolCall{childTool})
-			child.toolEnd(childTool, "exit status 1", 10*time.Millisecond, errors.New("exit status 1"))
+			child.Tools([]messages.ChatMessageToolCall{childTool})
+			child.ToolEnd(childTool, "exit status 1", 10*time.Millisecond, errors.New("exit status 1"))
 
 			ui.toolMu.Lock()
 			if got := len(ui.activity.launches); got != 1 {
@@ -460,7 +462,7 @@ func TestOneShotAsyncSpawnAgentDedupAndCleanSettlement(t *testing.T) {
 			}
 			ui.toolMu.Unlock()
 
-			ui.finishMember("m-1", "done")
+			ui.FinishMember("m-1", "done")
 			ui.AppendAssistantText("all good")
 			ui.FinishTextTurn()
 			ui.CompleteTurn(turnfmt.Completion{Reason: messages.StopReasonEndTurn, Elapsed: time.Second})
@@ -496,7 +498,7 @@ func TestLineTerminalFXLeavesTheTitleAloneUnderScreen(t *testing.T) {
 // A worker that ends before its spawn_agent call reports back stays ended:
 // the call's result names a member already settled.
 func TestLineSpawnEndKeepsASettledWorkerSettled(t *testing.T) {
-	ui := newLineTurnUIWithCapabilities(&Config{}, nil, outputCapabilities{columns: 100})
+	ui := newLineTurnUIWithCapabilities(&appconfig.Config{}, nil, turnui.OutputCapabilities{Columns: 100})
 	var out, status bytes.Buffer
 	ui.writer, ui.errWriter = &out, &status
 	ui.Start()
@@ -505,8 +507,8 @@ func TestLineSpawnEndKeepsASettledWorkerSettled(t *testing.T) {
 	early := messages.ChatMessageToolCall{ID: "s1", Name: "spawn_agent", Arguments: `{"label":"early"}`}
 	late := messages.ChatMessageToolCall{ID: "s2", Name: "spawn_agent", Arguments: `{"label":"late"}`}
 	ui.AppendToolStart([]messages.ChatMessageToolCall{early, late})
-	ui.memberActivity(early, "m-1", "early")
-	ui.finishMember("m-1", "failed")
+	ui.MemberActivity(early, "m-1", "early")
+	ui.FinishMember("m-1", "failed")
 	ui.AppendToolEnd(early, `{"member":"m-1"}`, time.Millisecond, nil)
 	ui.AppendToolEnd(late, `{"member":"m-2"}`, time.Millisecond, nil)
 

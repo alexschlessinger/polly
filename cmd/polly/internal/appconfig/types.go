@@ -1,10 +1,10 @@
-package main
+package appconfig
 
 import (
 	"time"
 
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnfmt"
 	"github.com/alexschlessinger/pollytool/llm"
-	"github.com/alexschlessinger/pollytool/llm/replay"
 )
 
 // Settings are the per-session settings: the values a session stores in its
@@ -34,14 +34,38 @@ type Settings struct {
 }
 
 // clone returns a copy that shares no slices with s.
-func (s Settings) clone() Settings {
+func (s Settings) Clone() Settings {
 	s.SkillDirs = append([]string(nil), s.SkillDirs...)
 	return s
 }
 
 // agentConfig is the agent run configuration the settings decide: the
 // iteration cap and per-tool timeout. Callers add the run-specific fields.
-func (s Settings) agentConfig() llm.AgentConfig {
+
+// ContextLimit resolves the configured limit before the room a request keeps
+// for its reply: the agent clamps it to the model's window.
+func (s *Settings) ContextLimit(window int) int {
+	if !s.AutoMaxContext {
+		return s.MaxHistoryTokens
+	}
+	if window > 0 {
+		return window
+	}
+	return DefaultContextBudget
+}
+
+// RequestBudget is how a request on a model with caps is sized, as the
+// agent clamps it.
+func (s *Settings) RequestBudget(caps llm.ModelCapabilities) turnfmt.BudgetDetails {
+	window := caps.ContextWindow()
+	req := &llm.CompletionRequest{Model: s.Model, MaxTokens: s.MaxTokens, MaxContextTokens: s.ContextLimit(window)}
+	if prepared, _, err := llm.PrepareCapabilities(req, caps, false); err == nil {
+		req = prepared
+	}
+	return turnfmt.BudgetDetails{Window: window, Input: req.MaxContextTokens, Response: req.MaxTokens}
+}
+
+func (s Settings) AgentConfig() llm.AgentConfig {
 	return llm.AgentConfig{MaxIterations: s.MaxIterations, ToolTimeout: s.ToolTimeout, CompactionModel: s.CompactModel}
 }
 
@@ -56,7 +80,7 @@ type Config struct {
 	SwarmDirectory                   string
 	SwarmApplyTimeout                time.Duration
 	Launch                           Settings
-	flagTracker                      *flagTracker
+	FlagTracker                      *FlagTracker
 
 	// Runtime configuration
 	Timeout       time.Duration
@@ -93,7 +117,7 @@ type Config struct {
 	// activeTheme is the selection the startup apply resolved (see theme.go).
 	// The managed REPL only receives *Config, so this is how the reload
 	// watcher finds the same file to stat.
-	activeTheme themeSelection
+	ActiveTheme ThemeSelection
 
 	// Setup opens the setup form at TUI start: --setup, or a first run with
 	// nothing configured (decided in runConversation).
@@ -105,7 +129,7 @@ type Config struct {
 	// Management is the context-management flag given instead of a prompt
 	// (nil for a conversation); ManagementArg names its context when the
 	// flag takes one.
-	Management    *managementFlag
+	Management    *ManagementFlag
 	ManagementArg string
 
 	// Input/Output configuration
@@ -122,11 +146,8 @@ type Config struct {
 	ShotScript string
 	ShotSize   string
 	// ShotFixture is the fixture a shot run seeds sessions from and plays
-	// model turns from (see shot_fixture.go); shotFixture and shotBus are
-	// its loaded form and the signal bus its turns share with the script.
+	// model turns from.
 	ShotFixture string
-	shotFixture *shotFixture
-	shotBus     *replay.Bus
 
 	// Temporary storage for command line tools (before conversion to ActiveTools)
 	Tools []string
@@ -136,18 +157,18 @@ type Config struct {
 
 	// Backend runs turns in a control daemon instead of this process (see
 	// backend_config.go); its zero value is the in-process engine.
-	Backend backendConfig
+	Backend BackendConfig
 }
 
 // backgroundSnapshot returns an isolated shallow copy of Config with cloned
 // Launch settings and slices so background workers never race with event-loop
 // mutations (e.g. BaseURL, Launch defaults, or activeTheme).
-func (c *Config) backgroundSnapshot() *Config {
+func (c *Config) BackgroundSnapshot() *Config {
 	if c == nil {
 		return &Config{}
 	}
 	cp := *c
-	cp.Launch = c.Launch.clone()
+	cp.Launch = c.Launch.Clone()
 	cp.DenyPaths = append([]string(nil), c.DenyPaths...)
 	cp.WritePaths = append([]string(nil), c.WritePaths...)
 	cp.ReadPaths = append([]string(nil), c.ReadPaths...)

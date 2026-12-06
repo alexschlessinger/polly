@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnui"
 	"strings"
 	"testing"
 	"time"
@@ -50,7 +51,7 @@ func TestReopenedAgentClosesOnLeavingButKeepsUserWork(t *testing.T) {
 				child.model.ed.SetText("one more question")
 			case "followup":
 				child.model.beginTurn("one more question")
-				r.startTurn(context.Background(), "one more question", func(context.Context, string, TurnUI) error { return nil })
+				r.startTurn(context.Background(), "one more question", func(context.Context, string, turnui.TurnUI) error { return nil })
 				settleUntil(t, r, settled(child))
 			}
 			r.runParent()

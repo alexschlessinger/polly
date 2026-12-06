@@ -3,6 +3,7 @@
 package main
 
 import (
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnui"
 	"path/filepath"
 	"syscall"
 	"testing"
@@ -18,7 +19,7 @@ func TestPrepareImageForUploadRejectsFIFOWithoutBlocking(t *testing.T) {
 	}
 	done := make(chan error, 1)
 	go func() {
-		_, err := prepareImageForUpload(path)
+		_, err := turnui.PrepareImageForUpload(path)
 		done <- err
 	}()
 	select {

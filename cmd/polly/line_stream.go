@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"fmt"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnui"
 	"io"
 	"os"
 	"strings"
@@ -129,7 +130,7 @@ func (ui *lineTurnUI) answerSizeLocked() (int, int) {
 	if ui.size != nil {
 		return ui.size(true)
 	}
-	columns, rows := max(2, ui.capabilities.columns), 24
+	columns, rows := max(2, ui.capabilities.Columns), 24
 	if w, h, err := term.GetSize(int(os.Stdout.Fd())); err == nil {
 		if w > 0 {
 			columns = w
@@ -185,7 +186,7 @@ type lineStream struct {
 // lineCellsOutput renders one line-frontend row. colors carries both the
 // go/no-go decision (NO_COLOR, raw surfaces) and the color depth, so the
 // streaming writer agrees with renderLineMarkdown and the stderr status writer.
-func lineCellsOutput(cells []cellui.Cell, colors lineColorCapabilities) string {
+func lineCellsOutput(cells []cellui.Cell, colors turnui.LineColorCapabilities) string {
 	var out bytes.Buffer
 	appendANSIStyledCells(&out, cells, colors)
 	return out.String()
@@ -237,7 +238,7 @@ func (s *lineStream) emit(ui *lineTurnUI, doc *markdown.Document, start, end, wi
 			}
 			continue
 		}
-		fmt.Fprint(ui.writer, "\r", lineCellsOutput(cells, ui.capabilities.lineColors()), "\n")
+		fmt.Fprint(ui.writer, "\r", lineCellsOutput(cells, ui.capabilities.LineColors()), "\n")
 		ui.contentPrinted, ui.endsWithNewline = true, true
 	}
 	s.committed = end
@@ -311,7 +312,7 @@ func (s *lineStream) draw(ui *lineTurnUI, force bool) {
 		if index, _ := lineImageMarker(cells, len(images)); index >= 0 {
 			continue
 		}
-		answer = append(answer, lineCellsOutput(cells, ui.capabilities.lineColors()))
+		answer = append(answer, lineCellsOutput(cells, ui.capabilities.LineColors()))
 	}
 	s.frame.write(ui.writer, answer)
 	if len(footer) > 0 {

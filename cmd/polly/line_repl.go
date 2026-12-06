@@ -5,6 +5,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/host"
 	"io"
 	"os"
 	"strings"
@@ -24,7 +26,7 @@ func (s *syncLineWriter) Write(p []byte) (int, error) {
 	return s.w.Write(p)
 }
 
-func runFallbackREPL(ctx context.Context, config *Config, state *conversationState) error {
+func runFallbackREPL(ctx context.Context, config *appconfig.Config, state *conversationState) error {
 	storageWork := newREPLWork()
 	defer storageWork.close()
 	reader := bufio.NewReader(os.Stdin)
@@ -72,7 +74,7 @@ func runFallbackREPL(ctx context.Context, config *Config, state *conversationSta
 		_ = commandCtx.replyLine(label + " started")
 		return nil
 	}
-	if canPromptOnStdin() {
+	if host.CanPromptOnStdin() {
 		commandCtx.readInput = func(prompt string) (string, error) {
 			if _, err := fmt.Fprint(errWriter, prompt); err != nil {
 				return "", err
@@ -144,7 +146,7 @@ func drainSandboxWarningsToWriter(w io.Writer, state *conversationState) {
 	}
 }
 
-func writeFallbackSandboxNotice(w io.Writer, config *Config, state *conversationState) {
+func writeFallbackSandboxNotice(w io.Writer, config *appconfig.Config, state *conversationState) {
 	if config == nil || config.Quiet {
 		return
 	}
@@ -184,7 +186,7 @@ func (r *fallbackLineReader) read(ctx context.Context) (string, error) {
 		ch = make(chan fallbackLineResult, 1)
 		r.pending = ch
 		go func(reader *bufio.Reader, out chan fallbackLineResult) {
-			line, err := readLine(reader)
+			line, err := host.ReadLine(reader)
 			out <- fallbackLineResult{line: line, err: err}
 		}(r.reader, ch)
 	}

@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"fmt"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnui"
 	"regexp"
 	"slices"
 	"strconv"
@@ -99,7 +101,7 @@ func lineStreamTestUI(t *testing.T, quiet, noColor bool, columns, height *int) (
 		t.Setenv("NO_COLOR", "")
 	}
 	out := new(bytes.Buffer)
-	ui := newLineTurnUIWithCapabilities(&Config{Quiet: quiet}, nil, outputCapabilities{surface: outputSurfaceLineANSI, columns: *columns, noColor: noColor})
+	ui := newLineTurnUIWithCapabilities(&appconfig.Config{Quiet: quiet}, nil, turnui.OutputCapabilities{Surface: turnui.OutputSurfaceLineANSI, Columns: *columns, NoColor: noColor})
 	ui.writer, ui.errWriter = out, out
 	ui.interactive = true // Exercise fallback REPL notice and trailer rendering.
 	ui.stdoutTTY, ui.stderrTTY, ui.sameTerminal = true, true, true
@@ -226,7 +228,7 @@ func TestLineSourceClippingPreservesTheSharedMarkdownWalker(t *testing.T) {
 		rows, _ := doc.Render(0, len(source), 1000)
 		var parts []string
 		for _, row := range rows {
-			parts = append(parts, lineCellsOutput(row, lineColorCapabilities{}))
+			parts = append(parts, lineCellsOutput(row, turnui.LineColorCapabilities{}))
 		}
 		want, _, _ := markdown.RenderWithLocalImages(source, "", false)
 		if got := strings.Join(parts, "\n"); got != plainStyledText(want) {
@@ -283,14 +285,14 @@ func TestFitPrefixCutsCodeAtLineStartsAndSharesHighlight(t *testing.T) {
 	}
 	var head, tail []string
 	for _, row := range must2(doc.Render(0, cut, 80)) {
-		head = append(head, lineCellsOutput(row, lineColorCapabilities{}))
+		head = append(head, lineCellsOutput(row, turnui.LineColorCapabilities{}))
 	}
 	for _, row := range must2(doc.Render(cut, len(src), 80)) {
-		tail = append(tail, lineCellsOutput(row, lineColorCapabilities{}))
+		tail = append(tail, lineCellsOutput(row, turnui.LineColorCapabilities{}))
 	}
 	var full []string
 	for _, row := range must2(doc.Render(0, len(src), 80)) {
-		full = append(full, lineCellsOutput(row, lineColorCapabilities{}))
+		full = append(full, lineCellsOutput(row, turnui.LineColorCapabilities{}))
 	}
 	if got := append(head, tail...); !slices.Equal(got, full) {
 		t.Fatalf("clipped code = %q, want %q", got, full)
@@ -328,7 +330,7 @@ func TestLineStreamingImagesCommitOnce(t *testing.T) {
 	ui, out := lineStreamTestUI(t, true, false, &columns, &height)
 	ui.imageBaseDir = t.TempDir()
 	writeImageFixture(t, ui.imageBaseDir+"/chart.png", 8, 4)
-	ui.capabilities.imageProtocol = termimg.ProtocolKitty
+	ui.capabilities.ImageProtocol = termimg.ProtocolKitty
 	ui.AppendAssistantText("![chart](chart.png)")
 	paintLineStream(ui)
 	paintLineStream(ui)
@@ -382,7 +384,7 @@ func TestLineStreamingApprovalDefersTextAndNotices(t *testing.T) {
 }
 
 func TestLineCompletionRejectsLateCallbacks(t *testing.T) {
-	ui, out, status := activityTestUI(t, true, &Config{})
+	ui, out, status := activityTestUI(t, true, &appconfig.Config{})
 	ui.AppendAssistantText("answer")
 	ui.FinishTextTurn()
 	ui.CompleteTurn(turnfmt.Completion{})
@@ -399,10 +401,10 @@ func TestLineCompletionRejectsLateCallbacks(t *testing.T) {
 }
 
 func TestPrintedImagePreviewsStayOffStdout(t *testing.T) {
-	ui, out, status := activityTestUI(t, true, &Config{})
+	ui, out, status := activityTestUI(t, true, &appconfig.Config{})
 	path := t.TempDir() + "/image.png"
 	writeImageFixture(t, path, 8, 4)
-	ui.stderrCaps = outputCapabilities{surface: outputSurfaceLineANSI, imageProtocol: termimg.ProtocolKitty, columns: 80}
+	ui.stderrCaps = turnui.OutputCapabilities{Surface: turnui.OutputSurfaceLineANSI, ImageProtocol: termimg.ProtocolKitty, Columns: 80}
 	ui.AppendToolMedia(messages.ChatMessageToolCall{}, []style.Image{{Path: path, Alt: "inspected", Width: 8, Height: 4, Inspection: true}})
 	if strings.Count(status.String(), "\x1b_Ga=T") != 1 {
 		t.Fatal("inspection did not display its preview")
@@ -440,12 +442,12 @@ func TestLineFooterFittingProtectsOutcomeAndElapsed(t *testing.T) {
 }
 
 func TestNarrowLiveAgentsShowAggregateStatus(t *testing.T) {
-	ui, _, _ := activityTestUI(t, false, &Config{})
+	ui, _, _ := activityTestUI(t, false, &appconfig.Config{})
 	ui.activity.caps = lineStatusCapabilities{live: true, columns: 24}
 	call := messages.ChatMessageToolCall{ID: "a", Name: "spawn_agent", Arguments: `{"label":"a very long description for the child"}`}
 	ui.AppendToolStart([]messages.ChatMessageToolCall{call})
-	child := ui.childActivity(call)
-	child.phase(turnfmt.StateThinking)
+	child := ui.ChildActivity(call)
+	child.Phase(turnfmt.StateThinking)
 	ui.toolMu.Lock()
 	rows := ui.activityRowsLocked(false)
 	ui.toolMu.Unlock()
@@ -455,7 +457,7 @@ func TestNarrowLiveAgentsShowAggregateStatus(t *testing.T) {
 }
 
 func TestSeparateTerminalsDoNotShareCursorOrWhitespace(t *testing.T) {
-	ui, out, status := activityTestUI(t, true, &Config{})
+	ui, out, status := activityTestUI(t, true, &appconfig.Config{})
 	ui.stdoutTTY, ui.sameTerminal = true, false
 	ui.AppendAssistantText("partial")
 	ui.AppendWarning("independent")

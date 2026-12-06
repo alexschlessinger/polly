@@ -5,19 +5,23 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/host"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnui"
 	"os"
 	"strings"
 
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/panes"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/sessiontree"
 	"github.com/alexschlessinger/pollytool/internal/log"
+	"github.com/alexschlessinger/pollytool/llm/replay"
 	"github.com/alexschlessinger/pollytool/messages"
 	"github.com/alexschlessinger/pollytool/sessions"
 	"github.com/urfave/cli/v3"
 )
 
 func getCommand() *cli.Command {
-	return newRootCommand(
+	return appconfig.NewRootCommand(
 		runCommand,
 		benchCommand(),
 		embedCommand(),
@@ -49,16 +53,16 @@ func exitMainError(err error) {
 	// session, store, and terminal defers all run before the process exits.
 	// Do not render that expected shutdown as a generic command error.
 	code, report := 1, err
-	var ee *exitError
-	if signalCode, remaining, ok := splitSignalError(err); ok {
+	var ee *turnui.ExitError
+	if signalCode, remaining, ok := host.SplitSignalError(err); ok {
 		code, report = signalCode, remaining
 	} else if errors.As(err, &ee) {
-		code, report = ee.code, ee.err
+		code, report = ee.Code, ee.Err
 	}
 	if report != nil {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", report)
 	}
-	cleanupAndExit(code)
+	host.CleanupAndExit(code)
 }
 
 // normalizeCommandArgs treats the leading ask command exactly like -p,
@@ -68,12 +72,13 @@ func normalizeCommandArgs(args []string) []string {
 		args = append([]string(nil), args...)
 		args[1] = "-p"
 	}
-	return normalizeOptionalValueFlags(args)
+	return appconfig.NormalizeOptionalValueFlags(args)
 }
 
 type commandRunner struct {
 	conversationOpener
 	controlBackend *remoteBackend
+	shot           *loadedShotFixture
 	ctx            context.Context
 	contextID      string
 	// autoContext marks a generated REPL context name (no -c given): its
@@ -81,15 +86,8 @@ type commandRunner struct {
 	autoContext bool
 }
 
-type conversationMode int
-
-const (
-	conversationModeOneShot conversationMode = iota
-	conversationModeREPL
-)
-
 type conversationInput struct {
-	mode   conversationMode
+	mode   turnui.ConversationMode
 	prompt string
 	// attached holds stdin piped alongside a prompt, sent after it.
 	attached []messages.ContentPart
@@ -99,7 +97,7 @@ type conversationInput struct {
 }
 
 func newCommandRunner(ctx context.Context, cmd *cli.Command) (*commandRunner, error) {
-	config := parseConfig(cmd)
+	config := appconfig.ParseConfig(cmd)
 
 	log.InitLogger(config.Debug)
 
@@ -107,17 +105,18 @@ func newCommandRunner(ctx context.Context, cmd *cli.Command) (*commandRunner, er
 	if config.UseLastContext {
 		contextID = ""
 	}
+	var shot *loadedShotFixture
 	if config.ShotFixture != "" {
-		launch, err := loadShotFixture(config)
-		if err != nil {
+		var err error
+		if shot, err = loadShotFixture(config); err != nil {
 			return nil, err
 		}
-		if launch != "" {
-			contextID = launch
+		if shot.launch != "" {
+			contextID = shot.launch
 		}
 	}
 
-	if err := validateBackendConfig(cmd, config); err != nil {
+	if err := appconfig.ValidateBackendConfig(cmd, config); err != nil {
 		return nil, err
 	}
 	// An interactive REPL with no context gets a generated, disk-backed one so
@@ -129,7 +128,7 @@ func newCommandRunner(ctx context.Context, cmd *cli.Command) (*commandRunner, er
 	var convBackend conversationBackend
 	var sessionStore sessions.SessionStore
 	var err error
-	if config.Backend.enabled() {
+	if config.Backend.Enabled() {
 		// Every session is the backend's, read over its socket.
 		if backend, err = newRemoteBackend(config); err != nil {
 			return nil, err
@@ -163,15 +162,16 @@ func newCommandRunner(ctx context.Context, cmd *cli.Command) (*commandRunner, er
 			return nil, closeStartup(err)
 		}
 	}
-	if config.shotFixture != nil {
-		if err := seedShotFixture(ctx, sessionStore, config); err != nil {
+	if shot != nil && shot.fixture != nil {
+		if err := seedShotFixture(ctx, sessionStore, config, shot.fixture); err != nil {
 			return nil, closeStartup(err)
 		}
 	}
 
 	return &commandRunner{
-		conversationOpener: conversationOpener{config: config, llmClient: newLLMRouter(), sessionStore: sessionStore, cmd: cmd, backend: convBackend},
+		conversationOpener: conversationOpener{config: config, llmClient: appconfig.NewLLMRouter(), sessionStore: sessionStore, cmd: cmd, backend: convBackend},
 		controlBackend:     backend,
+		shot:               shot,
 		ctx:                ctx,
 		contextID:          contextID,
 		autoContext:        autoContext,
@@ -194,10 +194,10 @@ func (r *commandRunner) openNew(ctx context.Context, contextID string, autoConte
 		// checks as it is reached.
 		return state, nil
 	}
-	if err := missingKeyError(r.llmClient, state.settings.Model, r.config.BaseURL); err != nil {
+	if err := appconfig.MissingKeyError(r.llmClient, state.settings.Model, r.config.BaseURL); err != nil {
 		return nil, errors.Join(err, state.Close())
 	}
-	if err := loginRequiredError(r.llmClient, state.settings.Model); err != nil {
+	if err := appconfig.LoginRequiredError(r.llmClient, state.settings.Model); err != nil {
 		return nil, errors.Join(err, state.Close())
 	}
 	return state, nil
@@ -207,12 +207,12 @@ func (r *commandRunner) openNew(ctx context.Context, contextID string, autoConte
 // interactive REPL with no context of its own: the same mode selection the
 // conversation makes later, minus a context-management flag. Only those runs
 // get an auto-generated persistent context.
-func wantsAutoREPLContext(config *Config) bool {
+func wantsAutoREPLContext(config *appconfig.Config) bool {
 	if needsFileStore(config, "") {
 		return false
 	}
-	mode, err := selectConversationMode(config, hasStdinData())
-	return err == nil && mode == conversationModeREPL
+	mode, err := selectConversationMode(config, host.HasStdinData())
+	return err == nil && mode == turnui.ConversationModeREPL
 }
 
 func (r *commandRunner) Run() (retErr error) {
@@ -230,7 +230,7 @@ func (r *commandRunner) Run() (retErr error) {
 	if b := r.config.Backend; b.Attach || b.Stop {
 		return r.runAttachOrStop()
 	}
-	if err := validateSandboxFlagCombination(r.cmd, r.config); err != nil {
+	if err := appconfig.ValidateSandboxFlagCombination(r.cmd, r.config); err != nil {
 		return err
 	}
 
@@ -251,8 +251,8 @@ func (r *commandRunner) Run() (retErr error) {
 	return r.runConversation()
 }
 
-func (r *commandRunner) runManagement(op *managementFlag, name string) error {
-	switch op.name {
+func (r *commandRunner) runManagement(op *appconfig.ManagementFlag, name string) error {
+	switch op.Name {
 	case "reset":
 		return handleResetContext(r.ctx, r.sessionStore, r.config, r.cmd, name)
 	case "list":
@@ -272,11 +272,11 @@ func (r *commandRunner) runManagement(op *managementFlag, name string) error {
 	case "export":
 		return handleExportContext(r.ctx, r.sessionStore, name, r.cmd.Bool("artifacts"))
 	case "login":
-		return handleLoginFlag(r.ctx, name, r.cmd.Bool("device"))
+		return appconfig.HandleLoginFlag(r.ctx, name, r.cmd.Bool("device"))
 	case "logout":
-		return handleLogoutFlag(name)
+		return appconfig.HandleLogoutFlag(name)
 	default:
-		return fmt.Errorf("unknown management command: %s", op.name)
+		return fmt.Errorf("unknown management command: %s", op.Name)
 	}
 }
 
@@ -303,7 +303,7 @@ func (r *commandRunner) runAttachOrStop() error {
 		}
 		name = last
 	}
-	signalCtx, cancel := setupSignalHandling(ctx)
+	signalCtx, cancel := host.SetupSignalHandling(ctx)
 	defer cancel()
 	if b.Stop {
 		return r.controlBackend.stopSession(ctx, name, os.Stdout)
@@ -326,7 +326,7 @@ func runCommand(ctx context.Context, cmd *cli.Command) error {
 // shot run.
 func (r *commandRunner) runConversation() (retErr error) {
 	ctx, config := r.ctx, r.config
-	input, err := resolveConversationInput(config)
+	input, err := resolveConversationInputWithShot(config, r.shot)
 	if err != nil {
 		return err
 	}
@@ -335,7 +335,7 @@ func (r *commandRunner) runConversation() (retErr error) {
 	// display contract and the REPL flavor cannot disagree. A shot run plays a
 	// script and writes PNGs, so it paints the managed TUI without a tty.
 	managedREPL := supportsManagedREPL() || input.script != nil
-	interactive := input.mode == conversationModeREPL && input.script == nil
+	interactive := input.mode == turnui.ConversationModeREPL && input.script == nil
 	if config.Setup && !interactive {
 		return fmt.Errorf("--setup asks questions in the terminal: run polly --setup without a prompt or piped input, or pass --model, --effort, --theme and --sandbox or --nosandbox to save without them")
 	}
@@ -343,24 +343,24 @@ func (r *commandRunner) runConversation() (retErr error) {
 	// launch's resolved settings. A shot run never takes it implicitly: its
 	// input is a script, and a form would swallow it, so an unconfigured run
 	// captures polly's defaults instead.
-	firstRun := !config.Setup && interactive && firstRunPending()
-	if (config.Setup || firstRun) && setupFlagsComplete(r.cmd) {
+	firstRun := !config.Setup && interactive && appconfig.FirstRunPending()
+	if (config.Setup || firstRun) && appconfig.SetupFlagsComplete(r.cmd) {
 		// A command line naming every default is setup without a form:
 		// --setup saves it and exits, and a first run saves it and goes on.
 		if config.Setup {
-			return saveSetupFromFlags(config, r.llmClient, os.Stdout)
+			return appconfig.SaveSetupFromFlags(config, r.llmClient, os.Stdout)
 		}
-		if err := saveSetupFromFlags(config, r.llmClient, os.Stderr); err != nil {
+		if err := appconfig.SaveSetupFromFlags(config, r.llmClient, os.Stderr); err != nil {
 			return err
 		}
 	} else if (config.Setup || firstRun) && !managedREPL {
 		// Without the TUI the questions are asked one line at a time, before
 		// anything opens, so the answers are this launch's settings too. A
 		// non-terminal has nobody to answer them.
-		if !terminalFD(int(os.Stdin.Fd())) || !terminalFD(int(os.Stdout.Fd())) {
+		if !host.TerminalFD(int(os.Stdin.Fd())) || !host.TerminalFD(int(os.Stdout.Fd())) {
 			return fmt.Errorf("setup asks questions in the terminal: run polly --setup in one, or pass --model, --effort, --theme and --sandbox or --nosandbox to save without them")
 		}
-		if err := runTextSetup(ctx, config, r.llmClient, os.Stdin, os.Stdout); err != nil {
+		if err := appconfig.RunTextSetup(ctx, config, r.llmClient, os.Stdin, os.Stdout); err != nil {
 			return err
 		}
 	} else {
@@ -368,23 +368,23 @@ func (r *commandRunner) runConversation() (retErr error) {
 		// stands aside for it (see openNew).
 		config.Setup = config.Setup || firstRun
 	}
-	r.outputCapabilities = outputCapabilitiesForRun(input.mode, managedREPL)
+	r.outputCapabilities = turnui.OutputCapabilitiesForRun(input.mode, managedREPL)
 	if input.script != nil {
 		// The frame is laid out for the scripted size, so width-dependent
 		// display decisions follow it instead of an absent terminal.
-		r.outputCapabilities.columns = input.script.width
+		r.outputCapabilities.Columns = input.script.width
 	}
 	r.displayContract = displayContractFor(r.outputCapabilities)
 	// The theme is applied here, once: it rewrites the process-global color
 	// table every surface resolves through, and both frontends read it. A bad
 	// theme is a notice, never a startup failure.
-	applyStartupTheme(config, os.Stderr)
+	appconfig.ApplyStartupTheme(config, os.Stderr)
 
 	// Set up signal handling
-	signalCtx, cancelSignal := setupSignalHandling(ctx)
+	signalCtx, cancelSignal := host.SetupSignalHandling(ctx)
 	defer cancelSignal()
 
-	if input.mode == conversationModeREPL && managedREPL {
+	if input.mode == turnui.ConversationModeREPL && managedREPL {
 		// A backend session whose turn runs elsewhere opens to follow it.
 		r.followRunning = true
 		// Each session's lease context parents that session's turns and ends
@@ -423,7 +423,7 @@ func (r *commandRunner) runConversation() (retErr error) {
 	defer cancelRun()
 
 	switch input.mode {
-	case conversationModeOneShot:
+	case turnui.ConversationModeOneShot:
 		drainSandboxWarningsToWriter(os.Stderr, state)
 		defer drainSandboxWarningsToWriter(os.Stderr, state)
 		schema, err := loadSchemaFile(config.SchemaPath)
@@ -437,15 +437,15 @@ func (r *commandRunner) runConversation() (retErr error) {
 		turnUI := newLineTurnUIWithCapabilities(config, bufio.NewReader(os.Stdin), state.outputCapabilities)
 		code, err := executeTurnWithUserMessage(ctx, config, state, userMsg, schema, nil, turnUI, false)
 		if err != nil {
-			return &exitError{code: code, err: err}
+			return &turnui.ExitError{Code: code, Err: err}
 		}
 		if code != 0 {
 			// Output completed; the code alone signals an incomplete outcome
 			// (e.g. truncation -> 2) with no error message to print.
-			return &exitError{code: code}
+			return &turnui.ExitError{Code: code}
 		}
 		return nil
-	case conversationModeREPL:
+	case turnui.ConversationModeREPL:
 		replErr := runFallbackREPL(ctx, config, state)
 		if r.autoContext {
 			if err := discardUnusedAutoContext(ctx, state); replErr == nil && err != nil {
@@ -516,40 +516,44 @@ func (r *commandRunner) openFirstWorkspace(ctx context.Context) (openResult, err
 	return res, nil
 }
 
-func selectConversationMode(config *Config, stdinAvailable bool) (conversationMode, error) {
+func selectConversationMode(config *appconfig.Config, stdinAvailable bool) (turnui.ConversationMode, error) {
 	// A shot script is the REPL's input, so it decides the mode before anything
 	// asks about a prompt or a pipe: stdin may be the script itself.
 	if config.ShotScript != "" {
 		if config.PromptSet {
-			return conversationModeREPL, errors.New("--shot-script plays its own input: drop --prompt")
+			return turnui.ConversationModeREPL, errors.New("--shot-script plays its own input: drop --prompt")
 		}
 	} else if config.PromptSet || stdinAvailable {
-		return conversationModeOneShot, nil
+		return turnui.ConversationModeOneShot, nil
 	}
 
 	if err := validateREPLConfig(config); err != nil {
-		return conversationModeOneShot, err
+		return turnui.ConversationModeOneShot, err
 	}
 
-	return conversationModeREPL, nil
+	return turnui.ConversationModeREPL, nil
 }
 
-func resolveConversationInput(config *Config) (conversationInput, error) {
-	stdinAvailable := hasStdinData()
+func resolveConversationInput(config *appconfig.Config) (conversationInput, error) {
+	return resolveConversationInputWithShot(config, nil)
+}
+
+func resolveConversationInputWithShot(config *appconfig.Config, shot *loadedShotFixture) (conversationInput, error) {
+	stdinAvailable := host.HasStdinData()
 	mode, err := selectConversationMode(config, stdinAvailable)
 	if err != nil {
 		return conversationInput{}, err
 	}
 
 	switch mode {
-	case conversationModeOneShot:
-		input := conversationInput{mode: conversationModeOneShot, prompt: config.Prompt}
+	case turnui.ConversationModeOneShot:
+		input := conversationInput{mode: turnui.ConversationModeOneShot, prompt: config.Prompt}
 		if !stdinAvailable {
 			return input, nil
 		}
 		// Piped stdin is the prompt when none is given, and otherwise the
 		// material the prompt is about: git diff | polly ask "explain this".
-		piped, err := readFromStdin()
+		piped, err := host.ReadFromStdin()
 		if err != nil {
 			return conversationInput{}, err
 		}
@@ -559,8 +563,8 @@ func resolveConversationInput(config *Config) (conversationInput, error) {
 			input.attached = []messages.ContentPart{pipedInputPart(piped)}
 		}
 		return input, nil
-	case conversationModeREPL:
-		input := conversationInput{mode: conversationModeREPL}
+	case turnui.ConversationModeREPL:
+		input := conversationInput{mode: turnui.ConversationModeREPL}
 		if config.ShotScript != "" {
 			// The script is the input, so nothing is read from stdin here:
 			// stdin may be the script itself.
@@ -568,7 +572,12 @@ func resolveConversationInput(config *Config) (conversationInput, error) {
 			if err != nil {
 				return conversationInput{}, err
 			}
-			if input.script, err = loadHeadlessRun(config.ShotScript, width, height, config.shotFixture, config.shotBus); err != nil {
+			var fixture *shotFixture
+			var bus *replay.Bus
+			if shot != nil {
+				fixture, bus = shot.fixture, shot.bus
+			}
+			if input.script, err = loadHeadlessRun(config.ShotScript, width, height, fixture, bus); err != nil {
 				return conversationInput{}, err
 			}
 		}
@@ -578,7 +587,7 @@ func resolveConversationInput(config *Config) (conversationInput, error) {
 	}
 }
 
-func validateREPLConfig(config *Config) error {
+func validateREPLConfig(config *appconfig.Config) error {
 	var rejected []string
 	if len(config.Files) > 0 {
 		rejected = append(rejected, "--file")
@@ -625,7 +634,7 @@ func runPaneProxy(socket, token string) error {
 	err := panes.RunProxy(socket, token)
 	var se *panes.SignalError
 	if errors.As(err, &se) {
-		return &shutdownSignal{signal: se.Signal}
+		return &host.ShutdownSignal{Signal: se.Signal}
 	}
 	return err
 }

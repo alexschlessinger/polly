@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -136,7 +137,7 @@ func TestSwarmDisplayRefreshDoesNotWakeMembers(t *testing.T) {
 func TestOpenFailsWhenSwarmFormatUnsupported(t *testing.T) {
 	r := newTabTestREPL(t, testOpenMemoryStore(t, nil), "parent-work")
 	state := r.state
-	state.settings = Settings{Model: "test/model", MaxTokens: 128, MaxIterations: 10}
+	state.settings = appconfig.Settings{Model: "test/model", MaxTokens: 128, MaxIterations: 10}
 	state.toolRegistry = tools.NewToolRegistry(nil, tools.WithNativeTools(), tools.WithUnsafeNoSandbox())
 	ctx := context.Background()
 	if err := state.session.(sessions.CoordinationSession).UpdateCoordination(ctx, func(s *sessions.CoordinationState) error {

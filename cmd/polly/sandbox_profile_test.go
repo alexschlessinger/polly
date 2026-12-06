@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -76,7 +77,7 @@ func TestSandboxProfileAppliesAtStart(t *testing.T) {
 	}}); err != nil {
 		t.Fatal(err)
 	}
-	open := func(config *Config) (*tools.ToolRegistry, *sandboxprofile.State, []string) {
+	open := func(config *appconfig.Config) (*tools.ToolRegistry, *sandboxprofile.State, []string) {
 		t.Helper()
 		warnings := newBroadWritablePathWarner()
 		opts, probe, profile, err := sandboxRegistryOptionsWithWarnings(config, warnings, nil, nil)
@@ -98,7 +99,7 @@ func TestSandboxProfileAppliesAtStart(t *testing.T) {
 		return cfg.ReadPaths
 	}
 
-	config := &Config{SandboxPreset: "base"}
+	config := &appconfig.Config{SandboxPreset: "base"}
 	registry, profile, notices := open(config)
 	if !slices.Contains(reads(registry), protos) {
 		t.Fatalf("reads = %v, want the profile's %s", reads(registry), protos)
@@ -111,11 +112,11 @@ func TestSandboxProfileAppliesAtStart(t *testing.T) {
 		t.Fatalf("posture profile = %q, line %q", posture.profile, posture.summaryLine(false))
 	}
 
-	registry, profile, notices = open(&Config{SandboxPreset: "base", NoSandboxProfile: true})
+	registry, profile, notices = open(&appconfig.Config{SandboxPreset: "base", NoSandboxProfile: true})
 	if slices.Contains(reads(registry), protos) || len(notices) != 0 || profile.Summary() != "profile off" {
 		t.Fatalf("--nosandboxprofile: reads %v, notices %q, summary %q; want the profile left out quietly", reads(registry), notices, profile.Summary())
 	}
-	if _, _, profile, err := sandboxRegistryOptionsWithWarnings(&Config{NoSandbox: true}, nil, nil, nil); err != nil || profile != nil {
+	if _, _, profile, err := sandboxRegistryOptionsWithWarnings(&appconfig.Config{NoSandbox: true}, nil, nil, nil); err != nil || profile != nil {
 		t.Fatalf("--nosandbox: profile %+v, %v; want none", profile, err)
 	}
 }
@@ -146,7 +147,7 @@ func TestSandboxProfileUnderTheRealSandbox(t *testing.T) {
 	}
 	cacheFile := filepath.Join(workspace.Cache, "tool", "f")
 	command := "mkdir -p '" + filepath.Dir(cacheFile) + "' && echo cached > '" + cacheFile + "' && cat '" + cacheFile + "' ~/src/protos/fixture.txt && echo \"$TOOL_CACHE\""
-	run := func(config *Config) (string, error) {
+	run := func(config *appconfig.Config) (string, error) {
 		t.Helper()
 		opts, probe, _, err := sandboxRegistryOptionsWithWarnings(config, nil, nil, nil)
 		if err != nil {
@@ -165,7 +166,7 @@ func TestSandboxProfileUnderTheRealSandbox(t *testing.T) {
 		return tool.Execute(context.Background(), map[string]any{"command": command})
 	}
 
-	out, err := run(&Config{SandboxPreset: "base"})
+	out, err := run(&appconfig.Config{SandboxPreset: "base"})
 	if err != nil || !strings.Contains(out, "cached") || !strings.Contains(out, "proto-value") || !strings.Contains(out, filepath.Join(workspace.Cache, "tool")) {
 		t.Fatalf("bash under the profile: %q %v", out, err)
 	}
@@ -175,7 +176,7 @@ func TestSandboxProfileUnderTheRealSandbox(t *testing.T) {
 	if err := os.MkdirAll(workspace.Cache, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if out, err := run(&Config{SandboxPreset: "base", NoSandboxProfile: true}); err == nil && strings.Contains(out, "cached") {
+	if out, err := run(&appconfig.Config{SandboxPreset: "base", NoSandboxProfile: true}); err == nil && strings.Contains(out, "cached") {
 		t.Fatalf("bash wrote the workspace cache without the profile: %q", out)
 	}
 }

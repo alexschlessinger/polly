@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/base64"
 	"fmt"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/host"
 	"io"
 	"os"
 	"strings"
@@ -87,7 +88,7 @@ func (r *managedREPL) copyLastResponse() error {
 
 func copyWriterResponse(ctx *replCommandContext, w io.Writer) error {
 	file, ok := w.(*os.File)
-	if !ok || !terminalFD(int(file.Fd())) || strings.EqualFold(os.Getenv("TERM"), "dumb") {
+	if !ok || !host.TerminalFD(int(file.Fd())) || strings.EqualFold(os.Getenv("TERM"), "dumb") {
 		return fmt.Errorf("clipboard copying requires a terminal with OSC 52 support")
 	}
 	if ctx.state == nil || ctx.state.session == nil {

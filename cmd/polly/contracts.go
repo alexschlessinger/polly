@@ -2,6 +2,8 @@ package main
 
 import (
 	"fmt"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnui"
 	"slices"
 	"strings"
 
@@ -38,7 +40,7 @@ Add it only to commits you create; never rewrite existing commits to add it. If 
 
 // authorshipGuidance renders the commit trailer for settings' current model.
 // It returns "" when no model is selected: there is no attribution to state.
-func authorshipGuidance(settings *Settings) string {
+func authorshipGuidance(settings *appconfig.Settings) string {
 	if settings == nil {
 		return ""
 	}
@@ -108,8 +110,8 @@ func sendTimeContracts(displayContract string) string {
 
 // displayContractFor describes what the active output surface can interpret.
 // Raw output still accepts Markdown — Polly simply preserves the source.
-func displayContractFor(capabilities outputCapabilities) string {
-	if capabilities.interpretsLocalImages() {
+func displayContractFor(capabilities turnui.OutputCapabilities) string {
+	if capabilities.InterpretsLocalImages() {
 		return richTerminalDisplayContract
 	}
 	return markdownDisplayContract

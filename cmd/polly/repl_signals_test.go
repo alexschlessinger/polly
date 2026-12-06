@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnui"
 	"strings"
 	"testing"
 	"time"
@@ -48,7 +49,7 @@ func TestHiddenIncompleteTurnSignalsTheVisibleTab(t *testing.T) {
 	store := testOpenMemoryStore(t, nil)
 	r := newTabTestREPL(t, store, "first-work", "current-work")
 	release := make(chan struct{})
-	runTurn := func(context.Context, string, TurnUI) error {
+	runTurn := func(context.Context, string, turnui.TurnUI) error {
 		<-release
 		return llm.ErrMaxIterations
 	}
@@ -79,7 +80,7 @@ func TestHiddenTurnOutcomeSignalsTheVisibleTab(t *testing.T) {
 	store := testOpenMemoryStore(t, nil)
 	r := newTabTestREPL(t, store, "first-work", "current-work")
 	release := make(chan struct{})
-	runTurn := func(context.Context, string, TurnUI) error {
+	runTurn := func(context.Context, string, turnui.TurnUI) error {
 		<-release
 		return nil
 	}
@@ -121,7 +122,7 @@ func TestHiddenTurnOutcomeSignalsTheVisibleTab(t *testing.T) {
 func TestHiddenTurnFailureSignalsTheVisibleTab(t *testing.T) {
 	store := testOpenMemoryStore(t, nil)
 	r := newTabTestREPL(t, store, "first-work", "current-work")
-	runTurn := func(context.Context, string, TurnUI) error {
+	runTurn := func(context.Context, string, turnui.TurnUI) error {
 		return errors.New("boom")
 	}
 	startHiddenTurn(t, r, runTurn)
@@ -145,7 +146,7 @@ func TestHiddenApprovalSignalsAndWakesTheLoop(t *testing.T) {
 	calls := []messages.ChatMessageToolCall{{ID: "1", Name: "bash", Arguments: `{"command":"ls -la"}`}}
 	release := make(chan struct{})
 	answered := make(chan []bool, 1)
-	runTurn := func(_ context.Context, _ string, turnUI TurnUI) error {
+	runTurn := func(_ context.Context, _ string, turnUI turnui.TurnUI) error {
 		<-release
 		answered <- turnUI.ApproveToolCalls(context.Background(), "", calls)
 		return nil
@@ -204,7 +205,7 @@ func TestTabSignalsWaitForTheVisibleTurn(t *testing.T) {
 	store := testOpenMemoryStore(t, nil)
 	r := newTabTestREPL(t, store, "first-work", "current-work")
 	release := make(chan struct{})
-	runTurn := func(context.Context, string, TurnUI) error {
+	runTurn := func(context.Context, string, turnui.TurnUI) error {
 		<-release
 		return nil
 	}
@@ -232,7 +233,7 @@ func TestShowingATabDropsItsPendingSignals(t *testing.T) {
 	store := testOpenMemoryStore(t, nil)
 	r := newTabTestREPL(t, store, "first-work", "current-work")
 	release := make(chan struct{})
-	runTurn := func(context.Context, string, TurnUI) error {
+	runTurn := func(context.Context, string, turnui.TurnUI) error {
 		<-release
 		return nil
 	}
@@ -262,7 +263,7 @@ func TestApprovalSignalsDoNotWaitForTheVisibleTurn(t *testing.T) {
 	calls := []messages.ChatMessageToolCall{{ID: "1", Name: "bash", Arguments: `{"command":"ls"}`}}
 	release := make(chan struct{})
 	answered := make(chan []bool, 1)
-	runTurn := func(_ context.Context, _ string, turnUI TurnUI) error {
+	runTurn := func(_ context.Context, _ string, turnUI turnui.TurnUI) error {
 		<-release
 		answered <- turnUI.ApproveToolCalls(context.Background(), "", calls)
 		return nil

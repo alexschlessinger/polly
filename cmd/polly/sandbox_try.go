@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnui"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -646,7 +647,7 @@ func (p *sandboxProposal) details() []string {
 	switch {
 	case p.reports == 0:
 	case p.discarded:
-		lines = append(lines, fmt.Sprintf("The command wrote %d %s here in trial %d; they succeeded into the sandbox's private home and were thrown away when it ended.", p.reports, pluralWord(p.reports, "entry", "entries"), p.lastSeen))
+		lines = append(lines, fmt.Sprintf("The command wrote %d %s here in trial %d; they succeeded into the sandbox's private home and were thrown away when it ended.", p.reports, turnui.PluralWord(p.reports, "entry", "entries"), p.lastSeen))
 	default:
 		seen := fmt.Sprintf("Denied %d× in trial %d", p.reports, p.lastSeen)
 		if p.firstSeen != p.lastSeen {
@@ -701,10 +702,10 @@ func (p *sandboxProposal) reasonLine() string {
 func (t *sandboxTrial) summary(n int) string {
 	line := fmt.Sprintf("trial %d · exit %d · %s", n, t.result.ExitCode, t.elapsed.Round(100*time.Millisecond))
 	if t.tried > 0 {
-		line += fmt.Sprintf(" · with %d %s", t.tried, pluralWord(t.tried, "item", "items"))
+		line += fmt.Sprintf(" · with %d %s", t.tried, turnui.PluralWord(t.tried, "item", "items"))
 	}
 	denied := len(t.result.Observation.Denials)
-	return line + fmt.Sprintf(" · %d %s", denied, pluralWord(denied, "denial", "denials"))
+	return line + fmt.Sprintf(" · %d %s", denied, turnui.PluralWord(denied, "denial", "denials"))
 }
 
 // notes are what a trial's observation says about itself: why it saw
@@ -752,7 +753,7 @@ func recentFailedCommands(ctx context.Context, state *conversationState) ([]stri
 			}
 		}
 		if msg.Role == messages.MessageRoleTool {
-			if command, ok := commands[msg.ToolCallID]; ok && exitCodeFromResult(msg) > 0 {
+			if command, ok := commands[msg.ToolCallID]; ok && turnui.ExitCodeFromResult(msg) > 0 {
 				failed = append(failed, command)
 			}
 		}

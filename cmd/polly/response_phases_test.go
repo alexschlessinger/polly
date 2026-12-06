@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
 	"strings"
 	"testing"
 
@@ -13,7 +14,7 @@ import (
 
 func TestCommentaryIsHiddenInLiveAndResumedTranscript(t *testing.T) {
 	withDisplayTTY(t)
-	r := newManagedREPL(&Config{}, "phase", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "phase", 0, 0)
 	m := r.model
 	m.beginTurn("go")
 	ui := &gotuiTurnUI{repl: r, model: m, config: r.config, turnID: m.turnID}
@@ -47,7 +48,7 @@ func TestPhaseCallbacksKeepCommentaryOffLineOutput(t *testing.T) {
 	replay.Install(name, []replay.Turn{{Steps: []replay.Step{{Text: &messages.AssistantText{ID: "a", Phase: messages.PhaseCommentary, Text: "Checking. same"}}, {Text: &messages.AssistantText{ID: "b", Phase: messages.PhaseFinalAnswer, Text: "same"}}}}}, nil)
 	defer replay.Uninstall(name)
 	var out, errout bytes.Buffer
-	ui := &lineTurnUI{config: &Config{}, writer: &out, errWriter: &errout}
+	ui := &lineTurnUI{config: &appconfig.Config{}, writer: &out, errWriter: &errout}
 	ui.Start()
 	defer ui.Stop()
 	turn := &turnExecution{config: ui.config, turnUI: ui}

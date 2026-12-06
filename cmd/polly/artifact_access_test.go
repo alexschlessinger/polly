@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
 	"testing"
 
 	"github.com/alexschlessinger/pollytool/artifacts"
@@ -12,7 +13,7 @@ func TestConversationReadArtifactOpensPublishedEvidence(t *testing.T) {
 	t.Chdir(t.TempDir())
 	ctx := context.Background()
 	store := testOpenMemoryStore(t, nil)
-	state, err := (&conversationOpener{config: &Config{NoSkills: true, NoSandbox: true}, sessionStore: store, cmd: getCommand()}).openNew(ctx, "artifact-parent", false)
+	state, err := (&conversationOpener{config: &appconfig.Config{NoSkills: true, NoSandbox: true}, sessionStore: store, cmd: getCommand()}).openNew(ctx, "artifact-parent", false)
 	if err != nil {
 		t.Fatal(err)
 	}

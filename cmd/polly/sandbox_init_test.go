@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnui"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -26,7 +28,7 @@ import (
 // scriptedReviewer stands in for the user: it answers each proposal's review
 // with answer, which may tick rows and run trials first.
 type scriptedReviewer struct {
-	TurnUI
+	turnui.TurnUI
 	answer  func(*sandboxTry) string
 	reviews []*sandboxTry
 }
@@ -335,7 +337,7 @@ func TestInitCommandStartsTheSetupTurn(t *testing.T) {
 		t.Fatal("the setup tools exist before /sandbox-init")
 	}
 	var out bytes.Buffer
-	ctx := newWriterReplCommandContext(&Config{}, state, &out)
+	ctx := newWriterReplCommandContext(&appconfig.Config{}, state, &out)
 	var display string
 	var started messages.ChatMessage
 	ctx.startTurn = func(d string, msg messages.ChatMessage) error {
@@ -396,7 +398,7 @@ func TestInitCommandStartsTheSetupTurn(t *testing.T) {
 		state := sandboxInitState(t)
 		c.setup(state)
 		out.Reset()
-		ctx := newWriterReplCommandContext(&Config{}, state, &out)
+		ctx := newWriterReplCommandContext(&appconfig.Config{}, state, &out)
 		ctx.startTurn = func(string, messages.ChatMessage) error {
 			t.Fatalf("%s: /sandbox-init started a turn", c.name)
 			return nil
@@ -421,7 +423,7 @@ func TestSandboxProposalReviewsAsText(t *testing.T) {
 	}
 	try.rows = append(try.rows, p)
 	var errOut bytes.Buffer
-	line := &lineTurnUI{config: &Config{}, writer: &bytes.Buffer{}, errWriter: &errOut, interactive: true}
+	line := &lineTurnUI{config: &appconfig.Config{}, writer: &bytes.Buffer{}, errWriter: &errOut, interactive: true}
 	line.input = bufio.NewReader(strings.NewReader("output\ntick 1\ntry\nsave\n"))
 	review := line.ReviewSandboxProposal(context.Background(), try)
 	if review.outcome != sandboxReviewSaved || len(trials.candidates) != 1 {
@@ -451,7 +453,7 @@ func TestSandboxProposalReviewsAsText(t *testing.T) {
 func TestSandboxProposalDialog(t *testing.T) {
 	home, _ := profileTestHome(t)
 	writeFile(t, filepath.Join(home, ".toolrc"), "")
-	r := sandboxCommandREPL(t, &Config{})
+	r := sandboxCommandREPL(t, &appconfig.Config{})
 	newProposal := func() *sandboxTry {
 		try, err := newSandboxTry(r.state, "make")
 		if err != nil {
@@ -471,7 +473,7 @@ func TestSandboxProposalDialog(t *testing.T) {
 	paint := func() string {
 		return strings.NewReplacer("\ufdd0", "[", "\ufdd1", "]").Replace(plainStyledText(r.model.modal.text(40, 100)))
 	}
-	turn := &gotuiTurnUI{repl: r, model: r.model, config: &Config{}, state: r.state}
+	turn := &gotuiTurnUI{repl: r, model: r.model, config: &appconfig.Config{}, state: r.state}
 	review := func(ctx context.Context, try *sandboxTry) chan sandboxReview {
 		done := make(chan sandboxReview, 1)
 		go func() { done <- turn.ReviewSandboxProposal(ctx, try) }()
@@ -559,7 +561,7 @@ func TestSandboxTrialToolUnderTheRealSandbox(t *testing.T) {
 	home, _ := profileTestHome(t)
 	t.Setenv("PATH", "/usr/bin:/bin")
 	mkdirs(t, filepath.Join(home, ".cache"))
-	opts, probe, profile, err := sandboxRegistryOptionsWithWarnings(&Config{SandboxPreset: "base+private-home"}, nil, nil, nil)
+	opts, probe, profile, err := sandboxRegistryOptionsWithWarnings(&appconfig.Config{SandboxPreset: "base+private-home"}, nil, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -610,9 +612,9 @@ func TestInitIterationCapPersistsPartialTurnAndEndsSetup(t *testing.T) {
 	state, session := newInterruptedTurnState(t, model, &tools.Func{Name: "probe", Run: func(context.Context, tools.Args) (string, error) { calls++; return "ran", nil }})
 	state.sandboxInit = &sandboxInit{state: state, live: true}
 	var out, errOut bytes.Buffer
-	ui := newLineTurnUI(&Config{}, nil)
+	ui := newLineTurnUI(&appconfig.Config{}, nil)
 	ui.writer, ui.errWriter = &out, &errOut
-	code, err := executeTurnWithUserMessage(context.Background(), &Config{}, state, messages.ChatMessage{Role: messages.MessageRoleUser, Content: "/sandbox-init"}, nil, nil, ui, false)
+	code, err := executeTurnWithUserMessage(context.Background(), &appconfig.Config{}, state, messages.ChatMessage{Role: messages.MessageRoleUser, Content: "/sandbox-init"}, nil, nil, ui, false)
 	if code != 3 || !errors.Is(err, llm.ErrMaxIterations) || !strings.Contains(err.Error(), "/sandbox-init reached its iteration limit") || calls != sandboxInitIterations || model.calls != sandboxInitIterations {
 		t.Fatalf("code=%d err=%v tools=%d calls=%d", code, err, calls, model.calls)
 	}

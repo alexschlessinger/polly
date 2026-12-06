@@ -3,6 +3,7 @@ package main
 import (
 	"cmp"
 	"fmt"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/host"
 	"image"
 	"slices"
 	"time"
@@ -437,4 +438,4 @@ func uncoveredSpans(left, right, y int, covers []image.Rectangle) [][2]int {
 // openImageInViewer hands a local image to the OS default viewer, detached
 // from the TUI. The reap goroutine keeps the exited launcher from lingering
 // as a zombie.
-func openImageInViewer(path string) error { return openExternal(path) }
+func openImageInViewer(path string) error { return host.OpenExternal(path) }

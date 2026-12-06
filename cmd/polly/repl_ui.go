@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/host"
 	"image"
 	"os"
 	"sync"
@@ -14,7 +16,7 @@ import (
 )
 
 type managedREPL struct {
-	config *Config
+	config *appconfig.Config
 
 	// themeWatch is the theme reload watcher's memory (see repl_theme.go): the
 	// theme name this session follows, the version of its file the watcher last
@@ -182,7 +184,7 @@ type managedREPL struct {
 
 // sessionSettings returns the live session's settings, or nil when no
 // session is attached (unit tests of the screen alone).
-func (r *managedREPL) sessionSettings() *Settings {
+func (r *managedREPL) sessionSettings() *appconfig.Settings {
 	if r.state == nil {
 		return nil
 	}
@@ -197,7 +199,7 @@ func (r *managedREPL) currentModel() string {
 	return ""
 }
 
-func newManagedREPL(config *Config, contextName string, toolCount, skillCount int) *managedREPL {
+func newManagedREPL(config *appconfig.Config, contextName string, toolCount, skillCount int) *managedREPL {
 	m := newReplModel()
 	if contextName == "" {
 		contextName = "-"
@@ -220,7 +222,7 @@ func newManagedREPL(config *Config, contextName string, toolCount, skillCount in
 		showTabRequest: -1,
 		runCtx:         context.Background(),
 		openImage:      openImageInViewer,
-		openURL:        openURL,
+		openURL:        host.OpenURL,
 		suspendProcess: suspendCurrentProcessGroup,
 		panes:          paneHost{events: make(chan paneEvent)},
 	}
@@ -232,7 +234,7 @@ func supportsManagedREPL() bool {
 	if os.Getenv("TERM") == "dumb" {
 		return false
 	}
-	if !terminalFD(int(os.Stdin.Fd())) || !terminalFD(int(os.Stdout.Fd())) {
+	if !host.TerminalFD(int(os.Stdin.Fd())) || !host.TerminalFD(int(os.Stdout.Fd())) {
 		return false
 	}
 	return true

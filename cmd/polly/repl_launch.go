@@ -2,6 +2,7 @@ package main
 
 import (
 	"cmp"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/host"
 	"os"
 	"strings"
 
@@ -108,7 +109,7 @@ func relaunchArgs(args []string, name string) []string {
 func (r *managedREPL) openEditor(path string) error {
 	editor := cmp.Or(os.Getenv("VISUAL"), os.Getenv("EDITOR"))
 	if editor == "" {
-		return openExternal(path)
+		return host.OpenExternal(path)
 	}
 	dir, _ := os.Getwd()
 	// The shell splits the editor's own arguments from its name, as git's does.
@@ -120,9 +121,9 @@ func (r *managedREPL) openEditor(path string) error {
 		r.model.mu.Lock()
 		r.model.appendNoticeLine("Could not run " + editor + " · " + err.Error())
 		r.model.mu.Unlock()
-		_ = openExternal(path)
+		_ = host.OpenExternal(path)
 	}) {
 		return nil
 	}
-	return openExternal(path)
+	return host.OpenExternal(path)
 }

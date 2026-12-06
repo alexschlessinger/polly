@@ -1,15 +1,15 @@
-package main
+package host
 
 import (
 	"os/exec"
 	"runtime"
 )
 
-// openExternal hands a URL or a local file to the desktop's default
+// OpenExternal hands a URL or a local file to the desktop's default
 // handler, detached from the TUI. The reap goroutine keeps the exited
 // launcher from lingering as a zombie. It is a desktop convenience, not a
 // tool: nothing the model runs goes through here.
-func openExternal(target string) error {
+func OpenExternal(target string) error {
 	var cmd *exec.Cmd
 	switch runtime.GOOS {
 	case "darwin":
@@ -26,8 +26,8 @@ func openExternal(target string) error {
 	return nil
 }
 
-// openURL opens a page in the user's browser.
-func openURL(url string) error { return openExternal(url) }
+// OpenURL opens a page in the user's browser.
+func OpenURL(url string) error { return OpenExternal(url) }
 
-// browserOpener is the opener the text sign-ins use; tests swap it.
-var browserOpener = openURL
+// BrowserOpener is the opener the text sign-ins use; tests swap it.
+var BrowserOpener = OpenURL

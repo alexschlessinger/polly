@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
 	"slices"
 	"strings"
 	"testing"
@@ -87,7 +88,7 @@ func TestOrdinaryTodoAgentTurns(t *testing.T) {
 	session = s
 	ui := &recordingTodoUI{}
 	for _, prompt := range []string{"Ship a change", "What was verified?"} {
-		code, err := executeTurnWithUserMessage(ctx, &Config{}, state, messages.ChatMessage{Role: messages.MessageRoleUser, Content: prompt}, nil, nil, ui, false)
+		code, err := executeTurnWithUserMessage(ctx, &appconfig.Config{}, state, messages.ChatMessage{Role: messages.MessageRoleUser, Content: prompt}, nil, nil, ui, false)
 		if code != 0 || err != nil {
 			t.Fatalf("%q: code=%d err=%v", prompt, code, err)
 		}
@@ -117,7 +118,7 @@ func TestTodoBatchWithIndependentTool(t *testing.T) {
 	}})
 	ui := &recordingTodoUI{}
 	ctx := t.Context()
-	code, err := executeTurnWithUserMessage(ctx, &Config{}, state, messages.ChatMessage{Role: messages.MessageRoleUser, Content: "Add a tier"}, nil, nil, ui, false)
+	code, err := executeTurnWithUserMessage(ctx, &appconfig.Config{}, state, messages.ChatMessage{Role: messages.MessageRoleUser, Content: "Add a tier"}, nil, nil, ui, false)
 	if code != 0 || err != nil {
 		t.Fatalf("mixed batch: code=%d err=%v", code, err)
 	}

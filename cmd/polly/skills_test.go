@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
 	"io"
 	"os"
 	"path/filepath"
@@ -29,7 +30,7 @@ Use formatting guidance.
 		t.Fatalf("WriteFile() error = %v", err)
 	}
 
-	result, err := loadSkillCatalog(&Config{NoSkills: true}, []string{root}, nil)
+	result, err := loadSkillCatalog(&appconfig.Config{NoSkills: true}, []string{root}, nil)
 	if err != nil {
 		t.Fatalf("loadSkillCatalog() error = %v", err)
 	}
@@ -41,8 +42,8 @@ Use formatting guidance.
 func TestHandleListSkillsReportsDisabled(t *testing.T) {
 	root := t.TempDir()
 	output := captureStdout(t, func() {
-		if err := handleListSkills(&Config{
-			Launch:   Settings{SkillDirs: []string{root}},
+		if err := handleListSkills(&appconfig.Config{
+			Launch:   appconfig.Settings{SkillDirs: []string{root}},
 			NoSkills: true,
 		}); err != nil {
 			t.Fatalf("handleListSkills() error = %v", err)
@@ -122,7 +123,7 @@ func TestLoadSkillCatalogWithSkillFlag(t *testing.T) {
 	root := t.TempDir()
 	createSkillWithScript(t, root, "my-skill")
 
-	result, err := loadSkillCatalog(&Config{
+	result, err := loadSkillCatalog(&appconfig.Config{
 		Skills: []string{filepath.Join(root, "my-skill")},
 	}, nil, nil)
 	if err != nil {
@@ -147,7 +148,7 @@ func TestLoadSkillCatalogCombinesSkillDirAndSkill(t *testing.T) {
 	skillRoot := t.TempDir()
 	createSkillWithScript(t, skillRoot, "flag-skill")
 
-	result, err := loadSkillCatalog(&Config{
+	result, err := loadSkillCatalog(&appconfig.Config{
 		Skills: []string{filepath.Join(skillRoot, "flag-skill")},
 	}, []string{dirRoot}, nil)
 	if err != nil {

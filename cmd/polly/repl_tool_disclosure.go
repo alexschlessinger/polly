@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnui"
 	"path/filepath"
 	"strings"
 	"time"
@@ -84,7 +85,7 @@ func (m *replModel) appendSettledToolRow(call messages.ChatMessageToolCall) (*to
 	record := m.ensureToolDisclosure()
 	record.rows = append(record.rows, toolDisclosureRow{
 		callID:  call.ID,
-		label:   style.StripImageMarkers(toolLabel(call)),
+		label:   style.StripImageMarkers(turnui.ToolLabel(call)),
 		settled: true,
 		step:    m.turnStep, stepAt: m.turnStepAt, stepKnown: m.turnStepKnown,
 	})
@@ -95,7 +96,7 @@ func (m *replModel) appendSettledToolRow(call messages.ChatMessageToolCall) (*to
 }
 
 func (m *replModel) appendToolCallStart(call messages.ChatMessageToolCall) *toolDisclosureRecord {
-	record := m.appendToolStartRow(call.ID, toolLabel(call))
+	record := m.appendToolStartRow(call.ID, turnui.ToolLabel(call))
 	row := &record.rows[len(record.rows)-1]
 	row.sectionKey = m.displayCatalog.startTool(call)
 	row.setCall(call)
@@ -280,7 +281,7 @@ func (m *replModel) settleActiveTools(reason string) {
 		t := &m.displayCatalog.tools[i]
 		if !t.complete {
 			t.complete = true
-			t.pres = toolPresentation{outcome: toolOutcome(reason)}
+			t.pres = turnui.ToolPresentation{Outcome: turnui.ToolOutcome(reason)}
 			t.version++
 			m.displayCatalog.version++
 		}
@@ -300,7 +301,7 @@ func (m *replModel) settleActiveTools(reason string) {
 		if row.agent != nil && !row.agent.attached {
 			row.agent.setLocal(reason, false)
 		}
-		row.setPresentation(toolPresentation{outcome: toolOutcome(reason)})
+		row.setPresentation(turnui.ToolPresentation{Outcome: turnui.ToolOutcome(reason)})
 		row.settled = true
 	}
 	m.refreshToolDisclosure(record)
@@ -321,11 +322,11 @@ func styledToolText(text string) string {
 }
 
 func toolOKLine(label, duration, meta string) string {
-	return "  " + style.Styled("✓", "ok", "bold") + " " + styledToolText(toolLineBody(label, meta, duration))
+	return "  " + style.Styled("✓", "ok", "bold") + " " + styledToolText(turnui.ToolLineBody(label, meta, duration))
 }
 
 func toolDeniedLine(label string) string {
-	return "  " + style.Styled("✗", "err", "bold") + " " + styledToolText(toolLineBody(label, "denied", ""))
+	return "  " + style.Styled("✗", "err", "bold") + " " + styledToolText(turnui.ToolLineBody(label, "denied", ""))
 }
 
 // toolErrorLine renders a failed tool call as a red ✗ plus the muted metadata
@@ -333,7 +334,7 @@ func toolDeniedLine(label string) string {
 // tool's own output/error text is deliberately not shown; the model still
 // receives the full output, this is display only.
 func toolErrorLine(label, duration, meta string) string {
-	return "  " + style.Styled("✗", "err", "bold") + " " + styledToolText(toolLineBody(label, meta, duration))
+	return "  " + style.Styled("✗", "err", "bold") + " " + styledToolText(turnui.ToolLineBody(label, meta, duration))
 }
 
 // pendingToolLine is the row for a tool call whose outcome is not (yet) known.

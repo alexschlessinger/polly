@@ -3,6 +3,9 @@ package main
 import (
 	"bytes"
 	"errors"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/host"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnui"
 	"regexp"
 	"strconv"
 	"strings"
@@ -21,9 +24,9 @@ var ansiSGRPattern = regexp.MustCompile("\\x1b\\[[0-9;]*m")
 
 func TestRenderLineMarkdownANSI(t *testing.T) {
 	source := "## Setup\n\n- **bold** and *italic* with `code`\n\n| Name | Qty |\n|---|---:|\n| kiwi | 12 |\n\n日本語"
-	got := string(renderLineMarkdown(source, t.TempDir(), outputCapabilities{
-		surface: outputSurfaceLineANSI,
-		columns: 80,
+	got := string(renderLineMarkdown(source, t.TempDir(), turnui.OutputCapabilities{
+		Surface: turnui.OutputSurfaceLineANSI,
+		Columns: 80,
 	}))
 	if !strings.Contains(got, "\x1b[") {
 		t.Fatalf("ANSI output has no style sequences: %q", got)
@@ -42,9 +45,9 @@ func TestRenderLineMarkdownANSI(t *testing.T) {
 }
 
 func TestRenderLineMarkdownToleratesIncompleteMarkdown(t *testing.T) {
-	got := string(renderLineMarkdown("before\n\n```go\nfunc main() {", "", outputCapabilities{
-		surface: outputSurfaceLineANSI,
-		columns: 80,
+	got := string(renderLineMarkdown("before\n\n```go\nfunc main() {", "", turnui.OutputCapabilities{
+		Surface: turnui.OutputSurfaceLineANSI,
+		Columns: 80,
 	}))
 	plain := ansiSGRPattern.ReplaceAllString(got, "")
 	if !strings.Contains(plain, "before") || !strings.Contains(plain, "func main() {") {
@@ -53,9 +56,9 @@ func TestRenderLineMarkdownToleratesIncompleteMarkdown(t *testing.T) {
 }
 
 func TestRenderLineMarkdownStripsModelControlSequences(t *testing.T) {
-	got := string(renderLineMarkdown("before\x1b]52;c;secret\aafter", "", outputCapabilities{
-		surface: outputSurfaceLineANSI,
-		columns: 80,
+	got := string(renderLineMarkdown("before\x1b]52;c;secret\aafter", "", turnui.OutputCapabilities{
+		Surface: turnui.OutputSurfaceLineANSI,
+		Columns: 80,
 	}))
 	plain := ansiSGRPattern.ReplaceAllString(got, "")
 	if strings.Contains(plain, "\x1b") || strings.Contains(plain, "\a") || !strings.Contains(plain, "before]52;c;secretafter") {
@@ -65,9 +68,9 @@ func TestRenderLineMarkdownStripsModelControlSequences(t *testing.T) {
 
 func TestLineTurnUIBuffersOnlyRichOutput(t *testing.T) {
 	var richOut bytes.Buffer
-	rich := newLineTurnUIWithCapabilities(&Config{}, nil, outputCapabilities{
-		surface: outputSurfaceLineANSI,
-		columns: 80,
+	rich := newLineTurnUIWithCapabilities(&appconfig.Config{}, nil, turnui.OutputCapabilities{
+		Surface: turnui.OutputSurfaceLineANSI,
+		Columns: 80,
 	})
 	rich.writer = &richOut
 	rich.AppendAssistantText("## Hel")
@@ -81,9 +84,9 @@ func TestLineTurnUIBuffersOnlyRichOutput(t *testing.T) {
 	}
 
 	var rawOut bytes.Buffer
-	raw := newLineTurnUIWithCapabilities(&Config{}, nil, outputCapabilities{
-		surface: outputSurfaceLineRaw,
-		columns: 80,
+	raw := newLineTurnUIWithCapabilities(&appconfig.Config{}, nil, turnui.OutputCapabilities{
+		Surface: turnui.OutputSurfaceLineRaw,
+		Columns: 80,
 	})
 	raw.writer = &rawOut
 	raw.AppendAssistantText("# MixedCase **now**")
@@ -97,14 +100,14 @@ func TestLineTurnUIBuffersOnlyRichOutput(t *testing.T) {
 }
 
 func TestLineTurnUIFlushesRichOutputAtBoundaries(t *testing.T) {
-	old := terminalFD
-	terminalFD = func(int) bool { return true }
-	t.Cleanup(func() { terminalFD = old })
+	old := host.TerminalFD
+	host.TerminalFD = func(int) bool { return true }
+	t.Cleanup(func() { host.TerminalFD = old })
 
 	var out, errOut bytes.Buffer
-	ui := newLineTurnUIWithCapabilities(&Config{}, nil, outputCapabilities{
-		surface: outputSurfaceLineANSI,
-		columns: 80,
+	ui := newLineTurnUIWithCapabilities(&appconfig.Config{}, nil, turnui.OutputCapabilities{
+		Surface: turnui.OutputSurfaceLineANSI,
+		Columns: 80,
 	})
 	ui.writer = &out
 	ui.interactive = true // Fallback REPL retains notice scrollback.
@@ -128,9 +131,9 @@ func TestLineTurnUIFlushesRichOutputAtBoundaries(t *testing.T) {
 
 func TestLineTurnUIStopFlushesPartialRichOutput(t *testing.T) {
 	var out bytes.Buffer
-	ui := newLineTurnUIWithCapabilities(&Config{}, nil, outputCapabilities{
-		surface: outputSurfaceLineANSI,
-		columns: 80,
+	ui := newLineTurnUIWithCapabilities(&appconfig.Config{}, nil, turnui.OutputCapabilities{
+		Surface: turnui.OutputSurfaceLineANSI,
+		Columns: 80,
 	})
 	ui.writer = &out
 	ui.AppendAssistantText("**partial")
@@ -147,10 +150,10 @@ func TestLineTurnUIStopFlushesPartialRichOutput(t *testing.T) {
 
 func TestLineTurnUISchemaSuppressesRichDisplay(t *testing.T) {
 	var out bytes.Buffer
-	ui := newLineTurnUIWithCapabilities(&Config{SchemaPath: "schema.json"}, nil, outputCapabilities{
-		surface:       outputSurfaceLineANSI,
-		imageProtocol: termimg.ProtocolKitty,
-		columns:       80,
+	ui := newLineTurnUIWithCapabilities(&appconfig.Config{SchemaPath: "schema.json"}, nil, turnui.OutputCapabilities{
+		Surface:       turnui.OutputSurfaceLineANSI,
+		ImageProtocol: termimg.ProtocolKitty,
+		Columns:       80,
 	})
 	ui.writer = &out
 	ui.AppendAssistantText("![x](x.png)")
@@ -168,10 +171,10 @@ func TestRenderLineMarkdownImages(t *testing.T) {
 	source := "before\n\n![latency](chart.png)\n\nafter"
 
 	t.Run("kitty", func(t *testing.T) {
-		got := renderLineMarkdown(source, dir, outputCapabilities{
-			surface:       outputSurfaceLineANSI,
-			imageProtocol: termimg.ProtocolKitty,
-			columns:       80,
+		got := renderLineMarkdown(source, dir, turnui.OutputCapabilities{
+			Surface:       turnui.OutputSurfaceLineANSI,
+			ImageProtocol: termimg.ProtocolKitty,
+			Columns:       80,
 		})
 		text := string(got)
 		beforeAt := strings.Index(text, "before")
@@ -187,10 +190,10 @@ func TestRenderLineMarkdownImages(t *testing.T) {
 	})
 
 	t.Run("sixel", func(t *testing.T) {
-		got := string(renderLineMarkdown(source, dir, outputCapabilities{
-			surface:       outputSurfaceLineANSI,
-			imageProtocol: termimg.ProtocolSixel,
-			columns:       80,
+		got := string(renderLineMarkdown(source, dir, turnui.OutputCapabilities{
+			Surface:       turnui.OutputSurfaceLineANSI,
+			ImageProtocol: termimg.ProtocolSixel,
+			Columns:       80,
 		}))
 		if !strings.Contains(got, "\x1b7\x1bP") || !strings.Contains(got, "\x1b\\\x1b8") {
 			t.Fatalf("sixel output lacks save/payload/restore framing")
@@ -201,9 +204,9 @@ func TestRenderLineMarkdownImages(t *testing.T) {
 	})
 
 	t.Run("caption fallback", func(t *testing.T) {
-		got := string(renderLineMarkdown(source, dir, outputCapabilities{
-			surface: outputSurfaceLineANSI,
-			columns: 80,
+		got := string(renderLineMarkdown(source, dir, turnui.OutputCapabilities{
+			Surface: turnui.OutputSurfaceLineANSI,
+			Columns: 80,
 		}))
 		plain := ansiSGRPattern.ReplaceAllString(got, "")
 		if !strings.Contains(plain, "latency · ") || !strings.Contains(plain, "after") || strings.Contains(got, "\x1b_G") {
@@ -212,10 +215,10 @@ func TestRenderLineMarkdownImages(t *testing.T) {
 	})
 
 	t.Run("narrow terminal", func(t *testing.T) {
-		got := string(renderLineMarkdown(source, dir, outputCapabilities{
-			surface:       outputSurfaceLineANSI,
-			imageProtocol: termimg.ProtocolKitty,
-			columns:       style.MinimumThumbnailCols - 1,
+		got := string(renderLineMarkdown(source, dir, turnui.OutputCapabilities{
+			Surface:       turnui.OutputSurfaceLineANSI,
+			ImageProtocol: termimg.ProtocolKitty,
+			Columns:       style.MinimumThumbnailCols - 1,
 		}))
 		if strings.Contains(got, "\x1b_G") || !strings.Contains(got, "latency · ") {
 			t.Fatalf("narrow fallback = %q", got)
@@ -227,7 +230,7 @@ func TestRenderLineMarkdownDoesNotOpenRemoteOrMissingImages(t *testing.T) {
 	got := string(renderLineMarkdown(
 		"![remote](https://example.com/a.png) ![missing](missing.png)",
 		t.TempDir(),
-		outputCapabilities{surface: outputSurfaceLineANSI, imageProtocol: termimg.ProtocolKitty, columns: 80},
+		turnui.OutputCapabilities{Surface: turnui.OutputSurfaceLineANSI, ImageProtocol: termimg.ProtocolKitty, Columns: 80},
 	))
 	if strings.Contains(got, "\x1b_G") || !strings.Contains(got, "example.com") || !strings.Contains(got, "missing.png") {
 		t.Fatalf("remote/missing image handling = %q", got)
@@ -241,7 +244,7 @@ func TestRenderLineMarkdownPreservesImageOrderAndIgnoresFences(t *testing.T) {
 	got := string(renderLineMarkdown(
 		"![first](a.png)\n\nmiddle\n\n```markdown\n![literal](a.png)\n```\n\n![second](b.png)",
 		dir,
-		outputCapabilities{surface: outputSurfaceLineANSI, imageProtocol: termimg.ProtocolKitty, columns: 80},
+		turnui.OutputCapabilities{Surface: turnui.OutputSurfaceLineANSI, ImageProtocol: termimg.ProtocolKitty, Columns: 80},
 	))
 	firstAt := strings.Index(got, "first · ")
 	middleAt := strings.Index(got, "middle")
@@ -256,18 +259,18 @@ func TestRenderLineMarkdownPreservesImageOrderAndIgnoresFences(t *testing.T) {
 }
 
 func TestLineTurnUIToolResultNeverRendersImage(t *testing.T) {
-	old := terminalFD
-	terminalFD = func(int) bool { return true }
-	t.Cleanup(func() { terminalFD = old })
+	old := host.TerminalFD
+	host.TerminalFD = func(int) bool { return true }
+	t.Cleanup(func() { host.TerminalFD = old })
 
 	dir := t.TempDir()
 	path := dir + "/tool.png"
 	writeImageFixture(t, path, 4, 4)
 	var out, errOut bytes.Buffer
-	ui := newLineTurnUIWithCapabilities(&Config{}, nil, outputCapabilities{
-		surface:       outputSurfaceLineANSI,
-		imageProtocol: termimg.ProtocolKitty,
-		columns:       80,
+	ui := newLineTurnUIWithCapabilities(&appconfig.Config{}, nil, turnui.OutputCapabilities{
+		Surface:       turnui.OutputSurfaceLineANSI,
+		ImageProtocol: termimg.ProtocolKitty,
+		Columns:       80,
 	})
 	ui.writer = &out
 	ui.errWriter = &errOut
@@ -292,10 +295,10 @@ func TestLineTurnUITypedToolImageRendersInspectionPreview(t *testing.T) {
 	img.MaxRows = style.InspectionThumbnailRows
 
 	var out, errOut bytes.Buffer
-	ui := newLineTurnUIWithCapabilities(&Config{}, nil, outputCapabilities{
-		surface:       outputSurfaceLineANSI,
-		imageProtocol: termimg.ProtocolKitty,
-		columns:       80,
+	ui := newLineTurnUIWithCapabilities(&appconfig.Config{}, nil, turnui.OutputCapabilities{
+		Surface:       turnui.OutputSurfaceLineANSI,
+		ImageProtocol: termimg.ProtocolKitty,
+		Columns:       80,
 	})
 	ui.writer = &out
 	ui.interactive = true // Fallback REPL retains notice scrollback.
@@ -317,10 +320,10 @@ func TestLineTurnUIRedirectedStderrKeepsInspectionTextOnly(t *testing.T) {
 		Inspection: true, MaxCols: style.InspectionThumbnailCols, MaxRows: style.InspectionThumbnailRows,
 	}
 	var out, errOut bytes.Buffer
-	ui := newLineTurnUIWithCapabilities(&Config{}, nil, outputCapabilities{
-		surface:       outputSurfaceLineANSI,
-		imageProtocol: termimg.ProtocolKitty,
-		columns:       80,
+	ui := newLineTurnUIWithCapabilities(&appconfig.Config{}, nil, turnui.OutputCapabilities{
+		Surface:       turnui.OutputSurfaceLineANSI,
+		ImageProtocol: termimg.ProtocolKitty,
+		Columns:       80,
 	})
 	ui.writer = &out
 	ui.interactive = true // Fallback REPL retains notice scrollback.
@@ -342,10 +345,10 @@ func TestLineTurnUIRawToolImageEmitsTextReceiptOnly(t *testing.T) {
 		Inspection: true, MaxCols: style.InspectionThumbnailCols, MaxRows: style.InspectionThumbnailRows,
 	}
 	var out, errOut bytes.Buffer
-	ui := newLineTurnUIWithCapabilities(&Config{}, nil, outputCapabilities{
-		surface:       outputSurfaceLineRaw,
-		imageProtocol: termimg.ProtocolKitty,
-		columns:       80,
+	ui := newLineTurnUIWithCapabilities(&appconfig.Config{}, nil, turnui.OutputCapabilities{
+		Surface:       turnui.OutputSurfaceLineRaw,
+		ImageProtocol: termimg.ProtocolKitty,
+		Columns:       80,
 	})
 	ui.writer = &out
 	ui.interactive = true // Fallback REPL retains notice scrollback.
@@ -377,7 +380,7 @@ func TestKittyDisplayPNGChunksOnlyFirstCommandDisplays(t *testing.T) {
 func TestANSIColorCodesKeepClassicPaletteSlots(t *testing.T) {
 	wantForeground := []int{30, 31, 32, 33, 34, 35, 36, 37, 90, 91, 92, 93, 94, 95, 96, 97}
 	wantBackground := []int{40, 41, 42, 43, 44, 45, 46, 47, 100, 101, 102, 103, 104, 105, 106, 107}
-	colors := lineColorCapabilities{enabled: true, truecolor: true}
+	colors := turnui.LineColorCapabilities{Enabled: true, Truecolor: true}
 	for index := range 16 {
 		slot := tcell.PaletteColor(index)
 		foreground := ansiStyleSequence(ui.Style{Fg: slot}, colors)
@@ -392,12 +395,12 @@ func TestANSIColorCodesKeepClassicPaletteSlots(t *testing.T) {
 }
 
 func TestANSIColorCodesColorDepth(t *testing.T) {
-	truecolor := lineColorCapabilities{enabled: true, truecolor: true}
-	basePalette := lineColorCapabilities{enabled: true}
+	truecolor := turnui.LineColorCapabilities{Enabled: true, Truecolor: true}
+	basePalette := turnui.LineColorCapabilities{Enabled: true}
 	tests := []struct {
 		name   string
 		style  ui.Style
-		colors lineColorCapabilities
+		colors turnui.LineColorCapabilities
 		want   string
 	}{
 		{"palette 16 uses the extended form", ui.Style{Fg: tcell.PaletteColor(16)}, truecolor, "\x1b[0;38;5;16m"},
@@ -429,10 +432,10 @@ func TestAppendANSIStyledCellsHonorsSurfaceColor(t *testing.T) {
 		{Rune: 'b', Style: ui.Style{Fg: tcell.PaletteColor(200)}},
 		{Rune: '\a', Style: ui.Style{Fg: tcell.PaletteColor(200)}},
 	}
-	if got, want := lineCellsOutput(cells, lineColorCapabilities{enabled: true}), "a\x1b[0;38;5;200mb\x1b[0m"; got != want {
+	if got, want := lineCellsOutput(cells, turnui.LineColorCapabilities{Enabled: true}), "a\x1b[0;38;5;200mb\x1b[0m"; got != want {
 		t.Fatalf("colored output = %q, want %q", got, want)
 	}
-	if got, want := lineCellsOutput(cells, lineColorCapabilities{}), "ab"; got != want {
+	if got, want := lineCellsOutput(cells, turnui.LineColorCapabilities{}), "ab"; got != want {
 		t.Fatalf("disabled output = %q, want %q", got, want)
 	}
 }

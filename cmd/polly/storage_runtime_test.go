@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -26,13 +27,13 @@ func TestMetadataFromConfigSeedsDefaultNativeTools(t *testing.T) {
 		want = append(want, tools.ToolLoaderInfo{Name: name, Type: "native", Source: "builtin"})
 	}
 
-	metadata := metadataFromConfig(&Config{})
+	metadata := metadataFromConfig(&appconfig.Config{})
 	want = append(want, restoreToolLoader)
 	if !reflect.DeepEqual(metadata.ActiveTools, want) {
 		t.Fatalf("default active tools = %#v, want %#v", metadata.ActiveTools, want)
 	}
 
-	metadata = metadataFromConfig(&Config{Tools: []string{"custom.json"}})
+	metadata = metadataFromConfig(&appconfig.Config{Tools: []string{"custom.json"}})
 	if metadata.ActiveTools != nil {
 		t.Fatalf("explicit tool metadata was preseeded with defaults: %#v", metadata.ActiveTools)
 	}
@@ -40,7 +41,7 @@ func TestMetadataFromConfigSeedsDefaultNativeTools(t *testing.T) {
 
 func TestInitializeSessionAppliesNativeToolDefaultsOnlyToFreshContexts(t *testing.T) {
 	t.Run("fresh context", func(t *testing.T) {
-		config := &Config{NoSandbox: true, NoSkills: true}
+		config := &appconfig.Config{NoSandbox: true, NoSkills: true}
 		store := testOpenMemoryStore(t, metadataFromConfig(config))
 		session, registry := initializeToolDefaultsTestSession(t, config, store, "fresh")
 		defer func() { _ = session.Close() }()
@@ -60,7 +61,7 @@ func TestInitializeSessionAppliesNativeToolDefaultsOnlyToFreshContexts(t *testin
 			t.Fatal(err)
 		}
 
-		config := &Config{NoSandbox: true, NoSkills: true}
+		config := &appconfig.Config{NoSandbox: true, NoSkills: true}
 		session, registry := initializeToolDefaultsTestSession(t, config, store, "legacy-empty")
 		defer func() { _ = session.Close() }()
 		defer func() { _ = registry.Close() }()
@@ -73,7 +74,7 @@ func TestInitializeSessionAppliesNativeToolDefaultsOnlyToFreshContexts(t *testin
 	})
 
 	t.Run("explicit tools replace defaults", func(t *testing.T) {
-		config := &Config{NoSandbox: true, NoSkills: true, Tools: []string{"read_file"}}
+		config := &appconfig.Config{NoSandbox: true, NoSkills: true, Tools: []string{"read_file"}}
 		store := testOpenMemoryStore(t, metadataFromConfig(config))
 		session, registry := initializeToolDefaultsTestSession(t, config, store, "explicit")
 		defer func() { _ = session.Close() }()
@@ -93,7 +94,7 @@ func TestInitializeSessionAppliesNativeToolDefaultsOnlyToFreshContexts(t *testin
 	})
 }
 
-func initializeToolDefaultsTestSession(t *testing.T, config *Config, store sessions.SessionStore, name string) (sessions.Session, *tools.ToolRegistry) {
+func initializeToolDefaultsTestSession(t *testing.T, config *appconfig.Config, store sessions.SessionStore, name string) (sessions.Session, *tools.ToolRegistry) {
 	t.Helper()
 	state, err := (&conversationOpener{config: config, sessionStore: store, cmd: getCommand()}).openNew(context.Background(), name, false)
 	if err != nil {
@@ -158,8 +159,8 @@ func TestInitializeConversationRestoresAuthoritativeZeroSettings(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	config := &Config{
-		Launch: Settings{
+	config := &appconfig.Config{
+		Launch: appconfig.Settings{
 			Model:            "default/model",
 			Temperature:      1,
 			MaxTokens:        64_000,
@@ -286,7 +287,7 @@ func TestUpdateContextInfoPreservesStoredSettingsWithoutFlags(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	config := &Config{Launch: Settings{
+	config := &appconfig.Config{Launch: appconfig.Settings{
 		Model:            "default/model",
 		MaxHistoryTokens: 256_000,
 		ThinkingEffort:   "high",
@@ -371,7 +372,7 @@ func TestInitializeConversationResumesMigratedLegacyContext(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			config := &Config{}
+			config := &appconfig.Config{}
 			_, settings, err := (&conversationOpener{config: config, sessionStore: store, cmd: cmd}).prepare(context.Background(), "legacy", notifyStderr)
 			if err != nil {
 				t.Fatal(err)
@@ -398,7 +399,7 @@ func TestHandleAddToContextStoresTextFileAsPart(t *testing.T) {
 		t.Fatal(err)
 	}
 	store := testOpenMemoryStore(t, nil)
-	config := &Config{Files: []string{path}}
+	config := &appconfig.Config{Files: []string{path}}
 	withStdin(t, "from stdin\n", func() {
 		if err := handleAddToContext(context.Background(), store, config, "imported"); err != nil {
 			t.Fatal(err)
@@ -494,7 +495,7 @@ func TestInitializeConversationStoresChangedSystemPromptBeforeClear(t *testing.T
 			if err := cmd.Set("system", prompt); err != nil {
 				t.Fatal(err)
 			}
-			config := &Config{Launch: Settings{SystemPrompt: prompt}}
+			config := &appconfig.Config{Launch: appconfig.Settings{SystemPrompt: prompt}}
 			if _, _, err := (&conversationOpener{config: config, sessionStore: store, cmd: cmd}).prepare(context.Background(), "prompt-reset", notifyStderr); err != nil {
 				t.Fatal(err)
 			}
@@ -537,7 +538,7 @@ func TestHandleResetContextRebuildsHistoryFromSystemOverride(t *testing.T) {
 			if err := cmd.Set("system", prompt); err != nil {
 				t.Fatal(err)
 			}
-			config := &Config{Launch: Settings{SystemPrompt: prompt}}
+			config := &appconfig.Config{Launch: appconfig.Settings{SystemPrompt: prompt}}
 			withStdin(t, "y\n", func() {
 				if err := handleResetContext(context.Background(), store, config, cmd, "prompt-reset"); err != nil {
 					t.Fatal(err)
@@ -564,7 +565,7 @@ func TestHandleResetContextRebuildsHistoryFromSystemOverride(t *testing.T) {
 	}
 }
 
-func parseStorageTestConfig(t *testing.T, args ...string) (*Config, *cli.Command) {
+func parseStorageTestConfig(t *testing.T, args ...string) (*appconfig.Config, *cli.Command) {
 	t.Helper()
 	for _, key := range []string{
 		"POLLYTOOL_MODEL", "POLLYTOOL_TEMP", "POLLYTOOL_MAXTOKENS", "POLLYTOOL_MAXITERATIONS",
@@ -584,17 +585,17 @@ func parseStorageTestConfig(t *testing.T, args ...string) (*Config, *cli.Command
 		})
 	}
 
-	tracker := newFlagTracker()
-	flags, groups := defineFlagsWithGroups(tracker)
-	var config *Config
+	tracker := appconfig.NewFlagTracker()
+	flags, groups := appconfig.DefineFlagsWithGroups(tracker)
+	var config *appconfig.Config
 	var parsedCommand *cli.Command
 	command := &cli.Command{
 		Name:                   "polly",
 		Flags:                  flags,
 		MutuallyExclusiveFlags: groups,
-		Metadata:               tracker.metadata(),
+		Metadata:               tracker.Metadata(),
 		Action: func(_ context.Context, cmd *cli.Command) error {
-			config = parseConfig(cmd)
+			config = appconfig.ParseConfig(cmd)
 			parsedCommand = cmd
 			return nil
 		},
@@ -605,14 +606,14 @@ func parseStorageTestConfig(t *testing.T, args ...string) (*Config, *cli.Command
 	return config, parsedCommand
 }
 
-func assertResolvedSettings(t *testing.T, settings Settings, modelOverride string) {
+func assertResolvedSettings(t *testing.T, settings appconfig.Settings, modelOverride string) {
 	t.Helper()
 	wantModel := "anthropic/claude-opus-5"
 	if modelOverride != "" {
 		wantModel = modelOverride
 	}
 	if settings.Model != wantModel || settings.Temperature != 1 || settings.MaxTokens != 32_000 ||
-		settings.MaxHistoryTokens != 256_000 || settings.ThinkingEffort != defaultThinkingEffort ||
+		settings.MaxHistoryTokens != 256_000 || settings.ThinkingEffort != appconfig.DefaultThinkingEffort ||
 		settings.SystemPrompt != "" || settings.ToolTimeout != 5*time.Minute ||
 		settings.MaxIterations != 1024 || len(settings.SkillDirs) != 0 {
 		t.Fatalf("resolved settings = %+v", settings)
@@ -629,7 +630,7 @@ func assertResolvedMetadata(t *testing.T, metadata *sessions.Metadata, modelOver
 		wantModel = modelOverride
 	}
 	if metadata.Model != wantModel || metadata.Temperature != 1 || metadata.MaxTokens != 32_000 ||
-		metadata.MaxHistoryTokens != 256_000 || metadata.ThinkingEffort != defaultThinkingEffort ||
+		metadata.MaxHistoryTokens != 256_000 || metadata.ThinkingEffort != appconfig.DefaultThinkingEffort ||
 		metadata.SystemPrompt != "" || metadata.ToolTimeout != 5*time.Minute ||
 		metadata.MaxIterations != 1024 || len(metadata.SkillDirs) != 0 {
 		t.Fatalf("stored settings = %+v", metadata)

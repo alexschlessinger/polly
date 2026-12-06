@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/host"
 	"io"
 	"math/rand/v2"
 	"os"
@@ -60,7 +62,7 @@ type benchOptions struct {
 }
 
 func benchCommand() *cli.Command {
-	tracker := newFlagTracker()
+	tracker := appconfig.NewFlagTracker()
 	flags := append([]cli.Flag{
 		&cli.DurationFlag{
 			Name:    "duration",
@@ -131,7 +133,7 @@ func benchCommand() *cli.Command {
 			Value: 0,
 			Usage: "Override simulated model context window in tokens (0 = default 48000; e.g. 1000000 for 1M-context testing)",
 		},
-	}, themeConfigFlags(tracker)...)
+	}, appconfig.ThemeConfigFlags(tracker)...)
 
 	return &cli.Command{
 		Name:   "bench",
@@ -210,7 +212,7 @@ func runBenchCLI(ctx context.Context, cmd *cli.Command) error {
 	if !opts.Headless && !supportsManagedREPL() {
 		return errors.New("polly bench requires a terminal (or pass --headless to benchmark off-screen)")
 	}
-	signalCtx, cancelSignal := setupSignalHandling(ctx)
+	signalCtx, cancelSignal := host.SetupSignalHandling(ctx)
 	defer cancelSignal()
 	report, err := runBench(signalCtx, opts)
 	if err != nil && !isSignalCancel(err) {
@@ -236,7 +238,7 @@ func runBenchCLI(ctx context.Context, cmd *cli.Command) error {
 }
 
 func isSignalCancel(err error) bool {
-	var shutdown *shutdownSignal
+	var shutdown *host.ShutdownSignal
 	return errors.As(err, &shutdown)
 }
 
@@ -534,12 +536,12 @@ func runBench(ctx context.Context, opts benchOptions) (benchReport, error) {
 	})
 	defer bench.Uninstall(benchID)
 
-	selection, _ := resolveStartupTheme(opts.Theme)
-	config := &Config{
+	selection, _ := appconfig.ResolveStartupTheme(opts.Theme)
+	config := &appconfig.Config{
 		NoSandbox:   true,
 		Theme:       opts.Theme,
-		activeTheme: selection,
-		Launch: Settings{
+		ActiveTheme: selection,
+		Launch: appconfig.Settings{
 			Model:          "bench/" + benchID,
 			SystemPrompt:   "You are Polly running in benchmark mode.",
 			MaxTokens:      outputTokens,

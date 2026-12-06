@@ -2,6 +2,8 @@ package main
 
 import (
 	"fmt"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnui"
 	"os"
 	"path/filepath"
 
@@ -16,7 +18,7 @@ import (
 // directory, the only place a grant is needed, and no operator or session-private
 // denial covers their lexical or canonical route. Explicit --readpath entries
 // pass through verbatim so PrepareConfig reports them as the user spelled them.
-func homeReadGrants(config *Config, skillRoots []string, privatePaths ...string) []string {
+func homeReadGrants(config *appconfig.Config, skillRoots []string, privatePaths ...string) []string {
 	candidates := append([]string(nil), skillRoots...)
 	if dir, found, err := skills.DefaultDir(); err == nil && found {
 		candidates = append(candidates, dir)
@@ -24,7 +26,7 @@ func homeReadGrants(config *Config, skillRoots []string, privatePaths ...string)
 	if dir, err := skills.CacheDir(); err == nil {
 		candidates = append(candidates, dir)
 	}
-	if dir, err := attachmentCachePath(); err == nil {
+	if dir, err := turnui.AttachmentCachePath(); err == nil {
 		candidates = append(candidates, dir)
 	}
 	grants := automaticHomeReadGrants(config, candidates, privatePaths...)
@@ -34,7 +36,7 @@ func homeReadGrants(config *Config, skillRoots []string, privatePaths ...string)
 	return grants
 }
 
-func automaticHomeReadGrants(config *Config, candidates []string, privatePaths ...string) []string {
+func automaticHomeReadGrants(config *appconfig.Config, candidates []string, privatePaths ...string) []string {
 	denied := append([]string(nil), privatePaths...)
 	if config != nil {
 		denied = append(denied, config.DenyPaths...)
@@ -53,7 +55,7 @@ func automaticHomeReadGrants(config *Config, candidates []string, privatePaths .
 // prepareProjectSkillGrants freezes only winning automatic skills. Their
 // prepared identities must reach the final sandbox config intact: turning them
 // back into lexical roots would authorize a symlink's new target at startup.
-func prepareProjectSkillGrants(config *Config, catalog *skills.Catalog, policy *projectSkillPolicy, privatePaths []string) (map[*skills.Skill]sandbox.Config, error) {
+func prepareProjectSkillGrants(config *appconfig.Config, catalog *skills.Catalog, policy *projectSkillPolicy, privatePaths []string) (map[*skills.Skill]sandbox.Config, error) {
 	if policy == nil || catalog == nil || config.NoSandbox {
 		return nil, nil
 	}

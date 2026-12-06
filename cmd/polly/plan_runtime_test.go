@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
 	"os"
 	"path/filepath"
 	"strings"
@@ -145,7 +146,7 @@ func TestPlanTurnPrivateDispatch(t *testing.T) {
 		spoof(name)
 	}
 	state.toolRegistry.Register(tools.NewListDirTool(state.toolRegistry))
-	turn := &turnExecution{ctx: ctx, state: state, turnUI: newLineTurnUI(&Config{}, nil)}
+	turn := &turnExecution{ctx: ctx, state: state, turnUI: newLineTurnUI(&appconfig.Config{}, nil)}
 	release, err := turn.bindPlan()
 	if err != nil {
 		t.Fatal(err)
@@ -203,7 +204,7 @@ func TestPlanExecutionUpdatesOnlyAcceptedRecord(t *testing.T) {
 	if err := os.Remove(path); err != nil {
 		t.Fatal(err)
 	}
-	turn := &turnExecution{ctx: ctx, state: state, turnUI: newLineTurnUI(&Config{}, nil)}
+	turn := &turnExecution{ctx: ctx, state: state, turnUI: newLineTurnUI(&appconfig.Config{}, nil)}
 	release, err := turn.bindPlan()
 	if err != nil {
 		t.Fatal(err)

@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnui"
 	"time"
 
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnfmt"
@@ -35,7 +37,7 @@ func (r *managedREPL) submitCompactTurnLocked() error {
 // executeCompaction uses the normal cancellable turn UI but adds no user
 // message, executes no tools, and never continues the agent's work. Only an
 // accepted summary marker changes future context; the saved transcript stays.
-func executeCompaction(ctx context.Context, config *Config, state *conversationState, ui TurnUI) (finalErr error) {
+func executeCompaction(ctx context.Context, config *appconfig.Config, state *conversationState, ui turnui.TurnUI) (finalErr error) {
 	if state == nil || state.session == nil || state.agent == nil {
 		return errors.New("no active session")
 	}
@@ -43,7 +45,7 @@ func executeCompaction(ctx context.Context, config *Config, state *conversationS
 		return err
 	}
 	if config == nil {
-		config = &Config{}
+		config = &appconfig.Config{}
 	}
 	t := &turnExecution{ctx: ctx, config: config, state: state, settings: &state.settings, turnUI: ui}
 	ui.Start()

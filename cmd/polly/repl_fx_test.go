@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/host"
 	"os/exec"
 	"strings"
 	"testing"
@@ -143,7 +145,7 @@ func TestFrameProgressStates(t *testing.T) {
 
 func TestEndTurnNoticeOnlyForLongTurns(t *testing.T) {
 	// A quick turn never gave the user time to look away: no notice.
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	r.model.beginTurn("quick question")
 	r.endTurn(nil)
 	if len(r.model.notices) != 0 {
@@ -206,7 +208,7 @@ func TestTakeNoticesGatesOnFocus(t *testing.T) {
 }
 
 func TestFocusEventsUpdateModel(t *testing.T) {
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	if r.model.focusKnown {
 		t.Fatal("focus should start unknown")
 	}
@@ -234,14 +236,14 @@ func TestFocusEventsUpdateModel(t *testing.T) {
 // the transcript.
 func withDisplayTTY(t *testing.T) {
 	t.Helper()
-	old := terminalFD
-	terminalFD = func(int) bool { return true }
-	t.Cleanup(func() { terminalFD = old })
+	old := host.TerminalFD
+	host.TerminalFD = func(int) bool { return true }
+	t.Cleanup(func() { host.TerminalFD = old })
 }
 
 func TestAppendToolEndAnnotatesLines(t *testing.T) {
 	withDisplayTTY(t)
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	m := r.model
 	m.busy = true
 	tui := &gotuiTurnUI{repl: r, model: r.model, config: r.config}
@@ -280,7 +282,7 @@ func TestAppendToolEndAnnotatesLines(t *testing.T) {
 // The pending call shows above the prompt for every call in a batch, and
 // nothing is written into the transcript to show it.
 func TestApprovalShowsEachCallAboveThePrompt(t *testing.T) {
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	m := r.model
 	first, _ := json.Marshal(map[string]any{"command": "rm -rf ./build &&\nmake all"})
 	second, _ := json.Marshal(map[string]any{"pattern": "TODO"})
@@ -315,7 +317,7 @@ func TestApprovalShowsEachCallAboveThePrompt(t *testing.T) {
 const testThinkingWidth = 60
 
 func TestThoughtStartsClosedWithoutLeakingReasoning(t *testing.T) {
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	m := r.model
 	m.beginTurn("explain")
 	tui := &gotuiTurnUI{repl: r, model: r.model, config: r.config}
@@ -364,7 +366,7 @@ func TestReasoningTailCutIsHonest(t *testing.T) {
 // An opened thought shows every retained row of its step, not a window of
 // the newest, and keeps showing the stream as it grows.
 func TestOpenedThoughtShowsItsWholeTextAndFollowsTheStream(t *testing.T) {
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	m := r.model
 	m.beginTurn("explain")
 	tui := &gotuiTurnUI{repl: r, model: r.model, config: r.config}
@@ -401,7 +403,7 @@ func TestOpenedThoughtShowsItsWholeTextAndFollowsTheStream(t *testing.T) {
 
 func TestThoughtTextUsesFullTranscriptWidth(t *testing.T) {
 	const width = 140
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	m := r.model
 	m.beginTurn("explain")
 	tui := &gotuiTurnUI{repl: r, model: r.model, config: r.config}
@@ -418,7 +420,7 @@ func TestThoughtTextUsesFullTranscriptWidth(t *testing.T) {
 
 func TestSettledThinkingPreviewKeepsNarrowTerminalWidth(t *testing.T) {
 	const width = 24
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	m := r.model
 	m.reasoningWidth = width
 	m.beginTurn("explain")
@@ -447,7 +449,7 @@ func TestSettledThinkingPreviewKeepsNarrowTerminalWidth(t *testing.T) {
 }
 
 func TestClearDuringReasoningStartsOneCleanDisclosure(t *testing.T) {
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	m := r.model
 	m.beginTurn("explain")
 	tui := &gotuiTurnUI{repl: r, model: r.model, config: r.config}
@@ -471,7 +473,7 @@ func TestClearDuringReasoningStartsOneCleanDisclosure(t *testing.T) {
 // turn's settlement and the next turn's start. Opening one opens no other.
 func TestThoughtRecordsArePerRunAndOpenOneAtATime(t *testing.T) {
 	withDisplayTTY(t)
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	m := r.model
 	m.beginTurn("first")
 	tui := &gotuiTurnUI{repl: r, model: r.model, config: r.config}
@@ -549,7 +551,7 @@ func TestReasoningTailLinesUseDisplayWidthForCJK(t *testing.T) {
 }
 
 func TestReasoningDisclosureStaysBoundedOnTinyTerminal(t *testing.T) {
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	m := r.model
 	m.beginTurn("explain")
 	tui := &gotuiTurnUI{repl: r, model: r.model, config: r.config}
@@ -566,7 +568,7 @@ func TestReasoningDisclosureStaysBoundedOnTinyTerminal(t *testing.T) {
 }
 
 func TestExpandedShortReasoningReservesTwoDetailRows(t *testing.T) {
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	m := r.model
 	m.beginTurn("explain")
 	tui := &gotuiTurnUI{repl: r, model: r.model, config: r.config}
@@ -584,7 +586,7 @@ func TestExpandedShortReasoningReservesTwoDetailRows(t *testing.T) {
 
 func TestLiveReasoningGrowthReanchorsScrolledViewport(t *testing.T) {
 	const width = 24
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	m := r.model
 	m.beginTurn("explain")
 	tui := &gotuiTurnUI{repl: r, model: r.model, config: r.config}
@@ -613,7 +615,7 @@ func TestLiveReasoningGrowthReanchorsScrolledViewport(t *testing.T) {
 // click on it shows its text, and it is not a fold for Ctrl-O to move.
 func TestCompletedThoughtKeepsItsRow(t *testing.T) {
 	const width = 50
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	m := r.model
 	m.beginTurn("explain")
 	tui := &gotuiTurnUI{repl: r, model: r.model, config: r.config}
@@ -736,7 +738,7 @@ func TestAnchorForResizedEntryStraddlePreservesRelativePosition(t *testing.T) {
 
 func TestLineToggleAddressesOneLine(t *testing.T) {
 	withDisplayTTY(t)
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	m := r.model
 	m.beginTurn("work")
 	tui := &gotuiTurnUI{repl: r, model: r.model, config: r.config}

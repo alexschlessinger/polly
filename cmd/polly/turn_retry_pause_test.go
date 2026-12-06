@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnui"
 	"io"
 	"strings"
 	"testing"
@@ -27,7 +29,7 @@ func TestRetryPauseRequiresConfirmedSaveAndNoLaterFailure(t *testing.T) {
 		want turnfmt.Outcome
 	}{
 		{"confirmed", pause, turnfmt.OutcomePaused},
-		{"wrapped", &turnProgressSavedError{cause: pause}, turnfmt.OutcomePaused},
+		{"wrapped", &turnui.TurnProgressSavedError{Cause: pause}, turnfmt.OutcomePaused},
 		{"unsaved exhaustion", &llm.RetryExhaustedError{Err: io.ErrUnexpectedEOF}, turnfmt.OutcomeFailed},
 		{"later save failure", errors.Join(pause, errors.New("save failed")), turnfmt.OutcomeFailed},
 		{"later output failure", errors.Join(pause, io.ErrClosedPipe), turnfmt.OutcomeFailed},
@@ -48,7 +50,7 @@ func TestRetryPauseRequiresConfirmedSaveAndNoLaterFailure(t *testing.T) {
 
 func TestRetryPauseLiveLineAndTUIAgreeWithHydration(t *testing.T) {
 	pause := savedRetryPauseForTest()
-	line, _, status := activityTestUI(t, true, &Config{})
+	line, _, status := activityTestUI(t, true, &appconfig.Config{})
 	line.interactive = true
 	line.CompleteTurn(turnfmt.Completion{Err: pause, ProgressSaved: true, Elapsed: time.Second})
 	if line.activity.outcome != turnfmt.OutcomePaused {
@@ -57,7 +59,7 @@ func TestRetryPauseLiveLineAndTUIAgreeWithHydration(t *testing.T) {
 	if got := plainStyledText(status.String()); !strings.Contains(got, turnfmt.RetryPausedLabel) || strings.Contains(got, "failed") || strings.Contains(got, "incomplete") {
 		t.Fatalf("line contradicts pause: %q", got)
 	}
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	r.model.beginTurn("question")
 	r.model.completion = &turnfmt.Completion{Err: pause, ProgressSaved: true, Elapsed: time.Second}
 	r.endTurn(pause)
@@ -88,7 +90,7 @@ func TestRetryPauseSavesMarkerWithoutGeneratedMessages(t *testing.T) {
 	}
 	execution := &turnExecution{ctx: ctx, state: state, turnUI: &collectingTurnUI{}, persistAttempted: true}
 	err := execution.settlePersistence(&llm.AgentResponse{}, savedRetryPauseForTest())
-	if !turnfmt.RetryPauseError(err) || !turnProgressSaved(err) {
+	if !turnfmt.RetryPauseError(err) || !turnui.TurnProgressSaved(err) {
 		t.Fatalf("marker-only pause not saved: %v", err)
 	}
 	history := testSessionHistory(t, session)

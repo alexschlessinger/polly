@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -240,7 +241,7 @@ func TestSandboxTryProposesAGrantForEachDenial(t *testing.T) {
 	}
 
 	var out bytes.Buffer
-	ctx := newWriterReplCommandContext(&Config{}, state, &out)
+	ctx := newWriterReplCommandContext(&appconfig.Config{}, state, &out)
 	if _, _, err := defaultReplCommands.dispatch("/sandbox", ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -300,7 +301,7 @@ func TestSandboxTryReviewsAsText(t *testing.T) {
 		tools.TrialResult{Output: "built"},
 	)
 	var out bytes.Buffer
-	ctx := newWriterReplCommandContext(&Config{}, state, &out)
+	ctx := newWriterReplCommandContext(&appconfig.Config{}, state, &out)
 	answers := []string{"tick 9", "tick 1", "try", "output", "save"}
 	ctx.readInput = func(string) (string, error) {
 		if len(answers) == 0 {
@@ -344,7 +345,7 @@ func TestSandboxTryCommandRunsATrial(t *testing.T) {
 	_, state := sandboxTryState(t)
 	t.Setenv("PATH", "/usr/bin:/bin")
 	var out bytes.Buffer
-	ctx := newWriterReplCommandContext(&Config{}, state, &out)
+	ctx := newWriterReplCommandContext(&appconfig.Config{}, state, &out)
 	// The no-op sandbox cannot be observed, so the trial runs and says so;
 	// the command keeps its quoting.
 	if _, _, err := defaultReplCommands.dispatch(`/sandbox try  printf '%s  %s' a b; exit 3`, ctx); err != nil {
@@ -398,7 +399,7 @@ func TestRecentFailedCommands(t *testing.T) {
 func TestSandboxTryDialog(t *testing.T) {
 	home, _ := profileTestHome(t)
 	writeFile(t, filepath.Join(home, ".toolrc"), "")
-	r := sandboxCommandREPL(t, &Config{})
+	r := sandboxCommandREPL(t, &appconfig.Config{})
 	try, err := newSandboxTry(r.state, "make")
 	if err != nil {
 		t.Fatal(err)
@@ -511,7 +512,7 @@ func TestSandboxTryUnderTheRealSandbox(t *testing.T) {
 	t.Setenv("PATH", "/usr/bin:/bin")
 	writeFile(t, filepath.Join(home, ".toolrc"), "setting\n")
 	mkdirs(t, filepath.Join(home, ".cache"))
-	opts, probe, profile, err := sandboxRegistryOptionsWithWarnings(&Config{SandboxPreset: "base+private-home"}, nil, nil, nil)
+	opts, probe, profile, err := sandboxRegistryOptionsWithWarnings(&appconfig.Config{SandboxPreset: "base+private-home"}, nil, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

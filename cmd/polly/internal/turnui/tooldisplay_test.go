@@ -1,4 +1,4 @@
-package main
+package turnui
 
 import (
 	"encoding/json"
@@ -16,11 +16,11 @@ func TestSummarizeToolArgsGenericDeterministic(t *testing.T) {
 	want := `a="hello world", enabled=true, items=[2 items], nested={1 fields}, nothing=null, z=2`
 
 	for i := 0; i < 20; i++ {
-		if got := summarizeToolArgs("mcp__custom", args); got != want {
+		if got := SummarizeToolArgs("mcp__custom", args); got != want {
 			t.Fatalf("generic summary = %q, want %q", got, want)
 		}
 	}
-	if got := toolLabel(messagesToolCall("mcp__custom", args)); got != "mcp__custom "+want {
+	if got := ToolLabel(messagesToolCall("mcp__custom", args)); got != "mcp__custom "+want {
 		t.Fatalf("tool label = %q, want %q", got, "mcp__custom "+want)
 	}
 }
@@ -32,7 +32,7 @@ func TestTodoCallSummaries(t *testing.T) {
 		`{"operation":"status","number":2,"state":"blocked","reason":"Export needed"}`: "#2 → blocked · Export needed",
 		`{"operation":"init_plan"}`:                                                    "track approved outcomes",
 	} {
-		if got := summarizeToolArgs("update_todos", args); got != want {
+		if got := SummarizeToolArgs("update_todos", args); got != want {
 			t.Errorf("summary of %s = %q, want %q", args, got, want)
 		}
 	}
@@ -41,13 +41,13 @@ func TestTodoCallSummaries(t *testing.T) {
 func TestSummarizeToolArgsGenericRedactsSensitiveKeys(t *testing.T) {
 	for _, key := range []string{"apiKey", "access_token", "client-secret", "password", "authorization", "credential_file", "cookieJar"} {
 		args := `{"` + key + `":"do not show"}`
-		got := summarizeToolArgs("custom", args)
+		got := SummarizeToolArgs("custom", args)
 		if strings.Contains(got, "do not show") || !strings.Contains(got, key+"=<redacted>") {
 			t.Fatalf("sensitive key %q was not redacted: %q", key, got)
 		}
 	}
 
-	got := summarizeToolArgs("custom", `{"author":"Ada","monkey":"capuchin"}`)
+	got := SummarizeToolArgs("custom", `{"author":"Ada","monkey":"capuchin"}`)
 	for _, visible := range []string{`author="Ada"`, `monkey="capuchin"`} {
 		if !strings.Contains(got, visible) {
 			t.Fatalf("ordinary field %q was hidden: %q", visible, got)
@@ -57,10 +57,10 @@ func TestSummarizeToolArgsGenericRedactsSensitiveKeys(t *testing.T) {
 
 func TestSummarizeToolArgsGenericCapsWidthAndHidesNestedPayloads(t *testing.T) {
 	args := `{"payload":{"password":"nested secret","body":"nested body"},"query":"` + strings.Repeat("界", 100) + `"}`
-	got := summarizeToolArgs("custom", args)
+	got := SummarizeToolArgs("custom", args)
 
-	if rw.StringWidth(got) > genericToolSummaryWidth {
-		t.Fatalf("summary width = %d, want <= %d: %q", rw.StringWidth(got), genericToolSummaryWidth, got)
+	if rw.StringWidth(got) > GenericToolSummaryWidth {
+		t.Fatalf("summary width = %d, want <= %d: %q", rw.StringWidth(got), GenericToolSummaryWidth, got)
 	}
 	for _, hidden := range []string{"nested secret", "nested body"} {
 		if strings.Contains(got, hidden) {
@@ -73,15 +73,15 @@ func TestSummarizeToolArgsGenericCapsWidthAndHidesNestedPayloads(t *testing.T) {
 }
 
 func TestSummarizeToolArgsPreservesSpecializedSummaries(t *testing.T) {
-	if got := summarizeToolArgs("bash", `{"command":"git status","token":"must not replace specialized output"}`); got != "git status" {
+	if got := SummarizeToolArgs("bash", `{"command":"git status","token":"must not replace specialized output"}`); got != "git status" {
 		t.Fatalf("bash summary = %q, want git status", got)
 	}
-	if got := summarizeToolArgs("read", `{"file_path":"README.md","offset":10,"limit":5}`); got != "README.md (lines 10-15)" {
+	if got := SummarizeToolArgs("read", `{"file_path":"README.md","offset":10,"limit":5}`); got != "README.md (lines 10-15)" {
 		t.Fatalf("read summary = %q, want specialized read summary", got)
 	}
 }
 
-// messagesToolCall keeps the toolLabel assertion compact without obscuring the
+// messagesToolCall keeps the ToolLabel assertion compact without obscuring the
 // generic summarizer tests with unrelated message fields.
 func messagesToolCall(name, arguments string) messages.ChatMessageToolCall {
 	return messages.ChatMessageToolCall{Name: name, Arguments: arguments}
@@ -100,8 +100,8 @@ func TestResultLineMeta(t *testing.T) {
 		{"a\nb\nc\n", "3 lines"},
 	}
 	for _, tc := range cases {
-		if got := resultLineMeta(tc.result); got != tc.want {
-			t.Errorf("resultLineMeta(%q) = %q, want %q", tc.result, got, tc.want)
+		if got := ResultLineMeta(tc.result); got != tc.want {
+			t.Errorf("ResultLineMeta(%q) = %q, want %q", tc.result, got, tc.want)
 		}
 	}
 }
@@ -114,18 +114,18 @@ func TestToolFailureMetaExtractsExitCode(t *testing.T) {
 	}
 	// Match bash.go's wrapping so the chain is representative.
 	wrapped := fmt.Errorf("command failed: %w (output: boom)", err)
-	if got := toolFailureMeta(wrapped); got != "exit 3" {
-		t.Fatalf("toolFailureMeta = %q, want %q", got, "exit 3")
+	if got := ToolFailureMeta(wrapped); got != "exit 3" {
+		t.Fatalf("ToolFailureMeta = %q, want %q", got, "exit 3")
 	}
 	// Non-exec errors (MCP failures, timeouts) add nothing.
-	if got := toolFailureMeta(fmt.Errorf("connection reset")); got != "" {
+	if got := ToolFailureMeta(fmt.Errorf("connection reset")); got != "" {
 		t.Fatalf("non-exec error meta = %q, want empty", got)
 	}
 }
 
 func TestExpandToolCallShowsBashCommandVerbatim(t *testing.T) {
 	args, _ := json.Marshal(map[string]any{"command": "go test ./... &&\ngofmt -l .\n"})
-	got := expandToolCall(messages.ChatMessageToolCall{Name: "bash", Arguments: string(args)})
+	got := ExpandToolCall(messages.ChatMessageToolCall{Name: "bash", Arguments: string(args)})
 	if got != "go test ./... &&\ngofmt -l ." {
 		t.Fatalf("bash expansion = %q", got)
 	}
@@ -143,16 +143,16 @@ func TestBashCommandOf(t *testing.T) {
 		{"fetch", `{"command":"ls"}`, "", false},
 	}
 	for _, c := range cases {
-		got, ok := bashCommandOf(messages.ChatMessageToolCall{Name: c.name, Arguments: c.args})
+		got, ok := BashCommandOf(messages.ChatMessageToolCall{Name: c.name, Arguments: c.args})
 		if got != c.want || ok != c.ok {
-			t.Fatalf("bashCommandOf(%s %s) = %q, %v; want %q, %v", c.name, c.args, got, ok, c.want, c.ok)
+			t.Fatalf("BashCommandOf(%s %s) = %q, %v; want %q, %v", c.name, c.args, got, ok, c.want, c.ok)
 		}
 	}
 }
 
 func TestExpandToolCallRedactsAndCaps(t *testing.T) {
 	args, _ := json.Marshal(map[string]any{"url": "https://x", "api_key": "hunter2"})
-	got := expandToolCall(messages.ChatMessageToolCall{Name: "fetch", Arguments: string(args)})
+	got := ExpandToolCall(messages.ChatMessageToolCall{Name: "fetch", Arguments: string(args)})
 	if strings.Contains(got, "hunter2") || !strings.Contains(got, "<redacted>") {
 		t.Fatalf("expansion leaked a sensitive value: %q", got)
 	}
@@ -160,11 +160,11 @@ func TestExpandToolCallRedactsAndCaps(t *testing.T) {
 		t.Fatalf("expansion lost ordinary args: %q", got)
 	}
 
-	long := strings.Repeat("echo line\n", approvalViewMaxLines+10)
+	long := strings.Repeat("echo line\n", ApprovalViewMaxLines+10)
 	cmd, _ := json.Marshal(map[string]any{"command": long})
-	capped := expandToolCall(messages.ChatMessageToolCall{Name: "bash", Arguments: string(cmd)})
-	if lines := strings.Count(capped, "\n") + 1; lines != approvalViewMaxLines+1 {
-		t.Fatalf("capped expansion has %d lines, want %d + elision row", lines, approvalViewMaxLines)
+	capped := ExpandToolCall(messages.ChatMessageToolCall{Name: "bash", Arguments: string(cmd)})
+	if lines := strings.Count(capped, "\n") + 1; lines != ApprovalViewMaxLines+1 {
+		t.Fatalf("capped expansion has %d lines, want %d + elision row", lines, ApprovalViewMaxLines)
 	}
 	if !strings.Contains(capped, "more lines)") {
 		t.Fatalf("capped expansion should note the elision: %q", capped)
@@ -172,7 +172,7 @@ func TestExpandToolCallRedactsAndCaps(t *testing.T) {
 }
 
 func TestExpandToolCallMalformedArguments(t *testing.T) {
-	got := expandToolCall(messages.ChatMessageToolCall{Name: "bash", Arguments: "{not json"})
+	got := ExpandToolCall(messages.ChatMessageToolCall{Name: "bash", Arguments: "{not json"})
 	if got != "{not json" {
 		t.Fatalf("malformed args should render as-is, got %q", got)
 	}
@@ -189,7 +189,7 @@ func TestExpandToolCallRedactsNestedSecrets(t *testing.T) {
 			map[string]any{"name": "a", "config": map[string]any{"api_key": "hunter3"}},
 		},
 	})
-	got := expandToolCall(messages.ChatMessageToolCall{Name: "fetch", Arguments: string(args)})
+	got := ExpandToolCall(messages.ChatMessageToolCall{Name: "fetch", Arguments: string(args)})
 	if strings.Contains(got, "hunter2") || strings.Contains(got, "hunter3") {
 		t.Fatalf("expansion leaked a nested sensitive value: %q", got)
 	}
@@ -211,14 +211,8 @@ func TestToolLineBodyOrder(t *testing.T) {
 		{"write", "denied", "", "write · denied"},
 		{"ls", "", "", "ls"},
 	} {
-		if got := toolLineBody(tc.label, tc.meta, tc.duration); got != tc.want {
-			t.Fatalf("toolLineBody(%q, %q, %q) = %q, want %q", tc.label, tc.meta, tc.duration, got, tc.want)
+		if got := ToolLineBody(tc.label, tc.meta, tc.duration); got != tc.want {
+			t.Fatalf("ToolLineBody(%q, %q, %q) = %q, want %q", tc.label, tc.meta, tc.duration, got, tc.want)
 		}
-	}
-	if got := plainStyledText(toolDeniedLine("write")); got != "  ✗ write · denied" {
-		t.Fatalf("denied line = %q", got)
-	}
-	if got := plainStyledText(toolOKLine("read_file", "1.0s", "12 lines")); got != "  ✓ read_file · 12 lines · 1.0s" {
-		t.Fatalf("ok line = %q", got)
 	}
 }

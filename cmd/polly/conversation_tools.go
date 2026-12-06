@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnui"
 	"slices"
 
 	"github.com/alexschlessinger/pollytool/llm"
@@ -73,7 +75,7 @@ func (o *conversationOpener) installToolRuntime(ctx context.Context, state *conv
 	}
 	var skillRuntime *tools.SkillRuntime
 	if !draft {
-		if state.outputCapabilities.surface == outputSurfaceManagedTUI {
+		if state.outputCapabilities.Surface == turnui.OutputSurfaceManagedTUI {
 			tracker = installChangeTracker(registry, state.storage.privatePaths)
 		}
 		skillRuntime, err = newSkillRuntime(skillResult.catalog, registry)
@@ -186,8 +188,8 @@ func loadSelectedTools(registry *tools.ToolRegistry, sources []string) ([]tools.
 	return loaders, nil
 }
 
-func selectedAgentConfig(settings Settings, loaders []tools.ToolLoaderInfo) llm.AgentConfig {
-	config := settings.agentConfig()
+func selectedAgentConfig(settings appconfig.Settings, loaders []tools.ToolLoaderInfo) llm.AgentConfig {
+	config := settings.AgentConfig()
 	// Recall remains available independently of explicit mutation selections.
 	config.Builtins = []string{llm.BuiltinListArtifacts, llm.BuiltinReadArtifact, llm.BuiltinReadTranscript}
 	if slices.Contains(loaders, restoreToolLoader) {
@@ -198,8 +200,8 @@ func selectedAgentConfig(settings Settings, loaders []tools.ToolLoaderInfo) llm.
 
 // A reconfigured turn must carry the session's private tool selection into
 // swarm defaults rather than re-enabling an omitted tool from host defaults.
-func (s *conversationState) agentConfig(settings Settings) llm.AgentConfig {
-	config := settings.agentConfig()
+func (s *conversationState) agentConfig(settings appconfig.Settings) llm.AgentConfig {
+	config := settings.AgentConfig()
 	config.Builtins = slices.Clone(s.agentBuiltins)
 	return config
 }

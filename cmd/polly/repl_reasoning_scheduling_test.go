@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
 	"strings"
 	"sync"
 	"testing"
@@ -31,7 +32,7 @@ func TestReasoningCallbacksDeferMarkdownUntilPaint(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			m := newReplModel()
 			m.beginTurn("explain")
-			ui := &gotuiTurnUI{model: m, config: &Config{}}
+			ui := &gotuiTurnUI{model: m, config: &appconfig.Config{}}
 			ui.ShowThinking("**initial** thought.\n\nvisible **unfinished")
 			record := m.currentReasoningRecord()
 			openThoughts(m, record.id) // only an open thought renders its text
@@ -61,7 +62,7 @@ func TestReasoningCallbacksDeferMarkdownUntilPaint(t *testing.T) {
 func TestReasoningPauseKeepsPaintedPreviewUntilNextPaint(t *testing.T) {
 	m := newReplModel()
 	m.beginTurn("explain")
-	ui := &gotuiTurnUI{model: m, config: &Config{}}
+	ui := &gotuiTurnUI{model: m, config: &appconfig.Config{}}
 	ui.ShowThinking("visible **unfinished")
 	record := m.currentReasoningRecord()
 	openThoughts(m, record.id) // only an open thought renders its text
@@ -84,7 +85,7 @@ func TestReasoningPauseKeepsPaintedPreviewUntilNextPaint(t *testing.T) {
 func TestReasoningRetryRestorationDefersMarkdownUntilPaint(t *testing.T) {
 	m := newReplModel()
 	m.beginTurn("explain")
-	ui := &gotuiTurnUI{model: m, config: &Config{}}
+	ui := &gotuiTurnUI{model: m, config: &appconfig.Config{}}
 	ui.ShowThinking("**accepted** reasoning")
 	ui.ThinkingEnded()
 	accepted := m.currentReasoningRecord()
@@ -114,7 +115,7 @@ func TestReasoningHistoryAndChildProjectionsDeferMarkdownUntilPaint(t *testing.T
 		{Role: messages.MessageRoleUser, Content: "explain"},
 		{Role: messages.MessageRoleAssistant, Reasoning: "# Plan\n\n**restored** thought"},
 	}}
-	m := prepareChildDisplay(info, &Config{}, 80)
+	m := prepareChildDisplay(info, &appconfig.Config{}, 80)
 	cached := buildCachedChildView(info, m, 0)
 	projected, err := projectConversationView(viewSource{model: cached.model}, viewState{})
 	if err != nil {
@@ -138,10 +139,10 @@ func TestReasoningHistoryAndChildProjectionsDeferMarkdownUntilPaint(t *testing.T
 // tab receives provider callbacks. Run with -race: before deferral, pause/finish
 // read ui.StyleParserColorMap through RenderMutedRows while applyTheme wrote it.
 func TestReasoningCallbacksConcurrentThemeApply(t *testing.T) {
-	active := newManagedREPL(&Config{}, "active", 0, 0)
+	active := newManagedREPL(&appconfig.Config{}, "active", 0, 0)
 	background := newReplModel()
 	background.beginTurn("explain")
-	ui := &gotuiTurnUI{model: background, config: &Config{}}
+	ui := &gotuiTurnUI{model: background, config: &appconfig.Config{}}
 	theme := style.DefaultTheme()
 	var wg sync.WaitGroup
 	wg.Add(1)

@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnui"
 	"image/png"
 	"os"
 	"os/exec"
@@ -137,7 +138,7 @@ func captureClipboardImage(ctx context.Context, dir string) (string, error) {
 // and rewrites non-PNG payloads (macOS TIFF clipboards) as PNG so the rest of
 // the pipeline sees one format.
 func normalizeCapturedImage(path string) error {
-	img, format, err := images.DecodeBoundedFile(path, maxLocalImageBytes)
+	img, format, err := images.DecodeBoundedFile(path, turnui.MaxLocalImageBytes)
 	if err != nil {
 		return fmt.Errorf("captured %w", err)
 	}

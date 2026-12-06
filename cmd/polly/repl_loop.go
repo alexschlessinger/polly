@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/host"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnui"
 	"runtime"
 	"sync"
 	"time"
@@ -98,9 +100,9 @@ func (r *managedREPL) Run(ctx context.Context, runTurn turnRunner) error {
 			ui.Close()
 		})
 	}
-	setBeforeExit(closeUI)
+	host.SetBeforeExit(closeUI)
 	defer func() {
-		setBeforeExit(nil)
+		host.SetBeforeExit(nil)
 		closeUI()
 	}()
 
@@ -115,8 +117,8 @@ func (r *managedREPL) Run(ctx context.Context, runTurn turnRunner) error {
 		// Clipboard captures and materialized prepared-payload previews share this
 		// cache; once their transcripts are gone, stale files serve no one.
 		go func() {
-			if dir, err := attachmentCacheDir(); err == nil {
-				sweepAttachmentCache(dir, time.Now())
+			if dir, err := turnui.AttachmentCacheDir(); err == nil {
+				turnui.SweepAttachmentCache(dir, time.Now())
 			}
 		}()
 	}

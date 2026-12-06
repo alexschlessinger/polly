@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
 	"image"
 	"slices"
 	"strings"
@@ -30,7 +31,7 @@ type modelForm struct {
 	selectedRoute   *modelFormRoute
 	model, key      editor.Line
 	contextLimit    editor.Line
-	contextSettings Settings
+	contextSettings appconfig.Settings
 	contextChanged  bool
 	keyChanged      bool
 	// keyOrigin is where the provider's key comes from when none is typed:
@@ -143,8 +144,8 @@ func (r *managedREPL) openSetupFormAt(focus int) {
 		return
 	}
 	provider, name, _ := strings.Cut(r.currentModel(), "/")
-	if !slices.Contains(validModelProviders, provider) {
-		provider = validModelProviders[0]
+	if !slices.Contains(appconfig.ValidModelProviders, provider) {
+		provider = appconfig.ValidModelProviders[0]
 		name = ""
 	}
 	model, host := name, ""
@@ -162,22 +163,22 @@ func (r *managedREPL) openSetupFormAt(focus int) {
 		selected:        -1,
 		infos:           map[string]llm.ModelInfo{},
 		requested:       map[string]bool{},
-		configured:      userConfigExists(),
+		configured:      appconfig.UserConfigExists(),
 	}
 	if model != "" {
 		f.initialRoute = &modelFormRoute{provider: provider, text: name, model: model, host: host}
 	}
 	if r.state != nil {
-		f.contextSettings = r.state.settings.clone()
+		f.contextSettings = r.state.settings.Clone()
 	} else if r.config != nil {
-		f.contextSettings = r.config.Launch.clone()
+		f.contextSettings = r.config.Launch.Clone()
 	}
 	f.model.SetText(name)
 	if r.config != nil {
 		f.endpoint.SetText(r.config.BaseURL)
 	}
 	f.initialEndpoint = f.endpoint.Text()
-	baseline := cmp.Or(f.contextSettings.ThinkingEffort, defaultThinkingEffort)
+	baseline := cmp.Or(f.contextSettings.ThinkingEffort, appconfig.DefaultThinkingEffort)
 	f.thinking, f.initialThinking = baseline, baseline
 	r.initSetupDefaults(f)
 	f.modal = &replModal{
@@ -199,7 +200,7 @@ func (r *managedREPL) openSetupFormAt(focus int) {
 // theme the launch is running, and whether tool calls are sandboxed.
 func (r *managedREPL) initSetupDefaults(f *modelForm) {
 	f.theme = r.activeThemeName()
-	f.themeNames = allThemeNames()
+	f.themeNames = appconfig.AllThemeNames()
 	// A --theme value that is not a name (a path, or a name no longer
 	// present) still leads the cycle, so an untouched field leaves it alone.
 	if !slices.Contains(f.themeNames, f.theme) {
@@ -212,11 +213,11 @@ func (r *managedREPL) initSetupDefaults(f *modelForm) {
 	// then the standard one, stand in. Reading the file matters because
 	// saving the default never changes this launch.
 	f.sandbox = r.config == nil || !r.config.NoSandbox
-	f.sandboxPreset = defaultSandboxPreset
+	f.sandboxPreset = appconfig.DefaultSandboxPreset
 	if r.config != nil && r.config.SandboxPreset != "" {
 		f.sandboxPreset = r.config.SandboxPreset
 	}
-	if saved, ok := userConfigValue(envVarSandbox); ok {
+	if saved, ok := appconfig.UserConfigValue(appconfig.EnvVarSandbox); ok {
 		if preset := strings.TrimSpace(saved); preset != "" {
 			f.sandbox, f.sandboxPreset = true, preset
 		} else {
@@ -290,8 +291,8 @@ func (r *managedREPL) cycleFormTheme(f *modelForm, delta int) {
 	f.err = ""
 	// A name that no longer resolves previews as nothing, so the field says
 	// why instead of naming a theme the screen is not showing.
-	if selection, err := resolveThemeSelection(f.theme); err == nil {
-		r.applyTheme(selection.theme)
+	if selection, err := appconfig.ResolveThemeSelection(f.theme); err == nil {
+		r.applyTheme(selection.Theme)
 	} else {
 		f.err = err.Error()
 	}
@@ -644,8 +645,8 @@ func (r *managedREPL) handleModelFormEventFor(f *modelForm, e ui.Event, hosted b
 	case "<Left>", "<Right>":
 		delta := arrowDelta(e.ID)
 		if f.focus == formFieldProvider {
-			index := (slices.Index(validModelProviders, f.provider) + delta + len(validModelProviders)) % len(validModelProviders)
-			r.selectFormProvider(f, validModelProviders[index])
+			index := (slices.Index(appconfig.ValidModelProviders, f.provider) + delta + len(appconfig.ValidModelProviders)) % len(appconfig.ValidModelProviders)
+			r.selectFormProvider(f, appconfig.ValidModelProviders[index])
 		} else if f.focus == formFieldModel {
 			handleModalInputKey(&f.model, e.ID)
 		} else if f.focus == formFieldKey && !f.login {
@@ -811,43 +812,43 @@ func (f *modelForm) route() (string, string, error) {
 // setupDefaults is what Apply saves. Once a configuration file exists, a
 // field the user left alone keeps what the file says, whatever this launch
 // was started with; see modelForm.configured.
-func (f *modelForm) setupDefaults(model, host string) setupDefaults {
-	defaults := setupDefaults{
-		model:    model,
-		host:     host,
-		endpoint: strings.TrimSpace(f.endpoint.Text()),
-		thinking: f.thinking,
+func (f *modelForm) setupDefaults(model, host string) appconfig.SetupDefaults {
+	defaults := appconfig.SetupDefaults{
+		Model:    model,
+		Host:     host,
+		Endpoint: strings.TrimSpace(f.endpoint.Text()),
+		Thinking: f.thinking,
 	}
 	if f.sandbox {
-		defaults.sandboxPreset = f.sandboxPreset
+		defaults.SandboxPreset = f.sandboxPreset
 	}
 	if f.configured {
 		saved := func(keys ...string) string {
 			for _, key := range keys {
-				if value, ok := userConfigValue(key); ok && strings.TrimSpace(value) != "" {
+				if value, ok := appconfig.UserConfigValue(key); ok && strings.TrimSpace(value) != "" {
 					return strings.TrimSpace(value)
 				}
 			}
 			return ""
 		}
 		if f.provider == f.initialProvider && strings.TrimSpace(f.model.Text()) == f.initialModel {
-			defaults.model, defaults.host = saved(envVarModel), saved(envVarModelHost)
+			defaults.Model, defaults.Host = saved(appconfig.EnvVarModel), saved(appconfig.EnvVarModelHost)
 		}
-		if defaults.endpoint == f.initialEndpoint {
-			defaults.endpoint = saved(envVarBaseURL)
+		if defaults.Endpoint == f.initialEndpoint {
+			defaults.Endpoint = saved(appconfig.EnvVarBaseURL)
 		}
 		if f.thinking == f.initialThinking {
 			// write drops the former spelling, so its value is carried over.
-			defaults.thinking = saved(envVarEffort, envVarThinking)
+			defaults.Thinking = saved(appconfig.EnvVarEffort, appconfig.EnvVarThinking)
 		}
 		if !f.sandboxTouched && f.sandbox == f.initialSandbox {
-			defaults.sandboxPreset = saved(envVarSandbox)
+			defaults.SandboxPreset = saved(appconfig.EnvVarSandbox)
 		}
 	}
 	// An untouched theme writes nothing: the theme in effect is already
 	// what the launch resolved.
 	if f.theme != f.initialTheme {
-		defaults.theme = f.theme
+		defaults.Theme = f.theme
 	}
 	return defaults
 }
@@ -878,7 +879,7 @@ func (r *managedREPL) applyModelForm(f *modelForm) {
 		return
 	}
 	defaults := f.setupDefaults(model, host)
-	if err := defaults.check(); err != nil {
+	if err := defaults.Check(); err != nil {
 		f.err = "Saving defaults failed · " + err.Error()
 		return
 	}
@@ -886,7 +887,7 @@ func (r *managedREPL) applyModelForm(f *modelForm) {
 		f.err = err.Error()
 		return
 	}
-	notices, err := defaults.write()
+	notices, err := defaults.Write()
 	if err != nil {
 		f.err = "Saving defaults failed · " + err.Error()
 		return
@@ -960,7 +961,7 @@ func (f *modelForm) keyMissing(model string) bool {
 // provider without a key is told here what it would otherwise have been
 // told at launch.
 func (r *managedREPL) skipSetup() {
-	if notice := recordSetupSkip(); notice != "" {
+	if notice := appconfig.RecordSetupSkip(); notice != "" {
 		r.model.appendNoticeLine(notice)
 	}
 	r.noticeMissingKey()
@@ -974,10 +975,10 @@ func (r *managedREPL) noticeMissingKey() {
 	}
 	model := r.state.settings.Model
 	if envVar, missing := r.state.agent.MissingAPIKey(model, r.config.BaseURL); missing {
-		r.model.appendNoticeLine(missingKeyNotice(model, envVar))
+		r.model.appendNoticeLine(appconfig.MissingKeyNotice(model, envVar))
 	}
 	if r.state.agent.LoginRequired(model) {
-		r.model.appendNoticeLine(missingLoginNotice(model))
+		r.model.appendNoticeLine(appconfig.MissingLoginNotice(model))
 	}
 }
 
@@ -986,7 +987,7 @@ func (f *modelForm) syncContextLimit() {
 	if f.contextChanged {
 		return
 	}
-	value := fmt.Sprint(f.contextSettings.contextLimit(f.modelContextWindow()))
+	value := fmt.Sprint(f.contextSettings.ContextLimit(f.modelContextWindow()))
 	if f.contextLimit.Text() != value {
 		f.contextLimit.SetText(value)
 	}

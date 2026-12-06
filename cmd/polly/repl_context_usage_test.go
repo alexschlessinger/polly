@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
 	"strings"
 	"testing"
 	"time"
@@ -23,7 +24,7 @@ func TestContextSessionUsageCountsRecordedRequests(t *testing.T) {
 		turnUsageTestMessage(9_000, 50).UsageRecord(), // Discarded retry response.
 		turnUsageTestMessage(24_000, 300),
 	}
-	snapshot, err := collectContextSnapshot(context.Background(), &Config{SchemaPath: "schema.json"}, &conversationState{}, history)
+	snapshot, err := collectContextSnapshot(context.Background(), &appconfig.Config{SchemaPath: "schema.json"}, &conversationState{}, history)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -150,7 +151,7 @@ func TestContextSessionUsageLiveSwarmRefresh(t *testing.T) {
 	if err := r.state.session.Close(); err != nil {
 		t.Fatal(err)
 	}
-	snapshot, err := collectContextSnapshot(ctx, &Config{SchemaPath: "schema.json"}, r.state, []messages.ChatMessage{turnUsageTestMessage(1200, 30)})
+	snapshot, err := collectContextSnapshot(ctx, &appconfig.Config{SchemaPath: "schema.json"}, r.state, []messages.ChatMessage{turnUsageTestMessage(1200, 30)})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnui"
 	"os"
 	"strings"
 	"time"
@@ -19,11 +21,11 @@ import (
 
 type remoteTurnViewConfig struct {
 	root          control.ID
-	settings      Settings
+	settings      appconfig.Settings
 	session       sessions.Session
 	artifactStore artifacts.Store
 	budget        remoteTurnBudget
-	ui            TurnUI
+	ui            turnui.TurnUI
 	settled       bool
 	schema        bool
 }
@@ -32,11 +34,11 @@ type remoteTurnViewConfig struct {
 // it watches, as the agent's callbacks tell it of a turn run here. It runs on
 // the one goroutine that follows the turn.
 type remoteTurnView struct {
-	settings         Settings
+	settings         appconfig.Settings
 	session          sessions.Session
 	artifactStore    artifacts.Store
 	budget           remoteTurnBudget
-	ui               TurnUI
+	ui               turnui.TurnUI
 	agg              *turnfmt.Aggregate
 	settled, schema  bool
 	root             control.ID
@@ -52,7 +54,7 @@ type remoteTurnView struct {
 	startedOrder     []string
 	peakIn, totalOut int
 	totalIn          int
-	liveOutGuess     int
+	liveOutBytes     int
 	cacheRead        int
 	cacheWrite       int
 	summaryIn        int
@@ -74,10 +76,10 @@ type remoteToolEnd struct {
 
 func newRemoteTurnView(cfg remoteTurnViewConfig) *remoteTurnView {
 	agg := turnfmt.NewAggregate()
-	setTurnAggregate(cfg.ui, agg)
+	turnui.SetTurnAggregate(cfg.ui, agg)
 	return &remoteTurnView{
 		root:          cfg.root,
-		settings:      cfg.settings.clone(),
+		settings:      cfg.settings.Clone(),
 		session:       cfg.session,
 		artifactStore: cfg.artifactStore,
 		budget:        cfg.budget,
@@ -97,10 +99,11 @@ func (v *remoteTurnView) syncParentAggregate(outEst bool) {
 	if v.agg == nil {
 		return
 	}
+	liveOut := turnfmt.EstimatedStreamedTokens(v.liveOutBytes)
 	in := v.totalIn + v.summaryIn
-	out := v.totalOut + v.summaryOut + v.liveOutGuess
-	genOut := v.totalOut + v.liveOutGuess
-	v.agg.SetParent(in, out, genOut, false, outEst && v.liveOutGuess > 0, turnfmt.Cost{})
+	out := v.totalOut + v.summaryOut + liveOut
+	genOut := v.totalOut + liveOut
+	v.agg.SetParent(in, out, genOut, false, outEst && liveOut > 0, turnfmt.Cost{})
 }
 
 // watched takes the committed count a watch found.
@@ -183,7 +186,7 @@ func (v *remoteTurnView) delta(d control.Delta) {
 		return
 	}
 	if text != "" {
-		v.liveOutGuess += messages.EstimatedStringTokens(text)
+		v.liveOutBytes += len(text)
 		v.agg.ParentGeneratingStart()
 		v.syncParentAggregate(true)
 	}
@@ -200,12 +203,12 @@ func (v *remoteTurnView) delta(d control.Delta) {
 		}
 		if v.settled {
 			if text != "" {
-				notifyAssistantWriting(v.ui)
+				turnui.NotifyAssistantWriting(v.ui)
 			}
 			return
 		}
 		if v.afterReasoning {
-			text = trimLeadingResponseNewlines(text)
+			text = turnui.TrimLeadingResponseNewlines(text)
 			if text == "" {
 				return
 			}
@@ -231,7 +234,7 @@ func (v *remoteTurnView) applyMessage(msg messages.ChatMessage, usage *control.L
 	case messages.MessageRoleAssistant:
 		v.ui.ThinkingEnded()
 		v.agg.ParentGeneratingPause()
-		v.liveOutGuess = 0
+		v.liveOutBytes = 0
 		for _, call := range msg.ToolCalls {
 			v.calls[call.ID] = call
 		}
@@ -264,7 +267,7 @@ func (v *remoteTurnView) applyMessage(msg messages.ChatMessage, usage *control.L
 
 func (v *remoteTurnView) budgetDetails() turnfmt.BudgetDetails {
 	if v.budget != nil {
-		if b := v.budget.currentBudget(&v.settings); b != nil {
+		if b := v.budget.CurrentBudget(&v.settings); b != nil {
 			return *b
 		}
 	}
@@ -323,7 +326,7 @@ func (v *remoteTurnView) toolResult(msg messages.ChatMessage) {
 	v.ui.AppendToolEnd(call, content, end.took, err)
 	v.ui.AppendToolResult(call, msg)
 	v.children.result(v.ui, call, content)
-	if images := inspectionTranscriptImages(msg, v.artifactStore); len(images) > 0 {
+	if images := turnui.InspectionTranscriptImages(msg, v.artifactStore); len(images) > 0 {
 		v.ui.AppendToolMedia(call, images)
 	}
 }
@@ -351,7 +354,7 @@ func (v *remoteTurnView) notice(n control.Notice) {
 		if n.Waiting {
 			v.agg.ParentGeneratingPause()
 		}
-		ui, ok := v.ui.(retryStatusUI)
+		ui, ok := v.ui.(turnui.RetryStatusUI)
 		if !ok {
 			return
 		}
@@ -420,7 +423,7 @@ func (v *remoteTurnView) endAnswer() (control.Reply, error) {
 
 // finish settles the turn's UI from how the turn ended, and returns the exit
 // code its outcome maps to.
-func (v *remoteTurnView) finish(ctx context.Context, config *Config, schema *llm.Schema, reply control.Reply, complete func(messages.StopReason, error), model string, started time.Time) (int, error) {
+func (v *remoteTurnView) finish(ctx context.Context, config *appconfig.Config, schema *llm.Schema, reply control.Reply, complete func(messages.StopReason, error), model string, started time.Time) (int, error) {
 	for _, id := range v.startedOrder {
 		if !v.started[id] {
 			continue
@@ -450,7 +453,7 @@ func (v *remoteTurnView) finish(ctx context.Context, config *Config, schema *llm
 	out := int(reply.Usage.OutputTokens)
 	v.totalIn = max(v.totalIn, int(reply.Usage.InputTokens))
 	v.totalOut = max(v.totalOut, out)
-	v.liveOutGuess = 0
+	v.liveOutBytes = 0
 	v.syncParentAggregate(false)
 	// The agents' totals so far came from their live events alone, and
 	// catching up reads only the root's lines. The reply counts them all.
@@ -492,12 +495,12 @@ func (v *remoteTurnView) finish(ctx context.Context, config *Config, schema *llm
 		err = errors.New(firstLine(reply.Failure, "the turn failed in the backend"))
 	}
 	if err == nil && config.SchemaPath != "" {
-		pauseTurnActivity(v.ui)
+		turnui.PauseTurnActivity(v.ui)
 		output := ""
 		if reply.Output != nil {
 			output = *reply.Output
 		}
-		if serr := outputStructured(output, schema); serr != nil {
+		if serr := turnui.OutputStructured(output, schema); serr != nil {
 			err, code, reason = serr, 1, messages.StopReasonError
 		}
 	}
@@ -517,7 +520,7 @@ func (v *remoteTurnView) finish(ctx context.Context, config *Config, schema *llm
 		}
 	}
 	v.ui.FinishTextTurn()
-	if outputErr := flushTurnOutputError(v.ui); outputErr != nil {
+	if outputErr := turnui.FlushTurnOutputError(v.ui); outputErr != nil {
 		err, code = errors.Join(err, outputErr), 1
 	}
 	complete(reason, err)
@@ -527,7 +530,7 @@ func (v *remoteTurnView) finish(ctx context.Context, config *Config, schema *llm
 		if aggSnap.In > 0 || aggSnap.Out > 0 || aggSnap.Cost.Known {
 			metaIn, metaOut, metaCost = aggSnap.In, aggSnap.Out, aggSnap.Cost
 		}
-		meta := metadataFields{
+		meta := turnui.MetadataFields{
 			StopReason: reason, Model: model, Iterations: int(reply.ModelCalls), ToolCalls: int(reply.ToolCalls), ToolErrors: int(reply.ToolFails),
 			LastTool: v.lastTool, InputTokens: metaIn, OutputTokens: metaOut,
 			CacheReadTokens: int(reply.Usage.CacheReadTokens), CacheWriteTokens: int(reply.Usage.CacheWriteTokens),
@@ -536,7 +539,7 @@ func (v *remoteTurnView) finish(ctx context.Context, config *Config, schema *llm
 		if err != nil {
 			meta.Err = err.Error()
 		}
-		writeMetadata(os.Stderr, meta)
+		turnui.WriteMetadata(os.Stderr, meta)
 	}
 	return code, err
 }

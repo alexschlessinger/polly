@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnui"
 	"io"
 	"os"
 	"os/exec"
@@ -27,7 +29,7 @@ import (
 
 // recordingTurnUI keeps what a turn told its UI.
 type recordingTurnUI struct {
-	turnUIBase
+	turnui.Base
 	mu         sync.Mutex
 	text       strings.Builder
 	thinking   strings.Builder
@@ -58,7 +60,7 @@ func (u *recordingTurnUI) AppendToolStart(calls []messages.ChatMessageToolCall) 
 	u.mu.Unlock()
 }
 func (u *recordingTurnUI) ApproveToolCalls(_ context.Context, _ string, calls []messages.ChatMessageToolCall) []bool {
-	return approveAllToolCalls(calls)
+	return turnui.ApproveAllToolCalls(calls)
 }
 func (u *recordingTurnUI) AppendToolEnd(call messages.ChatMessageToolCall, result string, _ time.Duration, err error) {
 	u.mu.Lock()
@@ -109,7 +111,7 @@ func (u *recordingTurnUI) ModelRetry(llm.RetryEvent) {
 // backendRig is a launch on a control daemon in the test's process.
 type backendRig struct {
 	srv     *controltest.Server
-	config  *Config
+	config  *appconfig.Config
 	backend *remoteBackend
 	opener  *conversationOpener
 }
@@ -126,7 +128,7 @@ func newBackendRig(t *testing.T, script controltest.Script) *backendRig {
 	}
 	t.Chdir(work)
 	srv := controltest.New(t, script)
-	config := &Config{Backend: backendConfig{URL: srv.URL()}, Launch: Settings{Model: "openai/test-model", MaxIterations: 8, ToolTimeout: time.Minute}}
+	config := &appconfig.Config{Backend: appconfig.BackendConfig{URL: srv.URL()}, Launch: appconfig.Settings{Model: "openai/test-model", MaxIterations: 8, ToolTimeout: time.Minute}}
 	backend, err := newRemoteBackend(config)
 	if err != nil {
 		t.Fatal(err)
@@ -137,7 +139,7 @@ func newBackendRig(t *testing.T, script controltest.Script) *backendRig {
 
 func (rig *backendRig) open(t *testing.T, name string) *conversationState {
 	t.Helper()
-	state, err := rig.opener.open(context.Background(), name, rig.config.Launch.clone(), false)
+	state, err := rig.opener.open(context.Background(), name, rig.config.Launch.Clone(), false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -145,10 +147,10 @@ func (rig *backendRig) open(t *testing.T, name string) *conversationState {
 	return state
 }
 
-func newTestRemoteTurnView(state *conversationState, ui TurnUI, settled, schema bool) *remoteTurnView {
+func newTestRemoteTurnView(state *conversationState, ui turnui.TurnUI, settled, schema bool) *remoteTurnView {
 	cfg := remoteTurnViewConfig{ui: ui, settled: settled, schema: schema}
 	if state != nil {
-		cfg.settings = state.settings.clone()
+		cfg.settings = state.settings.Clone()
 		cfg.session = state.session
 		cfg.artifactStore = state.artifactStore
 		cfg.budget = state
@@ -1169,7 +1171,7 @@ func TestBackendTurnRefusedAsBusyNamesAttach(t *testing.T) {
 func TestBackendConfigFailsClosed(t *testing.T) {
 	// Nothing of the user's own: no saved setup, no exported policy.
 	t.Setenv("HOME", t.TempDir())
-	for _, name := range []string{envVarSandbox, envVarBackend, envVarWorkspace} {
+	for _, name := range []string{appconfig.EnvVarSandbox, appconfig.EnvVarBackend, appconfig.EnvVarWorkspace} {
 		t.Setenv(name, "")
 		os.Unsetenv(name)
 	}
@@ -1177,7 +1179,7 @@ func TestBackendConfigFailsClosed(t *testing.T) {
 		cmd := getCommand()
 		var got error
 		cmd.Action = func(ctx context.Context, c *cli.Command) error {
-			got = validateBackendConfig(c, parseConfig(c))
+			got = appconfig.ValidateBackendConfig(c, appconfig.ParseConfig(c))
 			return nil
 		}
 		if err := cmd.Run(context.Background(), normalizeCommandArgs(append([]string{"polly"}, args...))); err != nil {
@@ -1660,7 +1662,7 @@ func TestBackendTurnTotalsCountAgentsItsEventsMissed(t *testing.T) {
 // session's settings that its turns would not carry.
 func TestBackendSessionsCarryNoSampling(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
-	for _, name := range []string{envVarSandbox, envVarBackend, envVarWorkspace} {
+	for _, name := range []string{appconfig.EnvVarSandbox, appconfig.EnvVarBackend, appconfig.EnvVarWorkspace} {
 		t.Setenv(name, "")
 		os.Unsetenv(name)
 	}
@@ -1670,8 +1672,8 @@ func TestBackendSessionsCarryNoSampling(t *testing.T) {
 		cmd := getCommand()
 		var got llm.Sampling
 		cmd.Action = func(ctx context.Context, c *cli.Command) error {
-			config := parseConfig(c)
-			if err := validateBackendConfig(c, config); err != nil {
+			config := appconfig.ParseConfig(c)
+			if err := appconfig.ValidateBackendConfig(c, config); err != nil {
 				return err
 			}
 			got = config.Launch.Sampling
@@ -1691,7 +1693,7 @@ func TestBackendSessionsCarryNoSampling(t *testing.T) {
 
 	remote := &replCommandContext{state: &conversationState{remote: &remoteSession{}}}
 	for _, key := range []string{"topp", "topk", "minp", "presencepenalty"} {
-		draft := Settings{}
+		draft := appconfig.Settings{}
 		if err := parseReplSetting(remote, &draft, key, "1"); err == nil || !strings.Contains(err.Error(), key+" is not supported with --backend") {
 			t.Fatalf("/set %s 1 on a backend session = %v", key, err)
 		}
@@ -1729,7 +1731,7 @@ func (u *recordingToolEndUI) AppendToolEnd(call messages.ChatMessageToolCall, _ 
 }
 
 func TestRemoteTurnViewFinishMarksFailedAndCanceledUnfinishedToolsInOrder(t *testing.T) {
-	rec := &recordingToolEndUI{lineTurnUI: &lineTurnUI{config: &Config{}, writer: io.Discard, errWriter: io.Discard}}
+	rec := &recordingToolEndUI{lineTurnUI: &lineTurnUI{config: &appconfig.Config{}, writer: io.Discard, errWriter: io.Discard}}
 	state := &conversationState{}
 	v := newTestRemoteTurnView(state, rec, false, false)
 
@@ -1737,7 +1739,7 @@ func TestRemoteTurnViewFinishMarksFailedAndCanceledUnfinishedToolsInOrder(t *tes
 	v.tool(control.ToolEvent{State: "start", ID: "t2", Name: "read_file"})
 	v.tool(control.ToolEvent{State: "end", ID: "t1", Failed: true})
 
-	code, err := v.finish(context.Background(), &Config{}, nil, control.Reply{Stop: control.StopCancelled}, func(messages.StopReason, error) {}, "openai/gpt-5.4", time.Now())
+	code, err := v.finish(context.Background(), &appconfig.Config{}, nil, control.Reply{Stop: control.StopCancelled}, func(messages.StopReason, error) {}, "openai/gpt-5.4", time.Now())
 	if code != 130 || err == nil {
 		t.Fatalf("finish = (%d, %v), want (130, non-nil)", code, err)
 	}
@@ -1753,7 +1755,7 @@ func TestRemoteTurnViewFinishMarksFailedAndCanceledUnfinishedToolsInOrder(t *tes
 }
 
 func TestRemoteTurnViewCatchUpLinksSpawnAgentChildren(t *testing.T) {
-	rec := &recordingToolEndUI{lineTurnUI: &lineTurnUI{config: &Config{}, writer: io.Discard, errWriter: io.Discard}}
+	rec := &recordingToolEndUI{lineTurnUI: &lineTurnUI{config: &appconfig.Config{}, writer: io.Discard, errWriter: io.Discard}}
 	state := &conversationState{}
 	v := newTestRemoteTurnView(state, rec, false, false)
 
@@ -1775,7 +1777,7 @@ func TestRemoteTurnViewCatchUpLinksSpawnAgentChildren(t *testing.T) {
 }
 
 func TestRemoteFollowRejoinHonorsDetachCancel(t *testing.T) {
-	rec := &recordingToolEndUI{lineTurnUI: &lineTurnUI{config: &Config{}, writer: io.Discard, errWriter: io.Discard}}
+	rec := &recordingToolEndUI{lineTurnUI: &lineTurnUI{config: &appconfig.Config{}, writer: io.Discard, errWriter: io.Discard}}
 	v := newTestRemoteTurnView(&conversationState{}, rec, false, false)
 	ctx, cancel := context.WithCancel(context.Background())
 	reached := make(chan struct{})
@@ -1811,8 +1813,8 @@ func TestRemoteFollowRejoinHonorsDetachCancel(t *testing.T) {
 }
 
 func TestRemoteTurnViewUsesSettingsSnapshot(t *testing.T) {
-	rec := &recordingToolEndUI{lineTurnUI: &lineTurnUI{config: &Config{}, writer: io.Discard, errWriter: io.Discard}}
-	state := &conversationState{settings: Settings{MaxHistoryTokens: 4096}}
+	rec := &recordingToolEndUI{lineTurnUI: &lineTurnUI{config: &appconfig.Config{}, writer: io.Discard, errWriter: io.Discard}}
+	state := &conversationState{settings: appconfig.Settings{MaxHistoryTokens: 4096}}
 	v := newTestRemoteTurnView(state, rec, false, false)
 
 	done := make(chan struct{})

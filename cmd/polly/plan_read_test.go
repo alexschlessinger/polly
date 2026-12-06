@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
 	"math"
 	"slices"
 	"strings"
@@ -84,7 +85,7 @@ func TestLargeAcceptedPlanRequestAndReadOnlyDispatch(t *testing.T) {
 	state.settings.MaxHistoryTokens = 8_192
 	state.settings.SystemPrompt = "Test"
 	revision := acceptPlanForReadTest(t, session, snapshot)
-	code, err := executeTurnWithUserMessage(t.Context(), &Config{}, state, messages.ChatMessage{
+	code, err := executeTurnWithUserMessage(t.Context(), &appconfig.Config{}, state, messages.ChatMessage{
 		Role: messages.MessageRoleUser, Content: "Read the approved plan before proceeding.",
 	}, nil, nil, &collectingTurnUI{}, false)
 	if err != nil || code != 0 || phase != 2 || !inspected {

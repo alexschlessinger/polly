@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"errors"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
 	"strings"
 	"sync"
 	"testing"
@@ -14,7 +15,7 @@ import (
 
 func TestTurnRetryResetsNewlineAndUsageState(t *testing.T) {
 	var out, status bytes.Buffer
-	ui := &lineTurnUI{config: &Config{}, interactive: true, stdoutTTY: true, writer: &out, errWriter: &status}
+	ui := &lineTurnUI{config: &appconfig.Config{}, interactive: true, stdoutTTY: true, writer: &out, errWriter: &status}
 	execution := &turnExecution{turnUI: ui, config: ui.config, state: &conversationState{}}
 	execution.usage.Project(llm.ProjectionStats{CountedTokens: 100})
 	cb := execution.callbacks()
@@ -36,7 +37,7 @@ func TestTurnRetryResetsNewlineAndUsageState(t *testing.T) {
 func TestTUIRetrySeparatesPartialAndPreservesToolsAndNotices(t *testing.T) {
 	m := newReplModel()
 	m.busy = true
-	ui := &gotuiTurnUI{model: m, config: &Config{ShotScript: "test"}}
+	ui := &gotuiTurnUI{model: m, config: &appconfig.Config{ShotScript: "test"}}
 	call := messages.ChatMessageToolCall{ID: "completed", Name: "read_file"}
 	ui.AppendToolStart([]messages.ChatMessageToolCall{call})
 	ui.AppendToolEnd(call, "contents", time.Second, nil)
@@ -74,7 +75,7 @@ func TestTUIRetrySeparatesPartialAndPreservesToolsAndNotices(t *testing.T) {
 func TestTUIRetryRestoresAcceptedCoalescedReasoning(t *testing.T) {
 	m := newReplModel()
 	m.busy = true
-	ui := &gotuiTurnUI{model: m, config: &Config{}}
+	ui := &gotuiTurnUI{model: m, config: &appconfig.Config{}}
 	ui.ModelAttemptStarted(0, 0)
 	ui.ShowThinking("accepted reasoning")
 	m.pauseThinkingSegment()
@@ -112,7 +113,7 @@ func TestTUIRetryRestoresAcceptedCoalescedReasoning(t *testing.T) {
 func TestTUIRetryPreservesFailedReasoningFenceContext(t *testing.T) {
 	m := newReplModel()
 	m.beginTurn("explain")
-	ui := &gotuiTurnUI{model: m, config: &Config{}}
+	ui := &gotuiTurnUI{model: m, config: &appconfig.Config{}}
 	ui.ShowThinking("**accepted** reasoning")
 	ui.ThinkingEnded()
 	accepted := m.currentReasoningRecord()
@@ -140,7 +141,7 @@ func TestTUIRetryPreservesFailedReasoningFenceContext(t *testing.T) {
 
 func TestLineRetryCommitsBoundaryOnce(t *testing.T) {
 	var out, status bytes.Buffer
-	ui := &lineTurnUI{config: &Config{}, interactive: true, stdoutTTY: true, writer: &out, errWriter: &status,
+	ui := &lineTurnUI{config: &appconfig.Config{}, interactive: true, stdoutTTY: true, writer: &out, errWriter: &status,
 		activity: &lineActivity{}}
 	ui.ShowThinking("earlier accepted thought")
 	ui.ModelAttemptStarted(1, 0)
@@ -182,7 +183,7 @@ func TestLineRetryResetsCommittedStreamOffsets(t *testing.T) {
 func TestRetryWaitStatusIsConcurrentAndClearsWithoutTranscript(t *testing.T) {
 	m := newReplModel()
 	m.busy = true
-	ui := &gotuiTurnUI{model: m, config: &Config{}}
+	ui := &gotuiTurnUI{model: m, config: &appconfig.Config{}}
 	now := time.Now()
 	event := llm.RetryEvent{Err: errors.New("rate\nlimited\x1b[31m"), RetryCount: 2, Delay: time.Second, NextRetryAt: now.Add(time.Second), Waiting: true}
 	ui.ModelRetry(event)

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
 	"image"
 	"net/http"
 	"net/http/httptest"
@@ -29,10 +30,10 @@ func newFormREPL(t *testing.T) (*managedREPL, *llm.MultiPass) {
 	mp := llm.NewMultiPass(map[string]string{"openai": "environment-key"})
 	a := llm.NewAgent(mp, nil, llm.AgentConfig{})
 	t.Cleanup(func() { a.Close() })
-	r := newManagedREPL(&Config{}, "form", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "form", 0, 0)
 	r.work.close()
 	r.work = nil
-	r.state = &conversationState{agent: a, settings: Settings{Model: "openai/current"}}
+	r.state = &conversationState{agent: a, settings: appconfig.Settings{Model: "openai/current"}}
 	r.openSetupForm()
 	return r, mp
 }
@@ -72,7 +73,7 @@ func TestModelFormConfirmedTextToolsSuggestions(t *testing.T) {
 func TestModelFormApplyCancelKeysAndPersistence(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
-	path := filepath.Join(home, userConfigDirName, userConfigFileName)
+	path := filepath.Join(home, appconfig.UserConfigDirName, appconfig.UserConfigFileName)
 	const launchConfig = "POLLYTOOL_MODEL=openai/launch-default\n"
 	writeFile(t, path, launchConfig)
 	r, mp := newFormREPL(t)
@@ -112,7 +113,7 @@ func TestModelFormApplyCancelKeysAndPersistence(t *testing.T) {
 		t.Fatalf("session metadata: %+v %v", md, err)
 	}
 	got := strings.Join(transcriptTexts(r.model), "\n")
-	if !strings.Contains(got, "defaults saved to "+userConfigDisplayPath) {
+	if !strings.Contains(got, "defaults saved to "+appconfig.UserConfigDisplayPath) {
 		t.Fatalf("confirmation lacks saved file: %s", got)
 	}
 	savedConfig, err := os.ReadFile(path)
@@ -152,7 +153,7 @@ func TestModelFormApplyCancelKeysAndPersistence(t *testing.T) {
 func TestModelFormProviderRouteAndPaste(t *testing.T) {
 	r, _ := newFormREPL(t)
 	f := r.model.modal.modelForm
-	for range len(validModelProviders) {
+	for range len(appconfig.ValidModelProviders) {
 		if f.provider == "huggingface" {
 			break
 		}
@@ -470,12 +471,12 @@ func formClick(t *testing.T, r *managedREPL, f *modelForm, kind formHitKind, n i
 
 func TestModelFormMouseTargets(t *testing.T) {
 	r, mp := newFormREPL(t)
-	mp.SetAPIKey(validModelProviders[1], "second-key")
+	mp.SetAPIKey(appconfig.ValidModelProviders[1], "second-key")
 	f := r.model.modal.modelForm
 	f.modal.text(20, 80)
 	f.modal.bounds = image.Rect(0, 10, 80, 30)
 	formClick(t, r, f, hitCycle, 1)
-	if f.provider != validModelProviders[1] || f.focus != formFieldProvider {
+	if f.provider != appconfig.ValidModelProviders[1] || f.focus != formFieldProvider {
 		t.Fatalf("mouse provider cycle failed: provider=%q focus=%d", f.provider, f.focus)
 	}
 	f.modal.text(20, 80)
@@ -486,7 +487,7 @@ func TestModelFormMouseTargets(t *testing.T) {
 	f.model.SetText("manual")
 	f.modal.text(20, 80)
 	formClick(t, r, f, hitApply, 0)
-	if r.model.modal != nil || r.state.settings.Model != validModelProviders[1]+"/manual" {
+	if r.model.modal != nil || r.state.settings.Model != appconfig.ValidModelProviders[1]+"/manual" {
 		t.Fatalf("mouse Apply failed: modal=%v model=%q err=%q", r.model.modal != nil, r.state.settings.Model, f.err)
 	}
 }
@@ -562,7 +563,7 @@ func TestStatusModelClickOpensFormWithoutChangingDraft(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	withDisplayTTY(t)
 	r, screen := affordanceTestREPL(t)
-	r.state = &conversationState{settings: Settings{Model: "openai/test-model"}}
+	r.state = &conversationState{settings: appconfig.Settings{Model: "openai/test-model"}}
 	m := r.model
 	m.status.modelName = r.state.settings.Model
 	m.ed.SetText("unfinished prompt")
@@ -644,7 +645,7 @@ func TestSetupFormFieldsAndSkipRecordsFirstRun(t *testing.T) {
 		t.Fatalf("setup form state: %+v", f)
 	}
 	text := plainStyledText(f.modal.text(30, 76))
-	for _, want := range []string{"› Provider  ‹ openai ›", "Endpoint  http://localhost:11434/v1", "Effort    high", "Theme     default", "Sandbox   " + defaultSandboxPreset, "Enter apply"} {
+	for _, want := range []string{"› Provider  ‹ openai ›", "Endpoint  http://localhost:11434/v1", "Effort    high", "Theme     default", "Sandbox   " + appconfig.DefaultSandboxPreset, "Enter apply"} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("form lacks %q:\n%s", want, text)
 		}
@@ -669,7 +670,7 @@ func TestSetupFormFieldsAndSkipRecordsFirstRun(t *testing.T) {
 		t.Fatalf("focus = %d, want the theme field", f.focus)
 	}
 	formKey(r, "<Right>")
-	if f.theme == f.initialTheme || !slices.Contains(allThemeNames(), f.theme) {
+	if f.theme == f.initialTheme || !slices.Contains(appconfig.AllThemeNames(), f.theme) {
 		t.Fatalf("theme after Right = %q (initial %q)", f.theme, f.initialTheme)
 	}
 	formKey(r, "<Down>")
@@ -692,9 +693,9 @@ func TestSetupFormFieldsAndSkipRecordsFirstRun(t *testing.T) {
 	if r.model.modal != nil {
 		t.Fatal("Escape did not close the first-run form")
 	}
-	path := filepath.Join(home, userConfigDirName, userConfigFileName)
+	path := filepath.Join(home, appconfig.UserConfigDirName, appconfig.UserConfigFileName)
 	raw, err := os.ReadFile(path)
-	if err != nil || string(raw) != userConfigHeader {
+	if err != nil || string(raw) != appconfig.UserConfigHeader {
 		t.Fatalf("skip should write a header-only file: %q %v", raw, err)
 	}
 	if !strings.Contains(strings.Join(transcriptTexts(r.model), "\n"), "Setup skipped") {
@@ -724,7 +725,7 @@ func TestSkippedSetupNoticesAMissingKey(t *testing.T) {
 func TestSetupFormApplySavesDefaults(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
-	for _, key := range []string{envVarModel, envVarBaseURL, envVarEffort, envVarThinking, envVarModelHost} {
+	for _, key := range []string{appconfig.EnvVarModel, appconfig.EnvVarBaseURL, appconfig.EnvVarEffort, appconfig.EnvVarThinking, appconfig.EnvVarModelHost} {
 		t.Setenv(key, "")
 		os.Unsetenv(key)
 	}
@@ -756,16 +757,16 @@ func TestSetupFormApplySavesDefaults(t *testing.T) {
 	if r.config.BaseURL != "http://localhost:8080/v1" || r.config.Launch.Model != "openai/gpt-5.4" || r.config.Launch.ThinkingEffort != "high" || r.state.metadataBaseURL != "http://localhost:8080/v1" {
 		t.Fatalf("process config: %+v", r.config)
 	}
-	raw, err := os.ReadFile(filepath.Join(home, userConfigDirName, userConfigFileName))
+	raw, err := os.ReadFile(filepath.Join(home, appconfig.UserConfigDirName, appconfig.UserConfigFileName))
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := userConfigHeader + "POLLYTOOL_BASEURL=http://localhost:8080/v1\nPOLLYTOOL_EFFORT=high\nPOLLYTOOL_MODEL=openai/gpt-5.4\nPOLLYTOOL_SANDBOX=" + defaultSandboxPreset + "\n"
+	want := appconfig.UserConfigHeader + "POLLYTOOL_BASEURL=http://localhost:8080/v1\nPOLLYTOOL_EFFORT=high\nPOLLYTOOL_MODEL=openai/gpt-5.4\nPOLLYTOOL_SANDBOX=" + appconfig.DefaultSandboxPreset + "\n"
 	if string(raw) != want {
 		t.Fatalf("file:\n%s\nwant:\n%s", raw, want)
 	}
 	got := strings.Join(transcriptTexts(r.model), "\n")
-	if !strings.Contains(got, "defaults saved to "+userConfigDisplayPath) {
+	if !strings.Contains(got, "defaults saved to "+appconfig.UserConfigDisplayPath) {
 		t.Fatalf("setup confirmation lacks the saved file: %s", got)
 	}
 	// Setup's confirmation is the saved file, not a line per default: the
@@ -786,11 +787,11 @@ func TestSetupFormApplySavesDefaults(t *testing.T) {
 	f.endpoint.Clear()
 	f.thinking = "off"
 	formKey(r, "<Enter>")
-	raw, err = os.ReadFile(filepath.Join(home, userConfigDirName, userConfigFileName))
+	raw, err = os.ReadFile(filepath.Join(home, appconfig.UserConfigDirName, appconfig.UserConfigFileName))
 	if err != nil {
 		t.Fatal(err)
 	}
-	want = userConfigHeader + "POLLYTOOL_EFFORT=off\nPOLLYTOOL_MODEL=openai/gpt-5.4\nPOLLYTOOL_SANDBOX=" + defaultSandboxPreset + "\n"
+	want = appconfig.UserConfigHeader + "POLLYTOOL_EFFORT=off\nPOLLYTOOL_MODEL=openai/gpt-5.4\nPOLLYTOOL_SANDBOX=" + appconfig.DefaultSandboxPreset + "\n"
 	if string(raw) != want {
 		t.Fatalf("file after second setup:\n%s\nwant:\n%s", raw, want)
 	}
@@ -810,7 +811,7 @@ func TestSetupFormApplySavesDefaults(t *testing.T) {
 func TestSetupFormApplySavesThemeAndSandboxDefaults(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
-	for _, key := range []string{envVarTheme, envVarNoSandbox, envVarSandbox} {
+	for _, key := range []string{appconfig.EnvVarTheme, appconfig.EnvVarNoSandbox, appconfig.EnvVarSandbox} {
 		t.Setenv(key, "")
 		os.Unsetenv(key)
 	}
@@ -829,13 +830,13 @@ func TestSetupFormApplySavesThemeAndSandboxDefaults(t *testing.T) {
 	if r.model.modal != nil {
 		t.Fatalf("Apply left the form open: %q", f.err)
 	}
-	raw, err := os.ReadFile(filepath.Join(home, userConfigDirName, userConfigFileName))
+	raw, err := os.ReadFile(filepath.Join(home, appconfig.UserConfigDirName, appconfig.UserConfigFileName))
 	if err != nil {
 		t.Fatal(err)
 	}
 	// Sandboxing is opt-in, so none writes no line: it is what polly does
 	// untold, and a POLLYTOOL_NOSANDBOX line would only refuse a policy.
-	want := userConfigHeader + "POLLYTOOL_EFFORT=high\nPOLLYTOOL_MODEL=openai/gpt-5.4\nPOLLYTOOL_THEME=amber-parrot\n"
+	want := appconfig.UserConfigHeader + "POLLYTOOL_EFFORT=high\nPOLLYTOOL_MODEL=openai/gpt-5.4\nPOLLYTOOL_THEME=amber-parrot\n"
 	if string(raw) != want {
 		t.Fatalf("file:\n%s\nwant:\n%s", raw, want)
 	}
@@ -865,7 +866,7 @@ func TestSetupFormApplySavesThemeAndSandboxDefaults(t *testing.T) {
 	// The field shows this launch's policy, not one anybody saved, so an
 	// Apply that leaves it alone leaves the file without one.
 	formKey(r, "<Enter>")
-	if raw, err = os.ReadFile(filepath.Join(home, userConfigDirName, userConfigFileName)); err != nil || strings.Contains(string(raw), envVarSandbox) {
+	if raw, err = os.ReadFile(filepath.Join(home, appconfig.UserConfigDirName, appconfig.UserConfigFileName)); err != nil || strings.Contains(string(raw), appconfig.EnvVarSandbox) {
 		t.Fatalf("an untouched field saved this launch's policy: %v\n%s", err, raw)
 	}
 	// Cycling it away and back is choosing it, and writes its policy;
@@ -878,13 +879,13 @@ func TestSetupFormApplySavesThemeAndSandboxDefaults(t *testing.T) {
 	if !f.sandbox {
 		t.Fatal("two presses did not bring the field back")
 	}
-	f.theme = themeNameDefault
+	f.theme = appconfig.ThemeNameDefault
 	formKey(r, "<Enter>")
-	raw, err = os.ReadFile(filepath.Join(home, userConfigDirName, userConfigFileName))
+	raw, err = os.ReadFile(filepath.Join(home, appconfig.UserConfigDirName, appconfig.UserConfigFileName))
 	if err != nil {
 		t.Fatal(err)
 	}
-	want = userConfigHeader + "POLLYTOOL_EFFORT=high\nPOLLYTOOL_MODEL=openai/gpt-5.4\nPOLLYTOOL_SANDBOX=" + defaultSandboxPreset + "\nPOLLYTOOL_THEME=default\n"
+	want = appconfig.UserConfigHeader + "POLLYTOOL_EFFORT=high\nPOLLYTOOL_MODEL=openai/gpt-5.4\nPOLLYTOOL_SANDBOX=" + appconfig.DefaultSandboxPreset + "\nPOLLYTOOL_THEME=default\n"
 	if string(raw) != want {
 		t.Fatalf("file after second setup:\n%s\nwant:\n%s", raw, want)
 	}
@@ -893,7 +894,7 @@ func TestSetupFormApplySavesThemeAndSandboxDefaults(t *testing.T) {
 	r.config.NoSandbox = true
 	r.openSetupForm()
 	f = r.model.modal.modelForm
-	if !f.sandbox || f.sandboxPreset != defaultSandboxPreset {
+	if !f.sandbox || f.sandboxPreset != appconfig.DefaultSandboxPreset {
 		t.Fatalf("the reopened form did not start from the saved policy: on %v preset %q", f.sandbox, f.sandboxPreset)
 	}
 }
@@ -904,12 +905,12 @@ func TestSetupFormApplySavesThemeAndSandboxDefaults(t *testing.T) {
 func TestSetupFormLeavesInheritedFieldsOutOfTheFile(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
-	for _, key := range []string{envVarModel, envVarBaseURL, envVarEffort, envVarThinking, envVarModelHost, envVarSandbox, envVarNoSandbox} {
+	for _, key := range []string{appconfig.EnvVarModel, appconfig.EnvVarBaseURL, appconfig.EnvVarEffort, appconfig.EnvVarThinking, appconfig.EnvVarModelHost, appconfig.EnvVarSandbox, appconfig.EnvVarNoSandbox} {
 		t.Setenv(key, "")
 		os.Unsetenv(key)
 	}
-	path := filepath.Join(home, userConfigDirName, userConfigFileName)
-	if err := writeUserConfig(path, map[string]string{envVarModel: "openai/saved", envVarEffort: "low"}); err != nil {
+	path := filepath.Join(home, appconfig.UserConfigDirName, appconfig.UserConfigFileName)
+	if err := appconfig.WriteUserConfig(path, map[string]string{appconfig.EnvVarModel: "openai/saved", appconfig.EnvVarEffort: "low"}); err != nil {
 		t.Fatal(err)
 	}
 	r, _ := newFormREPL(t)
@@ -928,7 +929,7 @@ func TestSetupFormLeavesInheritedFieldsOutOfTheFile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := userConfigHeader + "POLLYTOOL_EFFORT=off\nPOLLYTOOL_MODEL=openai/saved\n"
+	want := appconfig.UserConfigHeader + "POLLYTOOL_EFFORT=off\nPOLLYTOOL_MODEL=openai/saved\n"
 	if string(raw) != want {
 		t.Fatalf("file:\n%s\nwant:\n%s", raw, want)
 	}
@@ -945,7 +946,7 @@ func TestSetupFormLeavesInheritedFieldsOutOfTheFile(t *testing.T) {
 func TestSetupFormRefusesAPolicyUnderExportedNoSandbox(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
-	t.Setenv(envVarNoSandbox, "true")
+	t.Setenv(appconfig.EnvVarNoSandbox, "true")
 	r, _ := newFormREPL(t)
 	r.closeModal()
 	r.openSetupForm()
@@ -953,10 +954,10 @@ func TestSetupFormRefusesAPolicyUnderExportedNoSandbox(t *testing.T) {
 	f.model.SetText("gpt-5.4")
 	f.sandbox = true
 	formKey(r, "<Enter>")
-	if r.model.modal == nil || !strings.Contains(f.err, envVarNoSandbox) {
+	if r.model.modal == nil || !strings.Contains(f.err, appconfig.EnvVarNoSandbox) {
 		t.Fatalf("Apply saved a launch that cannot start: %q", f.err)
 	}
-	if _, err := os.Stat(filepath.Join(home, userConfigDirName, userConfigFileName)); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(home, appconfig.UserConfigDirName, appconfig.UserConfigFileName)); !os.IsNotExist(err) {
 		t.Fatalf("refused save still wrote the file: %v", err)
 	}
 	// The same draft with no sandbox is savable.
@@ -1002,14 +1003,14 @@ func TestSetupFormThemeThatCannotLoad(t *testing.T) {
 	r.closeModal()
 	r.openSetupForm()
 	f := r.model.modal.modelForm
-	f.theme, f.initialTheme = themeNameDefault, themeNameDefault
-	f.themeNames = []string{themeNameDefault, "not-a-theme"}
+	f.theme, f.initialTheme = appconfig.ThemeNameDefault, appconfig.ThemeNameDefault
+	f.themeNames = []string{appconfig.ThemeNameDefault, "not-a-theme"}
 	r.cycleFormTheme(f, 1)
 	if f.theme != "not-a-theme" || f.err == "" {
 		t.Fatalf("a preview that cannot load said nothing: theme %q err %q", f.theme, f.err)
 	}
 	r.saveSetupTheme(f)
-	if f.theme != themeNameDefault {
+	if f.theme != appconfig.ThemeNameDefault {
 		t.Fatalf("the session kept a theme it could not load: %q", f.theme)
 	}
 	if got := strings.Join(transcriptTexts(r.model), "\n"); strings.Contains(got, "active theme: not-a-theme") {
@@ -1023,9 +1024,9 @@ func TestSetupFormThemeThatCannotLoad(t *testing.T) {
 func TestSetupFormOutranksTheFormerEffortSpelling(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
-	t.Setenv(envVarThinking, "high")
-	path := filepath.Join(home, userConfigDirName, userConfigFileName)
-	if err := writeUserConfig(path, map[string]string{envVarThinking: "low"}); err != nil {
+	t.Setenv(appconfig.EnvVarThinking, "high")
+	path := filepath.Join(home, appconfig.UserConfigDirName, appconfig.UserConfigFileName)
+	if err := appconfig.WriteUserConfig(path, map[string]string{appconfig.EnvVarThinking: "low"}); err != nil {
 		t.Fatal(err)
 	}
 	r, _ := newFormREPL(t)
@@ -1039,14 +1040,14 @@ func TestSetupFormOutranksTheFormerEffortSpelling(t *testing.T) {
 	if !strings.Contains(got, "defaults saved") {
 		t.Fatalf("the save left no notice to check: %q", got)
 	}
-	if strings.Contains(got, envVarThinking) {
+	if strings.Contains(got, appconfig.EnvVarThinking) {
 		t.Fatalf("outranked former spelling reported as shadowing: %q", got)
 	}
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(raw), envVarEffort+"=off") || strings.Contains(string(raw), envVarThinking) {
+	if !strings.Contains(string(raw), appconfig.EnvVarEffort+"=off") || strings.Contains(string(raw), appconfig.EnvVarThinking) {
 		t.Fatalf("saved file:\n%s", raw)
 	}
 }
@@ -1092,7 +1093,7 @@ func TestSetupFormRefusesProviderWithoutKey(t *testing.T) {
 	}
 	// The confirmation is the saved file; the process-only scope of the key
 	// is said on the form's Key row, not again in the transcript.
-	if got := strings.Join(transcriptTexts(r.model), "\n"); !strings.Contains(got, "defaults saved to "+userConfigDisplayPath) || strings.Contains(got, "key override applied") {
+	if got := strings.Join(transcriptTexts(r.model), "\n"); !strings.Contains(got, "defaults saved to "+appconfig.UserConfigDisplayPath) || strings.Contains(got, "key override applied") {
 		t.Fatalf("setup confirmation: %q", got)
 	}
 }
@@ -1117,7 +1118,7 @@ func TestModelFormDocksInTheComposersPlace(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	withDisplayTTY(t)
 	r, screen := affordanceTestREPL(t)
-	r.state = &conversationState{settings: Settings{Model: "openai/current"}}
+	r.state = &conversationState{settings: appconfig.Settings{Model: "openai/current"}}
 	r.model.status.modelName = r.state.settings.Model
 	r.model.ed.SetText("draft")
 	closed := r.frameLayoutFor(100, 32)

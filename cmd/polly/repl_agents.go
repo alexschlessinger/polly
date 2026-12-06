@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnui"
 	"slices"
 	"strings"
 	"time"
@@ -71,7 +72,7 @@ func (row *toolDisclosureRow) setCall(call messages.ChatMessageToolCall) {
 		row.displayID = call.DisplayID
 	}
 	row.toolName = call.Name
-	if command, ok := bashCommandOf(call); ok {
+	if command, ok := turnui.BashCommandOf(call); ok {
 		row.bash = turnfmt.NewBashSummary(command)
 		row.testCommand = isTestCommand(command)
 	}
@@ -182,7 +183,7 @@ func (row *toolDisclosureRow) hydrateAgentResult(msg messages.ChatMessage) {
 	}
 	a := row.agent
 	word := "unknown"
-	if toolWasDenied(msg.Content) {
+	if turnui.ToolWasDenied(msg.Content) {
 		word = "denied"
 	} else if succeeded, known := msg.ToolSucceeded(); known {
 		if !succeeded {

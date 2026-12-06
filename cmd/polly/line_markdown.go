@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"fmt"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnui"
 	"strconv"
 	"strings"
 	"sync"
@@ -25,7 +26,7 @@ const (
 // shares the TUI's Markdown walker and semantic palette so the two rich
 // frontends do not drift while keeping the original Markdown source outside
 // this display-only boundary.
-func renderLineMarkdown(src, baseDir string, capabilities outputCapabilities) []byte {
+func renderLineMarkdown(src, baseDir string, capabilities turnui.OutputCapabilities) []byte {
 	rendered, images, _ := markdown.RenderWithLocalImages(src, baseDir, false)
 	if rendered == "" {
 		return nil
@@ -43,14 +44,14 @@ func renderLineMarkdown(src, baseDir string, capabilities outputCapabilities) []
 				prefix := cells[:markerCell]
 				prefixWidth := style.CellsWidth(prefix)
 				if payload := lineImagePayload(images[markerIndex], capabilities, prefixWidth); len(payload) > 0 {
-					appendANSIStyledCells(&out, prefix, capabilities.lineColors())
+					appendANSIStyledCells(&out, prefix, capabilities.LineColors())
 					out.Write(payload)
 				}
 			}
 			continue
 		}
 
-		appendANSIStyledCells(&out, cells, capabilities.lineColors())
+		appendANSIStyledCells(&out, cells, capabilities.LineColors())
 		if lineIndex < len(lines)-1 {
 			out.WriteByte('\n')
 		}
@@ -72,8 +73,8 @@ func lineImageMarker(cells []ui.Cell, imageCount int) (imageIndex, cellIndex int
 // output the cells are written as plain text, so every caller gets the same
 // renderer-owned escape boundary: model text must not be able to inject OSC/CSI
 // commands or cursor controls.
-func appendANSIStyledCells(out *bytes.Buffer, cells []ui.Cell, colors lineColorCapabilities) {
-	if !colors.enabled {
+func appendANSIStyledCells(out *bytes.Buffer, cells []ui.Cell, colors turnui.LineColorCapabilities) {
+	if !colors.Enabled {
 		for _, cell := range cells {
 			if unicode.IsControl(cell.Rune) && cell.Rune != '\t' {
 				continue
@@ -98,7 +99,7 @@ func appendANSIStyledCells(out *bytes.Buffer, cells []ui.Cell, colors lineColorC
 	}
 }
 
-func ansiStyleSequence(style ui.Style, colors lineColorCapabilities) string {
+func ansiStyleSequence(style ui.Style, colors turnui.LineColorCapabilities) string {
 	codes := []string{"0"}
 	codes = append(codes, ansiColorParams(style.Fg, false, colors)...)
 	codes = append(codes, ansiColorParams(style.Bg, true, colors)...)
@@ -172,12 +173,12 @@ func nearestPaletteSlot(color ui.Color) ui.Color {
 // 38;2;r;g;b/48;2;r;g;b only on a truecolor surface, and otherwise degrades to
 // the nearest palette index, the way tcell degrades RGB for the TUI. A theme's
 // "inherit" (ui.ColorClear) emits nothing, so the terminal default shows.
-func ansiColorParams(color ui.Color, background bool, colors lineColorCapabilities) []string {
+func ansiColorParams(color ui.Color, background bool, colors turnui.LineColorCapabilities) []string {
 	if color == ui.ColorClear {
 		return nil
 	}
 	if color.IsRGB() {
-		if colors.truecolor {
+		if colors.Truecolor {
 			red, green, blue := color.RGB()
 			return []string{
 				ansiExtendedIntroducer(background), "2",
@@ -220,12 +221,12 @@ func ansiExtendedIntroducer(background bool) string {
 	return "38"
 }
 
-func lineImagePayload(img style.Image, capabilities outputCapabilities, prefixWidth int) []byte {
-	if capabilities.imageProtocol == termimg.ProtocolNone {
+func lineImagePayload(img style.Image, capabilities turnui.OutputCapabilities, prefixWidth int) []byte {
+	if capabilities.ImageProtocol == termimg.ProtocolNone {
 		return nil
 	}
 	imageMaxCols, imageMaxRows := style.ImageBounds(img)
-	maxCols := min(imageMaxCols, capabilities.columns-prefixWidth)
+	maxCols := min(imageMaxCols, capabilities.Columns-prefixWidth)
 	cols, rows, fitByRows := termimg.CellGeometry(
 		img,
 		maxCols,
@@ -246,7 +247,7 @@ func lineImagePayload(img style.Image, capabilities outputCapabilities, prefixWi
 	maxHeight := rows * defaultLineCellHeight
 
 	var payload []byte
-	switch capabilities.imageProtocol {
+	switch capabilities.ImageProtocol {
 	case termimg.ProtocolKitty:
 		prepared := termimg.PrepareKitty(desired, maxWidth, maxHeight)
 		if prepared.Err != nil || len(prepared.Data) == 0 {

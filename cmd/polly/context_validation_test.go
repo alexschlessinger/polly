@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
 	"io"
 	"reflect"
 	"strings"
@@ -46,13 +47,13 @@ func TestTurnValidatesEffectiveContextBeforePersist(t *testing.T) {
 			state := &conversationState{
 				session: session, artifactStore: artifactStore, toolRegistry: registry,
 				agent:    llm.NewAgent(model, registry, llm.AgentConfig{ArtifactStore: artifactStore}),
-				settings: Settings{Model: "test/model", MaxTokens: tc.maxTokens, MaxHistoryTokens: tc.budget, AutoMaxContext: tc.auto},
+				settings: appconfig.Settings{Model: "test/model", MaxTokens: tc.maxTokens, MaxHistoryTokens: tc.budget, AutoMaxContext: tc.auto},
 			}
 			user := messages.ChatMessage{Role: messages.MessageRoleUser, Content: tc.prompt}
 			if tc.image {
 				user.Parts = []messages.ContentPart{{Type: "image_base64", ImageData: portablePNGBase64Size(t, 400), MimeType: "image/png"}}
 			}
-			config := &Config{}
+			config := &appconfig.Config{}
 			var stdout, stderr bytes.Buffer
 			ui := newLineTurnUI(config, nil)
 			ui.writer, ui.errWriter = &stdout, &stderr
@@ -89,12 +90,12 @@ func TestTurnProjectsOnceAndPersistsBeforeTheProviderCall(t *testing.T) {
 	state := &conversationState{
 		session: session, artifactStore: session.ArtifactStore(), toolRegistry: registry,
 		agent:    llm.NewAgent(model, registry, llm.AgentConfig{ArtifactStore: reads}),
-		settings: Settings{Model: "test/model", MaxTokens: 128, MaxHistoryTokens: 8_000},
+		settings: appconfig.Settings{Model: "test/model", MaxTokens: 128, MaxHistoryTokens: 8_000},
 	}
 	user := messages.ChatMessage{Role: messages.MessageRoleUser, Content: "inspect this", Parts: []messages.ContentPart{
 		{Type: "image_base64", ImageData: portablePNGBase64Size(t, 400), MimeType: "image/png"},
 	}}
-	config := &Config{}
+	config := &appconfig.Config{}
 	var stdout, stderr bytes.Buffer
 	ui := newLineTurnUI(config, nil)
 	ui.writer, ui.errWriter = &stdout, &stderr

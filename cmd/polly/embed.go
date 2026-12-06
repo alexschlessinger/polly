@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/host"
 	"os"
 	"strings"
 	"time"
@@ -25,7 +27,7 @@ func embedCommand() *cli.Command {
 				Value:   "openai/text-embedding-3-large",
 				Sources: cli.EnvVars("POLLYTOOL_EMBED_MODEL"),
 				Validator: func(model string) error {
-					return validateEmbedModel(model)
+					return appconfig.ValidateEmbedModel(model)
 				},
 			},
 			&cli.IntFlag{
@@ -111,7 +113,7 @@ func collectEmbedInput(cmd *cli.Command) ([]string, error) {
 	if len(inputs) > 0 {
 		return inputs, nil
 	}
-	if hasStdinData() {
+	if host.HasStdinData() {
 		scanner := bufio.NewScanner(os.Stdin)
 		// One input per line, but a line can be a whole document; the
 		// default 64 KiB token limit would fail ordinary long inputs.

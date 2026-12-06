@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
 	"slices"
 	"strings"
 	"testing"
@@ -226,7 +227,7 @@ func TestRunsSummaryKeepsTheFailureCue(t *testing.T) {
 func TestRunsSummaryCountsItsAgents(t *testing.T) {
 	const width = 100
 	withDisplayTTY(t)
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	m := r.model
 	m.beginTurn("delegate")
 	tui := &gotuiTurnUI{repl: r, model: m, config: r.config, turnID: m.turnID}
@@ -256,7 +257,7 @@ func TestRunsSummaryCountsItsAgents(t *testing.T) {
 func TestThoughtRowDoesNotCountAgainstTheRowBudget(t *testing.T) {
 	const width = 100
 	withDisplayTTY(t)
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	m := r.model
 	m.beginTurn("delegate")
 	tui := &gotuiTurnUI{repl: r, model: m, config: r.config, turnID: m.turnID}

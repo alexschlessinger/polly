@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnui"
 	"strings"
 	"testing"
 	"time"
@@ -18,7 +20,7 @@ import (
 // testAskTurnUI is a TurnUI that answers ask_user without a screen, recording
 // the request it was handed.
 type testAskTurnUI struct {
-	turnUIBase
+	turnui.Base
 	req    askRequest
 	answer askAnswer
 	calls  int
@@ -202,7 +204,7 @@ func TestAskUserReportsABusyTab(t *testing.T) {
 
 func TestAskUserIsRegisteredOnlyInTheTUI(t *testing.T) {
 	line := tools.NewToolRegistry(nil)
-	registerAskUserTool(&conversationState{toolRegistry: line, outputCapabilities: outputCapabilities{surface: outputSurfaceLineANSI}})
+	registerAskUserTool(&conversationState{toolRegistry: line, outputCapabilities: turnui.OutputCapabilities{Surface: turnui.OutputSurfaceLineANSI}})
 	if _, ok := line.Get(askUserToolName); ok {
 		t.Fatal("a line surface registered ask_user")
 	}
@@ -211,7 +213,7 @@ func TestAskUserIsRegisteredOnlyInTheTUI(t *testing.T) {
 	}
 
 	registry := tools.NewToolRegistry(nil)
-	registerAskUserTool(&conversationState{toolRegistry: registry, outputCapabilities: outputCapabilities{surface: outputSurfaceManagedTUI}})
+	registerAskUserTool(&conversationState{toolRegistry: registry, outputCapabilities: turnui.OutputCapabilities{Surface: turnui.OutputSurfaceManagedTUI}})
 	tool, ok := registry.Get(askUserToolName)
 	if !ok {
 		t.Fatal("the managed TUI did not register ask_user")
@@ -235,22 +237,22 @@ func TestAskUserIsRegisteredOnlyInTheTUI(t *testing.T) {
 }
 
 func TestAskUserRowSummaryAndMeta(t *testing.T) {
-	if got := summarizeAskUserArgs(validAskArgs()); got != "Which database should the migration target?" {
+	if got := turnui.SummarizeAskUserArgs(validAskArgs()); got != "Which database should the migration target?" {
 		t.Fatalf("summary = %q", got)
 	}
-	if got := summarizeAskUserArgs(tools.Args{"question": "## **Pick one**\n\nDetails."}); got != "Pick one" {
+	if got := turnui.SummarizeAskUserArgs(tools.Args{"question": "## **Pick one**\n\nDetails."}); got != "Pick one" {
 		t.Fatalf("markdown summary = %q", got)
 	}
-	if got := toolResultMeta(askUserToolName, `{"outcome":"answered","choice":"PostgreSQL","index":0}`); got != "PostgreSQL" {
+	if got := turnui.ToolResultMeta(askUserToolName, `{"outcome":"answered","choice":"PostgreSQL","index":0}`); got != "PostgreSQL" {
 		t.Fatalf("answered meta = %q", got)
 	}
-	if got := toolResultMeta(askUserToolName, `{"outcome":"answered","choice":"Other…","index":2,"text":"prod"}`); got != "Other…: prod" {
+	if got := turnui.ToolResultMeta(askUserToolName, `{"outcome":"answered","choice":"Other…","index":2,"text":"prod"}`); got != "Other…: prod" {
 		t.Fatalf("free-text meta = %q", got)
 	}
-	if got := toolResultMeta(askUserToolName, `{"outcome":"dismissed"}`); got != "dismissed" {
+	if got := turnui.ToolResultMeta(askUserToolName, `{"outcome":"dismissed"}`); got != "dismissed" {
 		t.Fatalf("dismissed meta = %q", got)
 	}
-	if got := toolResultMeta("bash", "one\ntwo"); got != "2 lines" {
+	if got := turnui.ToolResultMeta("bash", "one\ntwo"); got != "2 lines" {
 		t.Fatalf("bash meta = %q", got)
 	}
 }
@@ -291,7 +293,7 @@ func TestAskUserRowShowsTheQuestionAsMarkdown(t *testing.T) {
 func TestAskUserSurvivesAMemberBinding(t *testing.T) {
 	parent := tools.NewToolRegistry(nil, tools.WithNativeTools(), tools.WithUnsafeNoSandbox())
 	defer parent.Close()
-	registerAskUserTool(&conversationState{toolRegistry: parent, outputCapabilities: outputCapabilities{surface: outputSurfaceManagedTUI}})
+	registerAskUserTool(&conversationState{toolRegistry: parent, outputCapabilities: turnui.OutputCapabilities{Surface: turnui.OutputSurfaceManagedTUI}})
 	root := t.TempDir()
 	ec, err := parent.ExecutionPolicy(root, tools.ExecutionGrant{SourceRoot: root})
 	if err != nil {
@@ -320,7 +322,7 @@ func TestAskUserSurvivesAMemberBinding(t *testing.T) {
 func TestMemberCallbacksLabelTheAskingMember(t *testing.T) {
 	state := &conversationState{}
 	state.setMemberUI(&gotuiTurnUI{})
-	cb := memberUICallbacks(context.Background(), &Config{}, state, swarm.Member{ID: "scout"})
+	cb := memberUICallbacks(context.Background(), &appconfig.Config{}, state, swarm.Member{ID: "scout"})
 	if cb.BeforeToolExecute == nil {
 		t.Fatal("a member's callbacks carry no BeforeToolExecute")
 	}

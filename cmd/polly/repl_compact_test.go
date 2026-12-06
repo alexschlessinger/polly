@@ -5,6 +5,8 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnui"
 	"reflect"
 	"strings"
 	"testing"
@@ -56,7 +58,7 @@ func compactTestState(t *testing.T, name string, model llm.LLM) *conversationSta
 	t.Cleanup(func() { _ = agent.Close(); _ = registry.Close() })
 	return &conversationState{
 		session: session, sessionStore: store, toolRegistry: registry, agent: agent,
-		settings: Settings{Model: "test/session", CompactModel: "test/summary", MaxHistoryTokens: 64000, SystemPrompt: "custom persona"},
+		settings: appconfig.Settings{Model: "test/session", CompactModel: "test/summary", MaxHistoryTokens: 64000, SystemPrompt: "custom persona"},
 	}
 }
 
@@ -101,9 +103,9 @@ func TestCompactCommandFallbackPersistsSummaryWithoutATurn(t *testing.T) {
 	}}
 	state := compactTestState(t, "compact-fallback", model)
 	before := testSessionHistory(t, state.session)
-	settings := state.settings.clone()
+	settings := state.settings.Clone()
 	var output, notices bytes.Buffer
-	config := &Config{}
+	config := &appconfig.Config{}
 	ui := newLineTurnUI(config, nil)
 	ui.interactive = true
 	ui.writer, ui.errWriter = &output, &notices
@@ -147,7 +149,7 @@ func TestCompactEmptySessionDoesNotCallModel(t *testing.T) {
 	}
 	before := testSessionHistory(t, state.session)
 	ui := &compactTestUI{}
-	if err := executeCompaction(context.Background(), &Config{}, state, ui); err != nil {
+	if err := executeCompaction(context.Background(), &appconfig.Config{}, state, ui); err != nil {
 		t.Fatal(err)
 	}
 	if after := testSessionHistory(t, state.session); !reflect.DeepEqual(before, after) || !strings.Contains(strings.Join(ui.notices, "\n"), "Nothing to compact") {
@@ -182,7 +184,7 @@ func TestCompactionFailureDoesNotChangeContextOrClaimSave(t *testing.T) {
 				state.session = compactFailSaveSession{state.session}
 			}
 			ui := &compactTestUI{}
-			if err := executeCompaction(ctx, &Config{}, state, ui); err == nil {
+			if err := executeCompaction(ctx, &appconfig.Config{}, state, ui); err == nil {
 				t.Fatal("failed compaction reported success")
 			}
 			after := testSessionHistory(t, state.session)
@@ -205,7 +207,7 @@ func TestManagedCompactionRunsOffLockAndStaysOnItsTab(t *testing.T) {
 		}
 	}}
 	state := compactTestState(t, "compact-origin", model)
-	r := newManagedREPL(&Config{}, "-", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "-", 0, 0)
 	t.Cleanup(func() { _ = r.closeTabs() })
 	if err := r.addTab(state); err != nil {
 		t.Fatal(err)
@@ -217,7 +219,7 @@ func TestManagedCompactionRunsOffLockAndStaysOnItsTab(t *testing.T) {
 	if !origin.model.busy || !origin.model.currentTurn.compact {
 		t.Fatal("compaction did not enter the cancellable turn lifecycle")
 	}
-	r.startPendingTurn(context.Background(), func(context.Context, string, TurnUI) error {
+	r.startPendingTurn(context.Background(), func(context.Context, string, turnui.TurnUI) error {
 		t.Error("manual compaction continued the normal turn")
 		return nil
 	})
@@ -245,7 +247,7 @@ func TestManagedCompactionRunsOffLockAndStaysOnItsTab(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("compaction did not finish")
 	}
-	r.startQueued(context.Background(), origin, func(context.Context, string, TurnUI) error { return nil })
+	r.startQueued(context.Background(), origin, func(context.Context, string, turnui.TurnUI) error { return nil })
 	if origin.model.busy || origin.state.settings.Temperature != 0.5 || other.settings.Temperature != 0 {
 		t.Fatalf("queued command did not serialize on original tab: origin=%+v other=%+v", origin.state.settings, other.settings)
 	}
@@ -267,14 +269,14 @@ func TestManagedCompactionCancellationKeepsHistory(t *testing.T) {
 	}}
 	state := compactTestState(t, "compact-cancel", model)
 	before := testSessionHistory(t, state.session)
-	r := newManagedREPL(&Config{}, "-", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "-", 0, 0)
 	t.Cleanup(func() { _ = r.closeTabs() })
 	if err := r.addTab(state); err != nil {
 		t.Fatal(err)
 	}
 	tab := r.visibleTab()
 	r.runCommand("/compact")
-	r.startPendingTurn(context.Background(), func(context.Context, string, TurnUI) error { return nil })
+	r.startPendingTurn(context.Background(), func(context.Context, string, turnui.TurnUI) error { return nil })
 	select {
 	case <-started:
 	case <-time.After(5 * time.Second):
@@ -317,7 +319,7 @@ func TestCompactionCancellationAtSaveGateKeepsOnlyUsage(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	ui := &compactCancelGateUI{cancel: cancel}
-	if err := executeCompaction(ctx, &Config{}, state, ui); !errors.Is(err, context.Canceled) {
+	if err := executeCompaction(ctx, &appconfig.Config{}, state, ui); !errors.Is(err, context.Canceled) {
 		t.Fatalf("cancellation at save gate: %v", err)
 	}
 	after := testSessionHistory(t, state.session)
@@ -354,14 +356,14 @@ func TestDetachedCompactionCannotCoverNewerHistory(t *testing.T) {
 	before := testSessionHistory(t, base)
 	blocked := compactBlockingSaveSession{Session: base, started: make(chan struct{}), release: make(chan struct{})}
 	state.session = blocked
-	r := newManagedREPL(&Config{}, "-", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "-", 0, 0)
 	t.Cleanup(func() { _ = r.closeTabs() })
 	if err := r.addTab(state); err != nil {
 		t.Fatal(err)
 	}
 	tab := r.visibleTab()
 	r.runCommand("/compact")
-	r.startPendingTurn(context.Background(), func(context.Context, string, TurnUI) error { return nil })
+	r.startPendingTurn(context.Background(), func(context.Context, string, turnui.TurnUI) error { return nil })
 	done := tab.turnDone
 	select {
 	case <-blocked.started:

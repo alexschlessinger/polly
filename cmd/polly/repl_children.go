@@ -98,7 +98,7 @@ func (r *managedREPL) applySpawnRequests() bool {
 		// transcript can draw the row where the launch happened.
 		sr.req.CallID = typedSpawnCallIDPrefix + ids.New()
 		parent.model.mu.Lock()
-		settings := parent.state.settings.clone()
+		settings := parent.state.settings.Clone()
 		req := createCompletionRequest(r.config, &settings, nil, parent.state.toolRegistry, nil, nil)
 		updateSwarmDefaults(parent.state, req, settings)
 		parent.model.mu.Unlock()

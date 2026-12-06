@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"fmt"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnui"
 	"image"
 	"math"
 	"slices"
@@ -124,11 +126,11 @@ func (r *managedREPL) refreshContext(m *replModal, now time.Time, native bool) {
 			// Copy only the read-only inputs used by collectContextSnapshot, not the
 			// conversation's mutexes, atomics, or mutable settings container.
 			view := &conversationState{
-				session: s.session, settings: s.settings.clone(), agent: s.agent, swarm: s.swarm,
+				session: s.session, settings: s.settings.Clone(), agent: s.agent, swarm: s.swarm,
 				toolRegistry: s.toolRegistry, skillCatalog: s.skillCatalog,
 				displayContract: s.displayContract, sandboxProfile: s.sandboxProfile,
 			}
-			config := &Config{}
+			config := &appconfig.Config{}
 			if r.config != nil {
 				config.SchemaPath = r.config.SchemaPath
 			}
@@ -161,7 +163,7 @@ func (d *contextPopover) updateStatus(status *sessionStatus, state *conversation
 	d.estimated = status.contextEstimated
 	d.budget = status.contextBudget
 	if d.budget == nil {
-		d.budget = state.currentBudget(&state.settings)
+		d.budget = state.CurrentBudget(&state.settings)
 	}
 	if d.budget == nil && status.contextLimit > 0 {
 		d.budget = &turnfmt.BudgetDetails{Input: status.contextLimit}
@@ -368,7 +370,7 @@ func (d *contextPopover) overviewItems(modalWidth int) []replModalItem {
 	}
 	add(pair(cacheLabel, cacheValue))
 	if n := d.snapshot.summaries + d.snapshot.clears; n > 0 {
-		add(value(fmt.Sprint(n)) + muted(" "+pluralWord(n, "compaction", "compactions")))
+		add(value(fmt.Sprint(n)) + muted(" "+turnui.PluralWord(n, "compaction", "compactions")))
 	}
 	if d.budget != nil {
 		window, output := "—", "default"
@@ -386,7 +388,7 @@ func (d *contextPopover) overviewItems(modalWidth int) []replModalItem {
 	if d.compactModel != "" {
 		add(muted("Summary model ") + value(llm.ModelName(d.compactModel)))
 	}
-	add(pair(value(fmt.Sprint(d.snapshot.storedMessages))+muted(" "+pluralWord(d.snapshot.storedMessages, "message", "messages")), value("~"+turnfmt.HumanizeTokens(d.snapshot.storedTokens))+muted(" stored")))
+	add(pair(value(fmt.Sprint(d.snapshot.storedMessages))+muted(" "+turnui.PluralWord(d.snapshot.storedMessages, "message", "messages")), value("~"+turnfmt.HumanizeTokens(d.snapshot.storedTokens))+muted(" stored")))
 	return items
 }
 

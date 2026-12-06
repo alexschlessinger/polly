@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnui"
 	"strconv"
 	"strings"
 	"time"
@@ -235,13 +236,13 @@ func modelQuestion(m *replModel) *askDialog {
 // approvalQuestion asks about the call a is at. Caller holds its model's lock.
 func approvalQuestion(session string, a *approvalState) panes.Question {
 	call := a.calls[a.index]
-	label := toolLabel(call)
+	label := turnui.ToolLabel(call)
 	if a.requester != "" {
 		label = "agent " + a.requester + ": " + label
 	}
 	choices := []panes.Choice{
 		{ID: askLater, Title: "Decide in polly", Subtitle: "leave this for the terminal"},
-		{ID: approveYes, Title: "Allow", Subtitle: rowText(expandToolCall(call))},
+		{ID: approveYes, Title: "Allow", Subtitle: rowText(turnui.ExpandToolCall(call))},
 		{ID: approveNo, Title: "Deny"},
 	}
 	if left := len(a.calls) - a.index; left > 1 {

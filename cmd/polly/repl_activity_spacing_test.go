@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
 	"reflect"
 	"strings"
 	"testing"
@@ -16,7 +17,7 @@ func TestActivityCaretStaysFlushBelowUserPrompt(t *testing.T) {
 	for _, width := range []int{24, 100} {
 		for _, prompt := range []string{"check branch", "check\nbranch"} {
 			t.Run(fmt.Sprintf("width=%d/prompt=%q", width, prompt), func(t *testing.T) {
-				r := newManagedREPL(&Config{}, "ctx", 0, 0)
+				r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 				m := r.model
 				m.beginTurn(prompt)
 				tui := &gotuiTurnUI{repl: r, model: m, config: r.config, turnID: m.turnID}
@@ -63,7 +64,7 @@ func TestActivityCaretStaysFlushBelowUserPrompt(t *testing.T) {
 func TestOpeningFoldedActivityAfterProseKeepsHeaderRow(t *testing.T) {
 	withDisplayTTY(t)
 	const width = 100
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	m := r.model
 	m.beginTurn("inspect the repo")
 	tui := &gotuiTurnUI{repl: r, model: m, config: r.config, turnID: m.turnID}
@@ -134,7 +135,7 @@ func TestOpeningFoldedActivityAfterProseKeepsHeaderRow(t *testing.T) {
 func TestTailActivityPatchPreservesLeadingSpaceAfterProse(t *testing.T) {
 	withDisplayTTY(t)
 	const width = 100
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	m := r.model
 	m.beginTurn("check")
 	tui := &gotuiTurnUI{repl: r, model: m, config: r.config, turnID: m.turnID}

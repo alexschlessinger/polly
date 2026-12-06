@@ -1,6 +1,7 @@
 package main
 
 import (
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/host"
 	"image"
 	"strings"
 	"time"
@@ -10,13 +11,13 @@ import (
 )
 
 func (r *managedREPL) requestQuit() {
-	nudge(r.quit)
+	host.Nudge(r.quit)
 }
 
 // requestSuspend queues a Ctrl-Z suspension on the UI loop, which restores
 // the terminal before stopping the foreground process group.
 func (r *managedREPL) requestSuspend() {
-	nudge(r.suspend)
+	host.Nudge(r.suspend)
 }
 
 // handleEvent mutates the model in response to a UI event. Returns true on

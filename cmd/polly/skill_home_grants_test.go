@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
 	"os"
 	"path/filepath"
 	"slices"
@@ -60,11 +61,11 @@ func TestHomeReadGrantsRespectDeniedSkillRoots(t *testing.T) {
 				{"credential-mask", credentialRoot, "", false},
 			} {
 				t.Run(tc.name, func(t *testing.T) {
-					var config *Config
+					var config *appconfig.Config
 					var privatePaths []string
 					if tc.denied != "" {
 						if source == "operator" {
-							config = &Config{DenyPaths: []string{tc.denied}}
+							config = &appconfig.Config{DenyPaths: []string{tc.denied}}
 						} else {
 							privatePaths = []string{tc.denied}
 						}
@@ -105,7 +106,7 @@ func TestHomeReadGrantsPreserveExplicitReadPaths(t *testing.T) {
 	for _, source := range []string{"operator", "private"} {
 		t.Run(source, func(t *testing.T) {
 			for _, denied := range []string{filepath.Join(home, "repo"), root} {
-				config := &Config{ReadPaths: []string{explicit}}
+				config := &appconfig.Config{ReadPaths: []string{explicit}}
 				var privatePaths []string
 				if source == "operator" {
 					config.DenyPaths = []string{denied}
@@ -158,7 +159,7 @@ func TestSandboxRegistryOptionsRespectDeniedSkillRoots(t *testing.T) {
 		t.Run(source, func(t *testing.T) {
 			for _, candidate := range []string{root, alias} {
 				for _, denied := range []string{filepath.Join(home, "repo"), root} {
-					config := &Config{SandboxPreset: "base+private-home", Quiet: true}
+					config := &appconfig.Config{SandboxPreset: "base+private-home", Quiet: true}
 					var privatePaths []string
 					if source == "operator" {
 						config.DenyPaths = []string{denied}

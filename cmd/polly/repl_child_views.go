@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
 	"reflect"
 	"strings"
 	"sync"
@@ -65,19 +66,19 @@ func (r *managedREPL) childViewState(store sessions.SessionStore, info *sessions
 	return readOnlyConversationState(r.config, store, info)
 }
 
-func readOnlyConversationState(config *Config, store sessions.SessionStore, info *sessions.SessionView) *conversationState {
-	settings := config.Launch.clone()
+func readOnlyConversationState(config *appconfig.Config, store sessions.SessionStore, info *sessions.SessionView) *conversationState {
+	settings := config.Launch.Clone()
 	if info.Metadata != nil {
-		for _, spec := range settingSpecs {
-			if spec.fromMeta != nil {
-				spec.fromMeta(&settings, info.Metadata)
+		for _, spec := range appconfig.SettingSpecs {
+			if spec.FromMeta != nil {
+				spec.FromMeta(&settings, info.Metadata)
 			}
 		}
 	}
 	return &conversationState{sessionStore: store, settings: settings, artifactStore: info.Artifacts}
 }
 
-func prepareChildDisplay(info *sessions.SessionView, cfg *Config, width int) *replModel {
+func prepareChildDisplay(info *sessions.SessionView, cfg *appconfig.Config, width int) *replModel {
 	m := newReplModel()
 	m.hidden, m.quiet, m.showCommentary = true, cfg.Quiet, true
 	m.toolBaseDir = "" // a saved conversation need not belong to this process's cwd
@@ -105,7 +106,7 @@ func (r *managedREPL) refreshChildView(tab *replTab, activity *agentActivity, ow
 	width := max(80, tab.model.visual.width)
 	tab.model.mu.Unlock()
 	used := tab.viewUsed
-	cfg := r.config.backgroundSnapshot()
+	cfg := r.config.BackgroundSnapshot()
 	r.background(func() {
 		info, err := store.ReadView(r.work.ctx, target, revision)
 		var next *replModel
@@ -346,7 +347,7 @@ func (r *managedREPL) activateChildViewLocked(tab *replTab) {
 	tab.viewOpening = true
 	info, sessionStore, opener := tab.childView, tab.state.sessionStore, r.opener
 	store := sessionStore.(sessions.ViewStore)
-	cfg := r.config.backgroundSnapshot()
+	cfg := r.config.BackgroundSnapshot()
 	draft := tab.model.ed.Text()
 	tab.model.appendNoticeLine("Preparing conversation…")
 	if !r.background(func() {

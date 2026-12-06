@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
 	"strings"
 	"testing"
 
@@ -82,7 +83,7 @@ func TestCopyCommandUsesSavedAnswerWhileBusyAndAfterClear(t *testing.T) {
 		{Role: messages.MessageRoleAssistant, Content: answer, Reasoning: "private reasoning", StopReason: messages.StopReasonEndTurn},
 		{Role: messages.MessageRoleUser, Content: "next"},
 	})
-	r := newManagedREPL(&Config{}, "copy", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "copy", 0, 0)
 	r.state = &conversationState{session: session}
 	r.model.hydrateHistory(testSessionHistory(t, session), "copy")
 	r.model.beginTurn("next")
@@ -169,7 +170,7 @@ func TestCopyCommandReportsUsageAndFailures(t *testing.T) {
 	}
 
 	var output bytes.Buffer
-	writerCtx := newWriterReplCommandContext(&Config{}, nil, &output)
+	writerCtx := newWriterReplCommandContext(&appconfig.Config{}, nil, &output)
 	if _, _, err := defaultReplCommands.dispatch("/copy", writerCtx); err != nil {
 		t.Fatalf("redirected copy should not end the REPL: %v", err)
 	}
@@ -215,7 +216,7 @@ func TestCopyCommandWritesTerminalClipboard(t *testing.T) {
 	session := testAcquireSession(t, store, "terminal-copy")
 	answer := "**answer** 日本語\n```go\nx := 1\n```\n"
 	testAddMessage(t, session, messages.ChatMessage{Role: messages.MessageRoleAssistant, Content: answer, StopReason: messages.StopReasonEndTurn})
-	r := newManagedREPL(&Config{}, "terminal-copy", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "terminal-copy", 0, 0)
 	r.state = &conversationState{session: session}
 	r.runCommand("/copy")
 	if err := term.Drain(); err != nil {

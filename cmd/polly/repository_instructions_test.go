@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
 	"os"
 	"path/filepath"
 	"strings"
@@ -249,7 +250,7 @@ func TestComposeSessionContractsExtraReadDirs(t *testing.T) {
 	store := testOpenMemoryStore(t, nil)
 	session := testAcquireSession(t, store, "extra-dirs")
 	state := &conversationState{session: session}
-	settings := &Settings{}
+	settings := &appconfig.Settings{}
 	ctx := context.Background()
 	request := func() []messages.ChatMessage {
 		return []messages.ChatMessage{{Role: messages.MessageRoleUser, Content: "hello"}}

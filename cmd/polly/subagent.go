@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnui"
 	"time"
 
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/style"
@@ -15,12 +16,12 @@ import (
 type parentTurnUIKey struct{}
 
 // withParentTurnUI hands a turn's UI to the tools it runs.
-func withParentTurnUI(ctx context.Context, turnUI TurnUI) context.Context {
+func withParentTurnUI(ctx context.Context, turnUI turnui.TurnUI) context.Context {
 	return context.WithValue(ctx, parentTurnUIKey{}, turnUI)
 }
 
-func parentTurnUIFrom(ctx context.Context) TurnUI {
-	turnUI, _ := ctx.Value(parentTurnUIKey{}).(TurnUI)
+func parentTurnUIFrom(ctx context.Context) turnui.TurnUI {
+	turnUI, _ := ctx.Value(parentTurnUIKey{}).(turnui.TurnUI)
 	return turnUI
 }
 
@@ -71,62 +72,62 @@ func toolCallFrom(ctx context.Context) messages.ChatMessageToolCall {
 // childTurnUI reports child activity and routes approvals to the parent.
 // The swarm runtime owns the child's reply and usage.
 type childTurnUI struct {
-	turnUIBase
-	parent   TurnUI
-	activity childActivity
+	turnui.Base
+	parent   turnui.TurnUI
+	activity turnui.ChildActivity
 }
 
 // Child text is private: these callbacks display activity phases, not model
 // bytes. Resetting the phase is therefore a safe replay boundary.
 func (u *childTurnUI) ModelAttemptAborted(_, _ int, _ error) {
 	if u.activity != nil {
-		u.activity.phase(turnfmt.StateWaiting)
+		u.activity.Phase(turnfmt.StateWaiting)
 	}
 }
 
 func (u *childTurnUI) ModelRetry(event llm.RetryEvent) {
 	if u.activity != nil {
-		u.activity.retry(event)
+		u.activity.Retry(event)
 	}
 }
 
 func (u *childTurnUI) ShowThinking(chunk string) {
 	if u.activity != nil && chunk != "" {
-		u.activity.phase(turnfmt.StateThinking)
+		u.activity.Phase(turnfmt.StateThinking)
 	}
 }
 func (u *childTurnUI) AppendWarning(text string) {
 	if u.activity != nil {
-		u.activity.warning(text)
+		u.activity.Warning(text)
 	}
 }
 func (u *childTurnUI) AppendToolEnd(call messages.ChatMessageToolCall, result string, duration time.Duration, err error) {
 	if u.activity != nil {
-		u.activity.toolEnd(call, result, duration, err)
+		u.activity.ToolEnd(call, result, duration, err)
 	}
 }
 func (u *childTurnUI) AppendToolMedia(_ messages.ChatMessageToolCall, images []style.Image) {
 	if u.activity != nil {
-		u.activity.media(images)
+		u.activity.Media(images)
 	}
 }
 
-func (u *childTurnUI) childActivity(call messages.ChatMessageToolCall) childActivity {
+func (u *childTurnUI) ChildActivity(call messages.ChatMessageToolCall) turnui.ChildActivity {
 	if u.activity == nil {
 		return nil
 	}
-	return u.activity.childActivity(call)
+	return u.activity.ChildActivity(call)
 }
 
 func (u *childTurnUI) AppendAssistantText(content string) {
 	if u.activity != nil && content != "" {
-		u.activity.phase(turnfmt.StateStreaming)
+		u.activity.Phase(turnfmt.StateStreaming)
 	}
 }
 
 func (u *childTurnUI) AppendToolStart(calls []messages.ChatMessageToolCall) {
 	if u.activity != nil {
-		u.activity.tools(calls)
+		u.activity.Tools(calls)
 	}
 }
 
@@ -134,20 +135,20 @@ func (u *childTurnUI) ApproveToolCalls(ctx context.Context, requester string, ca
 	if u.parent != nil {
 		return u.parent.ApproveToolCalls(ctx, requester, calls)
 	}
-	return approveAllToolCalls(calls)
+	return turnui.ApproveAllToolCalls(calls)
 }
 
 // RecordTurnTokens folds a child's measured totals into its launch row;
 // estimates for a response still streaming are left out.
 func (u *childTurnUI) RecordTurnTokens(in, out int, estimated bool) {
 	if u.activity != nil && !estimated {
-		u.activity.usage(in, out)
+		u.activity.Usage(in, out)
 	}
 }
 
 func (u *childTurnUI) CompleteTurn(completion turnfmt.Completion) {
 	if u.activity != nil {
-		u.activity.complete(completion)
+		u.activity.Complete(completion)
 	}
 }
 
@@ -169,7 +170,7 @@ func spawnCallLabel(call messages.ChatMessageToolCall) (label string, background
 		}
 		args.Task = args.Message
 	}
-	label = style.SanitizeImageText(spawnLabel(args.Label, args.Task))
+	label = style.SanitizeImageText(turnui.SpawnLabel(args.Label, args.Task))
 	if label == "" {
 		label = "agent"
 	}

@@ -625,7 +625,7 @@ func (r *managedREPL) beginOpenContextLocked(openCtx context.Context, name strin
 	ctx, cancel := context.WithCancel(openCtx)
 	r.openCancel = cancel
 	open := r.opener.open
-	cfg := r.config.backgroundSnapshot()
+	cfg := r.config.BackgroundSnapshot()
 	go func() {
 		state, err := open(ctx, resolved, settings, auto)
 		res := openResult{name: resolved, state: state, err: err}

@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
 	"image"
 	"strings"
 	"testing"
@@ -29,7 +30,7 @@ func contextDashboardREPL(t *testing.T, native bool) *managedREPL {
 		{Role: messages.MessageRoleUser, Content: "question"}, first,
 		(messages.Compaction{Summary: "summary"}).Message(), second,
 	})
-	r.state = &conversationState{session: session, settings: Settings{SystemPrompt: "test persona"}}
+	r.state = &conversationState{session: session, settings: appconfig.Settings{SystemPrompt: "test persona"}}
 	r.model.status.recordContextUsage(24_000, 100_000)
 	r.model.status.contextBudget = &turnfmt.BudgetDetails{Window: 110_000, Input: 100_000, Response: 10_000}
 	if native {

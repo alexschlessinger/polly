@@ -1,4 +1,4 @@
-package main
+package appconfig
 
 import (
 	"errors"
@@ -17,12 +17,12 @@ import (
 // engine in this process, as always.
 
 const (
-	envVarBackend   = "POLLYTOOL_BACKEND"
-	envVarWorkspace = "POLLYTOOL_WORKSPACE"
+	EnvVarBackend   = "POLLYTOOL_BACKEND"
+	EnvVarWorkspace = "POLLYTOOL_WORKSPACE"
 )
 
 // backendConfig is what --backend and its companions say.
-type backendConfig struct {
+type BackendConfig struct {
 	// URL is the backend URL; empty runs the in-process engine.
 	URL string
 	// Workspace is where the backend's tools work: local, ssh:HOST[:DIR]
@@ -35,19 +35,19 @@ type backendConfig struct {
 }
 
 // enabled reports a run on a control backend.
-func (b backendConfig) enabled() bool { return b.URL != "" }
+func (b BackendConfig) Enabled() bool { return b.URL != "" }
 
-func backendConfigFlags(tracker *flagTracker) []cli.Flag {
+func BackendConfigFlags(tracker *FlagTracker) []cli.Flag {
 	return []cli.Flag{
 		&cli.StringFlag{
 			Name:    "backend",
 			Usage:   "Run turns in a control daemon instead of this process: unix:///path/to/serve.sock, exec:///path/to/binary or exec://NAME (on PATH)",
-			Sources: tracker.envDefault(envVarBackend),
+			Sources: tracker.EnvDefault(EnvVarBackend),
 		},
 		&cli.StringFlag{
 			Name:    "workspace",
 			Usage:   "Where a --backend's tools work: local, ssh:HOST[:DIR] or docker:CONTAINER[:DIR]",
-			Sources: tracker.envDefault(envVarWorkspace),
+			Sources: tracker.EnvDefault(EnvVarWorkspace),
 		},
 		&cli.StringFlag{
 			Name:  "attach",
@@ -60,8 +60,8 @@ func backendConfigFlags(tracker *flagTracker) []cli.Flag {
 	}
 }
 
-func parseBackendConfig(cmd *cli.Command) backendConfig {
-	return backendConfig{
+func ParseBackendConfig(cmd *cli.Command) BackendConfig {
+	return BackendConfig{
 		URL:        strings.TrimSpace(cmd.String("backend")),
 		Workspace:  strings.TrimSpace(cmd.String("workspace")),
 		Attach:     cmd.IsSet("attach"),
@@ -73,7 +73,7 @@ func parseBackendConfig(cmd *cli.Command) backendConfig {
 
 // normalizeOptionalValueFlags lets --attach and --stop stand alone: a flag
 // followed by no value, or by another flag, names the last session.
-func normalizeOptionalValueFlags(args []string) []string {
+func NormalizeOptionalValueFlags(args []string) []string {
 	out := make([]string, 0, len(args))
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
@@ -98,9 +98,9 @@ var backendManagementFlags = []string{"list", "show", "export"}
 // validateBackendConfig holds a launch to what the control backend serves,
 // failing closed on everything that asks for in-process behavior: polly's
 // sandbox, tool approvals, and the providers the backend does not have.
-func validateBackendConfig(cmd *cli.Command, config *Config) error {
+func ValidateBackendConfig(cmd *cli.Command, config *Config) error {
 	b := config.Backend
-	if !b.enabled() {
+	if !b.Enabled() {
 		var given []string
 		if b.Workspace != "" && b.Workspace != "local" {
 			given = append(given, "--workspace")
@@ -112,7 +112,7 @@ func validateBackendConfig(cmd *cli.Command, config *Config) error {
 			given = append(given, "--stop")
 		}
 		if len(given) > 0 {
-			return fmt.Errorf("%s run through a control backend: pass --backend URL (or set %s)", strings.Join(given, ", "), envVarBackend)
+			return fmt.Errorf("%s run through a control backend: pass --backend URL (or set %s)", strings.Join(given, ", "), EnvVarBackend)
 		}
 		return nil
 	}
@@ -123,7 +123,7 @@ func validateBackendConfig(cmd *cli.Command, config *Config) error {
 		return errors.New("--attach and --stop are one or the other")
 	}
 	if sandboxPolicyGiven(cmd, config) {
-		return fmt.Errorf("--backend runs tools in the backend, which polly's sandbox does not reach: remove the sandbox policy (--sandbox, --writepath, --readpath, --denypath, --allownet, or %s and a saved sandbox setting), or run without --backend", envVarSandbox)
+		return fmt.Errorf("--backend runs tools in the backend, which polly's sandbox does not reach: remove the sandbox policy (--sandbox, --writepath, --readpath, --denypath, --allownet, or %s and a saved sandbox setting), or run without --backend", EnvVarSandbox)
 	}
 	var refused []string
 	if config.Confirm {
@@ -144,17 +144,17 @@ func validateBackendConfig(cmd *cli.Command, config *Config) error {
 	if len(config.Skills) > 0 {
 		refused = append(refused, "--skill")
 	}
-	if config.Launch.ModelHost != "" && flagGiven(cmd, "modelhost") {
+	if config.Launch.ModelHost != "" && FlagGiven(cmd, "modelhost") {
 		refused = append(refused, "--modelhost")
 	}
 	// The control contract carries temperature but no other sampling control.
 	for _, name := range []string{"topp", "topk", "minp", "presencepenalty"} {
-		if flagGiven(cmd, name) {
+		if FlagGiven(cmd, name) {
 			refused = append(refused, "--"+name)
 		}
 	}
-	if op := config.Management; op != nil && !slices.Contains(backendManagementFlags, op.name) {
-		refused = append(refused, "--"+op.name)
+	if op := config.Management; op != nil && !slices.Contains(backendManagementFlags, op.Name) {
+		refused = append(refused, "--"+op.Name)
 	}
 	if len(refused) > 0 {
 		return fmt.Errorf("not supported with --backend: %s", strings.Join(refused, ", "))
@@ -165,12 +165,12 @@ func validateBackendConfig(cmd *cli.Command, config *Config) error {
 	if (b.Attach || b.Stop) && (config.PromptSet || config.Management != nil) {
 		return errors.New("--attach and --stop take no prompt and no other context operation")
 	}
-	return validateBackendModel(config.Launch.Model)
+	return ValidateBackendModel(config.Launch.Model)
 }
 
 // validateBackendModel refuses a model on a provider the backend does not
 // serve.
-func validateBackendModel(model string) error {
+func ValidateBackendModel(model string) error {
 	provider, _, ok := strings.Cut(model, "/")
 	if !ok || provider == "" {
 		return fmt.Errorf("model must be provider/model, got %q", model)
@@ -184,7 +184,7 @@ func validateBackendModel(model string) error {
 // backendToolSelection splits --tool values as the backend reads them: MCP
 // configurations (file.json or file.json#server) and script paths, which
 // its setup loads, and patterns over tool names, which each prompt carries.
-func backendToolSelection(values []string) (servers, scripts, allow []string) {
+func BackendToolSelection(values []string) (servers, scripts, allow []string) {
 	for _, v := range values {
 		file, _, _ := strings.Cut(v, "#")
 		switch {
@@ -202,7 +202,7 @@ func backendToolSelection(values []string) (servers, scripts, allow []string) {
 // remoteUnsupportedCommands are the REPL commands a session of a control
 // backend does not serve, each with why: they need polly's own engine,
 // sandbox or store, which the backend's session does not have.
-var remoteUnsupportedCommands = map[string]string{
+var RemoteUnsupportedCommands = map[string]string{
 	"/add-dir":      "the backend's tools read its own files",
 	"/clear":        "the backend's transcript is its own",
 	"/reset":        "the backend's transcript is its own",

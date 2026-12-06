@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
 	"image"
 	"reflect"
 	"slices"
@@ -23,7 +24,7 @@ func affordanceTestREPL(t *testing.T) (*managedREPL, *headlessscreen.Screen) {
 	old := ui.DefaultBackend.Screen
 	ui.DefaultBackend.Screen = screen
 	t.Cleanup(func() { ui.DefaultBackend.Screen = old })
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	r.setupWidgets()
 	r.affordanceW = &affordanceLayer{}
 	r.model.affordances.enabled = true

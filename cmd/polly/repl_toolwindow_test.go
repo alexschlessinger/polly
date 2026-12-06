@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
 	"slices"
 	"strings"
 	"testing"
@@ -47,7 +48,7 @@ func clickToolDisclosure(t *testing.T, m *replModel, recordID int64, width int) 
 func TestLiveToolChunkStartsFoldedAndClickTogglesAllRows(t *testing.T) {
 	const width = 80
 	withDisplayTTY(t)
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	m := r.model
 	m.beginTurn("run tools")
 	tui := &gotuiTurnUI{repl: r, model: r.model, config: r.config}
@@ -95,7 +96,7 @@ func TestLiveToolChunkStartsFoldedAndClickTogglesAllRows(t *testing.T) {
 func TestToolDisclosureSplitsAtInterleavedProse(t *testing.T) {
 	const width = 80
 	withDisplayTTY(t)
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	m := r.model
 	m.beginTurn("work")
 	tui := &gotuiTurnUI{repl: r, model: r.model, config: r.config}
@@ -160,7 +161,7 @@ func TestToolDisclosureSplitsAtInterleavedProse(t *testing.T) {
 func TestExpandedParallelToolDisclosureUpdatesInStartOrder(t *testing.T) {
 	const width = 80
 	withDisplayTTY(t)
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	m := r.model
 	m.beginTurn("run parallel")
 	tui := &gotuiTurnUI{repl: r, model: r.model, config: r.config}
@@ -217,7 +218,7 @@ func TestExpandedParallelToolDisclosureUpdatesInStartOrder(t *testing.T) {
 func TestToolDisclosureAggregatesBatchesWithinRun(t *testing.T) {
 	const width = 80
 	withDisplayTTY(t)
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	m := r.model
 	m.beginTurn("run batches")
 	tui := &gotuiTurnUI{repl: r, model: r.model, config: r.config}
@@ -268,7 +269,7 @@ func TestToolDisclosureAggregatesBatchesWithinRun(t *testing.T) {
 func TestCompletedTurnKeepsItsRollupAsLeft(t *testing.T) {
 	const width = 80
 	withDisplayTTY(t)
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	m := r.model
 	m.beginTurn("explain")
 	tui := &gotuiTurnUI{repl: r, model: r.model, config: r.config}
@@ -325,7 +326,7 @@ func TestCompletedTurnKeepsItsRollupAsLeft(t *testing.T) {
 func TestSingleCallTurnFoldsUnderItsCall(t *testing.T) {
 	const width = 80
 	withDisplayTTY(t)
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	m := r.model
 	m.beginTurn("run the tests")
 	tui := &gotuiTurnUI{repl: r, model: r.model, config: r.config}
@@ -368,7 +369,7 @@ func TestSingleCallTurnFoldsUnderItsCall(t *testing.T) {
 func TestInterruptedTurnKeepsItsLineOpenAndFoldable(t *testing.T) {
 	const width = 80
 	withDisplayTTY(t)
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	m := r.model
 	m.beginTurn("explain")
 	tui := &gotuiTurnUI{repl: r, model: r.model, config: r.config}
@@ -402,7 +403,7 @@ func TestInterruptedTurnKeepsItsLineOpenAndFoldable(t *testing.T) {
 func TestInterruptedParallelBatchStaysFoldedInStartOrder(t *testing.T) {
 	const width = 80
 	withDisplayTTY(t)
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	m := r.model
 	m.beginTurn("parallel")
 	tui := &gotuiTurnUI{repl: r, model: r.model, config: r.config}
@@ -442,7 +443,7 @@ func TestInterruptedParallelBatchStaysFoldedInStartOrder(t *testing.T) {
 // its chunk stays as the reader left it.
 func TestDetachedCancellationKeepsToolChunkAsLeft(t *testing.T) {
 	withDisplayTTY(t)
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	m := r.model
 	m.beginTurn("detach")
 	tui := &gotuiTurnUI{repl: r, model: r.model, config: r.config}
@@ -484,7 +485,7 @@ func TestToolDisclosureSanitizesPrivateImageMarkerRunes(t *testing.T) {
 	withDisplayTTY(t)
 	marker := string(style.ImageMarker(0))
 
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	m := r.model
 	m.busy = true
 	tui := &gotuiTurnUI{repl: r, model: r.model, config: r.config}
@@ -511,7 +512,7 @@ func TestToolDisclosureSanitizesPrivateImageMarkerRunes(t *testing.T) {
 func TestToolDockTogglePreservesPhysicalViewportAnchor(t *testing.T) {
 	const width = 24
 	withDisplayTTY(t)
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	m := r.model
 	m.reasoningWidth = width
 	m.beginTurn("wrap")
@@ -570,7 +571,7 @@ func TestToolDockTogglePreservesPhysicalViewportAnchor(t *testing.T) {
 func TestCompletedToolsKeepInlineHitboxAndTrailerControl(t *testing.T) {
 	const width = 50
 	withDisplayTTY(t)
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	m := r.model
 	m.beginTurn("run tools")
 	tui := &gotuiTurnUI{repl: r, model: r.model, config: r.config}
@@ -610,7 +611,7 @@ func TestCompletedToolsKeepInlineHitboxAndTrailerControl(t *testing.T) {
 
 func TestToolDisclosureResetsPerTurn(t *testing.T) {
 	withDisplayTTY(t)
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	m := r.model
 	runTurn := func(prompt, prefix string) *toolDisclosureRecord {
 		m.beginTurn(prompt)

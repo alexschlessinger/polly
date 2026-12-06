@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"errors"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnui"
 	"path/filepath"
 	"reflect"
 	"testing"
@@ -34,7 +36,7 @@ func TestCanceledUsageOnlyTurnReusesUnchangedComposerInput(t *testing.T) {
 				}}}
 			}), nil)
 			defer state.agent.Close()
-			r := newManagedREPL(&Config{}, "ctx", 0, 0)
+			r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 			r.state, r.model.artifactStore = state, state.artifactStore
 			prompt, path := "inspect this", ""
 			if attached {
@@ -75,7 +77,7 @@ func TestCanceledUsageOnlyTurnReusesUnchangedComposerInput(t *testing.T) {
 			}
 			execution.recordUsage(response)
 			err = execution.settlePersistence(response, context.Cause(ctx))
-			turnUI.CompleteTurn(turnfmt.Completion{Err: err, ProgressSaved: turnProgressSaved(err)})
+			turnUI.CompleteTurn(turnfmt.Completion{Err: err, ProgressSaved: turnui.TurnProgressSaved(err)})
 			r.endTurn(err)
 			history = testSessionHistory(t, session)
 			if len(history) != 3 || !history[1].IsUsageRecord() || history[1].GetInputTokens() != 80 || history[1].GetOutputTokens() != 7 {

@@ -2,13 +2,14 @@ package main
 
 import (
 	"bytes"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
 	"strings"
 	"testing"
 )
 
 func TestAppendWarningGoesToStderrNotStdout(t *testing.T) {
 	var out, errBuf bytes.Buffer
-	ui := &lineTurnUI{interactive: true, config: &Config{}, writer: &out, errWriter: &errBuf}
+	ui := &lineTurnUI{interactive: true, config: &appconfig.Config{}, writer: &out, errWriter: &errBuf}
 	ui.AppendWarning("response truncated")
 	if strings.Contains(out.String(), "truncated") {
 		t.Fatalf("warning must not pollute stdout, got: %q", out.String())

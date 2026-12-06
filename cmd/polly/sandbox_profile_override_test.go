@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -14,7 +15,7 @@ import (
 func TestSandboxProfileSessionOverride(t *testing.T) {
 	_, state := sandboxTryState(t)
 	var output bytes.Buffer
-	ctx := newWriterReplCommandContext(&Config{}, state, &output)
+	ctx := newWriterReplCommandContext(&appconfig.Config{}, state, &output)
 	command := func(line string) string {
 		t.Helper()
 		output.Reset()

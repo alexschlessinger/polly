@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnui"
 	"strings"
 	"testing"
 	"time"
@@ -216,7 +217,7 @@ func TestParentAndMemberApprovalsStayOnHiddenWorkspace(t *testing.T) {
 	waitApprovalQueue(t, parent.model, "member", 0)
 	result := make(chan []bool, 1)
 	go func() {
-		result <- approveToolCalls(ctx, parent.state.hostTurnUI(), "", []messages.ChatMessageToolCall{{ID: "parent", Name: "bash"}})
+		result <- turnui.ApproveToolCalls(ctx, parent.state.hostTurnUI(), "", []messages.ChatMessageToolCall{{ID: "parent", Name: "bash"}})
 	}()
 	waitApprovalQueue(t, parent.model, "member", 1)
 	r.model.mu.Lock()

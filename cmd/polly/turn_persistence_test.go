@@ -6,6 +6,9 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"errors"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/host"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnui"
 	"hash/crc32"
 	"os"
 	"path/filepath"
@@ -616,7 +619,7 @@ func TestLineTurnUIFinishOwnsOneTerminalNewline(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			var out bytes.Buffer
-			ui := newLineTurnUI(&Config{}, nil)
+			ui := newLineTurnUI(&appconfig.Config{}, nil)
 			ui.writer = &out
 			for _, content := range tt.content {
 				ui.AppendAssistantText(content)
@@ -630,15 +633,15 @@ func TestLineTurnUIFinishOwnsOneTerminalNewline(t *testing.T) {
 }
 
 func TestLineTurnUIToolBoundaryPreservesSeparatorWithoutExtraFinalNewline(t *testing.T) {
-	old := terminalFD
-	terminalFD = func(int) bool { return true }
-	t.Cleanup(func() { terminalFD = old })
+	old := host.TerminalFD
+	host.TerminalFD = func(int) bool { return true }
+	t.Cleanup(func() { host.TerminalFD = old })
 
 	for _, before := range []string{"before", "before\n"} {
 		t.Run("before "+before, func(t *testing.T) {
 			var out bytes.Buffer
 			var errOut bytes.Buffer
-			ui := newLineTurnUI(&Config{}, nil)
+			ui := newLineTurnUI(&appconfig.Config{}, nil)
 			ui.writer = &out
 			ui.errWriter = &errOut
 			ui.AppendAssistantText(before)
@@ -655,7 +658,7 @@ func TestLineTurnUIToolBoundaryPreservesSeparatorWithoutExtraFinalNewline(t *tes
 
 func TestLineTurnUIWarningAlreadyTerminatesOutput(t *testing.T) {
 	var out, errOut bytes.Buffer
-	ui := newLineTurnUI(&Config{}, nil)
+	ui := newLineTurnUI(&appconfig.Config{}, nil)
 	ui.writer = &out
 	ui.interactive = true // Fallback REPL retains notice scrollback.
 	ui.errWriter = &errOut
@@ -714,7 +717,7 @@ func newInterruptedTurnState(t *testing.T, model llm.LLM, tool tools.Tool) (*con
 	return &conversationState{
 		session: session, artifactStore: artifactStore, toolRegistry: registry,
 		agent:    llm.NewAgent(model, registry, llm.AgentConfig{ArtifactStore: artifactStore}),
-		settings: Settings{Model: "test/model", MaxTokens: 128},
+		settings: appconfig.Settings{Model: "test/model", MaxTokens: 128},
 	}, session
 }
 
@@ -743,7 +746,7 @@ func TestMidTurnFailurePersistsCompletedWork(t *testing.T) {
 		return "tool ran ok", nil
 	}}
 	state, session := newInterruptedTurnState(t, model, probe)
-	config := &Config{}
+	config := &appconfig.Config{}
 	var stdout, stderr bytes.Buffer
 	ui := newLineTurnUI(config, nil)
 	ui.writer, ui.errWriter = &stdout, &stderr
@@ -754,7 +757,7 @@ func TestMidTurnFailurePersistsCompletedWork(t *testing.T) {
 	if code != 1 || err == nil || !strings.Contains(err.Error(), "provider exploded") {
 		t.Fatalf("turn = code %d, err %v; want the provider failure", code, err)
 	}
-	if !turnProgressSaved(err) {
+	if !turnui.TurnProgressSaved(err) {
 		t.Fatalf("turn error does not report saved progress: %v", err)
 	}
 
@@ -786,7 +789,7 @@ func TestCanceledTurnPersistsCompletedWork(t *testing.T) {
 		return "did work before cancel", nil
 	}}
 	state, session := newInterruptedTurnState(t, model, probe)
-	config := &Config{}
+	config := &appconfig.Config{}
 	var stdout, stderr bytes.Buffer
 	ui := newLineTurnUI(config, nil)
 	ui.writer, ui.errWriter = &stdout, &stderr
@@ -797,7 +800,7 @@ func TestCanceledTurnPersistsCompletedWork(t *testing.T) {
 	if code != 1 || !errors.Is(err, context.Canceled) {
 		t.Fatalf("turn = code %d, err %v; want cancellation", code, err)
 	}
-	if !turnProgressSaved(err) {
+	if !turnui.TurnProgressSaved(err) {
 		t.Fatalf("canceled turn error does not report saved progress: %v", err)
 	}
 
@@ -814,7 +817,7 @@ func TestCanceledTurnPersistsCompletedWork(t *testing.T) {
 func TestFirstCallFailurePersistsNoGeneratedMessages(t *testing.T) {
 	model := &scriptedStreamLLM{failErr: errors.New("immediate failure")}
 	state, session := newInterruptedTurnState(t, model, nil)
-	config := &Config{}
+	config := &appconfig.Config{}
 	var stdout, stderr bytes.Buffer
 	ui := newLineTurnUI(config, nil)
 	ui.writer, ui.errWriter = &stdout, &stderr
@@ -825,7 +828,7 @@ func TestFirstCallFailurePersistsNoGeneratedMessages(t *testing.T) {
 	if code != 1 || err == nil || !strings.Contains(err.Error(), "immediate failure") {
 		t.Fatalf("turn = code %d, err %v; want the provider failure", code, err)
 	}
-	if turnProgressSaved(err) {
+	if turnui.TurnProgressSaved(err) {
 		t.Fatalf("turn with no generated work claims saved progress: %v", err)
 	}
 	if history := testSessionHistory(t, session); len(history) != 2 || history[0].Role != messages.MessageRoleUser || !isTurnAuditOnly(history[1]) {
@@ -834,7 +837,7 @@ func TestFirstCallFailurePersistsNoGeneratedMessages(t *testing.T) {
 }
 
 func TestDetachedTurnRefusesLatePersistence(t *testing.T) {
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	r.model.turnID = 4
 	tui := &gotuiTurnUI{repl: r, model: r.model, config: r.config, turnID: 4}
 	if !tui.TurnPersistenceAllowed() {
@@ -844,7 +847,7 @@ func TestDetachedTurnRefusesLatePersistence(t *testing.T) {
 	if tui.TurnPersistenceAllowed() {
 		t.Fatal("detached turn must not append after newer turns")
 	}
-	if !newLineTurnUI(&Config{}, nil).TurnPersistenceAllowed() {
+	if !newLineTurnUI(&appconfig.Config{}, nil).TurnPersistenceAllowed() {
 		t.Fatal("the line UI must default to persisting")
 	}
 }

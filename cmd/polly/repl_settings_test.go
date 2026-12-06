@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
 	"reflect"
 	"slices"
 	"strings"
@@ -37,10 +38,10 @@ func TestPreferenceShortcutsAreCompatibilityOnly(t *testing.T) {
 func TestSetupFormAndSetPersistTheSamePreferences(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	store := testOpenMemoryStore(t, nil)
-	initial := Settings{Model: "openai/gpt-5.4", Temperature: 0.7, MaxHistoryTokens: 32000, ThinkingEffort: "high"}
-	setupREPL := newManagedREPL(&Config{}, "setup-settings", 0, 0)
+	initial := appconfig.Settings{Model: "openai/gpt-5.4", Temperature: 0.7, MaxHistoryTokens: 32000, ThinkingEffort: "high"}
+	setupREPL := newManagedREPL(&appconfig.Config{}, "setup-settings", 0, 0)
 	setupREPL.state = &conversationState{session: testAcquireSession(t, store, "setup-settings"), settings: initial}
-	text := newManagedREPL(&Config{}, "text-settings", 0, 0)
+	text := newManagedREPL(&appconfig.Config{}, "text-settings", 0, 0)
 	text.state = &conversationState{session: testAcquireSession(t, store, "text-settings"), settings: initial}
 
 	budget := "64000"
@@ -61,13 +62,13 @@ func TestSetupFormAndSetPersistTheSamePreferences(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, spec := range settingSpecs {
-		if spec.parse != nil {
-			var fromSetup, fromText Settings
-			spec.fromMeta(&fromSetup, setupMeta)
-			spec.fromMeta(&fromText, textMeta)
+	for _, spec := range appconfig.SettingSpecs {
+		if spec.Parse != nil {
+			var fromSetup, fromText appconfig.Settings
+			spec.FromMeta(&fromSetup, setupMeta)
+			spec.FromMeta(&fromText, textMeta)
 			if !reflect.DeepEqual(fromSetup, fromText) {
-				t.Fatalf("%s persisted differently: setup %+v, text %+v", spec.key, fromSetup, fromText)
+				t.Fatalf("%s persisted differently: setup %+v, text %+v", spec.Key, fromSetup, fromText)
 			}
 		}
 	}
@@ -80,8 +81,8 @@ func TestPreferenceChangesRejectInvalidValuesAndFailedSaves(t *testing.T) {
 	for _, viaSetup := range []bool{false, true} {
 		t.Run(map[bool]string{false: "set", true: "setup"}[viaSetup], func(t *testing.T) {
 			store := testOpenMemoryStore(t, nil)
-			r := newManagedREPL(&Config{}, "settings-failure", 0, 0)
-			initial := Settings{Model: "openrouter/openai/gpt-5.4", ModelHost: "example/turbo", MaxHistoryTokens: 32000, ThinkingEffort: "high"}
+			r := newManagedREPL(&appconfig.Config{}, "settings-failure", 0, 0)
+			initial := appconfig.Settings{Model: "openrouter/openai/gpt-5.4", ModelHost: "example/turbo", MaxHistoryTokens: 32000, ThinkingEffort: "high"}
 			r.state = &conversationState{session: testAcquireSession(t, store, "settings-failure"), settings: initial}
 			ctx := newManagedReplCommandContext(r)
 			applied := 0
@@ -115,7 +116,7 @@ func TestPreferenceChangesRejectInvalidValuesAndFailedSaves(t *testing.T) {
 }
 
 func TestSetWithoutStorageDoesNotClaimASave(t *testing.T) {
-	ctx := &replCommandContext{settings: &Settings{}}
+	ctx := &replCommandContext{settings: &appconfig.Settings{}}
 	got := strings.Join(dispatchDefaultCommandForTest(t, "/set temp 1.0", ctx), "\n")
 	if ctx.settings.Temperature != 1 || !strings.Contains(got, "applied for this run; no session to save") {
 		t.Fatalf("unstored change scope: settings=%+v reply=%q", ctx.settings, got)

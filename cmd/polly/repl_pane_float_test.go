@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
 	"slices"
 	"strings"
 	"testing"
@@ -679,7 +680,7 @@ func TestAltPDocksAWindowOfTheHosts(t *testing.T) {
 	r, fake, _ := paneTestREPL(t)
 	t.Cleanup(func() { _ = saveDockedPanels(nil) })
 	saved := func() string {
-		value, _ := userConfigValue(envVarPanes)
+		value, _ := appconfig.UserConfigValue(envVarPanes)
 		return value
 	}
 	plan := progressFixture()

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnui"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -119,7 +120,7 @@ func materializeArtifactImageParts(ctx context.Context, msg messages.ChatMessage
 			continue
 		}
 		ref := part.Artifact
-		data, err := readImageArtifact(ctx, store, ref)
+		data, err := turnui.ReadImageArtifact(ctx, store, ref)
 		if err != nil {
 			return messages.ChatMessage{}, fmt.Errorf("read queued image artifact %s: %w", ref.ID, err)
 		}
@@ -130,7 +131,7 @@ func materializeArtifactImageParts(ctx context.Context, msg messages.ChatMessage
 		if reference == "" {
 			reference = ref.Reference
 		}
-		msg.Parts[i] = artifactImagePart(ref, data, reference)
+		msg.Parts[i] = turnui.ArtifactImagePart(ref, data, reference)
 	}
 	return msg, nil
 }
@@ -204,7 +205,7 @@ func (m *replModel) decorateUserPrompt(index int, turn managedTurnInput) {
 // resumed session shows the same prompt it showed live.
 func (m *replModel) decorateUserMessage(index int, msg messages.ChatMessage) {
 	m.decorateReferencePrompt(index, msg)
-	if images := preparedMessageTranscriptImagesWithStore(msg, m.artifactStore); len(images) > 0 {
+	if images := turnui.PreparedMessageTranscriptImagesWithStore(msg, m.artifactStore); len(images) > 0 {
 		// The echoed prompt gains thumbnail slots for its attachments. Pasted
 		// private-use runes are stripped first so they cannot pose as slot
 		// anchors in an entry that now carries real ones.
@@ -395,7 +396,7 @@ func (m *replModel) bindRestoredImageAttachment(part messages.ContentPart) strin
 	} else if part.Type == "image_base64" && part.ImageData != "" && m.artifactStore != nil {
 		// The restored draft mints its own token below, so the blob is stored
 		// without one.
-		stored, err := storeImagePart(context.Background(), m.artifactStore, part, "")
+		stored, err := turnui.StoreImagePart(context.Background(), m.artifactStore, part, "")
 		if err != nil {
 			return ""
 		}

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -26,8 +27,8 @@ func TestOpenRouterThinkingSettingsUseCachedResolution(t *testing.T) {
 	defer server.Close()
 	agent := llm.NewAgent(llm.NewMultiPass(map[string]string{"openrouter": "fixture"}), nil, llm.AgentConfig{})
 	defer agent.Close()
-	settings := Settings{Model: "openrouter/m", ThinkingEffort: "off"}
-	ctx := &replCommandContext{settings: &settings, config: &Config{BaseURL: server.URL}, state: &conversationState{agent: agent}}
+	settings := appconfig.Settings{Model: "openrouter/m", ThinkingEffort: "off"}
+	ctx := &replCommandContext{settings: &settings, config: &appconfig.Config{BaseURL: server.URL}, state: &conversationState{agent: agent}}
 	if value, _ := replSettingValue(ctx, "thinking"); !strings.Contains(value, "unknown") {
 		t.Fatal(value)
 	}

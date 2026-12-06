@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"fmt"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
 	"strings"
 	"testing"
 
@@ -15,8 +16,8 @@ func TestContextCommandOpensPopupWithoutTranscriptOutput(t *testing.T) {
 			store := testOpenMemoryStore(t, nil)
 			session := testAcquireSession(t, store, "context-command")
 			testAddMessage(t, session, messages.ChatMessage{Role: messages.MessageRoleUser, Content: "question"})
-			r := newManagedREPL(&Config{}, "context-command", 0, 0)
-			r.state = &conversationState{session: session, settings: Settings{SystemPrompt: "test persona"}}
+			r := newManagedREPL(&appconfig.Config{}, "context-command", 0, 0)
+			r.state = &conversationState{session: session, settings: appconfig.Settings{SystemPrompt: "test persona"}}
 			m := r.model
 			m.busy = busy
 			m.appendLine("existing transcript")
@@ -46,13 +47,13 @@ func TestContextCommandTextAndLineFallback(t *testing.T) {
 	testAddMessage(t, session, messages.ChatMessage{Role: messages.MessageRoleUser, Content: "question"})
 	state := &conversationState{
 		session: session, displayContract: "terminal markdown",
-		settings: Settings{Model: "openai/test", MaxHistoryTokens: 100_000, SystemPrompt: "test persona"},
+		settings: appconfig.Settings{Model: "openai/test", MaxHistoryTokens: 100_000, SystemPrompt: "test persona"},
 	}
 	for _, managed := range []bool{false, true} {
 		for _, command := range []string{"/context", "/context text", "/context other", "/context text extra"} {
 			t.Run(fmt.Sprintf("managed=%t/%s", managed, command), func(t *testing.T) {
 				var output bytes.Buffer
-				ctx := newWriterReplCommandContext(&Config{}, state, &output)
+				ctx := newWriterReplCommandContext(&appconfig.Config{}, state, &output)
 				opened := false
 				if managed {
 					ctx.managed = &testManagedCommandUI{

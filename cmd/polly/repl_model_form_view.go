@@ -3,6 +3,7 @@ package main
 import (
 	"cmp"
 	"fmt"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
 	"image"
 	"slices"
 	"strconv"
@@ -92,7 +93,7 @@ type formSpan struct{ text, role, mod string }
 func spansWidth(spans []formSpan) int {
 	n := 0
 	for _, s := range spans {
-		n += rw.StringWidth(metadataDisplayText(s.text, false))
+		n += rw.StringWidth(appconfig.MetadataDisplayText(s.text, false))
 	}
 	return n
 }
@@ -118,7 +119,7 @@ func fitSpans(spans []formSpan, limit int) (string, int) {
 	var b strings.Builder
 	used := 0
 	for _, s := range spans {
-		text := metadataDisplayText(s.text, false)
+		text := appconfig.MetadataDisplayText(s.text, false)
 		w := rw.StringWidth(text)
 		if used+w > limit {
 			text = rw.Truncate(text, max(0, limit-used), "…")
@@ -312,7 +313,7 @@ func (f *modelForm) field(n, width int) (string, []formSpan, []formSpan) {
 	focused := f.focus == n
 	switch n {
 	case formFieldProvider:
-		return "Provider", cycler(f.provider, focused), position(validModelProviders, f.provider, focused)
+		return "Provider", cycler(f.provider, focused), position(appconfig.ValidModelProviders, f.provider, focused)
 	case formFieldModel:
 		var value []formSpan
 		switch {
@@ -426,7 +427,7 @@ func (r *managedREPL) applySetupSessionSettings(model, host, effort string, wind
 	if ctx.settings == nil {
 		return fmt.Errorf("model settings unavailable")
 	}
-	candidate := ctx.settings.clone()
+	candidate := ctx.settings.Clone()
 	if err := parseReplSetting(ctx, &candidate, "model", model); err != nil {
 		return err
 	}
@@ -438,7 +439,7 @@ func (r *managedREPL) applySetupSessionSettings(model, host, effort string, wind
 			return err
 		}
 	}
-	candidate.MaxHistoryTokens = candidate.contextLimit(window)
+	candidate.MaxHistoryTokens = candidate.ContextLimit(window)
 	if err := parseReplSetting(ctx, &candidate, "effort", effort); err != nil {
 		return err
 	}

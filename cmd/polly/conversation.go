@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnui"
 	"io"
 	"os"
 	"slices"
@@ -43,7 +45,7 @@ type conversationState struct {
 	session          sessions.Session
 	// settings are this session's own: resolved from its stored metadata
 	// when it was opened, changed by /set, and read by every turn on it.
-	settings        Settings
+	settings        appconfig.Settings
 	metadataBaseURL string
 	agent           *llm.Agent
 	agentBuiltins   []string // private builtin selection retained for swarm defaults
@@ -78,14 +80,13 @@ type conversationState struct {
 	displayContract string
 	// outputCapabilities is resolved once per process run so the model-facing
 	// contract and the concrete line renderer cannot disagree.
-	outputCapabilities outputCapabilities
-	// memberUI, when set, takes the approvals of swarm members that run
+	outputCapabilities turnui.OutputCapabilities // memberUI, when set, takes the approvals of swarm members that run
 	// outside a turn (launched by a command, or woken by peer mail): the
 	// managed REPL binds the screen of the tab holding this session. turnUI
 	// is the running turn's UI, the fallback for hosts without a screen.
 	uiMu     sync.Mutex
-	memberUI TurnUI
-	turnUI   TurnUI
+	memberUI turnui.TurnUI
+	turnUI   turnui.TurnUI
 	turnAgg  *turnfmt.Aggregate
 	// spend totals this session's cost since this process opened it,
 	// including its swarm members' model calls.
@@ -107,59 +108,59 @@ func terminalSessionError(err error) bool {
 	return errors.Is(err, sessions.ErrSessionLeaseLost) || errors.Is(err, sessions.ErrStoreClosed)
 }
 
-var _ settingSession = (*conversationState)(nil)
+var _ appconfig.SettingSession = (*conversationState)(nil)
 
-func (s *conversationState) settingSession() settingSession {
+func (s *conversationState) settingSession() appconfig.SettingSession {
 	if s == nil {
 		return nil
 	}
 	return s
 }
 
-func (s *conversationState) isRemoteSession() bool {
+func (s *conversationState) IsRemoteSession() bool {
 	return s != nil && s.remote != nil
 }
 
-func (s *conversationState) cachedModelInfo(target llm.ModelTarget) *llm.ModelInfo {
+func (s *conversationState) CachedModelInfo(target llm.ModelTarget) *llm.ModelInfo {
 	if s == nil || s.agent == nil {
 		return nil
 	}
 	return s.agent.CachedModelInfo(target)
 }
 
-func (s *conversationState) missingAPIKey(model, baseURL string) (string, bool) {
+func (s *conversationState) MissingAPIKey(model, baseURL string) (string, bool) {
 	if s == nil || s.agent == nil {
 		return "", false
 	}
 	return s.agent.MissingAPIKey(model, baseURL)
 }
 
-func (s *conversationState) loginRequired(model string) bool {
+func (s *conversationState) LoginRequired(model string) bool {
 	if s == nil || s.agent == nil {
 		return false
 	}
 	return s.agent.LoginRequired(model)
 }
 
-func (s *conversationState) setCompactionModel(model string) {
+func (s *conversationState) SetCompactionModel(model string) {
 	if s != nil && s.agent != nil {
 		s.agent.SetCompactionModel(model)
 	}
 }
 
-func (s *conversationState) setToolTimeout(d time.Duration) {
+func (s *conversationState) SetToolTimeout(d time.Duration) {
 	if s != nil && s.agent != nil {
 		s.agent.SetToolTimeout(d)
 	}
 }
 
-func (s *conversationState) setMemberUI(ui TurnUI) {
+func (s *conversationState) setMemberUI(ui turnui.TurnUI) {
 	s.uiMu.Lock()
 	defer s.uiMu.Unlock()
 	s.memberUI = ui
 }
 
-func (s *conversationState) setTurnUI(ui TurnUI) {
+func (s *conversationState) setTurnUI(ui turnui.TurnUI) {
 	s.uiMu.Lock()
 	defer s.uiMu.Unlock()
 	s.turnUI = ui
@@ -179,7 +180,7 @@ func (s *conversationState) hostTurnAggregate() *turnfmt.Aggregate {
 
 // hostTurnUI is the UI a swarm member without a parent turn reports to, or
 // nil when nothing on this host can take an approval right now.
-func (s *conversationState) hostTurnUI() TurnUI {
+func (s *conversationState) hostTurnUI() turnui.TurnUI {
 	s.uiMu.Lock()
 	defer s.uiMu.Unlock()
 	if s.memberUI != nil {
@@ -195,8 +196,8 @@ func (s *conversationState) hostTurnUI() TurnUI {
 // those settings, as a generated session when auto is set, and may run off
 // the UI goroutine. newName picks an unused generated session name.
 type sessionOpener struct {
-	prepare func(ctx context.Context, name string, notify func(string)) (string, Settings, error)
-	open    func(ctx context.Context, name string, settings Settings, auto bool) (*conversationState, error)
+	prepare func(ctx context.Context, name string, notify func(string)) (string, appconfig.Settings, error)
+	open    func(ctx context.Context, name string, settings appconfig.Settings, auto bool) (*conversationState, error)
 	newName func(ctx context.Context) (string, error)
 }
 
@@ -303,16 +304,15 @@ func (s *conversationState) sandboxWarningNotify() <-chan struct{} {
 // launch config, provider client, session store, and parsed command that
 // every open reads. A nil llmClient constructs one from the environment.
 type conversationOpener struct {
-	config       *Config
+	config       *appconfig.Config
 	llmClient    *llm.MultiPass
 	sessionStore sessions.SessionStore
 	cmd          *cli.Command
 	// displayContract and outputCapabilities describe the run's fixed output
 	// surface (see contracts.go); every opened state carries them.
 	displayContract    string
-	outputCapabilities outputCapabilities
-	// backend, when set, opens every session on a control backend.
-	backend conversationBackend
+	outputCapabilities turnui.OutputCapabilities // backend, when set, opens every session on a control backend.
+	backend            conversationBackend
 	// followRunning has a backend session whose turn runs elsewhere opened
 	// to follow that turn live (the managed REPL); without it such a
 	// session's prompt is refused as busy.
@@ -340,7 +340,7 @@ func notifyStderr(line string) {
 // runtime from the settings prepare resolved for it. It only reads config,
 // so the managed REPL may run it off the UI goroutine while the visible
 // session keeps serving input.
-func (o *conversationOpener) open(ctx context.Context, contextID string, settings Settings, autoContext bool) (_ *conversationState, retErr error) {
+func (o *conversationOpener) open(ctx context.Context, contextID string, settings appconfig.Settings, autoContext bool) (_ *conversationState, retErr error) {
 	if o.backend != nil {
 		sess, remote, err := o.backend.Open(ctx, contextID, settings, autoContext, o.followRunning)
 		if err != nil {
@@ -364,7 +364,7 @@ func (o *conversationOpener) open(ctx context.Context, contextID string, setting
 		return nil, fmt.Errorf("modelhost is supported only for OpenRouter")
 	}
 	if llmClient == nil {
-		llmClient = newLLMRouter()
+		llmClient = appconfig.NewLLMRouter()
 	}
 
 	if cache, ok := sessionStore.(llm.ModelMetadataCache); ok {
@@ -457,7 +457,7 @@ func (o *conversationOpener) open(ctx context.Context, contextID string, setting
 // longer canonicalizes at all — it now sits under the home directory, or
 // masks a credential path — is dropped: it could never be granted again, and
 // keeping it would make the session unopenable.
-func resolveSessionExtraReadDirs(config *Config, metadata *sessions.Metadata) ([]string, error) {
+func resolveSessionExtraReadDirs(config *appconfig.Config, metadata *sessions.Metadata) ([]string, error) {
 	flagged, err := resolveConfigAddDirs(config)
 	if err != nil {
 		return nil, err
@@ -479,9 +479,9 @@ func resolveSessionExtraReadDirs(config *Config, metadata *sessions.Metadata) ([
 // prompt the session's history is reset, reported through notify so the
 // managed REPL can show it without writing to a terminal it owns. The
 // returned name is the session's stored name when it exists.
-func (o *conversationOpener) prepare(ctx context.Context, contextID string, notify func(string)) (string, Settings, error) {
+func (o *conversationOpener) prepare(ctx context.Context, contextID string, notify func(string)) (string, appconfig.Settings, error) {
 	config, sessionStore, cmd := o.config, o.sessionStore, o.cmd
-	settings := config.Launch.clone()
+	settings := config.Launch.Clone()
 	if contextID == "" {
 		return contextID, settings, nil
 	}
@@ -494,32 +494,32 @@ func (o *conversationOpener) prepare(ctx context.Context, contextID string, noti
 		return contextID, settings, nil
 	}
 	if err != nil {
-		return "", Settings{}, fmt.Errorf("read context metadata: %w", err)
+		return "", appconfig.Settings{}, fmt.Errorf("read context metadata: %w", err)
 	}
 
 	// Persisted settings are authoritative for an existing session. Zero
 	// and empty values are intentional settings too, so copy every field
 	// that was not explicitly overridden on this command line; environment
 	// and configuration-file values are defaults for new sessions only.
-	for _, spec := range settingSpecs {
-		if spec.flagged() && !spec.flagSet(cmd) {
-			spec.fromMeta(&settings, contextInfo)
+	for _, spec := range appconfig.SettingSpecs {
+		if spec.Flagged() && !spec.FlagSet(cmd) {
+			spec.FromMeta(&settings, contextInfo)
 		}
 	}
 
-	if flagGiven(cmd, "model") && !flagGiven(cmd, "modelhost") {
+	if appconfig.FlagGiven(cmd, "model") && !appconfig.FlagGiven(cmd, "modelhost") {
 		settings.ModelHost = ""
 	}
 	if settings.ModelHost != "" && !strings.HasPrefix(settings.Model, "openrouter/") {
-		return "", Settings{}, fmt.Errorf("modelhost is supported only for OpenRouter")
+		return "", appconfig.Settings{}, fmt.Errorf("modelhost is supported only for OpenRouter")
 	}
-	if flagGiven(cmd, "system") && cmd.String("system") != contextInfo.SystemPrompt {
+	if appconfig.FlagGiven(cmd, "system") && cmd.String("system") != contextInfo.SystemPrompt {
 		notify("System prompt changed, resetting conversation...")
 		// Store the explicitly changed prompt before Clear: Clear rebuilds
 		// the system message from session metadata, including the meaningful
 		// empty prompt case.
 		if err := resetContextWithSystemPrompt(ctx, sessionStore, contextID, settings.SystemPrompt); err != nil {
-			return "", Settings{}, fmt.Errorf("failed to reset context: %w", err)
+			return "", appconfig.Settings{}, fmt.Errorf("failed to reset context: %w", err)
 		}
 	}
 	return contextID, settings, nil
@@ -527,13 +527,13 @@ func (o *conversationOpener) prepare(ctx context.Context, contextID string, noti
 
 // applyFlagSettings copies only explicitly-set CLI flags onto md, so a plain
 // --reset keeps stored settings instead of replacing them with defaults.
-func applyFlagSettings(md *sessions.Metadata, settings *Settings, cmd *cli.Command) {
-	if flagGiven(cmd, "model") && !flagGiven(cmd, "modelhost") {
+func applyFlagSettings(md *sessions.Metadata, settings *appconfig.Settings, cmd *cli.Command) {
+	if appconfig.FlagGiven(cmd, "model") && !appconfig.FlagGiven(cmd, "modelhost") {
 		md.ModelHost = ""
 	}
-	for _, spec := range settingSpecs {
-		if spec.flagSet(cmd) {
-			spec.toMeta(settings, md)
+	for _, spec := range appconfig.SettingSpecs {
+		if spec.FlagSet(cmd) {
+			spec.ToMeta(settings, md)
 		}
 	}
 }
@@ -544,10 +544,10 @@ func applyFlagSettings(md *sessions.Metadata, settings *Settings, cmd *cli.Comma
 // conversationOpener.prepare), so the copy is a no-op for an untouched row and an
 // override for a set flag. Name and LastUsed are storage-owned: SetMetadata
 // overwrites both, so they are not written here.
-func updateContextInfo(ctx context.Context, session sessions.Session, md *sessions.Metadata, settings *Settings) error {
-	for _, spec := range settingSpecs {
-		if spec.flagged() {
-			spec.toMeta(settings, md)
+func updateContextInfo(ctx context.Context, session sessions.Session, md *sessions.Metadata, settings *appconfig.Settings) error {
+	for _, spec := range appconfig.SettingSpecs {
+		if spec.Flagged() {
+			spec.ToMeta(settings, md)
 		}
 	}
 	return session.SetMetadata(ctx, md)
@@ -555,7 +555,7 @@ func updateContextInfo(ctx context.Context, session sessions.Session, md *sessio
 
 // createCompletionRequest builds an LLM completion request from the process
 // config and the session's settings.
-func createCompletionRequest(config *Config, settings *Settings, history []messages.ChatMessage, registry *tools.ToolRegistry, skillCatalog *skills.Catalog, schema *llm.Schema) *llm.CompletionRequest {
+func createCompletionRequest(config *appconfig.Config, settings *appconfig.Settings, history []messages.ChatMessage, registry *tools.ToolRegistry, skillCatalog *skills.Catalog, schema *llm.Schema) *llm.CompletionRequest {
 	// Parse thinking effort - already validated at config parsing time
 	thinkingEffort, _ := llm.ParseThinkingEffort(settings.ThinkingEffort)
 

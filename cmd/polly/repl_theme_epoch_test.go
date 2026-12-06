@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
 	"image"
 	"path/filepath"
 	"reflect"
@@ -378,7 +379,7 @@ func TestThemeChangeKeepsImageGeometryInPlace(t *testing.T) {
 // applyStyleEpoch can be exercised without a terminal.
 func managedREPLForModel(t *testing.T, m *replModel) *managedREPL {
 	t.Helper()
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	r.model = m
 	r.tabs = []*replTab{{name: "ctx", model: m, workspaceRoot: true}}
 	t.Cleanup(func() { _ = r.work.close() })

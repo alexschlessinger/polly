@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
 	"strings"
 	"testing"
 
@@ -22,7 +23,7 @@ func TestLinePlanResumeIsDisplayOnly(t *testing.T) {
 	run := func(input string) string {
 		t.Helper()
 		var out bytes.Buffer
-		command := newWriterReplCommandContext(&Config{}, state, &out)
+		command := newWriterReplCommandContext(&appconfig.Config{}, state, &out)
 		if err := runREPLLoopWithCommands(ctx, bufio.NewReader(strings.NewReader(input)), &out, command, func(string) error {
 			t.Fatal("merely reopening a plan or asking for todos started a turn")
 			return nil
@@ -82,7 +83,7 @@ func TestLinePlanResumeIsDisplayOnly(t *testing.T) {
 
 func TestLinePlanProgressUsesStderr(t *testing.T) {
 	var output, status bytes.Buffer
-	ui := newLineTurnUI(&Config{}, nil)
+	ui := newLineTurnUI(&appconfig.Config{}, nil)
 	ui.interactive = true
 	ui.writer, ui.errWriter = &output, &status
 	items := []sessions.PlanTodo{{Number: 1, State: sessions.TodoActive, Text: "Check results"}}

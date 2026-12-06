@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnui"
 	"io"
 	"os"
 	"path/filepath"
@@ -54,7 +56,7 @@ func TestCompactedSessionRetrySurvivesReopen(t *testing.T) {
 			root := t.TempDir()
 			dbPath, effectPath := filepath.Join(root, "session.db"), filepath.Join(root, "effects.txt")
 			image := portablePNGBase64Size(t, 400)
-			config := &Config{RetryPolicy: &llm.RetryPolicy{
+			config := &appconfig.Config{RetryPolicy: &llm.RetryPolicy{
 				MaxRetries: 1, MaxElapsed: time.Minute, InitialDelay: time.Microsecond, MaxDelay: time.Microsecond,
 			}}
 			failures, firstAnswers := 1, 1
@@ -177,7 +179,7 @@ func TestCompactedSessionRetrySurvivesReopen(t *testing.T) {
 			code, err := run(prompt)
 			var savedPause *swarm.RetryPauseError
 			if pause {
-				if code != 1 || !errors.As(err, &savedPause) || !turnProgressSaved(err) || !errors.Is(err, io.ErrUnexpectedEOF) {
+				if code != 1 || !errors.As(err, &savedPause) || !turnui.TurnProgressSaved(err) || !errors.Is(err, io.ErrUnexpectedEOF) {
 					t.Fatalf("expected a confirmed saved retry pause: code=%d err=%v", code, err)
 				}
 				if savedPause.Pause.Attempts != 2 || savedPause.Pause.RetryCount != 1 || savedPause.Pause.NextRetryAt.IsZero() {
@@ -262,7 +264,7 @@ func openCompactionRecoveryState(t *testing.T, dbPath, effectPath, receipt strin
 	}}})
 	state := &conversationState{
 		sessionStore: store, session: session, artifactStore: session.ArtifactStore(), toolRegistry: registry,
-		settings: Settings{Model: "test/model", SystemPrompt: "You are a test assistant.", MaxTokens: 512, MaxHistoryTokens: 8_000, MaxIterations: 8},
+		settings: appconfig.Settings{Model: "test/model", SystemPrompt: "You are a test assistant.", MaxTokens: 512, MaxHistoryTokens: 8_000, MaxIterations: 8},
 	}
 	t.Cleanup(func() { _ = state.Close() })
 	state.agent = llm.NewAgent(model, registry, llm.AgentConfig{MaxIterations: 8, ArtifactStore: state.artifactStore})

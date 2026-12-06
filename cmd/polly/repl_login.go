@@ -2,6 +2,8 @@ package main
 
 import (
 	"errors"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/host"
 	"strings"
 )
 
@@ -38,7 +40,7 @@ func parseLoginArgs(args []string) (provider string, device bool, err error) {
 			name = arg
 		}
 	}
-	provider, err = loginProvider(name)
+	provider, err = appconfig.LoginProvider(name)
 	return provider, device, err
 }
 
@@ -53,15 +55,15 @@ func replLoginCommand(ctx *replCommandContext, args []string) replCommandResult 
 		ctx.managed.openLogin(provider, device)
 		return replCommandResult{}
 	}
-	flow, err := newLoginFlow(provider)
+	flow, err := appconfig.NewLoginFlow(provider)
 	if err != nil {
 		return replCommandResult{err: ctx.replyLine("sign-in: " + err.Error())}
 	}
-	acct, err := runTextLogin(ctx.operationContext(), flow, device, ctx.readInput, func(line string) { _ = ctx.replyLine(line) }, browserOpener)
+	acct, err := appconfig.RunTextLogin(ctx.operationContext(), flow, device, ctx.readInput, func(line string) { _ = ctx.replyLine(line) }, host.BrowserOpener)
 	if err != nil {
 		return replCommandResult{err: ctx.replyLine("sign-in failed: " + err.Error())}
 	}
-	return replCommandResult{err: ctx.replyLine(signedInNotice(provider, acct))}
+	return replCommandResult{err: ctx.replyLine(appconfig.SignedInNotice(provider, acct))}
 }
 
 // replLogoutCommand runs /logout.
@@ -73,18 +75,18 @@ func replLogoutCommand(ctx *replCommandContext, args []string) replCommandResult
 	if len(args) == 2 {
 		name = args[1]
 	}
-	provider, err := loginProvider(name)
+	provider, err := appconfig.LoginProvider(name)
 	if err != nil {
 		return replCommandResult{err: ctx.replyLine(err.Error())}
 	}
-	flow, err := newLoginFlow(provider)
+	flow, err := appconfig.NewLoginFlow(provider)
 	if err != nil {
 		return replCommandResult{err: ctx.replyLine("sign-out: " + err.Error())}
 	}
-	if _, ok := flow.account(); !ok {
+	if _, ok := flow.Account(); !ok {
 		return replCommandResult{err: ctx.replyLine("not signed in to " + provider)}
 	}
-	if err := flow.signOut(); err != nil {
+	if err := flow.SignOut(); err != nil {
 		return replCommandResult{err: ctx.replyLine("sign-out failed: " + err.Error())}
 	}
 	return replCommandResult{err: ctx.replyLine("signed out of " + provider)}

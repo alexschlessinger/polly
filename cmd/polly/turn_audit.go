@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/host"
 	"sync"
 	"time"
 
@@ -120,7 +121,7 @@ func (interactiveTurnStop) Error() string { return "interactive turn stopped: co
 func (interactiveTurnStop) Unwrap() error { return context.Canceled }
 
 func interruptionOrigin(err error) string {
-	var signal *shutdownSignal
+	var signal *host.ShutdownSignal
 	switch {
 	case err == nil:
 		return ""

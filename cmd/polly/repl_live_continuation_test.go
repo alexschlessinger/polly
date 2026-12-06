@@ -1,6 +1,8 @@
 package main
 
 import (
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnui"
 	"slices"
 	"strings"
 	"testing"
@@ -38,7 +40,7 @@ func TestLiveContinuationPreservesSavedBaseAndIdentity(t *testing.T) {
 		t.Fatalf("pending call not live: %+v", live.displayCatalog.tools)
 	}
 	for _, record := range live.toolDisclosures.all() {
-		if record.complete || len(record.rows) != 1 || record.rows[0].settled || record.rows[0].pres.outcome != toolOutcomeRunning {
+		if record.complete || len(record.rows) != 1 || record.rows[0].settled || record.rows[0].pres.Outcome != turnui.ToolOutcomeRunning {
 			t.Fatalf("pending row is not running: %+v", record)
 		}
 		live.setLineOpenOf(record, true)
@@ -114,7 +116,7 @@ func TestDisplayIdentitySurvivesDeniedProjectionWithRepeatedProviderID(t *testin
 	projected := durableTurnMessages([]messages.ChatMessage{allowed, ok, denied, no})
 	m := newReplModel()
 	m.hydrateHistory(append(messages.User("Task"), projected...), "agent")
-	if len(m.displayCatalog.tools) != 2 || m.displayCatalog.tools[0].key != "tool:allowed" || m.displayCatalog.tools[1].key != "tool:denied" || m.displayCatalog.tools[0].pres.outcome == toolOutcomeDenied || m.displayCatalog.tools[1].pres.outcome != toolOutcomeDenied {
+	if len(m.displayCatalog.tools) != 2 || m.displayCatalog.tools[0].key != "tool:allowed" || m.displayCatalog.tools[1].key != "tool:denied" || m.displayCatalog.tools[0].pres.Outcome == turnui.ToolOutcomeDenied || m.displayCatalog.tools[1].pres.Outcome != turnui.ToolOutcomeDenied {
 		t.Fatalf("denial mixed repeated provider IDs: %+v", m.displayCatalog.tools)
 	}
 }
@@ -178,7 +180,7 @@ func TestLiveDeniedReasoningKeepsDisclosureAndAnchor(t *testing.T) {
 
 func TestLiveCommentaryIsDisplayedAndClosesReasoningRun(t *testing.T) {
 	info := &sessions.SessionView{Metadata: &sessions.Metadata{Name: "agent"}, History: messages.User("Task")}
-	saved := prepareChildDisplay(info, &Config{}, 100)
+	saved := prepareChildDisplay(info, &appconfig.Config{}, 100)
 	update := continuationMessage("update", messages.MessageRoleAssistant, "")
 	update.Reasoning = "Initial thought."
 	update.TextBlocks = []messages.AssistantText{{ID: "provider-text", Phase: messages.PhaseCommentary, Text: "Checking the actual work now."}}
@@ -196,7 +198,7 @@ func TestLiveCommentaryIsDisplayedAndClosesReasoningRun(t *testing.T) {
 	denial := continuationMessage("denied", messages.MessageRoleTool, llm.ToolDeniedContent)
 	denial.ToolCallID, denial.ToolName = "denied", "bash"
 	info.History = append(messages.User("Task"), durableTurnMessages([]messages.ChatMessage{update, denial})...)
-	durable := prepareChildDisplay(info, &Config{}, 100)
+	durable := prepareChildDisplay(info, &appconfig.Config{}, 100)
 	if text := continuationText(durable); strings.Count(text, "Checking the actual work now.") != 1 || len(durable.displayCatalog.thoughts) != 1 || durable.displayCatalog.thoughts[0].key != "thought:update" {
 		t.Fatalf("denied commentary/identity lost: %q / %+v", text, durable.displayCatalog.thoughts)
 	}

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
 	"slices"
 	"testing"
 	"time"
@@ -29,7 +30,7 @@ func TestCLIRestoreSelectionPersistsAcrossResumeAndDefaults(t *testing.T) {
 		{name: "legacy restore only", legacy: true, loaders: []tools.ToolLoaderInfo{restoreToolLoader}, wantRestore: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			config := &Config{NoSandbox: true, NoSkills: true, Tools: tc.selection}
+			config := &appconfig.Config{NoSandbox: true, NoSkills: true, Tools: tc.selection}
 			metadata := metadataFromConfig(config)
 			if tc.legacy {
 				metadata = &sessions.Metadata{ActiveTools: tc.loaders}
@@ -41,7 +42,7 @@ func TestCLIRestoreSelectionPersistsAcrossResumeAndDefaults(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			open := func(config *Config) *conversationState {
+			open := func(config *appconfig.Config) *conversationState {
 				state, err := (&conversationOpener{config: config, sessionStore: store, cmd: getCommand()}).openNew(context.Background(), "restore-selection", false)
 				if err != nil {
 					t.Fatal(err)
@@ -100,7 +101,7 @@ func TestCLIRestoreSelectionPersistsAcrossResumeAndDefaults(t *testing.T) {
 				t.Fatal(err)
 			}
 			// A resume without --tool must retain the saved private selection.
-			state = open(&Config{NoSandbox: true, NoSkills: true})
+			state = open(&appconfig.Config{NoSandbox: true, NoSkills: true})
 			check(state)
 		})
 	}

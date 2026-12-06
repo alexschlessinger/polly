@@ -6,6 +6,8 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnui"
 	"image"
 	"image/color"
 	"image/gif"
@@ -82,7 +84,7 @@ func TestPasteConvertsDroppedImagePaths(t *testing.T) {
 	path := filepath.Join(dir, "Screen Shot.png")
 	writeImageFixture(t, path, 8, 6)
 
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	sendPasted(r, strings.ReplaceAll(path, " ", `\ `))
 
 	if got := r.model.ed.Text(); got != "[image #1] " {
@@ -100,13 +102,13 @@ func TestPasteKeepsProseAndNonImagePathsAsText(t *testing.T) {
 	writeImageFixture(t, path, 8, 6)
 
 	prose := "see " + path
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	sendPasted(r, prose)
 	if got := r.model.ed.Text(); got != prose {
 		t.Fatalf("prose paste = %q, want %q", got, prose)
 	}
 
-	r = newManagedREPL(&Config{}, "ctx", 0, 0)
+	r = newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	missing := filepath.Join(dir, "missing.png")
 	sendPasted(r, missing)
 	if got := r.model.ed.Text(); got != missing {
@@ -210,7 +212,7 @@ func TestPrepareImageForUploadPassthroughAndDownscale(t *testing.T) {
 
 	small := filepath.Join(dir, "small.png")
 	writeImageFixture(t, small, 32, 16)
-	part, err := prepareImageForUpload(small)
+	part, err := turnui.PrepareImageForUpload(small)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -230,7 +232,7 @@ func TestPrepareImageForUploadPassthroughAndDownscale(t *testing.T) {
 	if err := os.WriteFile(webpPath, webpData, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	part, err = prepareImageForUpload(webpPath)
+	part, err = turnui.PrepareImageForUpload(webpPath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -240,7 +242,7 @@ func TestPrepareImageForUploadPassthroughAndDownscale(t *testing.T) {
 
 	big := filepath.Join(dir, "big.png")
 	writeImageFixture(t, big, 2000, 500)
-	part, err = prepareImageForUpload(big)
+	part, err = turnui.PrepareImageForUpload(big)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -268,7 +270,7 @@ func TestPrepareImageForUploadPassthroughAndDownscale(t *testing.T) {
 	if err := file.Close(); err != nil {
 		t.Fatal(err)
 	}
-	part, err = prepareImageForUpload(photo)
+	part, err = turnui.PrepareImageForUpload(photo)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -326,14 +328,14 @@ func TestPrepareImageForUploadRejectsOversizedFileBeforeReading(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := file.Truncate(int64(maxLocalImageBytes) + 1); err != nil {
+	if err := file.Truncate(int64(turnui.MaxLocalImageBytes) + 1); err != nil {
 		_ = file.Close()
 		t.Fatal(err)
 	}
 	if err := file.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := prepareImageForUpload(path); err == nil || !strings.Contains(err.Error(), "limit") {
+	if _, err := turnui.PrepareImageForUpload(path); err == nil || !strings.Contains(err.Error(), "limit") {
 		t.Fatalf("oversized attachment error = %v", err)
 	}
 	if _, err := termimg.LoadLocalImage(path); err == nil || !strings.Contains(err.Error(), "limit") {
@@ -394,7 +396,7 @@ func TestPrepareImageForUploadNormalizesGIFAndBMPToPNG(t *testing.T) {
 		{name: "BMP", path: bmpPath, want: color.RGBA{G: 255, A: 255}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			part, err := prepareImageForUpload(tc.path)
+			part, err := turnui.PrepareImageForUpload(tc.path)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -437,7 +439,7 @@ func TestPrepareImageForUploadKeepsDownscaledGIFAsPNG(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	part, err := prepareImageForUpload(path)
+	part, err := turnui.PrepareImageForUpload(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -642,7 +644,7 @@ func TestReplAttachCommand(t *testing.T) {
 	path := filepath.Join(dir, "board layout.png")
 	writeImageFixture(t, path, 8, 8)
 
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	ctx := newManagedReplCommandContext(r)
 
 	handled, quit := r.runCommand("/attach '" + path + "'")
@@ -684,24 +686,24 @@ func TestReadImageArtifactGuardsStoreAndSize(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if data, err := readImageArtifact(ctx, store, &ref); err != nil || !bytes.Equal(data, pngBytes) {
+	if data, err := turnui.ReadImageArtifact(ctx, store, &ref); err != nil || !bytes.Equal(data, pngBytes) {
 		t.Fatalf("read = %d bytes, %v; want the stored blob", len(data), err)
 	}
-	if _, err := readImageArtifact(ctx, nil, &ref); err == nil || !strings.Contains(err.Error(), "no session store") {
+	if _, err := turnui.ReadImageArtifact(ctx, nil, &ref); err == nil || !strings.Contains(err.Error(), "no session store") {
 		t.Fatalf("nil store error = %v", err)
 	}
-	if _, err := readImageArtifact(ctx, store, nil); err == nil || !strings.Contains(err.Error(), "invalid artifact metadata") {
+	if _, err := turnui.ReadImageArtifact(ctx, store, nil); err == nil || !strings.Contains(err.Error(), "invalid artifact metadata") {
 		t.Fatalf("nil ref error = %v", err)
 	}
 	for _, drift := range []int64{-1, 1} {
 		wrong := ref
 		wrong.Bytes += drift
-		if _, err := readImageArtifact(ctx, store, &wrong); err == nil || !strings.Contains(err.Error(), "stored size changed") {
+		if _, err := turnui.ReadImageArtifact(ctx, store, &wrong); err == nil || !strings.Contains(err.Error(), "stored size changed") {
 			t.Fatalf("size drift %+d error = %v, want stored size changed", drift, err)
 		}
 	}
 	if !availableImageArtifact(store, &ref) || availableImageArtifact(nil, &ref) {
-		t.Fatal("availableImageArtifact disagrees with readImageArtifact")
+		t.Fatal("availableImageArtifact disagrees with turnui.ReadImageArtifact")
 	}
 }
 
@@ -712,21 +714,21 @@ func TestStoreImagePartReference(t *testing.T) {
 	store := testArtifactStore(t)
 	path := filepath.Join(t.TempDir(), "pic.png")
 	writeImageFixture(t, path, 2, 2)
-	part, err := prepareImageForUpload(path)
+	part, err := turnui.PrepareImageForUpload(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	ref, err := storeImagePart(ctx, store, *part, "[image #1]")
+	ref, err := turnui.StoreImagePart(ctx, store, *part, "[image #1]")
 	if err != nil || ref.ImageToken != "[image #1]" || ref.Reference != "[image #1]" || ref.Bytes == 0 || ref.MIMEType != "image/png" {
 		t.Fatalf("stored ref = %+v, %v", ref, err)
 	}
 	// Without a reference the store mints its own token and records no
 	// reference; the restored-draft path then overwrites the token.
-	bare, err := storeImagePart(ctx, store, *part, "")
+	bare, err := turnui.StoreImagePart(ctx, store, *part, "")
 	if err != nil || bare.ImageToken == "[image #1]" || bare.Reference != "" {
 		t.Fatalf("bare ref = %+v, %v; want a store-minted token and no reference", bare, err)
 	}
-	if _, err := storeImagePart(ctx, store, messages.ContentPart{Type: "image_base64", ImageData: "%%%"}, ""); err == nil || !strings.Contains(err.Error(), "invalid or empty base64 data") {
+	if _, err := turnui.StoreImagePart(ctx, store, messages.ContentPart{Type: "image_base64", ImageData: "%%%"}, ""); err == nil || !strings.Contains(err.Error(), "invalid or empty base64 data") {
 		t.Fatalf("bad base64 error = %v", err)
 	}
 }
@@ -736,7 +738,7 @@ func TestStoreImagePartReference(t *testing.T) {
 func TestPortableImagePartKeepsReference(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "pic.png")
 	writeImageFixture(t, path, 2, 2)
-	valid, err := prepareImageForUpload(path)
+	valid, err := turnui.PrepareImageForUpload(path)
 	if err != nil {
 		t.Fatal(err)
 	}

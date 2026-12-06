@@ -112,7 +112,7 @@ func (ui *lineTurnUI) SupportsAttemptRecovery() bool {
 	// Raw/piped streaming is machine output and cannot retract bytes. Human
 	// terminals can keep them only with an explicit discarded-attempt boundary.
 	return ui.settledOutput || ui.config.SchemaPath != "" ||
-		(ui.stdoutTTY && (ui.interactive || ui.capabilities.rendersLineANSI()))
+		(ui.stdoutTTY && (ui.interactive || ui.capabilities.RendersLineANSI()))
 }
 
 func (ui *lineTurnUI) ModelAttemptStarted(_, _ int) {

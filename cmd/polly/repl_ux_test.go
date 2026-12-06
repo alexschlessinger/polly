@@ -6,6 +6,8 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnui"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -29,7 +31,7 @@ func TestManagedSandboxWarningsDrainIntoQuietTranscriptOnce(t *testing.T) {
 	warnings := newBroadWritablePathWarner()
 	warnings.Warn(sandbox.Config{WritablePaths: []string{home}})
 
-	r := newManagedREPL(&Config{Quiet: true}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{Quiet: true}, "ctx", 0, 0)
 	r.state = &conversationState{sandboxWarnings: warnings}
 	r.model.mu.Lock()
 	appended := r.appendPendingSandboxWarningsLocked()
@@ -171,7 +173,7 @@ func TestAssistantInternalBlankLinesArePreserved(t *testing.T) {
 }
 
 func TestFailedTurnLabelsPartialAndMarksQueueNotSent(t *testing.T) {
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	m := r.model
 	m.beginTurn("explain")
 	m.appendToolStartLine("call-1", "bash sleep 30")
@@ -212,7 +214,7 @@ func TestFailedTurnLabelsPartialAndMarksQueueNotSent(t *testing.T) {
 }
 
 func TestFailedPostToolCallLabelsEarlierGeneratedOutput(t *testing.T) {
-	r := newManagedREPL(&Config{Quiet: true}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{Quiet: true}, "ctx", 0, 0)
 	r.model.beginTurn("do work")
 	tui := &gotuiTurnUI{repl: r, model: r.model, config: r.config}
 	tui.AppendAssistantText("I will inspect that.")
@@ -225,7 +227,7 @@ func TestFailedPostToolCallLabelsEarlierGeneratedOutput(t *testing.T) {
 }
 
 func TestCancelFreezesPartialAndRejectsLateCallbacks(t *testing.T) {
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	m := r.model
 	m.beginTurn("question")
 	m.turnID = 9
@@ -265,7 +267,7 @@ func TestCancelFreezesPartialAndRejectsLateCallbacks(t *testing.T) {
 }
 
 func TestCancelRequestLosingCompletionRaceDoesNotClaimUnsaved(t *testing.T) {
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	r.model.beginTurn("question")
 	tui := &gotuiTurnUI{repl: r, model: r.model, config: r.config}
 	tui.AppendAssistantText("completed answer")
@@ -288,7 +290,7 @@ func TestCancelRequestLosingCompletionRaceDoesNotClaimUnsaved(t *testing.T) {
 // transcript names it, queued input keeps flowing, and the prompt is not
 // restored as a draft.
 func TestIncompleteTurnLabelsWithoutDiscardingQueue(t *testing.T) {
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	m := r.model
 	m.beginTurn("explain")
 	m.appendToolStartLine("call-1", "bash sleep 30")
@@ -326,25 +328,25 @@ func TestInterruptedTurnWithPersistedProgressOmitsUnsavedLabel(t *testing.T) {
 	}{
 		{
 			name:        "failed",
-			err:         &turnProgressSavedError{cause: errors.New("provider exploded")},
+			err:         &turnui.TurnProgressSavedError{Cause: errors.New("provider exploded")},
 			wantLabel:   "failed",
 			wantOutcome: turnfmt.OutcomeFailed,
 		},
 		{
 			name:        "canceled",
-			err:         &turnProgressSavedError{cause: context.Canceled},
+			err:         &turnui.TurnProgressSavedError{Cause: context.Canceled},
 			wantLabel:   "canceled",
 			wantOutcome: turnfmt.OutcomeCanceled,
 		},
 		{
 			name:        "incomplete",
-			err:         &turnProgressSavedError{cause: llm.ErrMaxIterations},
+			err:         &turnui.TurnProgressSavedError{Cause: llm.ErrMaxIterations},
 			wantLabel:   "incomplete",
 			wantOutcome: turnfmt.OutcomeIncomplete,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			r := newManagedREPL(&Config{Quiet: true}, "ctx", 0, 0)
+			r := newManagedREPL(&appconfig.Config{Quiet: true}, "ctx", 0, 0)
 			r.model.beginTurn("do work")
 			tui := &gotuiTurnUI{repl: r, model: r.model, config: r.config}
 			tui.AppendAssistantText("I ran the tools.")
@@ -368,13 +370,13 @@ func TestInterruptedTurnWithPersistedProgressOmitsUnsavedLabel(t *testing.T) {
 }
 
 func TestInterruptedTurnWithPersistedProgressKeepsReasoningSavedLabel(t *testing.T) {
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	m := r.model
 	m.beginTurn("explain")
 	tui := &gotuiTurnUI{repl: r, model: r.model, config: r.config}
 	tui.ShowThinking("reasoning from a persisted iteration")
 	record := m.currentReasoningRecord()
-	r.endTurn(&turnProgressSavedError{cause: errors.New("provider failed")})
+	r.endTurn(&turnui.TurnProgressSavedError{Cause: errors.New("provider failed")})
 	if record == nil || !record.complete || record.unsaved {
 		t.Fatalf("persisted-progress reasoning disclosure = %#v, want saved", record)
 	}
@@ -430,7 +432,7 @@ func summaryUsage(model string) messages.ChatMessage {
 func TestApprovalEnterAndEscapeDenyWithoutQuitting(t *testing.T) {
 	for _, key := range []string{"<Enter>", "<Escape>"} {
 		t.Run(key, func(t *testing.T) {
-			r := newManagedREPL(&Config{}, "ctx", 0, 0)
+			r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 			reply := make(chan []bool, 1)
 			r.model.approval = &approvalState{
 				calls: []messages.ChatMessageToolCall{{Name: "bash"}},
@@ -453,7 +455,7 @@ func TestApprovalEnterAndEscapeDenyWithoutQuitting(t *testing.T) {
 }
 
 func TestEmptyToolApprovalDoesNotInstallBlockingPrompt(t *testing.T) {
-	r := newManagedREPL(&Config{Confirm: true}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{Confirm: true}, "ctx", 0, 0)
 	tui := &gotuiTurnUI{repl: r, model: r.model, config: r.config}
 	if got := tui.ApproveToolCalls(context.Background(), "", nil); got != nil {
 		t.Fatalf("empty approval = %v, want nil", got)
@@ -508,7 +510,7 @@ func TestStatusAndApprovalNeverExceedTerminalWidth(t *testing.T) {
 }
 
 func TestBusyQuietModeAcceptsPaste(t *testing.T) {
-	r := newManagedREPL(&Config{Quiet: true}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{Quiet: true}, "ctx", 0, 0)
 	r.model.busy = true
 	for _, event := range []ui.Event{
 		{Type: ui.KeyboardEvent, ID: pasteStartID},
@@ -528,7 +530,7 @@ func TestBusyQuietModeAcceptsPaste(t *testing.T) {
 }
 
 func TestBusyReadOnlyCommandsRunImmediately(t *testing.T) {
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	r.model.busy = true
 
 	// Read-only inspection runs right away instead of queueing.
@@ -553,7 +555,7 @@ func TestBusyReadOnlyCommandsRunImmediately(t *testing.T) {
 func TestQueueSubmissionAppearsInTranscript(t *testing.T) {
 	for _, quiet := range []bool{false, true} {
 		t.Run(fmt.Sprintf("quiet=%v", quiet), func(t *testing.T) {
-			r := newManagedREPL(&Config{Quiet: quiet}, "ctx", 0, 0)
+			r := newManagedREPL(&appconfig.Config{Quiet: quiet}, "ctx", 0, 0)
 			r.model.busy = true
 			r.model.ed.SetText("next message")
 			r.handleEvent(ui.Event{Type: ui.KeyboardEvent, ID: "<Enter>"})
@@ -569,7 +571,7 @@ func TestQueueSubmissionAppearsInTranscript(t *testing.T) {
 }
 
 func TestQueueTranscriptEntryDoesNotSplitAssistantStream(t *testing.T) {
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	r.model.beginTurn("question")
 	tui := &gotuiTurnUI{repl: r, model: r.model, config: r.config}
 	tui.AppendAssistantText("hel")
@@ -593,14 +595,14 @@ func TestQueueTranscriptEntryDoesNotSplitAssistantStream(t *testing.T) {
 }
 
 func TestQueuedTranscriptEntryActivatesWithoutDuplicate(t *testing.T) {
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	r.model.beginTurn("current")
 	r.model.ed.SetText("next")
 	r.handleEvent(ui.Event{Type: ui.KeyboardEvent, ID: "<Enter>"})
 	r.endTurn(nil)
 
 	started := make(chan string, 1)
-	done := r.startNextQueued(context.Background(), func(_ context.Context, prompt string, _ TurnUI) error {
+	done := r.startNextQueued(context.Background(), func(_ context.Context, prompt string, _ turnui.TurnUI) error {
 		started <- prompt
 		return nil
 	})
@@ -617,7 +619,7 @@ func TestQueuedTranscriptEntryActivatesWithoutDuplicate(t *testing.T) {
 }
 
 func TestClearDisplayMidTurnDoesNotInventNoResponse(t *testing.T) {
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	r.model.beginTurn("question")
 	r.handleEvent(ui.Event{Type: ui.KeyboardEvent, ID: "<C-l>"})
 	tui := &gotuiTurnUI{repl: r, model: r.model, config: r.config}
@@ -632,7 +634,7 @@ func TestClearDisplayMidTurnDoesNotInventNoResponse(t *testing.T) {
 
 func TestClearDisplayPreservesParallelToolState(t *testing.T) {
 	withDisplayTTY(t)
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	r.model.beginTurn("run both")
 	tui := &gotuiTurnUI{repl: r, model: r.model, config: r.config}
 	calls := []messages.ChatMessageToolCall{{ID: "1", Name: "one"}, {ID: "2", Name: "two"}}
@@ -653,7 +655,7 @@ func TestClearDisplayPreservesParallelToolState(t *testing.T) {
 }
 
 func TestDeleteAndControlDDeleteForward(t *testing.T) {
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	r.model.ed.SetText("abc")
 	r.model.ed.Home()
 	r.model.ed.Right()
@@ -1023,7 +1025,7 @@ func TestHydrateHistoryDoesNotExposeOrRestoreAttachedTextBodies(t *testing.T) {
 func TestHydrateHistoryOnlyRestoresPortablePersistedImages(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "valid.png")
 	writeImageFixture(t, path, 2, 2)
-	validPart, err := prepareImageForUpload(path)
+	validPart, err := turnui.PrepareImageForUpload(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1144,7 +1146,7 @@ func TestHydrateHistoryTreatsDeniedTurnMarkerAsCompleted(t *testing.T) {
 }
 
 func TestQuietToolBoundaryDoesNotConcatenateAssistantIterations(t *testing.T) {
-	r := newManagedREPL(&Config{Quiet: true}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{Quiet: true}, "ctx", 0, 0)
 	r.model.beginTurn("run it")
 	tui := &gotuiTurnUI{repl: r, model: r.model, config: r.config}
 	tui.AppendAssistantText("before")
@@ -1241,7 +1243,7 @@ func TestTranscriptBlockCacheMatchesJoinedRenderer(t *testing.T) {
 }
 
 func TestRestoredDraftResubmitsExactUserAfterDiscardingPendingInput(t *testing.T) {
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	r.model.beginTurn("same prompt")
 	r.model.ed.SetText("later")
 	r.handleEvent(ui.Event{Type: ui.KeyboardEvent, ID: "<Enter>"})
@@ -1261,7 +1263,7 @@ func TestRestoredDraftResubmitsExactUserAfterDiscardingPendingInput(t *testing.T
 
 	reuseSeen := make(chan bool, 1)
 	tab := r.visibleTab()
-	r.startManagedTurn(context.Background(), tab, turn, func(_ context.Context, _ string, turnUI TurnUI) error {
+	r.startManagedTurn(context.Background(), tab, turn, func(_ context.Context, _ string, turnUI turnui.TurnUI) error {
 		reuseSeen <- turnUI.(*gotuiTurnUI).reuseUser
 		return nil
 	})
@@ -1278,7 +1280,7 @@ func TestRestoredDraftResubmitsExactUserAfterDiscardingPendingInput(t *testing.T
 }
 
 func TestEditedRestoredDraftIsOrdinaryNewTurn(t *testing.T) {
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	r.model.beginTurn("original")
 	r.endTurn(errors.New("provider failed"))
 	r.model.ed.SetText("edited")
@@ -1290,7 +1292,7 @@ func TestEditedRestoredDraftIsOrdinaryNewTurn(t *testing.T) {
 }
 
 func TestCancellationRestoresInputWithoutOverwritingNewerDraft(t *testing.T) {
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	r.model.beginTurn("canceled prompt")
 	r.model.ed.SetText("newer draft")
 	r.endTurn(context.Canceled)
@@ -1319,11 +1321,11 @@ func TestQueuedResetIsAConsistentBarrier(t *testing.T) {
 	}
 
 	t.Run("success preserves and starts following input", func(t *testing.T) {
-		r := newManagedREPL(&Config{}, "ctx", 0, 0)
+		r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 		r.state = &conversationState{session: session}
 		r.model.queue = queuedTextInputs("/reset confirm", "fresh")
 		started := make(chan string, 1)
-		done := r.startNextQueued(context.Background(), func(_ context.Context, prompt string, _ TurnUI) error {
+		done := r.startNextQueued(context.Background(), func(_ context.Context, prompt string, _ turnui.TurnUI) error {
 			started <- prompt
 			return nil
 		})
@@ -1339,13 +1341,13 @@ func TestQueuedResetIsAConsistentBarrier(t *testing.T) {
 	})
 
 	t.Run("failure marks following input not sent", func(t *testing.T) {
-		r := newManagedREPL(&Config{}, "ctx", 0, 0)
+		r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 		r.state = &conversationState{session: failingClearSession{Session: session}}
 		r.model.queue = queuedTextInputs("/reset confirm", "must wait")
 		for i := range r.model.queue {
 			r.model.appendQueuedInput(&r.model.queue[i])
 		}
-		if done := r.startNextQueued(context.Background(), func(context.Context, string, TurnUI) error {
+		if done := r.startNextQueued(context.Background(), func(context.Context, string, turnui.TurnUI) error {
 			t.Fatal("following prompt ran after reset failure")
 			return nil
 		}); done != nil {

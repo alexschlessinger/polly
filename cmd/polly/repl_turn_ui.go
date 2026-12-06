@@ -3,9 +3,12 @@ package main
 import (
 	"context"
 	"fmt"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnui"
 	"slices"
 	"time"
 
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/host"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/style"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnfmt"
 	"github.com/alexschlessinger/pollytool/llm"
@@ -15,12 +18,12 @@ import (
 // gotuiTurnUI: the TurnUI implementation that pokes the model under lock.
 
 type gotuiTurnUI struct {
-	turnUIBase
+	turnui.Base
 	repl *managedREPL
 	// model is the screen model of the tab this turn started on. Every
 	// callback lands there, whichever tab is visible when it fires.
 	model  *replModel
-	config *Config
+	config *appconfig.Config
 	// state is the session this turn started on, bound at start so an
 	// in-place session switch cannot redirect a running turn.
 	state       *conversationState
@@ -132,6 +135,12 @@ func (t *gotuiTurnUI) AppendAssistantText(content string) {
 	t.model.mu.Unlock()
 }
 
+// toolDisplayEnabled reports whether tool rows are drawn: on a terminal, or
+// in a headless shot run, whose off-screen frame is a terminal's.
+func toolDisplayEnabled(config *appconfig.Config) bool {
+	return !config.Quiet && (config.ShotScript != "" || host.IsTerminal())
+}
+
 func (t *gotuiTurnUI) toolDisplayEnabled() bool {
 	return toolDisplayEnabled(t.config) || (t.repl != nil && t.repl.bench != nil && (t.config == nil || !t.config.Quiet))
 }
@@ -179,11 +188,11 @@ func (t *gotuiTurnUI) ApproveToolCalls(ctx context.Context, requester string, ca
 	t.model.mu.Lock()
 	if ctx.Err() != nil || !t.acceptingLocked() || t.model.approvalsClosed {
 		t.model.mu.Unlock()
-		return denyToolCalls(calls)
+		return turnui.DenyToolCalls(calls)
 	}
 	if !t.config.Confirm {
 		t.model.mu.Unlock()
-		return approveAllToolCalls(calls)
+		return turnui.ApproveAllToolCalls(calls)
 	}
 	a := &approvalState{ctx: ctx, requester: requester, calls: append([]messages.ChatMessageToolCall(nil), calls...), reply: make(chan []bool, 1)}
 	t.model.approvalQueue = append(t.model.approvalQueue, a)
@@ -193,15 +202,15 @@ func (t *gotuiTurnUI) ApproveToolCalls(ctx context.Context, requester string, ca
 	select {
 	case results, ok := <-a.reply:
 		if !ok || ctx.Err() != nil {
-			return denyToolCalls(calls)
+			return turnui.DenyToolCalls(calls)
 		}
 		return results
 	case <-ctx.Done():
 		t.model.mu.Lock()
-		t.model.resolveApprovalLocked(a, denyToolCalls(calls))
+		t.model.resolveApprovalLocked(a, turnui.DenyToolCalls(calls))
 		t.model.mu.Unlock()
 		t.wakeApprovals()
-		return denyToolCalls(calls)
+		return turnui.DenyToolCalls(calls)
 	}
 }
 
@@ -212,9 +221,9 @@ func (t *gotuiTurnUI) wakeApprovals() {
 }
 
 func (t *gotuiTurnUI) AppendToolEnd(call messages.ChatMessageToolCall, result string, duration time.Duration, err error) {
-	output := newInlineToolOutput(call, liveToolResult(call, result, err))
-	pres := newToolPresentation(toolPresentationInput{call: call, result: liveToolResult(call, result, err), err: err, duration: duration, complete: true})
-	denied := pres.outcome == toolOutcomeDenied
+	output := newInlineToolOutput(call, turnui.LiveToolResult(call, result, err))
+	pres := turnui.NewToolPresentation(turnui.ToolPresentationInput{Call: call, Result: turnui.LiveToolResult(call, result, err), Err: err, Duration: duration, Complete: true})
+	denied := pres.Outcome == turnui.ToolOutcomeDenied
 	t.model.mu.Lock()
 	defer t.model.mu.Unlock()
 	m := t.model
@@ -273,7 +282,7 @@ func (t *gotuiTurnUI) AppendToolMedia(call messages.ChatMessageToolCall, images 
 	record, row := m.toolDisclosureRowForCall(call.ID)
 	if row == nil {
 		record, row = m.appendSettledToolRow(call)
-		row.setPresentation(toolPresentation{outcome: toolOutcomeOK})
+		row.setPresentation(turnui.ToolPresentation{Outcome: turnui.ToolOutcomeOK})
 	}
 	m.mutateAnchored(m.disclosureLayoutWidth(0), matchToolGroup([]int64{record.id}), func(bool) {
 		row.inspectionImages = append([]style.Image(nil), images...)
@@ -302,7 +311,7 @@ func (t *gotuiTurnUI) AppendToolResult(call messages.ChatMessageToolCall, result
 	}
 	// The result message carries what AppendToolEnd's string could not: the
 	// file changes. The row keeps the outcome it settled on and gains those.
-	next := newToolPresentation(toolPresentationInput{call: call, result: result, complete: true})
+	next := turnui.NewToolPresentation(turnui.ToolPresentationInput{Call: call, Result: result, Complete: true})
 	// A result without a row (display cleared mid-flight) is not worth a
 	// synthetic one.
 	record, row := m.toolDisclosureRowForCall(call.ID)
@@ -310,9 +319,9 @@ func (t *gotuiTurnUI) AppendToolResult(call messages.ChatMessageToolCall, result
 		return
 	}
 	pres := row.pres
-	pres.changes, pres.counts = next.changes, next.counts
+	pres.Changes, pres.Counts = next.Changes, next.Counts
 	m.mutateAnchored(m.disclosureLayoutWidth(0), matchToolGroup([]int64{record.id}), func(bool) {
-		if next.changes != nil {
+		if next.Changes != nil {
 			row.setPresentation(pres)
 		}
 		row.output, row.outputLoading = output, false
@@ -403,7 +412,7 @@ func (t *gotuiTurnUI) CompleteTurn(completion turnfmt.Completion) {
 // without closing a channel twice or approving a different member's call.
 func replyApproval(a *approvalState, results []bool) {
 	if a.ctx != nil && a.ctx.Err() != nil {
-		results = denyToolCalls(a.calls)
+		results = turnui.DenyToolCalls(a.calls)
 	}
 	if a.reply != nil {
 		select {
@@ -419,11 +428,11 @@ func (m *replModel) advanceApprovalLocked() {
 		a := m.approvalQueue[0]
 		m.approvalQueue = m.approvalQueue[1:]
 		if a.ctx != nil && a.ctx.Err() != nil {
-			replyApproval(a, denyToolCalls(a.calls))
+			replyApproval(a, turnui.DenyToolCalls(a.calls))
 			continue
 		}
 		m.approval, a.waiting = a, time.Now()
-		label := toolLabel(a.calls[0])
+		label := turnui.ToolLabel(a.calls[0])
 		if len(a.calls) > 1 {
 			label += fmt.Sprintf(" +%d more", len(a.calls)-1)
 		}
@@ -452,11 +461,11 @@ func (m *replModel) resolveApprovalLocked(a *approvalState, results []bool) {
 
 func (m *replModel) denyApprovalLocked() {
 	if m.approval != nil {
-		replyApproval(m.approval, denyToolCalls(m.approval.calls))
+		replyApproval(m.approval, turnui.DenyToolCalls(m.approval.calls))
 		m.approval = nil
 	}
 	for _, a := range m.approvalQueue {
-		replyApproval(a, denyToolCalls(a.calls))
+		replyApproval(a, turnui.DenyToolCalls(a.calls))
 	}
 	m.approvalQueue = nil
 }

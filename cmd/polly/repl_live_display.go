@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnui"
 	"slices"
 	"strings"
 	"time"
@@ -71,7 +72,7 @@ func prepareLiveDisplay(saved *replModel, tail []messages.ChatMessage) *replMode
 		for i := range record.rows {
 			row := &record.rows[i]
 			if pending[row.sectionKey] && !row.settled {
-				row.setPresentation(toolPresentation{outcome: toolOutcomeRunning})
+				row.setPresentation(turnui.ToolPresentation{Outcome: turnui.ToolOutcomeRunning})
 				record.complete = false
 				changed = true
 			}
@@ -178,7 +179,7 @@ func (m *replModel) adoptLiveTools(live []swarm.LiveToolActivity) {
 			}
 			ordinal++
 			row := toolDisclosureRow{
-				callID: call.ID, label: style.StripImageMarkers(toolLabel(call)),
+				callID: call.ID, label: style.StripImageMarkers(turnui.ToolLabel(call)),
 				step: step, batchStart: len(record.rows) == 0, runtimeOnly: true,
 			}
 			row.setCall(call)

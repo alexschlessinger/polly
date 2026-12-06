@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
 	"os"
 	"path/filepath"
 	"strings"
@@ -21,12 +22,12 @@ func TestAgentSandboxFlagKeepsParentPolicySeparate(t *testing.T) {
 		{name: "sandboxed parent", args: []string{"--sandbox", "workspace+net"}, parentSandbox: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			var parsed *Config
-			tracker := newFlagTracker()
-			flags, groups := defineFlagsWithGroups(tracker)
-			cmd := &cli.Command{Flags: flags, MutuallyExclusiveFlags: groups, Metadata: tracker.metadata(), Action: func(_ context.Context, cmd *cli.Command) error {
-				parsed = parseConfig(cmd)
-				return validateSandboxFlagCombination(cmd, parsed)
+			var parsed *appconfig.Config
+			tracker := appconfig.NewFlagTracker()
+			flags, groups := appconfig.DefineFlagsWithGroups(tracker)
+			cmd := &cli.Command{Flags: flags, MutuallyExclusiveFlags: groups, Metadata: tracker.Metadata(), Action: func(_ context.Context, cmd *cli.Command) error {
+				parsed = appconfig.ParseConfig(cmd)
+				return appconfig.ValidateSandboxFlagCombination(cmd, parsed)
 			}}
 			args := append([]string{"polly", "--agent-sandbox", "workspace+private-home"}, tc.args...)
 			if err := cmd.Run(context.Background(), args); err != nil {
@@ -64,18 +65,18 @@ func TestAgentSandboxDefaultsPrecedence(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
-	t.Setenv(envVarAgentSandbox, "")
-	if err := os.Unsetenv(envVarAgentSandbox); err != nil {
+	t.Setenv(appconfig.EnvVarAgentSandbox, "")
+	if err := os.Unsetenv(appconfig.EnvVarAgentSandbox); err != nil {
 		t.Fatal(err)
 	}
-	if err := writeUserConfig(filepath.Join(home, userConfigDirName, userConfigFileName), map[string]string{envVarAgentSandbox: "workspace+private-home"}); err != nil {
+	if err := appconfig.WriteUserConfig(filepath.Join(home, appconfig.UserConfigDirName, appconfig.UserConfigFileName), map[string]string{appconfig.EnvVarAgentSandbox: "workspace+private-home"}); err != nil {
 		t.Fatal(err)
 	}
 	config, _ := parseEnvTestConfig(t)
 	if config.AgentSandbox != "workspace+private-home" || !config.NoSandbox {
 		t.Fatalf("file default: child %q parent nosandbox %v", config.AgentSandbox, config.NoSandbox)
 	}
-	t.Setenv(envVarAgentSandbox, "readonly")
+	t.Setenv(appconfig.EnvVarAgentSandbox, "readonly")
 	config, _ = parseEnvTestConfig(t)
 	if config.AgentSandbox != "readonly" {
 		t.Fatalf("environment did not override file: %q", config.AgentSandbox)
@@ -84,7 +85,7 @@ func TestAgentSandboxDefaultsPrecedence(t *testing.T) {
 	if config.AgentSandbox != "base" {
 		t.Fatalf("flag did not override environment: %q", config.AgentSandbox)
 	}
-	t.Setenv(envVarAgentSandbox, "bad-preset")
+	t.Setenv(appconfig.EnvVarAgentSandbox, "bad-preset")
 	if err := runConfigValidationCommand(); err == nil || !strings.Contains(err.Error(), "sandbox preset") {
 		t.Fatalf("invalid environment policy: %v", err)
 	}

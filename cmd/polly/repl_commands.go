@@ -3,6 +3,9 @@ package main
 import (
 	"context"
 	"fmt"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/host"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnui"
 	"io"
 	"path/filepath"
 	"strings"
@@ -57,11 +60,11 @@ var _ managedCommandUI = (*managedREPL)(nil)
 
 type replCommandContext struct {
 	ctx    context.Context
-	config *Config
+	config *appconfig.Config
 	// settings are the session the commands act on: /set reads, changes,
 	// and persists them. Nil when no session is attached, which
 	// makes /set report that settings are unavailable.
-	settings *Settings
+	settings *appconfig.Settings
 	state    *conversationState
 	registry *replCommandRegistry
 	// line is the command line as typed, for a command that takes the rest
@@ -100,14 +103,14 @@ func (c *replCommandContext) operationContext() context.Context {
 	return context.Background()
 }
 
-func (c *replCommandContext) settingContext() settingContext {
+func (c *replCommandContext) settingContext() appconfig.SettingContext {
 	if c == nil {
-		return settingContext{}
+		return appconfig.SettingContext{}
 	}
-	return settingContext{
-		ctx:     c.operationContext(),
-		config:  c.config,
-		session: c.state.settingSession(),
+	return appconfig.SettingContext{
+		Ctx:     c.operationContext(),
+		Config:  c.config,
+		Session: c.state.settingSession(),
 	}
 }
 
@@ -329,18 +332,18 @@ func newDefaultReplCommandRegistry() *replCommandRegistry {
 	return r
 }
 
-func (ctx *replCommandContext) configOrDefault() *Config {
+func (ctx *replCommandContext) configOrDefault() *appconfig.Config {
 	if ctx != nil && ctx.config != nil {
 		return ctx.config
 	}
-	return &Config{}
+	return &appconfig.Config{}
 }
 
-func (ctx *replCommandContext) settingsOrDefault() *Settings {
+func (ctx *replCommandContext) settingsOrDefault() *appconfig.Settings {
 	if ctx != nil && ctx.settings != nil {
 		return ctx.settings
 	}
-	return &Settings{}
+	return &appconfig.Settings{}
 }
 
 func (ctx *replCommandContext) replyLine(line string) error {
@@ -360,7 +363,7 @@ func (ctx *replCommandContext) replyLines(lines []string) error {
 }
 
 func newManagedReplCommandContext(r *managedREPL) *replCommandContext {
-	cfg := &Config{}
+	cfg := &appconfig.Config{}
 	if r.config != nil {
 		cfg = r.config
 	}
@@ -485,7 +488,7 @@ func (r *managedREPL) settingsApplied(resized bool) {
 	r.model.setModelName(settings.Model)
 	r.model.status.rememberModel(settings.Model)
 	if resized {
-		r.model.status.resizeContext(r.state.currentBudget(settings))
+		r.model.status.resizeContext(r.state.CurrentBudget(settings))
 	}
 }
 
@@ -504,13 +507,13 @@ func (r *managedREPL) openSwarm(section string) {
 	r.inspect(target)
 }
 
-func newWriterReplCommandContext(config *Config, state *conversationState, w io.Writer) *replCommandContext {
+func newWriterReplCommandContext(config *appconfig.Config, state *conversationState, w io.Writer) *replCommandContext {
 	ctx := &replCommandContext{
 		ctx:            context.Background(),
 		config:         config,
 		state:          state,
 		registry:       defaultReplCommands,
-		openPlanEditor: openExternal,
+		openPlanEditor: host.OpenExternal,
 		reply: func(line string) error {
 			_, err := fmt.Fprintln(w, line)
 			return err
@@ -781,7 +784,7 @@ func replWallCommand(ctx *replCommandContext, args []string) replCommandResult {
 	return uiCommand(ctx, args, "/wall", "the agent wall is available only in the managed TUI", managedCommandUI.toggleWall)
 }
 
-const setupFormUnavailable = "setup form is available only in the managed TUI; edit " + userConfigDisplayPath + " or set POLLYTOOL_* variables"
+const setupFormUnavailable = "setup form is available only in the managed TUI; edit " + appconfig.UserConfigDisplayPath + " or set POLLYTOOL_* variables"
 
 func replModelCommand(ctx *replCommandContext, args []string) replCommandResult {
 	if len(args) == 1 && ctx != nil && ctx.managed != nil && ctx.managed.pickModelInHost() {
@@ -828,7 +831,7 @@ func replSpawnCommand(ctx *replCommandContext, args []string) replCommandResult 
 	if ctx == nil || ctx.managed == nil {
 		return replCommandResult{err: ctx.replyLine("agents are available only in the managed TUI")}
 	}
-	ctx.managed.requestSpawnLocked(subagent.Request{Task: brief, Label: spawnLabel("", brief), ReadOnly: readOnly, Review: review})
+	ctx.managed.requestSpawnLocked(subagent.Request{Task: brief, Label: turnui.SpawnLabel("", brief), ReadOnly: readOnly, Review: review})
 	return replCommandResult{}
 }
 
@@ -886,9 +889,9 @@ func contextDetails(ctx *replCommandContext) []string {
 	if settings.Model != "" {
 		lines = append(lines, "model: "+llm.ModelName(settings.Model))
 	}
-	if budget := ctx.state.currentBudget(settings); budget != nil {
+	if budget := ctx.state.CurrentBudget(settings); budget != nil {
 		lines = append(lines, budget.Details(settings.CompactModel)...)
-	} else if limit := settings.contextLimit(0); limit > 0 {
+	} else if limit := settings.ContextLimit(0); limit > 0 {
 		lines = append(lines, "input budget: at most "+turnfmt.HumanizeTokens(limit), "")
 	} else {
 		lines = append(lines, "input budget: unlimited", "")
@@ -944,17 +947,17 @@ func completeSpeedCommand(ctx *replCommandContext, fields []string, prefix strin
 func completeSetCommand(ctx *replCommandContext, fields []string, prefix string) []string {
 	switch completionArgPos(fields, prefix) {
 	case 1:
-		return matchingWords(replSettingKeys, prefix)
+		return matchingWords(appconfig.ReplSettingKeys, prefix)
 	case 2:
-		spec, ok := settingSpecFor(fields[1])
+		spec, ok := appconfig.SettingSpecFor(fields[1])
 		if !ok {
 			return nil
 		}
-		if spec.setWordsFor != nil && ctx != nil {
-			return matchingWords(spec.setWordsFor(ctx.settingContext(), ctx.settingsOrDefault()), prefix)
+		if spec.SetWordsFor != nil && ctx != nil {
+			return matchingWords(spec.SetWordsFor(ctx.settingContext(), ctx.settingsOrDefault()), prefix)
 		}
-		if spec.setWords != nil {
-			return matchingWords(spec.setWords, prefix)
+		if spec.SetWords != nil {
+			return matchingWords(spec.SetWords, prefix)
 		}
 	}
 	return nil
@@ -974,12 +977,12 @@ func replSetCommand(ctx *replCommandContext, args []string) replCommandResult {
 	switch len(args) {
 	case 1:
 		lines := []string{"session preferences (changes saved to this session, not launch defaults):"}
-		for _, k := range replSettableKeys {
+		for _, k := range appconfig.ReplSettableKeys {
 			v, _ := replSettingValue(ctx, k)
 			lines = append(lines, fmt.Sprintf("  %s: %s", k, v))
 		}
 		lines = append(lines, "", "launch-only preferences (read-only here; change with launch flags):")
-		for _, k := range replLaunchOnlyKeys {
+		for _, k := range appconfig.ReplLaunchOnlyKeys {
 			v, _ := replSettingValue(ctx, k)
 			lines = append(lines, fmt.Sprintf("  %s: %s", k, v))
 		}
@@ -987,11 +990,11 @@ func replSetCommand(ctx *replCommandContext, args []string) replCommandResult {
 	case 2:
 		value, ok := replSettingValue(ctx, args[1])
 		if !ok {
-			return replCommandResult{err: ctx.replyLine("unknown key: " + args[1] + " (keys: " + strings.Join(replSettingKeys, ", ") + ")")}
+			return replCommandResult{err: ctx.replyLine("unknown key: " + args[1] + " (keys: " + strings.Join(appconfig.ReplSettingKeys, ", ") + ")")}
 		}
-		spec, _ := settingSpecFor(args[1])
-		if spec.parse == nil {
-			value += " (launch-only; use --" + spec.key + " at launch)"
+		spec, _ := appconfig.SettingSpecFor(args[1])
+		if spec.Parse == nil {
+			value += " (launch-only; use --" + spec.Key + " at launch)"
 		}
 		return replCommandResult{err: ctx.replyLine(args[1] + ": " + value)}
 	case 3:
@@ -1004,7 +1007,7 @@ func replSetCommand(ctx *replCommandContext, args []string) replCommandResult {
 		}
 		return replCommandResult{err: ctx.replyLine(line)}
 	default:
-		return replCommandResult{err: ctx.replyLine("usage: /set [key [value]]. settable: " + strings.Join(replSettableKeys, ", "))}
+		return replCommandResult{err: ctx.replyLine("usage: /set [key [value]]. settable: " + strings.Join(appconfig.ReplSettableKeys, ", "))}
 	}
 }
 
@@ -1012,38 +1015,38 @@ func applyAndPersistSetting(ctx *replCommandContext, key, value string) (string,
 	if ctx == nil || ctx.settings == nil {
 		return "", fmt.Errorf("settings unavailable")
 	}
-	candidate := ctx.settings.clone()
+	candidate := ctx.settings.Clone()
 	if err := parseReplSetting(ctx, &candidate, key, value); err != nil {
 		return "", err
 	}
 	if err := applyReplSettings(ctx, candidate, key); err != nil {
 		return "", err
 	}
-	spec, _ := settingSpecFor(key)
-	return spec.key + ": " + spec.show(ctx.settingContext(), ctx.settings) + " (" + replSettingsScope(ctx) + ")", nil
+	spec, _ := appconfig.SettingSpecFor(key)
+	return spec.Key + ": " + spec.Show(ctx.settingContext(), ctx.settings) + " (" + replSettingsScope(ctx) + ")", nil
 }
 
 // parseReplSetting validates against the draft, so a form changing several
 // preferences follows the same rules as /set without partially applying them.
-func parseReplSetting(ctx *replCommandContext, candidate *Settings, key, value string) error {
-	spec, ok := settingSpecFor(key)
-	if !ok || spec.show == nil {
-		return fmt.Errorf("unknown key: %s (settable: %s)", key, strings.Join(replSettableKeys, ", "))
+func parseReplSetting(ctx *replCommandContext, candidate *appconfig.Settings, key, value string) error {
+	spec, ok := appconfig.SettingSpecFor(key)
+	if !ok || spec.Show == nil {
+		return fmt.Errorf("unknown key: %s (settable: %s)", key, strings.Join(appconfig.ReplSettableKeys, ", "))
 	}
-	if spec.parse == nil {
-		return fmt.Errorf("%s is launch-only; use --%s at launch", spec.key, spec.key)
+	if spec.Parse == nil {
+		return fmt.Errorf("%s is launch-only; use --%s at launch", spec.Key, spec.Key)
 	}
-	if spec.validate != nil {
-		if err := spec.validate(ctx.settingContext(), candidate, value); err != nil {
+	if spec.Validate != nil {
+		if err := spec.Validate(ctx.settingContext(), candidate, value); err != nil {
 			return err
 		}
 	}
-	return spec.parse(candidate, value)
+	return spec.Parse(candidate, value)
 }
 
 // applyReplSettings is the shared commit path for /set and the model form.
 // A failed save leaves the session and live components unchanged.
-func applyReplSettings(ctx *replCommandContext, candidate Settings, keys ...string) error {
+func applyReplSettings(ctx *replCommandContext, candidate appconfig.Settings, keys ...string) error {
 	old := *ctx.settings
 	*ctx.settings = candidate
 	if err := persistReplSettings(ctx); err != nil {
@@ -1052,11 +1055,11 @@ func applyReplSettings(ctx *replCommandContext, candidate Settings, keys ...stri
 	}
 	resized := false
 	for _, key := range keys {
-		spec, _ := settingSpecFor(key)
-		if spec.postReplSet != nil {
-			spec.postReplSet(ctx.settingContext(), ctx.settings)
+		spec, _ := appconfig.SettingSpecFor(key)
+		if spec.PostReplSet != nil {
+			spec.PostReplSet(ctx.settingContext(), ctx.settings)
 		}
-		resized = resized || resizesRequests(spec.key)
+		resized = resized || resizesRequests(spec.Key)
 	}
 	if ctx.managed != nil {
 		ctx.managed.settingsApplied(resized)
@@ -1082,20 +1085,20 @@ func persistReplSettings(ctx *replCommandContext) error {
 	// What /set can change, /set must persist: every settable row reaches
 	// metadata here, or the change would silently die at relaunch.
 	return updateMetadata(ctx.operationContext(), ctx.state.session, func(md *sessions.Metadata) {
-		for _, spec := range settingSpecs {
-			if spec.parse != nil {
-				spec.toMeta(settings, md)
+		for _, spec := range appconfig.SettingSpecs {
+			if spec.Parse != nil {
+				spec.ToMeta(settings, md)
 			}
 		}
 	})
 }
 
 func replSettingValue(ctx *replCommandContext, key string) (string, bool) {
-	spec, ok := settingSpecFor(key)
-	if !ok || spec.show == nil {
+	spec, ok := appconfig.SettingSpecFor(key)
+	if !ok || spec.Show == nil {
 		return "", false
 	}
-	return spec.show(ctx.settingContext(), ctx.settingsOrDefault()), true
+	return spec.Show(ctx.settingContext(), ctx.settingsOrDefault()), true
 }
 
 func completeHelpCommand(ctx *replCommandContext, fields []string, prefix string) []string {

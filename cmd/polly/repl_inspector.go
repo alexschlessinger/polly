@@ -225,7 +225,7 @@ func (r *managedREPL) refreshInspector(width int) {
 	sameLayout := v.model != nil && v.geometry == geometry && v.stateRevision == state.revision
 	v.loading = true
 	swarmState := r.state
-	cfg := r.config.backgroundSnapshot()
+	cfg := r.config.BackgroundSnapshot()
 	if !r.background(func() {
 		var err error
 		if target.kind == swarmViewKind {

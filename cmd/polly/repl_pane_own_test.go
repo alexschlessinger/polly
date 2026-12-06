@@ -1,6 +1,7 @@
 package main
 
 import (
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
 	"image"
 	"strings"
 	"testing"
@@ -54,7 +55,7 @@ func TestPanelsStandBesideTheConversationOnPollysOwnScreen(t *testing.T) {
 	r, screen := affordanceTestREPL(t)
 	screen.SetSize(140, 40)
 	store := testOpenMemoryStore(t, nil)
-	r.state = &conversationState{session: testAcquireSession(t, store, "ctx"), settings: Settings{MaxHistoryTokens: 256_000}}
+	r.state = &conversationState{session: testAcquireSession(t, store, "ctx"), settings: appconfig.Settings{MaxHistoryTokens: 256_000}}
 	plan := progressFixture()
 	r.model.setPlanProgress(plan, plan.Todos)
 	r.model.ed.SetText("half a thought")
@@ -178,7 +179,7 @@ func TestTheViewFloatsOnPollysOwnScreenUntilDocked(t *testing.T) {
 }
 
 func TestQuestionsAreAskedOnPollysOwnScreen(t *testing.T) {
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	r.model.ed.SetText("")
 
 	// /help lists the commands, typing filters them, and the one chosen is
@@ -227,7 +228,7 @@ func TestPanelsDockBesideTheConversationOnPollysOwnScreen(t *testing.T) {
 	t.Cleanup(func() { _ = saveDockedPanels(nil) })
 	r.panes.docks = loadDockedPanels()
 	store := testOpenMemoryStore(t, nil)
-	r.state = &conversationState{session: testAcquireSession(t, store, "ctx"), settings: Settings{MaxHistoryTokens: 256_000}}
+	r.state = &conversationState{session: testAcquireSession(t, store, "ctx"), settings: appconfig.Settings{MaxHistoryTokens: 256_000}}
 	plan := progressFixture()
 	r.model.setPlanProgress(plan, plan.Todos)
 	r.model.mu.Lock()
@@ -311,7 +312,7 @@ func ownPanels(t *testing.T, width, height int) (r *managedREPL, screen *headles
 	t.Cleanup(func() { _ = saveDockedPanels(nil) })
 	r.panes.docks = loadDockedPanels()
 	store := testOpenMemoryStore(t, nil)
-	r.state = &conversationState{session: testAcquireSession(t, store, "ctx"), settings: Settings{MaxHistoryTokens: 256_000}}
+	r.state = &conversationState{session: testAcquireSession(t, store, "ctx"), settings: appconfig.Settings{MaxHistoryTokens: 256_000}}
 	plan := progressFixture()
 	r.model.setPlanProgress(plan, plan.Todos)
 	r.model.ed.SetText("half a thought")

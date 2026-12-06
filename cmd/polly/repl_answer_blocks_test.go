@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
 	"slices"
 	"strings"
 	"testing"
@@ -29,7 +30,7 @@ func answerRows(t *testing.T, m *replModel, first string) []string {
 func TestSecondAnswerOfATurnStartsItsOwnBlock(t *testing.T) {
 	withDisplayTTY(t)
 	const first, second = "The agent is running.", "The agent finished."
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	m := r.model
 	m.beginTurn("delegate")
 	tui := &gotuiTurnUI{repl: r, model: m, config: r.config, turnID: m.turnID}
@@ -60,7 +61,7 @@ func TestSecondAnswerOfATurnStartsItsOwnBlock(t *testing.T) {
 // the two answers, in the order the turn made them.
 func TestSecondAnswerFollowsItsThought(t *testing.T) {
 	withDisplayTTY(t)
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	m := r.model
 	m.beginTurn("delegate")
 	tui := &gotuiTurnUI{repl: r, model: m, config: r.config, turnID: m.turnID}
@@ -90,7 +91,7 @@ func TestLineSecondAnswerStartsOnItsOwnLine(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var out, status bytes.Buffer
-			ui := &lineTurnUI{config: &Config{}, interactive: tc.tty, stdoutTTY: tc.tty, writer: &out, errWriter: &status}
+			ui := &lineTurnUI{config: &appconfig.Config{}, interactive: tc.tty, stdoutTTY: tc.tty, writer: &out, errWriter: &status}
 			ui.ModelAttemptStarted(0, 0)
 			ui.AppendAssistantText("The agent ")
 			ui.AppendAssistantText("is running.")
@@ -107,7 +108,7 @@ func TestLineSecondAnswerStartsOnItsOwnLine(t *testing.T) {
 // line: only an answer already on the line is ended.
 func TestLineRequestWithoutAnAnswerBeforeItAddsNoLine(t *testing.T) {
 	var out, status bytes.Buffer
-	ui := &lineTurnUI{config: &Config{}, interactive: true, stdoutTTY: true, writer: &out, errWriter: &status}
+	ui := &lineTurnUI{config: &appconfig.Config{}, interactive: true, stdoutTTY: true, writer: &out, errWriter: &status}
 	ui.ModelAttemptStarted(0, 0)
 	ui.ShowThinking("plan")
 	ui.ModelAttemptStarted(1, 0)

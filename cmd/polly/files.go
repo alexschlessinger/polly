@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnui"
 	"io"
 	"net/http"
 	"net/url"
@@ -22,13 +23,13 @@ func readFile(path string) (*messages.ContentPart, error) {
 	// directories and special files by kind and checks both the opened
 	// file's size and the bytes read, so a large or concurrently growing
 	// file cannot be buffered without limit.
-	data, err := images.ReadBoundedFile(path, maxLocalImageBytes)
+	data, err := images.ReadBoundedFile(path, turnui.MaxLocalImageBytes)
 	if err != nil {
 		return nil, fmt.Errorf("cannot read file %s: %w", path, err)
 	}
 
 	if looksLikeImageInput(path, http.DetectContentType(data)) {
-		return prepareImageBytesForUpload(data, filepath.Base(path))
+		return turnui.PrepareImageBytesForUpload(data, filepath.Base(path))
 	}
 
 	// Return as text content
@@ -88,18 +89,18 @@ func fetchURL(urlStr string) (*messages.ContentPart, error) {
 		return nil, fmt.Errorf("failed to fetch URL %s: HTTP %d %s", urlStr, resp.StatusCode, resp.Status)
 	}
 
-	if resp.ContentLength > maxLocalImageBytes {
-		return nil, fmt.Errorf("failed to fetch URL %s: response exceeds the %d MiB download limit", urlStr, maxLocalImageBytes>>20)
+	if resp.ContentLength > turnui.MaxLocalImageBytes {
+		return nil, fmt.Errorf("failed to fetch URL %s: response exceeds the %d MiB download limit", urlStr, turnui.MaxLocalImageBytes>>20)
 	}
 
 	// Bound even chunked or dishonest responses before buffering them. The
 	// extra byte distinguishes an exactly-full response from an oversized one.
-	data, err := io.ReadAll(io.LimitReader(resp.Body, int64(maxLocalImageBytes)+1))
+	data, err := io.ReadAll(io.LimitReader(resp.Body, int64(turnui.MaxLocalImageBytes)+1))
 	if err != nil {
 		return nil, fmt.Errorf("failed to read response from %s: %w", urlStr, err)
 	}
-	if len(data) > maxLocalImageBytes {
-		return nil, fmt.Errorf("failed to fetch URL %s: response exceeds the %d MiB download limit", urlStr, maxLocalImageBytes>>20)
+	if len(data) > turnui.MaxLocalImageBytes {
+		return nil, fmt.Errorf("failed to fetch URL %s: response exceeds the %d MiB download limit", urlStr, turnui.MaxLocalImageBytes>>20)
 	}
 
 	// Get MIME type from Content-Type header
@@ -122,7 +123,7 @@ func fetchURL(urlStr string) (*messages.ContentPart, error) {
 	}
 
 	if looksLikeImageInput(fileName, mimeType) {
-		return prepareImageBytesForUpload(data, fileName)
+		return turnui.PrepareImageBytesForUpload(data, fileName)
 	}
 
 	// Return as text content

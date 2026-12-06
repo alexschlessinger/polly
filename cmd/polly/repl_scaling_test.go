@@ -2,6 +2,8 @@ package main
 
 import (
 	"fmt"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnui"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -31,12 +33,12 @@ func buildScalingTestModel(turns int) *replModel {
 			Name:      "read_file",
 			Arguments: fmt.Sprintf(`{"path":"pkg/file_%d.go"}`, i),
 		}
-		row := toolDisclosureRow{callID: call.ID, label: toolLabel(call), settled: true, step: 0}
+		row := toolDisclosureRow{callID: call.ID, label: turnui.ToolLabel(call), settled: true, step: 0}
 		row.setCall(call)
-		row.setPresentation(newToolPresentation(toolPresentationInput{
-			call:     call,
-			result:   messages.ChatMessage{Role: messages.MessageRoleTool, ToolCallID: call.ID, ToolName: call.Name, Content: "package pkg\n"},
-			complete: true,
+		row.setPresentation(turnui.NewToolPresentation(turnui.ToolPresentationInput{
+			Call:     call,
+			Result:   messages.ChatMessage{Role: messages.MessageRoleTool, ToolCallID: call.ID, ToolName: call.Name, Content: "package pkg\n"},
+			Complete: true,
 		}))
 		m.appendCompletedToolDisclosure([]toolDisclosureRow{row})
 		// Include a Markdown table so markdownSource is retained for width-dependent re-rendering.
@@ -113,7 +115,7 @@ func TestViewportMatchesEagerRowsAcrossTransitions(t *testing.T) {
 	assertMatches("undocked wide width", m, 120)
 
 	// Theme switch preserves caches and updates visible styles.
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	r.model = m
 	t.Cleanup(func() { _ = r.work.close() })
 	applyEpochTestTheme(t, r)
@@ -153,7 +155,7 @@ func TestLazyViewportAvoidsOffscreenMaterialization(t *testing.T) {
 	const vpHeight = 32
 
 	m := buildScalingTestModel(turns)
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	r.model = m
 	t.Cleanup(func() { _ = r.work.close() })
 

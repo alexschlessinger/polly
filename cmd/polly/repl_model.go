@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnui"
 	"image"
 	"os"
 	"strings"
@@ -98,7 +99,7 @@ type replTranscriptState struct {
 	affordances    affordanceState
 	displayCatalog displayCatalog
 
-	workspaceChanges *fileChanges
+	workspaceChanges *turnui.FileChanges
 
 	planProgress *planProgress
 
@@ -556,7 +557,7 @@ type toolDisclosureRow struct {
 	outputLoading    bool
 	// pres is what the row shows about its result; changeText is the
 	// canonical change block rendered under the row.
-	pres       toolPresentation
+	pres       turnui.ToolPresentation
 	changeText string
 	// step is the model response within the turn that made the call, and
 	// stepAt, when known, how long after the prompt that response began.

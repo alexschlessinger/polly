@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
 	"strings"
 	"testing"
 	"time"
@@ -34,7 +35,7 @@ func TestModalInputPlaceholderRendersAsStyledText(t *testing.T) {
 
 func TestModelCommandRoutesThroughSetup(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
-	cfg := &Config{Launch: Settings{Model: "anthropic/claude-sonnet-4-6", MaxHistoryTokens: 256_000}}
+	cfg := &appconfig.Config{Launch: appconfig.Settings{Model: "anthropic/claude-sonnet-4-6", MaxHistoryTokens: 256_000}}
 	r := newManagedREPL(cfg, "ctx", 0, 0)
 	r.state = &conversationState{settings: cfg.Launch}
 	settings := &r.state.settings
@@ -67,7 +68,7 @@ func TestModelCommandRoutesThroughSetup(t *testing.T) {
 // Every model-change entry point shares one apply path, so /set model must
 // feed the recent list without touching launch defaults.
 func TestSetModelRemembersRecentModel(t *testing.T) {
-	cfg := &Config{Launch: Settings{Model: "anthropic/claude-sonnet-4-6", MaxHistoryTokens: 256_000}}
+	cfg := &appconfig.Config{Launch: appconfig.Settings{Model: "anthropic/claude-sonnet-4-6", MaxHistoryTokens: 256_000}}
 	r := newManagedREPL(cfg, "ctx", 0, 0)
 	r.state = &conversationState{settings: cfg.Launch}
 	settings := &r.state.settings
@@ -94,10 +95,10 @@ func TestKeyModalMasksAndInstallsSessionCredential(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	agent := llm.NewAgent(llm.NewMultiPass(map[string]string{"openai": "environment-key"}), nil, llm.AgentConfig{})
 	t.Cleanup(func() { agent.Close() })
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	r.work.close()
 	r.work = nil
-	r.state = &conversationState{agent: agent, settings: Settings{Model: "openai/manual"}}
+	r.state = &conversationState{agent: agent, settings: appconfig.Settings{Model: "openai/manual"}}
 	r.openKeyManager()
 
 	for _, ch := range "super-secret" {
@@ -253,7 +254,7 @@ func TestResumePickerTitlesSavedAndCurrentSessions(t *testing.T) {
 		t.Fatal(err)
 	}
 	current := testAcquireSession(t, store, "current-work")
-	r := newManagedREPL(&Config{}, "current-work", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "current-work", 0, 0)
 	if err := r.addTab(&conversationState{sessionStore: store, session: current}); err != nil {
 		t.Fatal(err)
 	}

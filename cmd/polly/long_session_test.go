@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
 	"math/rand"
 	"strings"
 	"sync"
@@ -172,15 +173,15 @@ func TestLongSessionOnASmallLocalModel(t *testing.T) {
 			agent := llm.NewAgent(model, registry, llm.AgentConfig{ArtifactStore: session.ArtifactStore()})
 			defer agent.Close()
 			state := &conversationState{session: session, artifactStore: session.ArtifactStore(), toolRegistry: registry, agent: agent,
-				settings: Settings{Model: "local/coder", MaxTokens: 32_000, AutoMaxContext: true, MaxHistoryTokens: defaultContextBudget}}
+				settings: appconfig.Settings{Model: "local/coder", MaxTokens: 32_000, AutoMaxContext: true, MaxHistoryTokens: appconfig.DefaultContextBudget}}
 			var stdout, stderr bytes.Buffer
-			base := newLineTurnUI(&Config{}, nil)
+			base := newLineTurnUI(&appconfig.Config{}, nil)
 			base.writer, base.errWriter = &stdout, &stderr
 			base.interactive = true
 			ui := &contextUsageRecorder{TurnUI: base}
 			for turn := 1; turn <= 20; turn++ {
 				prompt := messages.ChatMessage{Role: messages.MessageRoleUser, Content: fmt.Sprintf("Step %d: keep refactoring the parser.", turn)}
-				if code, err := executeTurnWithUserMessage(ctx, &Config{}, state, prompt, nil, nil, ui, false); code != 0 || err != nil {
+				if code, err := executeTurnWithUserMessage(ctx, &appconfig.Config{}, state, prompt, nil, nil, ui, false); code != 0 || err != nil {
 					t.Fatalf("turn %d: code %d, %v", turn, code, err)
 				}
 			}

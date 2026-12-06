@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnui"
 	"io"
 	"reflect"
 	"strings"
@@ -45,9 +47,9 @@ func TestTurnRetryCallbacksDoNotReplayRawOrCustomOutput(t *testing.T) {
 		t.Run(fmt.Sprintf("%s/stream=%v", tc.name, tc.stream), func(t *testing.T) {
 			name := tc.name
 			var out, status bytes.Buffer
-			config := &Config{Stream: tc.stream}
+			config := &appconfig.Config{Stream: tc.stream}
 			line := &lineTurnUI{config: config, writer: &out, errWriter: &status}
-			var ui TurnUI = line
+			var ui turnui.TurnUI = line
 			wantCalls := 1
 			switch name {
 			case "custom UI":
@@ -142,7 +144,7 @@ func TestTurnRetryMixedBillingRetainsFailedEstimate(t *testing.T) {
 	})
 	agent := llm.NewAgent(model, nil, llm.AgentConfig{})
 	defer agent.Close()
-	config := &Config{}
+	config := &appconfig.Config{}
 	ui := &lineTurnUI{config: config, writer: io.Discard, errWriter: io.Discard, settledOutput: true}
 	state := &conversationState{}
 	state.spend.Add(turnfmt.Cost{USD: 2, Known: true})
@@ -183,7 +185,7 @@ func TestTurnRetryMixedBillingRetainsFailedEstimate(t *testing.T) {
 func TestTUIRetryStaleObserversAndStreamOwnership(t *testing.T) {
 	m := newReplModel()
 	m.busy, m.turnID = true, 3
-	ui := &gotuiTurnUI{model: m, config: &Config{}, turnID: 3}
+	ui := &gotuiTurnUI{model: m, config: &appconfig.Config{}, turnID: 3}
 	ui.ModelAttemptStarted(0, 0)
 	ui.AppendAssistantText("failed **markdown")
 	m.renderPendingMarkdown()

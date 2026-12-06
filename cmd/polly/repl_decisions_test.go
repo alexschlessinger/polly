@@ -1,6 +1,7 @@
 package main
 
 import (
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
 	"strings"
 	"testing"
 
@@ -28,7 +29,7 @@ func decisionSnapshot() *swarm.State {
 // decisions remain visible in the picker summary.
 func TestAgentsStatusOmitsDecisions(t *testing.T) {
 	withDisplayTTY(t)
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	tab := r.visibleTab()
 	tab.viewTarget.ID = "parent"
 	tab.swarmSnapshot = decisionSnapshot()
@@ -65,7 +66,7 @@ func TestAgentsStatusOmitsDecisions(t *testing.T) {
 // once nothing runs and disappears only with the last agent.
 func TestAgentsStatusCountsFinishedAgents(t *testing.T) {
 	withDisplayTTY(t)
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	tab := r.visibleTab()
 	tab.viewTarget.ID = "parent"
 	s := decisionSnapshot()
@@ -93,7 +94,7 @@ func TestAgentsStatusCountsFinishedAgents(t *testing.T) {
 // inspector section that lists it; an approval still wins.
 func TestDecisionBadgeOpensAgentsList(t *testing.T) {
 	withDisplayTTY(t)
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	tab := r.visibleTab()
 	tab.viewTarget.ID = "parent"
 	s := decisionSnapshot()

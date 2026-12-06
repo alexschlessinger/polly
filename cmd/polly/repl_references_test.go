@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
 	"io"
 	"os"
 	"path/filepath"
@@ -44,7 +45,7 @@ func referenceTestREPL(t *testing.T) *managedREPL {
 	session := testAcquireSession(t, store, "references")
 	registry := tools.NewToolRegistry(nil, tools.WithNativeTools(), tools.WithUnsafeNoSandbox())
 	t.Cleanup(func() { registry.Close() })
-	r := newManagedREPL(&Config{}, "references", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "references", 0, 0)
 	r.state = &conversationState{session: session, artifactStore: session.ArtifactStore(), toolRegistry: registry}
 	r.model.artifactStore = session.ArtifactStore()
 	r.model.imageBaseDir = t.TempDir()
@@ -72,7 +73,7 @@ func TestReadOnlyWorkspaceReferenceInput(t *testing.T) {
 	for _, input := range []string{"typed sigil", "pasted token", "pasted file"} {
 		t.Run(input, func(t *testing.T) {
 			store := testOpenMemoryStore(t, nil)
-			r := newManagedREPL(&Config{}, "references", 0, 0)
+			r := newManagedREPL(&appconfig.Config{}, "references", 0, 0)
 			t.Cleanup(func() { r.work.close() })
 			tab := r.addReadOnlyWorkspace(&sessions.SessionView{
 				ID: "read-only", Metadata: &sessions.Metadata{Name: "read-only"},
@@ -555,7 +556,7 @@ func TestComposerProviderReceivesFilesAndActivatedInstructions(t *testing.T) {
 	r.state.skillRuntime = runtime
 	model := &referenceCaptureLLM{}
 	r.state.agent = llm.NewAgent(model, r.state.toolRegistry, llm.AgentConfig{ArtifactStore: r.state.artifactStore})
-	r.state.settings = Settings{Model: "test/model", MaxTokens: 128}
+	r.state.settings = appconfig.Settings{Model: "test/model", MaxTokens: 128}
 	os.WriteFile(filepath.Join(r.model.imageBaseDir, "a.txt"), []byte("unique attached contents"), 0600)
 	turn, err := prepareReferenceTurn(context.Background(), r.state, r.model.imageBaseDir, "/review @a.txt", nil, nil)
 	if err != nil {

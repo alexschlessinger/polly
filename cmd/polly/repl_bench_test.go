@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
 	"os"
 	"path/filepath"
 	"strings"
@@ -209,7 +210,7 @@ func TestBenchInteractiveControlsAndGuards(t *testing.T) {
 	configDir := filepath.Join(t.TempDir(), ".pollytool")
 	t.Setenv("HOME", filepath.Dir(configDir))
 
-	r := newManagedREPL(&Config{}, "bench", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "bench", 0, 0)
 	b := newBenchRun(benchOptions{Headless: true, Speed: 2, Size: "120x40"}, nil, nil)
 	r.bench = b
 

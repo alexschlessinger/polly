@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
@@ -13,14 +14,14 @@ import (
 )
 
 func TestRequestBudgetWithoutAWindow(t *testing.T) {
-	settings := Settings{Model: "anthropic/claude-haiku-4-5", MaxHistoryTokens: 256_000, MaxTokens: 4_096}
+	settings := appconfig.Settings{Model: "anthropic/claude-haiku-4-5", MaxHistoryTokens: 256_000, MaxTokens: 4_096}
 	// Without a discovered window the configured budget stands.
-	if got := settings.requestBudget(llm.ModelCapabilities{}); got.Input != 256_000 || got.Response != 4_096 {
+	if got := settings.RequestBudget(llm.ModelCapabilities{}); got.Input != 256_000 || got.Response != 4_096 {
 		t.Fatalf("budget = %+v", got)
 	}
 	// An unlimited budget opts out of clamping entirely.
 	settings.MaxHistoryTokens = 0
-	if got := settings.requestBudget(llm.ModelCapabilities{}); got.Input != 0 {
+	if got := settings.RequestBudget(llm.ModelCapabilities{}); got.Input != 0 {
 		t.Fatalf("unlimited budget was clamped to %d", got.Input)
 	}
 }
@@ -49,12 +50,12 @@ func TestOpenPrefetchesModelMetadata(t *testing.T) {
 	defer server.Close()
 	ctx := context.Background()
 	opener := &conversationOpener{
-		config:       &Config{NoSkills: true, NoSandbox: true, BaseURL: server.URL},
+		config:       &appconfig.Config{NoSkills: true, NoSandbox: true, BaseURL: server.URL},
 		llmClient:    llm.NewMultiPass(map[string]string{"openai": "key"}),
 		sessionStore: testOpenMemoryStore(t, nil),
 		cmd:          getCommand(),
 	}
-	state, err := opener.open(ctx, "prefetch", Settings{Model: "openai/m"}, false)
+	state, err := opener.open(ctx, "prefetch", appconfig.Settings{Model: "openai/m"}, false)
 	if err != nil {
 		t.Fatal(err)
 	}

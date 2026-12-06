@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"errors"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnui"
 	"io"
 	"net"
 	"strings"
@@ -43,7 +45,7 @@ func TestCloseTabsWaitsForInFlightTurn(t *testing.T) {
 		},
 	}
 
-	cfg := &Config{Launch: Settings{Model: "openai/gpt-4o"}}
+	cfg := &appconfig.Config{Launch: appconfig.Settings{Model: "openai/gpt-4o"}}
 	r := newManagedREPL(cfg, "shutdown-wait", 0, 0)
 	state := &conversationState{sessionStore: store, session: hooked, settings: cfg.Launch}
 	tab := &replTab{name: "shutdown-wait", state: state, model: r.model, workspaceRoot: true}
@@ -51,7 +53,7 @@ func TestCloseTabsWaitsForInFlightTurn(t *testing.T) {
 	r.state = state
 
 	started := make(chan struct{})
-	r.startManagedTurn(context.Background(), tab, managedTurnInput{displayText: "hello"}, func(ctx context.Context, _ string, _ TurnUI) error {
+	r.startManagedTurn(context.Background(), tab, managedTurnInput{displayText: "hello"}, func(ctx context.Context, _ string, _ turnui.TurnUI) error {
 		close(started)
 		<-ctx.Done()
 		// Simulate post-cancel persistence/unwinding work.
@@ -73,7 +75,7 @@ func TestCloseTabsWaitsForInFlightTurn(t *testing.T) {
 }
 
 func TestCloseTabsBoundsHungTurn(t *testing.T) {
-	cfg := &Config{Launch: Settings{Model: "openai/gpt-4o"}}
+	cfg := &appconfig.Config{Launch: appconfig.Settings{Model: "openai/gpt-4o"}}
 	r := newManagedREPL(cfg, "hung-turn", 0, 0)
 	r.turnShutdownTimeout = 50 * time.Millisecond
 	tab := r.tabs[0]
@@ -82,7 +84,7 @@ func TestCloseTabsBoundsHungTurn(t *testing.T) {
 	release := make(chan struct{})
 	t.Cleanup(func() { close(release) })
 
-	r.startManagedTurn(context.Background(), tab, managedTurnInput{displayText: "stuck"}, func(_ context.Context, _ string, _ TurnUI) error {
+	r.startManagedTurn(context.Background(), tab, managedTurnInput{displayText: "stuck"}, func(_ context.Context, _ string, _ turnui.TurnUI) error {
 		close(started)
 		<-release
 		return nil
@@ -99,7 +101,7 @@ func TestCloseTabsBoundsHungTurn(t *testing.T) {
 }
 
 func TestClipboardCaptureDoesNotWedgeWhenUITasksFull(t *testing.T) {
-	cfg := &Config{Launch: Settings{Model: "openai/gpt-4o"}}
+	cfg := &appconfig.Config{Launch: appconfig.Settings{Model: "openai/gpt-4o"}}
 	r := newManagedREPL(cfg, "clip", 0, 0)
 	t.Cleanup(func() { _ = r.work.close() })
 
@@ -138,7 +140,7 @@ func TestClipboardCaptureDoesNotWedgeWhenUITasksFull(t *testing.T) {
 }
 
 func TestHiddenTabSandboxWarningsDrainedWithoutSwitch(t *testing.T) {
-	cfg := &Config{Launch: Settings{Model: "openai/gpt-4o"}}
+	cfg := &appconfig.Config{Launch: appconfig.Settings{Model: "openai/gpt-4o"}}
 	r := newManagedREPL(cfg, "visible", 0, 0)
 	visibleState := &conversationState{sandboxWarnings: newBroadWritablePathWarner()}
 	hiddenModel := newReplModel()
@@ -220,7 +222,7 @@ func TestRemoteWorkerSlowDialDoesNotBlockStoreClientOrClose(t *testing.T) {
 	defer close(releaseDial)
 
 	b := &remoteBackend{
-		config:  &Config{Launch: Settings{Model: "anthropic/claude-sonnet-4"}},
+		config:  &appconfig.Config{Launch: appconfig.Settings{Model: "anthropic/claude-sonnet-4"}},
 		workers: map[string]*remoteWorker{},
 		reachFn: func(ctx context.Context, _ control.Bootstrap) (*control.Reached, error) {
 			close(dialEntered)
@@ -351,7 +353,7 @@ func TestRemoteWorkerPublishCloseRaceNeverLeaksClient(t *testing.T) {
 		}
 
 		b := &remoteBackend{
-			config:  &Config{Launch: Settings{Model: "anthropic/claude-sonnet-4"}},
+			config:  &appconfig.Config{Launch: appconfig.Settings{Model: "anthropic/claude-sonnet-4"}},
 			workers: map[string]*remoteWorker{},
 			reachFn: func(context.Context, control.Bootstrap) (*control.Reached, error) {
 				return &control.Reached{Client: newClient()}, nil

@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnui"
 	"maps"
 	"slices"
 	"sort"
@@ -31,7 +32,7 @@ type displayTool struct {
 	key                 string
 	call                messages.ChatMessageToolCall
 	available, complete bool
-	pres                toolPresentation
+	pres                turnui.ToolPresentation
 	started             time.Time
 	duration            time.Duration
 	version             uint64
@@ -52,7 +53,7 @@ func displayToolKey(call messages.ChatMessageToolCall, ordinal int) string {
 
 func (s *displayCatalog) startTool(call messages.ChatMessageToolCall) string {
 	key := displayToolKey(call, len(s.tools)+1)
-	s.tools = append(s.tools, displayTool{key: key, call: call, pres: toolPresentation{outcome: toolOutcomeRunning}, started: time.Now(), version: 1})
+	s.tools = append(s.tools, displayTool{key: key, call: call, pres: turnui.ToolPresentation{Outcome: turnui.ToolOutcomeRunning}, started: time.Now(), version: 1})
 	s.version++
 	if s.statsValid {
 		s.statsVersion = s.version
@@ -85,7 +86,7 @@ func (s *displayCatalog) ensureTool(call messages.ChatMessageToolCall) *displayT
 	return &s.tools[len(s.tools)-1]
 }
 
-func (s *displayCatalog) noteToolChanges(prev, next *fileChanges) {
+func (s *displayCatalog) noteToolChanges(prev, next *turnui.FileChanges) {
 	if !s.statsValid {
 		return
 	}
@@ -94,20 +95,20 @@ func (s *displayCatalog) noteToolChanges(prev, next *fileChanges) {
 		s.statsLen = len(s.tools)
 		return
 	}
-	if prev != nil && prev.tracked {
+	if prev != nil && prev.Tracked {
 		s.statsValid = false
 		s.statsSeen = nil
 		return
 	}
-	if next != nil && next.tracked {
-		for _, ch := range next.changes {
-			s.statsAdds += ch.additions
-			s.statsDels += ch.deletions
+	if next != nil && next.Tracked {
+		for _, ch := range next.Changes {
+			s.statsAdds += ch.Additions
+			s.statsDels += ch.Deletions
 			if s.statsSeen == nil {
 				s.statsSeen = make(map[string]struct{}, 8)
 			}
-			if _, ok := s.statsSeen[ch.path]; !ok {
-				s.statsSeen[ch.path] = struct{}{}
+			if _, ok := s.statsSeen[ch.Path]; !ok {
+				s.statsSeen[ch.Path] = struct{}{}
 				s.statsFiles++
 			}
 		}
@@ -118,30 +119,30 @@ func (s *displayCatalog) noteToolChanges(prev, next *fileChanges) {
 
 func (s *displayCatalog) finishTool(call messages.ChatMessageToolCall, result string, duration time.Duration, err error) {
 	t := s.ensureTool(call)
-	prev := t.pres.changes
+	prev := t.pres.Changes
 	t.complete, t.available, t.duration = true, true, duration
-	t.pres = newToolPresentation(toolPresentationInput{call: call, result: liveToolResult(call, result, err), err: err, duration: duration, complete: true})
+	t.pres = turnui.NewToolPresentation(turnui.ToolPresentationInput{Call: call, Result: turnui.LiveToolResult(call, result, err), Err: err, Duration: duration, Complete: true})
 	t.version++
 	s.version++
-	s.noteToolChanges(prev, t.pres.changes)
+	s.noteToolChanges(prev, t.pres.Changes)
 }
 
 func (s *displayCatalog) setResult(call messages.ChatMessageToolCall, result messages.ChatMessage) {
 	t := s.ensureTool(call)
-	prev := t.pres.changes
+	prev := t.pres.Changes
 	t.available, t.complete = true, true
 	// The durable result settles a call finishTool never saw; a call that
 	// finished keeps its outcome and gains what the result reports changed.
-	next := newToolPresentation(toolPresentationInput{call: call, result: result, duration: t.duration, complete: true})
-	switch t.pres.outcome {
-	case toolOutcomeRunning, toolOutcomeUnknown:
+	next := turnui.NewToolPresentation(turnui.ToolPresentationInput{Call: call, Result: result, Duration: t.duration, Complete: true})
+	switch t.pres.Outcome {
+	case turnui.ToolOutcomeRunning, turnui.ToolOutcomeUnknown:
 		t.pres = next
-	case toolOutcomeOK:
-		t.pres.changes, t.pres.counts = next.changes, next.counts
+	case turnui.ToolOutcomeOK:
+		t.pres.Changes, t.pres.Counts = next.Changes, next.Counts
 	}
 	t.version++
 	s.version++
-	s.noteToolChanges(prev, t.pres.changes)
+	s.noteToolChanges(prev, t.pres.Changes)
 }
 
 func (s *displayCatalog) thoughtKey(key *string) {
@@ -198,7 +199,7 @@ func (m *replModel) projectDisplayCatalog(history []messages.ChatMessage, source
 				source.startTool(call)
 				t := &source.tools[len(source.tools)-1]
 				if !live {
-					t.complete, t.pres, t.started = true, toolPresentation{}, time.Time{}
+					t.complete, t.pres, t.started = true, turnui.ToolPresentation{}, time.Time{}
 				}
 			}
 		case messages.MessageRoleTool:
@@ -235,7 +236,7 @@ func (m *replModel) projectDisplayCatalog(history []messages.ChatMessage, source
 					used[pick] = true
 				}
 				if call.Denied {
-					t.pres = toolPresentation{outcome: toolOutcomeDenied}
+					t.pres = turnui.ToolPresentation{Outcome: turnui.ToolOutcomeDenied}
 				}
 				ordered = append(ordered, t)
 			}

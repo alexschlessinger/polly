@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
 	"strings"
 	"testing"
 
@@ -29,7 +30,7 @@ func TestAPanelTheUserDockedOpensDocked(t *testing.T) {
 		r.model.mu.Unlock()
 	}
 	saved := func() string {
-		value, _ := userConfigValue(envVarPanes)
+		value, _ := appconfig.UserConfigValue(envVarPanes)
 		return value
 	}
 
@@ -132,7 +133,7 @@ func TestAPaneClosedInTheHostIsNotOneTheUserFloated(t *testing.T) {
 		r.model.mu.Unlock()
 	}
 	saved := func() string {
-		value, _ := userConfigValue(envVarPanes)
+		value, _ := appconfig.UserConfigValue(envVarPanes)
 		return value
 	}
 	todo()

@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnui"
 	"io"
 	"os"
 	"strings"
@@ -481,7 +482,7 @@ func (ui *lineTurnUI) activityToolsLocked(scope string, calls []messages.ChatMes
 		} else if child := a.scopes[scope]; child != nil {
 			if !agent {
 				child.launch.tools++
-				child.launch.liveDetail = "running " + toolDisplayName(call.Name)
+				child.launch.liveDetail = "running " + turnui.ToolDisplayName(call.Name)
 			}
 		}
 		a.active = append(a.active, item)
@@ -489,9 +490,9 @@ func (ui *lineTurnUI) activityToolsLocked(scope string, calls []messages.ChatMes
 }
 
 func (ui *lineTurnUI) activityToolEndLocked(scope, prefix string, call messages.ChatMessageToolCall, result string, duration time.Duration, err error) {
-	pres := newToolPresentation(toolPresentationInput{call: call, result: liveToolResult(call, result, err), err: err, duration: duration, complete: true})
+	pres := turnui.NewToolPresentation(turnui.ToolPresentationInput{Call: call, Result: turnui.LiveToolResult(call, result, err), Err: err, Duration: duration, Complete: true})
 	if a := ui.activity; a != nil {
-		denied := toolWasDenied(result)
+		denied := turnui.ToolWasDenied(result)
 		for i, item := range a.active {
 			if item.scope != scope || item.id != call.ID {
 				continue
@@ -519,7 +520,7 @@ func (ui *lineTurnUI) activityToolEndLocked(scope, prefix string, call messages.
 			child.launch.liveDetail = ""
 			for _, item := range a.active {
 				if item.scope == scope && !item.agent {
-					child.launch.liveDetail = "running " + toolDisplayName(item.name)
+					child.launch.liveDetail = "running " + turnui.ToolDisplayName(item.name)
 					break
 				}
 			}
@@ -529,10 +530,10 @@ func (ui *lineTurnUI) activityToolEndLocked(scope, prefix string, call messages.
 	// child tool errors off the parent's live notice too: workers routinely
 	// probe or retry internally and finish cleanly, while real worker failures
 	// surface in the agent summary.
-	if pres.outcome != toolOutcomeOK && (ui.interactive || scope == "") {
+	if pres.Outcome != turnui.ToolOutcomeOK && (ui.interactive || scope == "") {
 		ui.activitySegmentsLocked("  ",
-			statusSegment{text: "✗ " + prefix + toolDisplayName(call.Name), alert: true},
-			statusSegment{text: pres.meta()},
+			statusSegment{text: "✗ " + prefix + turnui.ToolDisplayName(call.Name), alert: true},
+			statusSegment{text: pres.Meta()},
 		)
 	}
 }
@@ -642,12 +643,12 @@ type lineChildActivity struct {
 }
 
 var (
-	_ childActivityHost  = (*lineTurnUI)(nil)
-	_ memberActivityHost = (*lineTurnUI)(nil)
-	_ childActivity      = (*lineChildActivity)(nil)
+	_ turnui.ChildActivityHost  = (*lineTurnUI)(nil)
+	_ turnui.MemberActivityHost = (*lineTurnUI)(nil)
+	_ turnui.ChildActivity      = (*lineChildActivity)(nil)
 )
 
-func (ui *lineTurnUI) childActivity(call messages.ChatMessageToolCall) childActivity {
+func (ui *lineTurnUI) ChildActivity(call messages.ChatMessageToolCall) turnui.ChildActivity {
 	c := ui.newChildActivity("", call)
 	if c == nil {
 		return nil
@@ -655,7 +656,7 @@ func (ui *lineTurnUI) childActivity(call messages.ChatMessageToolCall) childActi
 	return c
 }
 
-func (c *lineChildActivity) childActivity(call messages.ChatMessageToolCall) childActivity {
+func (c *lineChildActivity) ChildActivity(call messages.ChatMessageToolCall) turnui.ChildActivity {
 	if c == nil || c.ui == nil {
 		return nil
 	}
@@ -666,7 +667,7 @@ func (c *lineChildActivity) childActivity(call messages.ChatMessageToolCall) chi
 	return child
 }
 
-func (ui *lineTurnUI) memberActivity(call messages.ChatMessageToolCall, memberID, label string) childActivity {
+func (ui *lineTurnUI) MemberActivity(call messages.ChatMessageToolCall, memberID, label string) turnui.ChildActivity {
 	ui.toolMu.Lock()
 	defer ui.toolMu.Unlock()
 	a := ui.activity
@@ -740,7 +741,7 @@ func (ui *lineTurnUI) memberActivity(call messages.ChatMessageToolCall, memberID
 	return c
 }
 
-func (ui *lineTurnUI) finishMember(memberID, status string) {
+func (ui *lineTurnUI) FinishMember(memberID, status string) {
 	ui.toolMu.Lock()
 	defer ui.toolMu.Unlock()
 	a := ui.activity
@@ -860,7 +861,7 @@ func (c *lineChildActivity) stateLocked(state turnfmt.State, name string) {
 	}
 }
 
-func (c *lineChildActivity) phase(state turnfmt.State) {
+func (c *lineChildActivity) Phase(state turnfmt.State) {
 	c.ui.toolMu.Lock()
 	defer c.ui.toolMu.Unlock()
 	if c.ui.activity.stopped {
@@ -870,7 +871,7 @@ func (c *lineChildActivity) phase(state turnfmt.State) {
 	c.ui.renderActivityLocked()
 }
 
-func (c *lineChildActivity) retry(event llm.RetryEvent) {
+func (c *lineChildActivity) Retry(event llm.RetryEvent) {
 	c.ui.toolMu.Lock()
 	defer c.ui.toolMu.Unlock()
 	if c.ui.activity.stopped || c.completed {
@@ -885,7 +886,7 @@ func (c *lineChildActivity) retry(event llm.RetryEvent) {
 	c.ui.renderActivityLocked()
 }
 
-func (c *lineChildActivity) warning(text string) {
+func (c *lineChildActivity) Warning(text string) {
 	c.ui.toolMu.Lock()
 	defer c.ui.toolMu.Unlock()
 	if c.ui.activity.stopped || c.completed {
@@ -895,7 +896,7 @@ func (c *lineChildActivity) warning(text string) {
 	c.ui.renderActivityLocked()
 }
 
-func (c *lineChildActivity) usage(in, out int) {
+func (c *lineChildActivity) Usage(in, out int) {
 	c.ui.toolMu.Lock()
 	defer c.ui.toolMu.Unlock()
 	if c.ui.activity.stopped || c.completed {
@@ -908,7 +909,7 @@ func (c *lineChildActivity) usage(in, out int) {
 	c.in, c.out = in, out
 }
 
-func (c *lineChildActivity) complete(completion turnfmt.Completion) {
+func (c *lineChildActivity) Complete(completion turnfmt.Completion) {
 	c.ui.toolMu.Lock()
 	defer c.ui.toolMu.Unlock()
 	if c.ui.activity.stopped || c.completed {
@@ -937,7 +938,7 @@ func (a *lineActivity) runningIn(scope string) int {
 	return running
 }
 
-func (c *lineChildActivity) tools(calls []messages.ChatMessageToolCall) {
+func (c *lineChildActivity) Tools(calls []messages.ChatMessageToolCall) {
 	c.ui.toolMu.Lock()
 	defer c.ui.toolMu.Unlock()
 	if c.completed || c.ui.activity == nil || c.ui.activity.stopped {
@@ -950,7 +951,7 @@ func (c *lineChildActivity) tools(calls []messages.ChatMessageToolCall) {
 	c.ui.renderActivityLocked()
 }
 
-func (c *lineChildActivity) toolEnd(call messages.ChatMessageToolCall, result string, duration time.Duration, err error) {
+func (c *lineChildActivity) ToolEnd(call messages.ChatMessageToolCall, result string, duration time.Duration, err error) {
 	c.ui.toolMu.Lock()
 	defer c.ui.toolMu.Unlock()
 	if c.completed || c.ui.activity == nil || c.ui.activity.stopped {
@@ -963,7 +964,7 @@ func (c *lineChildActivity) toolEnd(call messages.ChatMessageToolCall, result st
 	c.ui.renderActivityLocked()
 }
 
-func (c *lineChildActivity) media(images []style.Image) {
+func (c *lineChildActivity) Media(images []style.Image) {
 	c.ui.toolMu.Lock()
 	defer c.ui.toolMu.Unlock()
 	if c.completed || c.ui.activity == nil || c.ui.activity.stopped {
@@ -1009,7 +1010,7 @@ func (ui *lineTurnUI) finishActivityLocked() {
 			prefix = child.prefix
 		}
 		ui.activitySegmentsLocked("  ",
-			statusSegment{text: "✗ " + prefix + toolDisplayName(item.name), alert: true},
+			statusSegment{text: "✗ " + prefix + turnui.ToolDisplayName(item.name), alert: true},
 			statusSegment{text: "unfinished"},
 		)
 	}

@@ -5,6 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/host"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnui"
 	"io"
 	"os"
 	"strings"
@@ -44,7 +47,7 @@ func savedTurnAudits(t *testing.T, session sessions.Session) []messages.TurnAudi
 // with a short explicit retry policy and an optional cancellation observer.
 func runAuditedTestTurn(t *testing.T, ctx context.Context, state *conversationState, reuse bool, onRetry func(llm.RetryEvent)) error {
 	t.Helper()
-	config := &Config{}
+	config := &appconfig.Config{}
 	ui := newLineTurnUI(config, nil)
 	ui.writer, ui.errWriter = io.Discard, io.Discard
 	execution := &turnExecution{ctx: ctx, config: config, state: state, settings: &state.settings, turnUI: ui, reuseUser: reuse, audit: newTurnAudit()}
@@ -109,7 +112,7 @@ func TestTurnAuditKeepsFailedInputRetryReusable(t *testing.T) {
 	state, session := newInterruptedTurnState(t, model, nil)
 	for i := 0; i < 2; i++ {
 		err := runAuditedTestTurn(t, context.Background(), state, i > 0, nil)
-		if err == nil || turnProgressSaved(err) {
+		if err == nil || turnui.TurnProgressSaved(err) {
 			t.Fatalf("input-only failure claimed generated progress: %v", err)
 		}
 	}
@@ -151,7 +154,7 @@ func TestTurnAuditCancellationOrigins(t *testing.T) {
 		{errors.New("custom caller cancellation"), "external_context_unknown"},
 		{context.DeadlineExceeded, "context_deadline"},
 		{errInteractiveTurnStopped, "interactive_stop"},
-		{&shutdownSignal{signal: os.Interrupt}, "process_signal"},
+		{&host.ShutdownSignal{Signal: os.Interrupt}, "process_signal"},
 		{sessions.ErrSessionLeaseLost, "session_lease_lost"},
 		{sessions.ErrStoreClosed, "session_store_closed"},
 	} {
@@ -206,7 +209,7 @@ func TestTurnAuditRootCancellationWinsOverRequestTimeout(t *testing.T) {
 		want  string
 	}{
 		{errInteractiveTurnStopped, "interactive_stop"},
-		{&shutdownSignal{signal: os.Interrupt}, "process_signal"},
+		{&host.ShutdownSignal{Signal: os.Interrupt}, "process_signal"},
 		{sessions.ErrSessionLeaseLost, "session_lease_lost"},
 		{sessions.ErrStoreClosed, "session_store_closed"},
 		{context.DeadlineExceeded, "context_deadline"},
@@ -244,7 +247,7 @@ func TestTurnAuditRootCancellationWinsOverRequestTimeout(t *testing.T) {
 
 func TestTurnAuditRespectsDetachedPersistenceGate(t *testing.T) {
 	state, session := newInterruptedTurnState(t, &scriptedStreamLLM{}, nil)
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	r.model.turnID = 2
 	execution := &turnExecution{ctx: context.Background(), state: state, audit: newTurnAudit(), inputPersisted: true,
 		turnUI: &gotuiTurnUI{repl: r, model: r.model, config: r.config, turnID: 1}}
@@ -258,7 +261,7 @@ func TestTurnAuditRespectsDetachedPersistenceGate(t *testing.T) {
 
 func TestTurnAuditRechecksDetachAfterMetadataPersistence(t *testing.T) {
 	state, session := newInterruptedTurnState(t, &scriptedStreamLLM{}, nil)
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	r.model.turnID = 1
 	state.skillRuntime, state.skillSources = &tools.SkillRuntime{}, []string{"test-source"}
 	state.session = &auditMetadataSession{Session: session, beforeSet: func() {
@@ -294,7 +297,7 @@ func TestTurnAuditSequenceFenceRejectsInterveningTurn(t *testing.T) {
 	state.session = &auditSequenceSession{Session: session, CoordinationSession: session.(sessions.CoordinationSession), beforeUpdate: func() error {
 		return session.AddMessage(context.Background(), newInput)
 	}}
-	execution := &turnExecution{ctx: context.Background(), state: state, audit: newTurnAudit(), inputPersisted: true, turnUI: newLineTurnUI(&Config{}, nil)}
+	execution := &turnExecution{ctx: context.Background(), state: state, audit: newTurnAudit(), inputPersisted: true, turnUI: newLineTurnUI(&appconfig.Config{}, nil)}
 	if err := execution.settlePersistence(nil, errors.New("old failure")); err == nil || !strings.Contains(err.Error(), "checkpoint sequence changed") {
 		t.Fatalf("intervening append was not fenced: %v", err)
 	}
@@ -328,12 +331,12 @@ func TestRootTurnAuditRecordsCancellationDuringTool(t *testing.T) {
 		return "completed before cancellation", nil
 	}}
 	state, session := newInterruptedTurnState(t, model, probe)
-	config := &Config{}
+	config := &appconfig.Config{}
 	ui := newLineTurnUI(config, nil)
 	ui.writer, ui.errWriter = io.Discard, io.Discard
 	_, err := executeTurnWithUserMessage(ctx, config, state, messages.ChatMessage{Role: messages.MessageRoleUser, Content: "probe"}, nil, nil, ui, false)
 	audits := savedTurnAudits(t, session)
-	if !errors.Is(err, errInteractiveTurnStopped) || !turnProgressSaved(err) || len(audits) != 1 || audits[0].InterruptionOrigin != "interactive_stop" || audits[0].Status != "interrupted" || len(audits[0].Attempts) != 1 || audits[0].Attempts[0].Error != "" {
+	if !errors.Is(err, errInteractiveTurnStopped) || !turnui.TurnProgressSaved(err) || len(audits) != 1 || audits[0].InterruptionOrigin != "interactive_stop" || audits[0].Status != "interrupted" || len(audits[0].Attempts) != 1 || audits[0].Attempts[0].Error != "" {
 		t.Fatalf("tool cancellation err=%v audit=%+v", err, audits)
 	}
 	history := testSessionHistory(t, session)

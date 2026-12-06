@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -35,7 +36,7 @@ func TestSessionStoragePolicyPrecedesToolLoading(t *testing.T) {
 		return passthroughSandbox{}, nil
 	}
 	t.Cleanup(func() { newSandbox = original })
-	opts, probe, _, err := sandboxRegistryOptionsWithWarnings(&Config{SandboxPreset: "base"}, nil, nil, nil, paths...)
+	opts, probe, _, err := sandboxRegistryOptionsWithWarnings(&appconfig.Config{SandboxPreset: "base"}, nil, nil, nil, paths...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -89,7 +90,7 @@ func TestPrivateStorageDeniedToShellAndMCP(t *testing.T) {
 	}
 	// Expose the fixture workspace through Linux's private /tmp while keeping
 	// the database and sidecars explicitly denied inside that workspace.
-	opts, probe, _, err := sandboxRegistryOptionsWithWarnings(&Config{SandboxPreset: "workspace"}, nil, nil, nil, paths...)
+	opts, probe, _, err := sandboxRegistryOptionsWithWarnings(&appconfig.Config{SandboxPreset: "workspace"}, nil, nil, nil, paths...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -202,7 +203,7 @@ func TestStoragePolicyIncludesCanonicalPromotionAndSidecars(t *testing.T) {
 			t.Fatal("missing promotion exclusion")
 		}
 	}
-	opts, probe, _, err := sandboxRegistryOptionsWithWarnings(&Config{NoSandbox: true}, nil, nil, nil, paths...)
+	opts, probe, _, err := sandboxRegistryOptionsWithWarnings(&appconfig.Config{NoSandbox: true}, nil, nil, nil, paths...)
 	if err != nil || probe != nil {
 		t.Fatal("explicit unsafe semantics changed")
 	}
@@ -229,7 +230,7 @@ func TestOpenedSandboxGrantsStoredAndFlaggedExtraReadDirs(t *testing.T) {
 
 	// --add-dir widens a sandbox rather than asking for one, so this launch
 	// names a preset: with no sandbox every path is readable already.
-	config, cmd := parseEnvTestConfig(t, "--sandbox", defaultSandboxPreset, "--add-dir", "/opt")
+	config, cmd := parseEnvTestConfig(t, "--sandbox", appconfig.DefaultSandboxPreset, "--add-dir", "/opt")
 	store := testOpenMemoryStore(t, nil)
 	session := testAcquireSession(t, store, "stored")
 	if err := updateMetadata(context.Background(), session, func(md *sessions.Metadata) {
@@ -242,7 +243,7 @@ func TestOpenedSandboxGrantsStoredAndFlaggedExtraReadDirs(t *testing.T) {
 		t.Fatal(err)
 	}
 	opener := &conversationOpener{config: config, sessionStore: store, cmd: cmd}
-	state, err := opener.open(context.Background(), "stored", Settings{}, false)
+	state, err := opener.open(context.Background(), "stored", appconfig.Settings{}, false)
 	if err != nil {
 		t.Fatal(err)
 	}

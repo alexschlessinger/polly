@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
 	"os"
 	"slices"
 	"strings"
@@ -57,7 +58,7 @@ func (h *paneHost) panelWindows() []*satellitePane {
 func loadDockedPanels() map[floatKind]bool {
 	value, ok := os.LookupEnv(envVarPanes)
 	if !ok {
-		value, _ = userConfigValue(envVarPanes)
+		value, _ = appconfig.UserConfigValue(envVarPanes)
 	}
 	docks := map[floatKind]bool{}
 	for _, name := range strings.Split(value, ",") {
@@ -81,11 +82,11 @@ func saveDockedPanels(docks map[floatKind]bool) error {
 		}
 	}
 	slices.Sort(names)
-	path, err := userConfigPath()
+	path, err := appconfig.UserConfigPath()
 	if err != nil {
 		return err
 	}
-	return writeUserConfig(path, map[string]string{envVarPanes: strings.Join(names, ",")})
+	return appconfig.WriteUserConfig(path, map[string]string{envVarPanes: strings.Join(names, ",")})
 }
 
 // hostWindow asks the host for p's window, running argv: a pane of the tab

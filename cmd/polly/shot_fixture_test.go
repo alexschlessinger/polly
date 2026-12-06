@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
 	"io"
 	"os"
 	"path/filepath"
@@ -28,19 +29,19 @@ func writeShotFixture(t *testing.T, name, body string) string {
 func TestLoadShotFixturePointsTheLaunchAtTheReplayModel(t *testing.T) {
 	path := writeShotFixture(t, "demo.json", `{"sessions": [{"name": "seeded", "launch": true}, {"name": "other"}], "turns": [{"steps": [{"content": "x", "mark": "m"}, {"gate": "g"}]}]}`)
 	defer replay.Uninstall("demo")
-	config := &Config{ShotScript: "-", ShotFixture: path}
+	config := &appconfig.Config{ShotScript: "-", ShotFixture: path}
 	config.Launch.Model, config.Launch.ModelHost = "openrouter/x", "host"
-	launch, err := loadShotFixture(config)
+	loaded, err := loadShotFixture(config)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if launch != "seeded" {
-		t.Fatalf("launch = %q, want the session marked launch", launch)
+	if loaded.launch != "seeded" {
+		t.Fatalf("launch = %q, want the session marked launch", loaded.launch)
 	}
 	if config.Launch.Model != "replay/demo" || config.Launch.ModelHost != "" {
 		t.Fatalf("launch model = %q host %q", config.Launch.Model, config.Launch.ModelHost)
 	}
-	if config.shotFixture == nil || config.shotBus == nil {
+	if loaded.fixture == nil || loaded.bus == nil {
 		t.Fatal("the loaded fixture and its bus were not kept")
 	}
 
@@ -49,7 +50,7 @@ func TestLoadShotFixturePointsTheLaunchAtTheReplayModel(t *testing.T) {
 	if err := os.WriteFile(script, []byte(":release g\n:at m 2\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	run, err := loadHeadlessRun(script, 80, 24, config.shotFixture, config.shotBus)
+	run, err := loadHeadlessRun(script, 80, 24, loaded.fixture, loaded.bus)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -63,7 +64,7 @@ func TestLoadShotFixturePointsTheLaunchAtTheReplayModel(t *testing.T) {
 		if err := os.WriteFile(script, []byte(tc.line+"\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := loadHeadlessRun(script, 80, 24, config.shotFixture, config.shotBus); err == nil || !strings.Contains(err.Error(), tc.want) {
+		if _, err := loadHeadlessRun(script, 80, 24, loaded.fixture, loaded.bus); err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("%s: err = %v, want %q", tc.line, err, tc.want)
 		}
 	}
@@ -101,13 +102,13 @@ func TestLoadShotFixtureRefusesConflictingFlags(t *testing.T) {
 	defer replay.Uninstall("demo")
 	for _, tc := range []struct {
 		name   string
-		config Config
+		config appconfig.Config
 		want   string
 	}{
-		{"no script", Config{ShotFixture: path}, "--shot-script"},
-		{"context", Config{ShotScript: "-", ShotFixture: path, ContextID: "x"}, "drop --context"},
-		{"last", Config{ShotScript: "-", ShotFixture: path, UseLastContext: true}, "drop --context"},
-		{"missing file", Config{ShotScript: "-", ShotFixture: filepath.Join(t.TempDir(), "none.json")}, "read shot fixture"},
+		{"no script", appconfig.Config{ShotFixture: path}, "--shot-script"},
+		{"context", appconfig.Config{ShotScript: "-", ShotFixture: path, ContextID: "x"}, "drop --context"},
+		{"last", appconfig.Config{ShotScript: "-", ShotFixture: path, UseLastContext: true}, "drop --context"},
+		{"missing file", appconfig.Config{ShotScript: "-", ShotFixture: filepath.Join(t.TempDir(), "none.json")}, "read shot fixture"},
 	} {
 		config := tc.config
 		if _, err := loadShotFixture(&config); err == nil || !strings.Contains(err.Error(), tc.want) {
@@ -125,7 +126,7 @@ func TestSeedShotFixtureWritesSessionsInOrder(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	config := &Config{shotFixture: fixture}
+	config := &appconfig.Config{}
 	config.Launch.Model = "replay/demo"
 	store := testOpenMemoryStore(t, nil)
 	ctx := context.Background()
@@ -137,7 +138,7 @@ func TestSeedShotFixtureWritesSessionsInOrder(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := seedShotFixture(ctx, store, config); err != nil {
+	if err := seedShotFixture(ctx, store, config, fixture); err != nil {
 		t.Fatal(err)
 	}
 	root, err := store.GetMetadata(ctx, "root")
@@ -190,10 +191,10 @@ func TestSeedShotFixtureReplacesTheModelOnlyWhenTurnsPlay(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		config := &Config{shotFixture: fixture}
+		config := &appconfig.Config{}
 		config.Launch.Model = "replay/demo"
 		store := testOpenMemoryStore(t, nil)
-		if err := seedShotFixture(context.Background(), store, config); err != nil {
+		if err := seedShotFixture(context.Background(), store, config, fixture); err != nil {
 			t.Fatal(err)
 		}
 		md, err := store.GetMetadata(context.Background(), "s")
@@ -220,11 +221,11 @@ func TestExportShotFixtureRoundTripsSeededSessions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	config := &Config{shotFixture: fixture}
+	config := &appconfig.Config{}
 	config.Launch.Model = "anthropic/real"
 	store := testOpenMemoryStore(t, nil)
 	ctx := context.Background()
-	if err := seedShotFixture(ctx, store, config); err != nil {
+	if err := seedShotFixture(ctx, store, config, fixture); err != nil {
 		t.Fatal(err)
 	}
 
@@ -325,10 +326,10 @@ func TestExportShotFixtureCarriesArtifactsOnRequest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	config := &Config{shotFixture: fixture}
+	config := &appconfig.Config{}
 	config.Launch.Model = "replay/demo"
 	other := testOpenMemoryStore(t, nil)
-	if err := seedShotFixture(ctx, other, config); err != nil {
+	if err := seedShotFixture(ctx, other, config, fixture); err != nil {
 		t.Fatal(err)
 	}
 	seeded := testAcquireSession(t, other, "pictures")

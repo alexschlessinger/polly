@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
 	"image"
 	"strings"
 	"testing"
@@ -16,7 +17,7 @@ func TestCollapsedActivityHandoffUsesBatchIdentity(t *testing.T) {
 	withDisplayTTY(t)
 	t.Setenv("NO_COLOR", "")
 	const width = 100
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	m := r.model
 	m.affordances.enabled = true
 	m.beginTurn("inspect")
@@ -83,7 +84,7 @@ func TestCollapsedActivityHoldsLabelAndCatchesUp(t *testing.T) {
 	withDisplayTTY(t)
 	t.Setenv("NO_COLOR", "1")
 	const width = 80
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	m := r.model
 	m.beginTurn("inspect")
 	tui := &gotuiTurnUI{repl: r, model: m, config: r.config, turnID: m.turnID}
@@ -126,7 +127,7 @@ func TestCollapsedActivityHoldsLabelAndCatchesUp(t *testing.T) {
 func TestCollapsedActivityDoesNotHoldBackFailure(t *testing.T) {
 	withDisplayTTY(t)
 	const width = 80
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	m := r.model
 	m.beginTurn("test")
 	tui := &gotuiTurnUI{repl: r, model: m, config: r.config, turnID: m.turnID}
@@ -167,7 +168,7 @@ func TestActivityHandoffFrameChangesOnlyInkAndRestoresIt(t *testing.T) {
 func TestCollapsedActivityKeepsFailureAfterAdvancing(t *testing.T) {
 	withDisplayTTY(t)
 	const width = 80
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	m := r.model
 	m.beginTurn("inspect")
 	tui := &gotuiTurnUI{repl: r, model: m, config: r.config, turnID: m.turnID}

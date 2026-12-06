@@ -1,6 +1,7 @@
 package main
 
 import (
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,7 +13,7 @@ func TestThemePickerSaveFailureDistinguishesAppliedFromSaved(t *testing.T) {
 	home := themeTestHome(t)
 	r, _ := chromeTestREPL(t)
 	// A directory at the config path refuses persistence without blocking the UI switch.
-	if err := os.MkdirAll(filepath.Join(home, userConfigDirName, userConfigFileName), 0o700); err != nil {
+	if err := os.MkdirAll(filepath.Join(home, appconfig.UserConfigDirName, appconfig.UserConfigFileName), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	got := strings.Join(r.switchTheme("amber-parrot"), "\n")

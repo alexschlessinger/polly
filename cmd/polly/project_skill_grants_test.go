@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
 	"os"
 	"path/filepath"
 	"strings"
@@ -10,7 +11,7 @@ import (
 	"github.com/alexschlessinger/pollytool/tools/sandbox"
 )
 
-func projectSkillGrantFixture(t *testing.T) (home, repo, root string, config *Config) {
+func projectSkillGrantFixture(t *testing.T) (home, repo, root string, config *appconfig.Config) {
 	t.Helper()
 	home, err := filepath.EvalSymlinks(skillDiscoveryHome(t))
 	if err != nil {
@@ -28,7 +29,7 @@ func projectSkillGrantFixture(t *testing.T) (home, repo, root string, config *Co
 		t.Fatal(err)
 	}
 	t.Chdir(cwd)
-	return home, repo, root, &Config{SandboxPreset: "base+private-home", Quiet: true}
+	return home, repo, root, &appconfig.Config{SandboxPreset: "base+private-home", Quiet: true}
 }
 
 func retargetProjectSkill(t *testing.T, root, target string) {
@@ -167,7 +168,7 @@ func TestProjectSkillGrantsRetainEmptyProvenance(t *testing.T) {
 	root := filepath.Join(repo, ".agents", "skills", "demo")
 	createSkillWithScript(t, filepath.Dir(root), "demo")
 	t.Chdir(repo)
-	config := &Config{SandboxPreset: "base+private-home", Quiet: true}
+	config := &appconfig.Config{SandboxPreset: "base+private-home", Quiet: true}
 	result, err := loadSkillCatalog(config, nil, nil)
 	if err != nil {
 		t.Fatal(err)

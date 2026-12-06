@@ -2,6 +2,8 @@ package main
 
 import (
 	"fmt"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnui"
 	"slices"
 	"strings"
 	"time"
@@ -72,7 +74,7 @@ type sessionStatus struct {
 		adds  int
 		dels  int
 		files int
-		ws    *fileChanges
+		ws    *turnui.FileChanges
 	}
 
 	rowCache statusRowCache
@@ -105,7 +107,7 @@ type statusRowCache struct {
 	contextField  statusSessionPlacement
 }
 
-func newSessionStatus(settings *Settings, contextName string, toolCount, skillCount int) sessionStatus {
+func newSessionStatus(settings *appconfig.Settings, contextName string, toolCount, skillCount int) sessionStatus {
 	s := sessionStatus{
 		modelName:   settings.Model,
 		contextName: contextName,
@@ -257,15 +259,15 @@ func (m *replModel) statusRow(width int) string {
 			m.status.changesStyled = style.Styled(m.status.changes, "muted", "")
 		}
 		if m.workspaceChanges != nil {
-			partial := m.workspaceChanges.omitted > 0
-			for _, c := range m.workspaceChanges.changes {
-				partial = partial || c.countsUnknown
+			partial := m.workspaceChanges.Omitted > 0
+			for _, c := range m.workspaceChanges.Changes {
+				partial = partial || c.CountsUnknown
 			}
 			if partial {
 				m.status.changes += " · partial"
 				m.status.changesStyled += style.Styled(" · partial", "muted", "")
 			}
-			if !m.workspaceChanges.tracked {
+			if !m.workspaceChanges.Tracked {
 				m.status.changes = "changes unavailable"
 				m.status.changesStyled = style.Styled(m.status.changes, "muted", "")
 			}
@@ -566,7 +568,7 @@ func (m *replModel) frameProgramStatus() termfx.ProgramStatusSnapshot {
 		root.Kind = "permission"
 		msg := "Approval needed"
 		if len(m.approval.calls) > 0 {
-			msg = "Approve " + toolLabel(m.approval.calls[0])
+			msg = "Approve " + turnui.ToolLabel(m.approval.calls[0])
 		}
 		root.Msg = msg
 	case m.modal != nil && m.modal.ask != nil:
@@ -688,8 +690,8 @@ func (m *replModel) takeNotices() []string {
 func (r *managedREPL) refreshStatusSpeed() {
 	// Metadata can arrive after the session's first frame. Resolve at paint
 	// time so the label follows the current route and cached catalog.
-	env := settingContext{config: r.config, session: r.state.settingSession()}
-	name, usable, _ := paidSpeed(env, r.sessionSettings())
+	env := appconfig.SettingContext{Config: r.config, Session: r.state.settingSession()}
+	name, usable, _ := appconfig.PaidSpeed(env, r.sessionSettings())
 	r.model.status.modelSpeed = ""
 	if usable {
 		r.model.status.modelSpeed = name

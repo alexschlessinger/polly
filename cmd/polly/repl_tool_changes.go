@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnui"
 	"strconv"
 	"strings"
 
@@ -11,11 +12,11 @@ import (
 	rw "github.com/mattn/go-runewidth"
 )
 
-func (m *replModel) setWorkspaceChanges(changes *fileChanges) {
+func (m *replModel) setWorkspaceChanges(changes *turnui.FileChanges) {
 	if changes == nil {
 		return
 	}
-	if m.workspaceChanges != nil && !changes.observedAt.IsZero() && !changes.observedAt.After(m.workspaceChanges.observedAt) {
+	if m.workspaceChanges != nil && !changes.ObservedAt.IsZero() && !changes.ObservedAt.After(m.workspaceChanges.ObservedAt) {
 		return
 	}
 	m.workspaceChanges = changes
@@ -42,45 +43,11 @@ func (m *replModel) changeStats() (additions, deletions, files int) {
 		}
 		return c.statsAdds, c.statsDels, c.statsFiles
 	}
-	if !m.workspaceChanges.tracked {
+	if !m.workspaceChanges.Tracked {
 		return 0, 0, 0
 	}
-	additions, deletions = m.workspaceChanges.totals()
-	return additions, deletions, len(m.workspaceChanges.changes)
-}
-
-// countText is the plain change summary for a tool row: "+3 −1", "new +12",
-// "deleted −4", "binary", or "" when nothing is known. Line mode prints it
-// as is; the TUI colors it with styledChangeCounts.
-func (c *fileChanges) countText() string {
-	if c == nil || !c.tracked {
-		return ""
-	}
-	var parts []string
-	if one := c.single(); one != nil {
-		switch {
-		case one.binary:
-			parts = append(parts, "binary")
-		case one.kind == "created":
-			parts = append(parts, "new")
-		case one.kind == "deleted":
-			parts = append(parts, "deleted")
-		}
-	}
-	for _, change := range c.changes {
-		if change.countsUnknown {
-			parts = append(parts, "counts unavailable")
-			break
-		}
-	}
-	adds, dels := c.totals()
-	if adds > 0 {
-		parts = append(parts, "+"+strconv.Itoa(adds))
-	}
-	if dels > 0 {
-		parts = append(parts, "−"+strconv.Itoa(dels))
-	}
-	return strings.Join(parts, " ")
+	additions, deletions = m.workspaceChanges.Totals()
+	return additions, deletions, len(m.workspaceChanges.Changes)
 }
 
 // sessionChangeStats totals the tracked file changes every tool result in a
@@ -92,18 +59,18 @@ func sessionChangeStats(tools []displayTool) (additions, deletions, files int) {
 
 func sessionChangeStatsSeen(tools []displayTool) (additions, deletions, files int, seen map[string]struct{}) {
 	for _, tool := range tools {
-		changes := tool.pres.changes
-		if changes == nil || !changes.tracked {
+		changes := tool.pres.Changes
+		if changes == nil || !changes.Tracked {
 			continue
 		}
-		for _, change := range changes.changes {
-			additions += change.additions
-			deletions += change.deletions
+		for _, change := range changes.Changes {
+			additions += change.Additions
+			deletions += change.Deletions
 			if seen == nil {
 				seen = make(map[string]struct{}, 8)
 			}
-			if _, ok := seen[change.path]; !ok {
-				seen[change.path] = struct{}{}
+			if _, ok := seen[change.Path]; !ok {
+				seen[change.Path] = struct{}{}
 				files++
 			}
 		}
@@ -250,27 +217,27 @@ func renderUnifiedDiffLines(body string) []string {
 // changeDetailLines shows every recorded hunk and file. The transcript wraps
 // these styled lines at paint time, preserving long-line content and colors.
 func (row toolDisclosureRow) changeDetailLines(_ int) []string {
-	c := row.pres.changes
-	if c == nil || !c.tracked || len(c.changes) == 0 {
+	c := row.pres.Changes
+	if c == nil || !c.Tracked || len(c.Changes) == 0 {
 		return nil
 	}
 	var lines []string
-	for _, change := range c.changes {
-		if len(c.changes) > 1 {
-			counts := (&fileChanges{tracked: true, changes: []fileChange{change}}).countText()
-			line := style.Styled(change.path, "muted", "")
+	for _, change := range c.Changes {
+		if len(c.Changes) > 1 {
+			counts := (&turnui.FileChanges{Tracked: true, Changes: []turnui.FileChange{change}}).CountText()
+			line := style.Styled(change.Path, "muted", "")
 			if counts != "" {
 				line += " " + styledChangeCounts(counts)
 			}
 			lines = append(lines, toolBodyIndent+line)
 		}
-		for _, line := range renderDiffLines(change.diff, 0, 0, change.truncated) {
+		for _, line := range renderDiffLines(change.Diff, 0, 0, change.Truncated) {
 			lines = append(lines, toolBodyIndent+line)
 		}
 	}
-	if c.omitted > 0 {
-		lines = append(lines, toolBodyIndent+style.Styled(fmt.Sprintf("… %d files not recorded", c.omitted), "muted", ""))
-	} else if c.truncated {
+	if c.Omitted > 0 {
+		lines = append(lines, toolBodyIndent+style.Styled(fmt.Sprintf("… %d files not recorded", c.Omitted), "muted", ""))
+	} else if c.Truncated {
 		lines = append(lines, toolBodyIndent+style.Styled("… changes truncated when recorded", "muted", ""))
 	}
 	return lines
@@ -282,9 +249,9 @@ func (row toolDisclosureRow) changeDetail(width int) string {
 
 // setPresentation settles a row on its result: the line, its counts, and
 // the canonical change block recorded so paint-time substitution can find it.
-func (row *toolDisclosureRow) setPresentation(p toolPresentation) {
+func (row *toolDisclosureRow) setPresentation(p turnui.ToolPresentation) {
 	row.pres = p
-	row.setLine(p.inline())
+	row.setLine(inlineToolPresentation(p))
 	row.changeText = row.changeDetail(0)
 }
 

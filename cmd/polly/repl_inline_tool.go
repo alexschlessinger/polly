@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnui"
 	"strings"
 	"time"
 
@@ -11,9 +12,9 @@ import (
 	rw "github.com/mattn/go-runewidth"
 )
 
-// inline is the transcript row's width-budget carrier for this result.
-func (p toolPresentation) inline() inlineToolLine {
-	return inlineToolLine{glyph: p.glyph(), tone: p.tone(), modifier: "bold", meta: p.meta(), duration: p.elapsed(), elapsed: p.duration, counts: p.counts}
+// inlineToolPresentation is the transcript row's width-budget carrier for this result.
+func inlineToolPresentation(p turnui.ToolPresentation) inlineToolLine {
+	return inlineToolLine{glyph: p.Glyph(), tone: p.Tone(), modifier: "bold", meta: p.Meta(), duration: p.Elapsed(), elapsed: p.Duration, counts: p.Counts}
 }
 
 // toolRowChunk is one call as an open activity line shows it: its row, then
@@ -128,9 +129,9 @@ func runningInlineTool(elapsed time.Duration) inlineToolLine {
 
 func (d inlineToolLine) render(label string) string {
 	if d.counts == "" {
-		return "  " + style.Styled(d.glyph, d.tone, d.modifier) + " " + styledToolText(toolLineBody(label, d.meta, d.duration))
+		return "  " + style.Styled(d.glyph, d.tone, d.modifier) + " " + styledToolText(turnui.ToolLineBody(label, d.meta, d.duration))
 	}
-	return "  " + style.Styled(d.glyph, d.tone, d.modifier) + " " + styledToolText(label) + " " + styledChangeCounts(d.counts) + styledToolText(toolLineBody("", d.meta, d.duration))
+	return "  " + style.Styled(d.glyph, d.tone, d.modifier) + " " + styledToolText(label) + " " + styledChangeCounts(d.counts) + styledToolText(turnui.ToolLineBody("", d.meta, d.duration))
 }
 
 // countsWidth is the columns the colored counts take after the label.
@@ -185,16 +186,16 @@ func (row toolDisclosureRow) inlineLineLayout(width int, root string, right stri
 	label := strings.TrimSpace(name+" "+subject) + detail
 	// Output counts are the first thing to go. Failure/denial information and
 	// elapsed time retain their space before the command receives its budget.
-	if d.glyph == "✓" && rw.StringWidth(toolLineBody(label, d.meta, d.duration))+d.countsWidth()+4 > width {
+	if d.glyph == "✓" && rw.StringWidth(turnui.ToolLineBody(label, d.meta, d.duration))+d.countsWidth()+4 > width {
 		d.meta = ""
-		if rw.StringWidth(toolLineBody(label, "", d.duration))+d.countsWidth()+4 > width {
+		if rw.StringWidth(turnui.ToolLineBody(label, "", d.duration))+d.countsWidth()+4 > width {
 			d.counts = ""
 		}
 	}
 	// A row in an open line keeps the step column at the right edge, the
 	// right text in it, so every row ends at one edge; a row too narrow
 	// for the column drops it, then its duration.
-	suffix, rightWidth := toolLineBody("", d.meta, d.duration), 0
+	suffix, rightWidth := turnui.ToolLineBody("", d.meta, d.duration), 0
 	if inBody {
 		rightWidth = max(stepColumn(width), rw.StringWidth(right)+2)
 	} else if right != "" {
@@ -207,7 +208,7 @@ func (row toolDisclosureRow) inlineLineLayout(width int, root string, right stri
 	}
 	if budget < 3 && d.duration != "" {
 		d.duration = ""
-		suffix = toolLineBody("", d.meta, d.duration)
+		suffix = turnui.ToolLineBody("", d.meta, d.duration)
 		budget = width - 4 - rw.StringWidth(suffix) - d.countsWidth()
 	}
 	finish := func(line string) string {

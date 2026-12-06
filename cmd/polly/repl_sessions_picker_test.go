@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnui"
 	"strings"
 	"testing"
 	"time"
@@ -324,7 +325,7 @@ func TestSessionsPickerAndInspectorRouteQueuedRuntimeApprovalByIdentity(t *testi
 	if r.model.approval != replacement || replacement.index != 0 || replacement.out != nil {
 		t.Fatal("stale dialog answered replacement request")
 	}
-	r.model.resolveApprovalLocked(replacement, denyToolCalls(replacement.calls))
+	r.model.resolveApprovalLocked(replacement, turnui.DenyToolCalls(replacement.calls))
 	r.model.mu.Unlock()
 }
 

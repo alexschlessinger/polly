@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -70,7 +71,7 @@ func newSwarmTestREPL(t *testing.T, model llm.LLM, configure func(*swarm.Config)
 	t.Helper()
 	r := newTabTestREPL(t, testOpenMemoryStore(t, nil), "parent-work")
 	state := r.state
-	state.settings = Settings{Model: "test/model", MaxTokens: 128, MaxIterations: 10}
+	state.settings = appconfig.Settings{Model: "test/model", MaxTokens: 128, MaxIterations: 10}
 	registry := tools.NewToolRegistry(nil, tools.WithNativeTools(), tools.WithUnsafeNoSandbox())
 	state.toolRegistry = registry
 	state.agent = llm.NewAgent(model, registry, llm.AgentConfig{ArtifactStore: state.artifactStore})

@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnui"
 	"os"
 	"time"
 
@@ -41,7 +43,7 @@ func (r *remoteSession) RunTurn(ctx context.Context, req remoteTurnRequest) (exi
 	}()
 
 	config := req.Config
-	settings := req.Settings.clone()
+	settings := req.Settings.Clone()
 	worker, err := r.backend.workerFor(ctx, settings.Model)
 	if err != nil {
 		return 1, err
@@ -51,7 +53,7 @@ func (r *remoteSession) RunTurn(ctx context.Context, req remoteTurnRequest) (exi
 		return 1, err
 	}
 	content, err := control.PromptLine(req.UserMsg, func(ref *artifacts.Ref) ([]byte, error) {
-		return readImageArtifact(ctx, req.ArtifactStore, ref)
+		return turnui.ReadImageArtifact(ctx, req.ArtifactStore, ref)
 	})
 	if err != nil {
 		return 1, fmt.Errorf("prompt was not added to the conversation: %w", err)
@@ -59,10 +61,10 @@ func (r *remoteSession) RunTurn(ctx context.Context, req remoteTurnRequest) (exi
 
 	turnUI := req.TurnUI
 	if turnUI == nil {
-		turnUI = noopTurnUI{}
+		turnUI = turnui.Noop{}
 	}
-	settled := configureSettledOutput(turnUI, config.Stream)
-	setTurnModel(turnUI, settings.Model, turnModelSpeed(config, req.SessionInfo, &settings))
+	settled := turnui.ConfigureSettledOutput(turnUI, config.Stream)
+	turnui.SetTurnModel(turnUI, settings.Model, appconfig.TurnModelSpeed(config, req.SessionInfo, &settings))
 	view := newRemoteTurnView(remoteTurnViewConfig{
 		root:          r.session.ID(),
 		settings:      settings,
@@ -109,7 +111,7 @@ func (r *remoteSession) RunTurn(ctx context.Context, req remoteTurnRequest) (exi
 		t := float32(settings.Temperature)
 		promptReq.Temperature = &t
 	}
-	if _, _, allow := backendToolSelection(config.Tools); len(allow) > 0 {
+	if _, _, allow := appconfig.BackendToolSelection(config.Tools); len(allow) > 0 {
 		promptReq.Allow = allow
 	}
 	if req.Schema != nil {
@@ -205,7 +207,7 @@ func compactJSON(raw []byte) []byte {
 // newRemoteTurnCompleter builds the once-only completion callback shared by
 // runRemoteTurn, followRemoteTurn, and attachSession so view.agg.finish() and
 // error-path CompleteTurn stay consistent across all remote turn entry points.
-func newRemoteTurnCompleter(turnUI TurnUI, view *remoteTurnView, started time.Time) (complete func(messages.StopReason, error), finishOnError func(error)) {
+func newRemoteTurnCompleter(turnUI turnui.TurnUI, view *remoteTurnView, started time.Time) (complete func(messages.StopReason, error), finishOnError func(error)) {
 	completed := false
 	complete = func(reason messages.StopReason, err error) {
 		if !completed {

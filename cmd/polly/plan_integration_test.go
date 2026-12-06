@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
 	"io"
 	"os"
 	"strings"
@@ -74,9 +75,9 @@ func TestPlanReviewAndImplementAcrossAgentTurns(t *testing.T) {
 	s := sess.(sessions.PlanSession)
 	agent := llm.NewAgent(model, reg, llm.AgentConfig{MaxIterations: 12, ArtifactStore: sess.ArtifactStore()})
 	defer agent.Close()
-	state := &conversationState{session: sess, sessionStore: store, artifactStore: sess.ArtifactStore(), agent: agent, toolRegistry: reg, settings: Settings{Model: "test/model", MaxIterations: 12, MaxTokens: 512, SystemPrompt: "Test"}}
+	state := &conversationState{session: sess, sessionStore: store, artifactStore: sess.ArtifactStore(), agent: agent, toolRegistry: reg, settings: appconfig.Settings{Model: "test/model", MaxIterations: 12, MaxTokens: 512, SystemPrompt: "Test"}}
 	var out bytes.Buffer
-	cfg := &Config{}
+	cfg := &appconfig.Config{}
 	command := newWriterReplCommandContext(cfg, state, &out)
 	command.startTurn = func(_ string, msg messages.ChatMessage) error {
 		ui := newLineTurnUI(cfg, nil)

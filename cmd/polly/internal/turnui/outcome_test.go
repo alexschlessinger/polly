@@ -1,4 +1,4 @@
-package main
+package turnui
 
 import (
 	"bytes"
@@ -32,14 +32,14 @@ func TestClassifyOutcome(t *testing.T) {
 		{"hard_error", nil, errors.New("boom"), messages.StopReasonError, 1},
 		{"nil_message", &llm.AgentResponse{}, nil, messages.StopReasonEndTurn, 0},
 		// The progress-saved wrapper must not change how a failure classifies.
-		{"max_iterations_progress_saved", resp(messages.StopReasonMaxIterations), &turnProgressSavedError{cause: llm.ErrMaxIterations}, messages.StopReasonMaxIterations, 3},
-		{"hard_error_progress_saved", nil, &turnProgressSavedError{cause: errors.New("boom")}, messages.StopReasonError, 1},
+		{"max_iterations_progress_saved", resp(messages.StopReasonMaxIterations), &TurnProgressSavedError{Cause: llm.ErrMaxIterations}, messages.StopReasonMaxIterations, 3},
+		{"hard_error_progress_saved", nil, &TurnProgressSavedError{Cause: errors.New("boom")}, messages.StopReasonError, 1},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			gotStop, gotCode := classifyOutcome(c.resp, c.err)
+			gotStop, gotCode := ClassifyOutcome(c.resp, c.err)
 			if gotStop != c.wantStop || gotCode != c.wantCode {
-				t.Fatalf("classifyOutcome = (%q, %d), want (%q, %d)", gotStop, gotCode, c.wantStop, c.wantCode)
+				t.Fatalf("ClassifyOutcome = (%q, %d), want (%q, %d)", gotStop, gotCode, c.wantStop, c.wantCode)
 			}
 		})
 	}
@@ -47,39 +47,39 @@ func TestClassifyOutcome(t *testing.T) {
 
 func TestExitError(t *testing.T) {
 	inner := errors.New("api failed")
-	e := &exitError{code: 1, err: inner}
+	e := &ExitError{Code: 1, Err: inner}
 	if !errors.Is(e, inner) {
-		t.Fatal("exitError should unwrap to its inner error")
+		t.Fatal("ExitError should unwrap to its inner error")
 	}
 	if e.Error() != "api failed" {
 		t.Fatalf("Error() = %q, want %q", e.Error(), "api failed")
 	}
-	e2 := &exitError{code: 2}
+	e2 := &ExitError{Code: 2}
 	if e2.Error() == "" {
-		t.Fatal("exitError with no inner error should still render a message")
+		t.Fatal("ExitError with no inner error should still render a message")
 	}
 }
 
 func TestTurnToolStatsConcurrentRecord(t *testing.T) {
-	stats := &turnToolStats{}
+	stats := &TurnToolStats{}
 	var wg sync.WaitGroup
 	for range 100 {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			stats.record("bash", errors.New("boom"))
+			stats.Record("bash", errors.New("boom"))
 		}()
 	}
 	wg.Wait()
-	calls, errCount, lastTool, failures := stats.snapshot()
+	calls, errCount, lastTool, failures := stats.Snapshot()
 	if calls != 100 || errCount != 100 {
 		t.Fatalf("lost updates: calls=%d errors=%d, want 100/100", calls, errCount)
 	}
 	if lastTool != "bash" {
 		t.Fatalf("lastTool = %q, want bash", lastTool)
 	}
-	if len(failures) != maxEnumeratedToolErrors {
-		t.Fatalf("failures accumulation should stop at %d, got %d", maxEnumeratedToolErrors, len(failures))
+	if len(failures) != MaxEnumeratedToolErrors {
+		t.Fatalf("failures accumulation should stop at %d, got %d", MaxEnumeratedToolErrors, len(failures))
 	}
 }
 
@@ -89,22 +89,22 @@ func TestBuildMetadata(t *testing.T) {
 		IterationCount: 3,
 		PromptCache:    llm.PromptCacheStats{ReadInputTokens: 900, WriteInputTokens: 300},
 	}
-	stats := &turnToolStats{}
-	stats.record("read", nil)
-	stats.record("read", nil)
-	stats.record("read", nil)
-	stats.record("fetch", errors.New("timeout"))
-	stats.record("bash", nil)
+	stats := &TurnToolStats{}
+	stats.Record("read", nil)
+	stats.Record("read", nil)
+	stats.Record("read", nil)
+	stats.Record("fetch", errors.New("timeout"))
+	stats.Record("bash", nil)
 	tp := turnfmt.Throughput{TokensPerSec: 84.3, Known: true}
-	m := buildMetadata(messages.StopReasonEndTurn, r, nil, "deepseek/deepseek-v4-flash", stats, 1200, 600, turnfmt.Cost{}, tp, 8123)
+	m := BuildMetadata(messages.StopReasonEndTurn, r, nil, "deepseek/deepseek-v4-flash", stats, 1200, 600, turnfmt.Cost{}, tp, 8123)
 	if m.StopReason != messages.StopReasonEndTurn || m.Iterations != 3 ||
 		m.ToolCalls != 5 || m.ToolErrors != 1 || m.InputTokens != 1200 ||
 		m.OutputTokens != 600 || m.CacheReadTokens != 900 || m.CacheWriteTokens != 300 ||
 		m.DurationMS != 8123 || m.Model != "deepseek/deepseek-v4-flash" || m.Throughput != tp {
-		t.Fatalf("buildMetadata produced %+v", m)
+		t.Fatalf("BuildMetadata produced %+v", m)
 	}
 	if m.LastTool != "bash" || len(m.ToolFailures) != 1 || m.ToolFailures[0] != "fetch: timeout" {
-		t.Fatalf("buildMetadata did not carry tool detail: %+v", m)
+		t.Fatalf("BuildMetadata did not carry tool detail: %+v", m)
 	}
 	if m.Err != "" {
 		t.Fatalf("Err should be empty on success, got %q", m.Err)
@@ -112,7 +112,7 @@ func TestBuildMetadata(t *testing.T) {
 }
 
 func TestBuildMetadataHardError(t *testing.T) {
-	m := buildMetadata(messages.StopReasonError, nil, errors.New("api failed"), "m", &turnToolStats{}, 0, 0, turnfmt.Cost{}, turnfmt.Throughput{}, 5)
+	m := BuildMetadata(messages.StopReasonError, nil, errors.New("api failed"), "m", &TurnToolStats{}, 0, 0, turnfmt.Cost{}, turnfmt.Throughput{}, 5)
 	if m.StopReason != messages.StopReasonError {
 		t.Fatalf("StopReason = %q, want error", m.StopReason)
 	}
@@ -121,10 +121,10 @@ func TestBuildMetadataHardError(t *testing.T) {
 	}
 }
 
-func renderMetadataJSON(t *testing.T, m metadataFields) (string, map[string]any) {
+func renderMetadataJSON(t *testing.T, m MetadataFields) (string, map[string]any) {
 	t.Helper()
 	var b bytes.Buffer
-	writeMetadata(&b, m)
+	WriteMetadata(&b, m)
 	raw := b.String()
 	if !strings.HasSuffix(raw, "\n") || strings.Count(raw, "\n") != 1 {
 		t.Fatalf("metadata must be a single JSON line: %q", raw)
@@ -137,7 +137,7 @@ func renderMetadataJSON(t *testing.T, m metadataFields) (string, map[string]any)
 }
 
 func TestWriteMetadataBasicFields(t *testing.T) {
-	_, got := renderMetadataJSON(t, metadataFields{
+	_, got := renderMetadataJSON(t, MetadataFields{
 		StopReason: messages.StopReasonMaxTokens, Model: "m", Iterations: 2,
 		ToolCalls: 4, ToolErrors: 0, InputTokens: 100, OutputTokens: 50,
 		CacheReadTokens: 80, CacheWriteTokens: 20,
@@ -160,7 +160,7 @@ func TestWriteMetadataBasicFields(t *testing.T) {
 }
 
 func TestWriteMetadataToolFailures(t *testing.T) {
-	_, got := renderMetadataJSON(t, metadataFields{
+	_, got := renderMetadataJSON(t, MetadataFields{
 		StopReason: messages.StopReasonEndTurn, LastTool: "bash",
 		ToolFailures: []string{"bash: exit status 1", "fetch: timeout"},
 	})
@@ -174,7 +174,7 @@ func TestWriteMetadataToolFailures(t *testing.T) {
 }
 
 func TestWriteMetadataError(t *testing.T) {
-	raw, got := renderMetadataJSON(t, metadataFields{StopReason: messages.StopReasonError, Err: "api\nfailed <bad>"})
+	raw, got := renderMetadataJSON(t, MetadataFields{StopReason: messages.StopReasonError, Err: "api\nfailed <bad>"})
 	if got["error"] != "api\nfailed <bad>" {
 		t.Fatalf("error = %#v", got["error"])
 	}
@@ -188,23 +188,23 @@ func TestWriteMetadataCapsFailures(t *testing.T) {
 	for i := range fails {
 		fails[i] = fmt.Sprintf("bash: err %d", i)
 	}
-	_, got := renderMetadataJSON(t, metadataFields{StopReason: messages.StopReasonEndTurn, ToolFailures: fails})
+	_, got := renderMetadataJSON(t, MetadataFields{StopReason: messages.StopReasonEndTurn, ToolFailures: fails})
 	list, ok := got["tool_failures"].([]any)
-	if !ok || len(list) != maxEnumeratedToolErrors {
-		t.Fatalf("tool_failures len = %d, want %d: %#v", len(list), maxEnumeratedToolErrors, got)
+	if !ok || len(list) != MaxEnumeratedToolErrors {
+		t.Fatalf("tool_failures len = %d, want %d: %#v", len(list), MaxEnumeratedToolErrors, got)
 	}
 }
 
 func TestWriteMetadataCost(t *testing.T) {
-	_, got := renderMetadataJSON(t, metadataFields{StopReason: messages.StopReasonEndTurn})
+	_, got := renderMetadataJSON(t, MetadataFields{StopReason: messages.StopReasonEndTurn})
 	if _, ok := got["cost_usd"]; ok {
 		t.Fatalf("unknown cost must be omitted: %#v", got)
 	}
-	_, got = renderMetadataJSON(t, metadataFields{StopReason: messages.StopReasonEndTurn, Cost: turnfmt.Cost{USD: 0.0043210, Known: true, Estimated: true}})
+	_, got = renderMetadataJSON(t, MetadataFields{StopReason: messages.StopReasonEndTurn, Cost: turnfmt.Cost{USD: 0.0043210, Known: true, Estimated: true}})
 	if got["cost_usd"] != 0.004321 || got["cost_estimated"] != true {
 		t.Fatalf("estimated cost = %#v", got)
 	}
-	_, got = renderMetadataJSON(t, metadataFields{StopReason: messages.StopReasonEndTurn, Cost: turnfmt.Cost{USD: 1.23456, Known: true}})
+	_, got = renderMetadataJSON(t, MetadataFields{StopReason: messages.StopReasonEndTurn, Cost: turnfmt.Cost{USD: 1.23456, Known: true}})
 	if got["cost_usd"] != 1.23456 {
 		t.Fatalf("billed cost_usd = %#v", got["cost_usd"])
 	}

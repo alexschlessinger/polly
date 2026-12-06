@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnui"
 	"image"
 	"image/gif"
 	"io"
@@ -67,7 +69,7 @@ func TestManagedTurnCarriesArtifactAfterSourceDisappears(t *testing.T) {
 	store := testOpenMemoryStore(t, nil)
 	session := testAcquireSession(t, store, "artifact-queue")
 	artifactStore := session.ArtifactStore()
-	r := newManagedREPL(&Config{}, "artifact-queue", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "artifact-queue", 0, 0)
 	r.state = &conversationState{session: session, artifactStore: artifactStore}
 	r.model.artifactStore = artifactStore
 	token := r.model.registerAttachment(path, "queued.png")
@@ -92,7 +94,7 @@ func TestManagedTurnCarriesArtifactAfterSourceDisappears(t *testing.T) {
 	if err := os.Remove(path); err != nil {
 		t.Fatal(err)
 	}
-	if images := preparedMessageTranscriptImagesWithStore(turn.userMessage, artifactStore); len(images) != 1 {
+	if images := turnui.PreparedMessageTranscriptImagesWithStore(turn.userMessage, artifactStore); len(images) != 1 {
 		t.Fatalf("artifact-backed preview after source removal = %#v", images)
 	}
 	if _, err := artifactStore.Open(context.Background(), ref.ID); err != nil {
@@ -107,7 +109,7 @@ func TestReloadRestoresStableImageTokenAndExactRetry(t *testing.T) {
 	artifactStore := session.ArtifactStore()
 	path := filepath.Join(t.TempDir(), "reload.png")
 	writeImageFixture(t, path, 4, 4)
-	preparedPart, err := prepareImageForUpload(path)
+	preparedPart, err := turnui.PrepareImageForUpload(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -135,7 +137,7 @@ func TestReloadRestoresStableImageTokenAndExactRetry(t *testing.T) {
 	reopenedStore := testOpenDiskStore(t, dbPath, nil)
 	reopened := testAcquireSession(t, reopenedStore, "reload")
 	reopenedArtifacts := reopened.ArtifactStore()
-	r := newManagedREPL(&Config{}, "reload", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "reload", 0, 0)
 	r.state = &conversationState{session: reopened, artifactStore: reopenedArtifacts}
 	r.model.artifactStore = reopenedArtifacts
 	r.model.hydrateHistory(testSessionHistory(t, reopened), "reload")
@@ -213,7 +215,7 @@ func TestQueuedImageSurvivesResetWhileClearedArtifactsDoNot(t *testing.T) {
 			{Type: "image_artifact", Reference: "[image #2]", Artifact: &queuedRef},
 		},
 	}}
-	r := newManagedREPL(&Config{}, "queued-reset-artifact", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "queued-reset-artifact", 0, 0)
 	r.state = &conversationState{session: session, artifactStore: artifactStore}
 	r.model.artifactStore = artifactStore
 	r.model.queue = []queuedREPLInput{{text: queuedTurn.displayText, turn: &queuedTurn}}
@@ -267,8 +269,8 @@ func TestExactInlineRetryDoesNotChangeRepresentationWhenStoreRecovers(t *testing
 		session: session, artifactStore: artifactStore, toolRegistry: registry,
 		agent: llm.NewAgent(model, registry, llm.AgentConfig{ArtifactStore: artifactStore}),
 	}
-	state.settings = Settings{Model: "test/model", MaxTokens: 128}
-	config := &Config{}
+	state.settings = appconfig.Settings{Model: "test/model", MaxTokens: 128}
+	config := &appconfig.Config{}
 	var stdout, stderr bytes.Buffer
 	ui := newLineTurnUI(config, nil)
 	ui.writer, ui.errWriter = &stdout, &stderr
@@ -308,8 +310,8 @@ func TestTurnSurfacesCompactionAndRetainsDurableTranscript(t *testing.T) {
 	}
 	// The budget must cover the runtime guidance and registered tool schemas
 	// while still forcing the fat old exchange to be compacted.
-	state.settings = Settings{Model: "test/model", MaxTokens: 128, MaxHistoryTokens: 3_000}
-	config := &Config{}
+	state.settings = appconfig.Settings{Model: "test/model", MaxTokens: 128, MaxHistoryTokens: 3_000}
+	config := &appconfig.Config{}
 	var stdout, stderr bytes.Buffer
 	ui := newLineTurnUI(config, nil)
 	ui.interactive = true // Fallback REPL retains warning scrollback.
@@ -405,8 +407,8 @@ func TestTurnRejectsPoisonPromptsBeforePersist(t *testing.T) {
 		session: session, artifactStore: artifactStore, toolRegistry: registry,
 		agent: llm.NewAgent(model, registry, llm.AgentConfig{ArtifactStore: artifactStore}),
 	}
-	state.settings = Settings{Model: "test/model", MaxTokens: 128, MaxHistoryTokens: 200}
-	config := &Config{}
+	state.settings = appconfig.Settings{Model: "test/model", MaxTokens: 128, MaxHistoryTokens: 200}
+	config := &appconfig.Config{}
 	var stdout, stderr bytes.Buffer
 	ui := newLineTurnUI(config, nil)
 	ui.writer, ui.errWriter = &stdout, &stderr
@@ -504,12 +506,12 @@ func TestTurnComposesRuntimeGuidanceWithoutPersistingIt(t *testing.T) {
 			session: session, artifactStore: artifactStore, toolRegistry: registry,
 			agent:           llm.NewAgent(model, registry, llm.AgentConfig{ArtifactStore: artifactStore}),
 			displayContract: markdownDisplayContract,
-			settings:        Settings{Model: "test/model", MaxTokens: 128, SystemPrompt: persona},
+			settings:        appconfig.Settings{Model: "test/model", MaxTokens: 128, SystemPrompt: persona},
 		}
 		registerSessionTitleTool(state)
 		return state, model
 	}
-	config := &Config{}
+	config := &appconfig.Config{}
 	runTurn := func(t *testing.T, state *conversationState, schema *llm.Schema) {
 		t.Helper()
 		var stdout, stderr bytes.Buffer

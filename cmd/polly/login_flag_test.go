@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
 	"strings"
 	"testing"
 
@@ -19,17 +20,17 @@ func TestLoginFlagsRunInsteadOfAConversation(t *testing.T) {
 		{[]string{"--logout", "codex"}, "logout", "codex", false},
 	} {
 		cmd := getCommand()
-		var got *Config
+		var got *appconfig.Config
 		var device bool
 		cmd.Action = func(_ context.Context, c *cli.Command) error {
-			got = parseConfig(c)
+			got = appconfig.ParseConfig(c)
 			device = c.Bool("device")
 			return nil
 		}
 		if err := cmd.Run(context.Background(), normalizeCommandArgs(append([]string{"polly"}, tc.args...))); err != nil {
 			t.Fatalf("%v: %v", tc.args, err)
 		}
-		if got == nil || got.Management == nil || got.Management.name != tc.name || got.ManagementArg != tc.arg || device != tc.device {
+		if got == nil || got.Management == nil || got.Management.Name != tc.name || got.ManagementArg != tc.arg || device != tc.device {
 			t.Fatalf("%v: management = %+v %q, device = %v", tc.args, got.Management, got.ManagementArg, device)
 		}
 	}

@@ -1,4 +1,4 @@
-package main
+package turnui
 
 import (
 	"bytes"
@@ -18,36 +18,44 @@ import (
 	"github.com/alexschlessinger/pollytool/tools"
 )
 
-// toolWasDenied reports whether a tool result represents a user denial rather
+const (
+	AskUserToolName     = "ask_user"
+	AskOutcomeAnswered  = "answered"
+	AskOutcomeDismissed = "dismissed"
+	SandboxTrialTool    = "sandbox_trial"
+	SandboxProposeTool  = "sandbox_propose"
+)
+
+// ToolWasDenied reports whether a tool result represents a user denial rather
 // than real tool output. The agent substitutes the llm.ToolDeniedContent
 // sentinel for the result of an unapproved call; this predicate owns that
 // contract so the renderers don't each hard-code the comparison.
-func toolWasDenied(result string) bool {
+func ToolWasDenied(result string) bool {
 	return result == llm.ToolDeniedContent
 }
 
-// toolDisplayName is the name shown for a tool call, with a placeholder for
+// ToolDisplayName is the name shown for a tool call, with a placeholder for
 // an unnamed one. The persisted display record (durableDisplayToolCall)
 // stores it, and applyToolOrder pairs that record with a hydrated row by tool
 // name (row.toolName, not the row's label, which also carries the argument
 // summary), passing both sides through here so an unnamed call matches
 // itself.
-func toolDisplayName(name string) string {
+func ToolDisplayName(name string) string {
 	if name == "" {
 		return "tool"
 	}
 	return name
 }
 
-func toolLabel(tc messages.ChatMessageToolCall) string {
-	summary := summarizeToolArgs(tc.Name, tc.Arguments)
+func ToolLabel(tc messages.ChatMessageToolCall) string {
+	summary := SummarizeToolArgs(tc.Name, tc.Arguments)
 	if summary == "" {
 		return tc.Name
 	}
 	return tc.Name + " " + summary
 }
 
-func summarizeToolArgs(toolName, argsJSON string) string {
+func SummarizeToolArgs(toolName, argsJSON string) string {
 	if argsJSON == "" {
 		return ""
 	}
@@ -58,12 +66,12 @@ func summarizeToolArgs(toolName, argsJSON string) string {
 	args := tools.Args(rawArgs)
 
 	switch toolName {
-	case "bash", sandboxTrialTool:
+	case "bash", SandboxTrialTool:
 		return summarizeBashCommand(args)
-	case sandboxProposeTool:
+	case SandboxProposeTool:
 		return summarizeSandboxProposeArgs(args)
-	case askUserToolName:
-		return summarizeAskUserArgs(args)
+	case AskUserToolName:
+		return SummarizeAskUserArgs(args)
 	case "update_todos":
 		return summarizeTodoArgs(args)
 	case "read":
@@ -87,7 +95,7 @@ func summarizeToolArgs(toolName, argsJSON string) string {
 	}
 }
 
-const genericToolSummaryWidth = 120
+const GenericToolSummaryWidth = 120
 
 // Keep the requested change legible both before approval and on replay. A
 // call row describes an intention; the dock reflects only committed changes.
@@ -113,24 +121,24 @@ func summarizeTodoArgs(args tools.Args) string {
 	default:
 		return summarizeGenericToolArgs(args)
 	}
-	return style.Truncate(turnfmt.CleanActivityText(label), genericToolSummaryWidth)
+	return style.Truncate(turnfmt.CleanActivityText(label), GenericToolSummaryWidth)
 }
 
 // summarizeSandboxProposeArgs names a proposal by how many items it holds
 // and the command they are for.
 func summarizeSandboxProposeArgs(args tools.Args) string {
 	items, _ := args["items"].([]any)
-	summary := fmt.Sprintf("%d %s", len(items), pluralWord(len(items), "item", "items"))
+	summary := fmt.Sprintf("%d %s", len(items), PluralWord(len(items), "item", "items"))
 	if command := summarizeBashCommand(args); command != "" {
 		summary += " for " + command
 	}
-	return style.Truncate(summary, genericToolSummaryWidth)
+	return style.Truncate(summary, GenericToolSummaryWidth)
 }
 
-// summarizeAskUserArgs names a question by its first meaningful line, without
+// SummarizeAskUserArgs names a question by its first meaningful line, without
 // the Markdown that would be noise on a one-line row.
-func summarizeAskUserArgs(args tools.Args) string {
-	return style.Truncate(askQuestionSummary(args.String("question")), genericToolSummaryWidth)
+func SummarizeAskUserArgs(args tools.Args) string {
+	return style.Truncate(askQuestionSummary(args.String("question")), GenericToolSummaryWidth)
 }
 
 func askQuestionSummary(question string) string {
@@ -157,12 +165,12 @@ func summarizeSpawnArgs(args tools.Args) string {
 	if brief == "" {
 		brief = args.String("task")
 	} // Historical transcripts.
-	return spawnLabel(label, brief)
+	return SpawnLabel(label, brief)
 }
 
-// spawnLabel names a spawn by its label, else by the first line of its brief.
+// SpawnLabel names a spawn by its label, else by the first line of its brief.
 // The tool row, the child's tab, and the session picker all use it.
-func spawnLabel(label, task string) string {
+func SpawnLabel(label, task string) string {
 	if label = strings.TrimSpace(label); label != "" {
 		return style.Truncate(label, 60)
 	}
@@ -192,7 +200,7 @@ func summarizeGenericToolArgs(args map[string]any) string {
 		}
 		parts = append(parts, compactToolArgKey(key)+"="+value)
 	}
-	return style.Truncate(strings.Join(parts, ", "), genericToolSummaryWidth)
+	return style.Truncate(strings.Join(parts, ", "), GenericToolSummaryWidth)
 }
 
 func compactToolArgKey(key string) string {
@@ -317,10 +325,10 @@ func summarizeBashCommand(args tools.Args) string {
 	return style.Truncate(first, 120)
 }
 
-// toolLineBody joins a settled tool line's parts the same way in every
+// ToolLineBody joins a settled tool line's parts the same way in every
 // frontend: "bash · 3 lines · 1.2s". The label leads because it is what the
 // eye scans for; the metadata and the duration may each be empty.
-func toolLineBody(label, meta, duration string) string {
+func ToolLineBody(label, meta, duration string) string {
 	parts := []string{label}
 	if meta != "" {
 		parts = append(parts, meta)
@@ -331,11 +339,11 @@ func toolLineBody(label, meta, duration string) string {
 	return strings.Join(parts, " · ")
 }
 
-// resultLineMeta summarizes how much output a successful tool handed the
+// ResultLineMeta summarizes how much output a successful tool handed the
 // model, as a human count of lines. Empty output earns no annotation rather
 // than a noisy "0 lines". A tool whose result is a value rather than a body
-// says what it was instead, through toolResultMeta.
-func resultLineMeta(result string) string {
+// says what it was instead, through ToolResultMeta.
+func ResultLineMeta(result string) string {
 	result = strings.TrimRight(result, "\n")
 	if strings.TrimSpace(result) == "" {
 		return ""
@@ -346,15 +354,15 @@ func resultLineMeta(result string) string {
 	return "1 line"
 }
 
-// toolResultMeta is the success annotation for a named tool: ask_user reports
+// ToolResultMeta is the success annotation for a named tool: ask_user reports
 // the choice the user made, every other tool its result size.
-func toolResultMeta(toolName, result string) string {
-	if toolName == askUserToolName {
+func ToolResultMeta(toolName, result string) string {
+	if toolName == AskUserToolName {
 		if meta := askUserResultMeta(result); meta != "" {
 			return meta
 		}
 	}
-	return resultLineMeta(result)
+	return ResultLineMeta(result)
 }
 
 // askUserAnswer is the parts of ask_user's JSON result the transcript shows.
@@ -376,8 +384,8 @@ func parseAskUserAnswer(result string) (askUserAnswer, bool) {
 	return answer, true
 }
 
-// askUserQuestionOf is ask_user's Markdown prompt from a call's arguments.
-func askUserQuestionOf(arguments string) string {
+// AskUserQuestionOf is ask_user's Markdown prompt from a call's arguments.
+func AskUserQuestionOf(arguments string) string {
 	var args struct {
 		Question string `json:"question"`
 	}
@@ -395,42 +403,42 @@ func askUserResultMeta(result string) string {
 		return ""
 	}
 	switch answer.Outcome {
-	case askOutcomeAnswered:
+	case AskOutcomeAnswered:
 		meta := answer.Choice
 		if answer.Text != "" {
 			meta += ": " + answer.Text
 		}
 		return style.Truncate(meta, 60)
-	case askOutcomeDismissed:
+	case AskOutcomeDismissed:
 		return "dismissed"
 	}
 	return ""
 }
 
-// askUserAnswerLine is the line under the question in an open row: what the
+// AskUserAnswerLine is the line under the question in an open row: what the
 // user chose, or that they dismissed the question.
-func askUserAnswerLine(result string) string {
+func AskUserAnswerLine(result string) string {
 	answer, ok := parseAskUserAnswer(result)
 	if !ok {
 		return ""
 	}
 	switch answer.Outcome {
-	case askOutcomeAnswered:
+	case AskOutcomeAnswered:
 		if answer.Text != "" {
 			return "→ " + answer.Choice + ": " + answer.Text
 		}
 		return "→ " + answer.Choice
-	case askOutcomeDismissed:
+	case AskOutcomeDismissed:
 		return "→ dismissed"
 	}
 	return ""
 }
 
-// toolFailureMeta extracts a compact descriptor from a failed tool call: the
+// ToolFailureMeta extracts a compact descriptor from a failed tool call: the
 // process exit code when the error chain carries one (bash and shell tools),
 // nothing otherwise. Deliberately no output text — the ✗ line stays metadata
 // only, and the model still receives the full error.
-func toolFailureMeta(err error) string {
+func ToolFailureMeta(err error) string {
 	var exitErr *exec.ExitError
 	if errors.As(err, &exitErr) && exitErr.ExitCode() >= 0 {
 		return fmt.Sprintf("exit %d", exitErr.ExitCode())
@@ -438,23 +446,23 @@ func toolFailureMeta(err error) string {
 	return ""
 }
 
-// approvalViewMaxLines caps the [v]iew block so a giant generated script can't
+// ApprovalViewMaxLines caps the [v]iew block so a giant generated script can't
 // scroll the approval prompt's context away.
-const approvalViewMaxLines = 24
+const ApprovalViewMaxLines = 24
 
-// expandToolCall renders a tool call's full arguments for the approval [v]iew
+// ExpandToolCall renders a tool call's full arguments for the approval [v]iew
 // key: the verbatim command for bash, pretty-printed JSON with sensitive
 // values redacted for everything else. Multi-line plain text, capped at
-// approvalViewMaxLines; the caller owns styling.
-func expandToolCall(tc messages.ChatMessageToolCall) string {
-	if cmd, ok := bashCommandOf(tc); ok {
-		return capLines(cmd, approvalViewMaxLines)
+// ApprovalViewMaxLines; the caller owns styling.
+func ExpandToolCall(tc messages.ChatMessageToolCall) string {
+	if cmd, ok := BashCommandOf(tc); ok {
+		return capLines(cmd, ApprovalViewMaxLines)
 	}
 	var raw map[string]any
 	if err := json.Unmarshal([]byte(tc.Arguments), &raw); err != nil {
 		// Malformed JSON would be executed as-is by the tool layer's own error
 		// path; show the payload rather than pretend there are no arguments.
-		return capLines(tc.Arguments, approvalViewMaxLines)
+		return capLines(tc.Arguments, ApprovalViewMaxLines)
 	}
 	redactSensitiveArgs(raw)
 	// Encoder rather than MarshalIndent: the latter HTML-escapes angle
@@ -464,15 +472,15 @@ func expandToolCall(tc messages.ChatMessageToolCall) string {
 	enc.SetEscapeHTML(false)
 	enc.SetIndent("", "  ")
 	if err := enc.Encode(raw); err != nil {
-		return capLines(tc.Arguments, approvalViewMaxLines)
+		return capLines(tc.Arguments, ApprovalViewMaxLines)
 	}
-	return capLines(strings.TrimRight(pretty.String(), "\n"), approvalViewMaxLines)
+	return capLines(strings.TrimRight(pretty.String(), "\n"), ApprovalViewMaxLines)
 }
 
-// bashCommandOf is the shell command a bash call runs, when the call is one:
+// BashCommandOf is the shell command a bash call runs, when the call is one:
 // the one argument a reader wants to see, shown verbatim instead of the JSON
 // envelope around it. Trailing newlines go; a blank command is no command.
-func bashCommandOf(tc messages.ChatMessageToolCall) (string, bool) {
+func BashCommandOf(tc messages.ChatMessageToolCall) (string, bool) {
 	if tc.Name != "bash" {
 		return "", false
 	}
@@ -515,13 +523,7 @@ func capLines(s string, max int) string {
 	return strings.Join(kept, "\n") + fmt.Sprintf("\n… (+%d more lines)", len(lines)-max)
 }
 
-// toolDisplayEnabled reports whether tool rows are drawn: on a terminal, or
-// in a headless shot run, whose off-screen frame is a terminal's.
-func toolDisplayEnabled(config *Config) bool {
-	return !config.Quiet && (config.ShotScript != "" || isTerminal())
-}
-
-func pluralWord(n int, one, many string) string {
+func PluralWord(n int, one, many string) string {
 	if n == 1 {
 		return one
 	}

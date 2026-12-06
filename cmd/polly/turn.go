@@ -5,6 +5,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnui"
 	"os"
 	"slices"
 	"sync/atomic"
@@ -21,11 +23,11 @@ import (
 // that reads on its own; executeTurnWithUserMessage sequences them.
 type turnExecution struct {
 	ctx         context.Context
-	config      *Config
+	config      *appconfig.Config
 	state       *conversationState
-	settings    *Settings
+	settings    *appconfig.Settings
 	schema      *llm.Schema
-	turnUI      TurnUI
+	turnUI      turnui.TurnUI
 	plan        *sessions.Plan
 	todoSession sessions.TodoSession
 	todos       []sessions.PlanTodo // detached read at the start of this turn
@@ -46,7 +48,7 @@ type turnExecution struct {
 	// settledOutput is the non-interactive one-shot without --stream: every
 	// answer block prints once, after the run, instead of streaming.
 	settledOutput        bool
-	stats                turnToolStats
+	stats                turnui.TurnToolStats
 	usage                turnfmt.Usage
 	agg                  *turnfmt.Aggregate
 	requestMessagesOwned bool
@@ -129,11 +131,11 @@ func (t *turnExecution) applyContracts(requestMessages []messages.ChatMessage) (
 
 // composeSessionContracts also serves the read-only context inspector. Warning
 // delivery belongs to the turn, so opening the inspector cannot consume it.
-func composeSessionContracts(ctx context.Context, state *conversationState, settings *Settings, requestMessages []messages.ChatMessage) ([]messages.ChatMessage, []string, error) {
+func composeSessionContracts(ctx context.Context, state *conversationState, settings *appconfig.Settings, requestMessages []messages.ChatMessage) ([]messages.ChatMessage, []string, error) {
 	return composeSessionContractsOwned(ctx, state, settings, requestMessages, false)
 }
 
-func composeSessionContractsOwned(ctx context.Context, state *conversationState, settings *Settings, requestMessages []messages.ChatMessage, owned bool) ([]messages.ChatMessage, []string, error) {
+func composeSessionContractsOwned(ctx context.Context, state *conversationState, settings *appconfig.Settings, requestMessages []messages.ChatMessage, owned bool) ([]messages.ChatMessage, []string, error) {
 	contract := sendTimeContracts(state.displayContract)
 	if authorship := authorshipGuidance(settings); authorship != "" {
 		contract = authorship + "\n\n" + contract
@@ -192,20 +194,20 @@ func (t *turnExecution) completionRequest(history []messages.ChatMessage) (*llm.
 	req := createCompletionRequest(t.config, t.settings, history, registry, catalog, t.schema)
 	req.ImmutableHistory = true
 	window := 0
-	if info, host, ok := t.state.modelInfoFor(t.ctx, t.settings.Model, t.settings.ModelHost); ok {
+	if info, host, ok := t.state.ModelInfoFor(t.ctx, t.settings.Model, t.settings.ModelHost); ok {
 		window = info.EffectiveCapabilities(host).ContextWindow()
 		t.usage.Rates = turnfmt.ModelRatesFor(info, host)
 	}
 	t.usage.CompactRates = t.usage.Rates
 	if model := t.settings.CompactModel; model != "" && model != t.settings.Model {
 		t.usage.CompactRates = turnfmt.Rates{}
-		if info, host, ok := t.state.modelInfoFor(t.ctx, model, ""); ok {
+		if info, host, ok := t.state.ModelInfoFor(t.ctx, model, ""); ok {
 			t.usage.CompactRates = turnfmt.ModelRatesFor(info, host)
 		}
 	}
 	// The agent clamps the limit to each model's window and reports the
 	// budget it applied with each request.
-	req.MaxContextTokens = t.settings.contextLimit(window)
+	req.MaxContextTokens = t.settings.ContextLimit(window)
 	var err error
 	req.CacheSessionID, err = t.state.session.CacheSessionID(t.ctx)
 	if err != nil {
@@ -244,12 +246,21 @@ func (t *turnExecution) callbacks() *llm.AgentCallbacks {
 	// (e.g. code-block indentation) are preserved.
 	trimLeadingNL := false
 	callbacks := &llm.AgentCallbacks{
-		OnModelAttempt: t.audit.modelAttempt,
+		OnModelAttempt: func(event llm.ModelAttemptEvent) {
+			t.audit.modelAttempt(event)
+			if event.Purpose == "conversation" {
+				if event.Finished {
+					t.agg.ParentEndAttempt()
+				} else {
+					t.agg.ParentBeginAttempt()
+				}
+			}
+		},
 		OnModelRequest: func(iteration, attempt int) {
 			trimLeadingNL = false
 			t.usage.BeginAttempt()
 			t.agg.ParentBeginAttempt()
-			if ui, ok := turnUI.(attemptTurnUI); ok {
+			if ui, ok := turnUI.(turnui.AttemptTurnUI); ok {
 				ui.ModelAttemptStarted(iteration, attempt)
 			}
 			t.pushUsage()
@@ -258,10 +269,12 @@ func (t *turnExecution) callbacks() *llm.AgentCallbacks {
 			t.audit.retry(event)
 			if event.Waiting {
 				t.agg.ParentGeneratingPause()
+			} else if !event.Canceled && event.WaitError == nil {
+				t.agg.ParentResumeAttempt()
 			}
 			// HTTP retry notifications may arrive on a provider goroutine.
 			// They touch only the UI's locked status, never usage bookkeeping.
-			if ui, ok := turnUI.(retryStatusUI); ok {
+			if ui, ok := turnUI.(turnui.RetryStatusUI); ok {
 				ui.ModelRetry(event)
 			}
 		},
@@ -303,12 +316,12 @@ func (t *turnExecution) callbacks() *llm.AgentCallbacks {
 			}
 			if t.settledOutput {
 				if content != "" {
-					notifyAssistantWriting(turnUI)
+					turnui.NotifyAssistantWriting(turnUI)
 				}
 				return
 			}
 			if trimLeadingNL {
-				content = trimLeadingResponseNewlines(content)
+				content = turnui.TrimLeadingResponseNewlines(content)
 				if content == "" {
 					return
 				}
@@ -317,7 +330,7 @@ func (t *turnExecution) callbacks() *llm.AgentCallbacks {
 			turnUI.AppendAssistantText(content)
 		},
 		OnToolStart: func(calls []messages.ChatMessageToolCall) {
-			t.agg.ParentGeneratingPause()
+			t.agg.ParentEndAttempt()
 			turnUI.AppendToolStart(calls)
 		},
 		// A spawned child's approvals come back through this turn's UI.
@@ -335,19 +348,19 @@ func (t *turnExecution) callbacks() *llm.AgentCallbacks {
 			return withToolCall(withTurnAggregate(withParentTurnUI(ctx, turnUI), t.agg), call)
 		},
 		ApproveToolCalls: func(ctx context.Context, calls []messages.ChatMessageToolCall) ([]bool, error) {
-			return approveToolCalls(ctx, turnUI, "", calls), ctx.Err()
+			return turnui.ApproveToolCalls(ctx, turnUI, "", calls), ctx.Err()
 		},
 		OnToolEnd: func(tc messages.ChatMessageToolCall, result string, duration time.Duration, err error) {
-			t.stats.record(tc.Name, err)
+			t.stats.Record(tc.Name, err)
 			turnUI.AppendToolEnd(tc, result, duration, err)
 		},
 		OnToolResult: func(tc messages.ChatMessageToolCall, result messages.ChatMessage) {
 			turnUI.AppendToolResult(tc, result)
-			if images := inspectionTranscriptImages(result, t.state.artifactStore); len(images) > 0 {
+			if images := turnui.InspectionTranscriptImages(result, t.state.artifactStore); len(images) > 0 {
 				turnUI.AppendToolMedia(tc, images)
 			}
 		},
-		OnError:            func(err error) {},
+		OnError:            func(err error) { t.agg.ParentEndAttempt() },
 		BeforeFirstRequest: t.persistUser,
 		OnRequestProjection: func(_ int, stats llm.ProjectionStats) {
 			t.usage.Project(stats)
@@ -365,7 +378,7 @@ func (t *turnExecution) callbacks() *llm.AgentCallbacks {
 		},
 		OnIterationUsage: func(_ int, in, out int) {
 			turnUI.ThinkingEnded()
-			t.agg.ParentGeneratingPause()
+			t.agg.ParentEndAttempt()
 			t.usage.Record(in, out)
 			t.pushUsage()
 			// Without a reported input, the request's own size stands.
@@ -374,9 +387,9 @@ func (t *turnExecution) callbacks() *llm.AgentCallbacks {
 			}
 		},
 	}
-	if ui, ok := turnUI.(attemptTurnUI); ok && ui.SupportsAttemptRecovery() {
+	if ui, ok := turnUI.(turnui.AttemptTurnUI); ok && ui.SupportsAttemptRecovery() {
 		callbacks.OnAttemptAborted = func(iteration, attempt int, err error) {
-			t.agg.ParentGeneratingPause()
+			t.agg.ParentEndAttempt()
 			t.usage.AbortAttempt()
 			trimLeadingNL = false
 			ui.ModelAttemptAborted(iteration, attempt, err)
@@ -434,7 +447,7 @@ func (t *turnExecution) settlePersistence(resp *llm.AgentResponse, runErr error)
 	case runErr != nil && hasProgress:
 		// Both facts matter downstream: the turn failed, and the work it
 		// completed is durable. UIs label the outcome accordingly.
-		return &turnProgressSavedError{cause: runErr}
+		return &turnui.TurnProgressSavedError{Cause: runErr}
 	}
 	return runErr
 }
@@ -520,12 +533,12 @@ func (t *turnExecution) finishOutput(resp *llm.AgentResponse) error {
 		t.turnUI.AppendWarning("response truncated " + truncationCause(resp.Projection.MaxTokens, t.settings.MaxTokens))
 	}
 	if t.config.SchemaPath != "" {
-		pauseTurnActivity(t.turnUI)
+		turnui.PauseTurnActivity(t.turnUI)
 		var content string
 		if resp.Message != nil {
 			content = resp.Message.Content
 		}
-		return outputStructured(content, t.schema)
+		return turnui.OutputStructured(content, t.schema)
 	}
 	if t.settledOutput {
 		if text := answerText(resp); text != "" {
@@ -540,7 +553,7 @@ func (t *turnExecution) finishOutput(resp *llm.AgentResponse) error {
 // process exit code the turn's outcome maps to (0 end_turn, 2 max_tokens,
 // 3 max_iterations, 1 hard error) alongside any error. Only the one-shot
 // path acts on the code; the REPLs ignore it and consume just the error.
-func executeTurn(ctx context.Context, config *Config, state *conversationState, prompt string, schema *llm.Schema, inputReader *bufio.Reader, turnUI TurnUI) (int, error) {
+func executeTurn(ctx context.Context, config *appconfig.Config, state *conversationState, prompt string, schema *llm.Schema, inputReader *bufio.Reader, turnUI turnui.TurnUI) (int, error) {
 	userMsg, err := buildMessageWithFiles(prompt, config.Files)
 	if err != nil {
 		return 1, fmt.Errorf("error processing files: %w", err)
@@ -557,7 +570,7 @@ func executeTurn(ctx context.Context, config *Config, state *conversationState, 
 // suffixes remain intact; missing, changed, or answered input persists normally.
 // The phases live on turnExecution; this sequences them and owns the turn UI's
 // lifecycle.
-func executeTurnWithUserMessage(ctx context.Context, config *Config, state *conversationState, userMsg messages.ChatMessage, schema *llm.Schema, inputReader *bufio.Reader, turnUI TurnUI, reuseUser bool) (exitCode int, finalErr error) {
+func executeTurnWithUserMessage(ctx context.Context, config *appconfig.Config, state *conversationState, userMsg messages.ChatMessage, schema *llm.Schema, inputReader *bufio.Reader, turnUI turnui.TurnUI, reuseUser bool) (exitCode int, finalErr error) {
 	if state.remote != nil {
 		return runRemoteTurn(ctx, config, state, userMsg, schema, turnUI)
 	}
@@ -569,7 +582,7 @@ func executeTurnWithUserMessage(ctx context.Context, config *Config, state *conv
 	if initRun {
 		ctx = llm.WithIterationLimit(ctx, sandboxInitIterations)
 	}
-	settings := state.settings.clone()
+	settings := state.settings.Clone()
 	t := &turnExecution{ctx: ctx, config: config, state: state, settings: &settings, schema: schema, userMsg: userMsg, reuseUser: reuseUser}
 	closePlan, err := t.bindPlan()
 	if err != nil {
@@ -587,12 +600,12 @@ func executeTurnWithUserMessage(ctx context.Context, config *Config, state *conv
 	}
 
 	if turnUI == nil {
-		turnUI = noopTurnUI{}
+		turnUI = turnui.Noop{}
 	}
 	t.agg = turnfmt.NewAggregate()
 	t.turnUI = turnUI
-	setTurnModel(turnUI, t.settings.Model, turnModelSpeed(config, state.settingSession(), t.settings))
-	setTurnAggregate(turnUI, t.agg)
+	turnui.SetTurnModel(turnUI, t.settings.Model, appconfig.TurnModelSpeed(config, state.settingSession(), t.settings))
+	turnui.SetTurnAggregate(turnUI, t.agg)
 	turnUI.Start()
 	defer turnUI.Stop()
 	state.setTurnUI(turnUI)
@@ -606,12 +619,12 @@ func executeTurnWithUserMessage(ctx context.Context, config *Config, state *conv
 		if !completed {
 			completed = true
 			t.agg.Finish()
-			turnUI.CompleteTurn(turnfmt.Completion{Reason: reason, Err: err, Elapsed: time.Since(activityStart), ProgressSaved: err == nil || turnProgressSaved(err), Cache: cache})
+			turnUI.CompleteTurn(turnfmt.Completion{Reason: reason, Err: err, Elapsed: time.Since(activityStart), ProgressSaved: err == nil || turnui.TurnProgressSaved(err), Cache: cache})
 		}
 	}
 	defer func() {
 		if !completed {
-			if outputErr := flushTurnOutputError(turnUI); outputErr != nil {
+			if outputErr := turnui.FlushTurnOutputError(turnUI); outputErr != nil {
 				finalErr, exitCode = errors.Join(finalErr, outputErr), 1
 			}
 			complete(messages.StopReasonError, finalErr)
@@ -635,7 +648,7 @@ func executeTurnWithUserMessage(ctx context.Context, config *Config, state *conv
 	}
 
 	turnStart := time.Now()
-	t.settledOutput = configureSettledOutput(turnUI, config.Stream)
+	t.settledOutput = turnui.ConfigureSettledOutput(turnUI, config.Stream)
 	callbacks := t.callbacks()
 	defer func() {
 		in, out, _ := t.usage.Tokens()
@@ -695,13 +708,13 @@ func executeTurnWithUserMessage(ctx context.Context, config *Config, state *conv
 
 	// The flush delivers every buffered answer byte; CompleteTurn only writes
 	// chrome to stderr afterwards, so the sticky stdout error is final here.
-	if outputErr := flushTurnOutputError(turnUI); outputErr != nil {
+	if outputErr := turnui.FlushTurnOutputError(turnUI); outputErr != nil {
 		runErr = errors.Join(runErr, outputErr)
 	}
 	if useSwarm {
 		state.swarm.ParentTurnSettled(runErr)
 	}
-	stopReason, code := classifyOutcome(resp, runErr)
+	stopReason, code := turnui.ClassifyOutcome(resp, runErr)
 	complete(stopReason, runErr)
 	if config.Metadata {
 		aggSnap := t.agg.Snapshot()
@@ -709,7 +722,7 @@ func executeTurnWithUserMessage(ctx context.Context, config *Config, state *conv
 		if aggSnap.In > 0 || aggSnap.Out > 0 || aggSnap.Cost.Known {
 			metaIn, metaOut, metaCost = aggSnap.In, aggSnap.Out, aggSnap.Cost
 		}
-		writeMetadata(os.Stderr, buildMetadata(stopReason, resp, runErr, t.settings.Model, &t.stats, metaIn, metaOut, metaCost, aggSnap.Throughput, time.Since(turnStart).Milliseconds()))
+		turnui.WriteMetadata(os.Stderr, turnui.BuildMetadata(stopReason, resp, runErr, t.settings.Model, &t.stats, metaIn, metaOut, metaCost, aggSnap.Throughput, time.Since(turnStart).Milliseconds()))
 	}
 	return code, runErr
 }

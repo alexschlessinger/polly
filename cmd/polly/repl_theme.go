@@ -1,6 +1,7 @@
 package main
 
 import (
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
 	"os"
 	"time"
 
@@ -92,20 +93,20 @@ func (r *managedREPL) applyTheme(theme style.Theme) uint64 {
 // launch resolved none.
 func (r *managedREPL) restoreActiveTheme() {
 	theme := style.DefaultTheme()
-	if r.config != nil && r.config.activeTheme.theme.Name != "" {
-		theme = r.config.activeTheme.theme
+	if r.config != nil && r.config.ActiveTheme.Theme.Name != "" {
+		theme = r.config.ActiveTheme.Theme
 	}
 	r.applyTheme(theme)
 }
 
 // resolveAndApplyTheme resolves a theme by the value --theme accepts, applies
 // it, and records what the session now follows.
-func (r *managedREPL) resolveAndApplyTheme(name string) (themeSelection, uint64, error) {
-	selection, err := resolveThemeSelection(name)
+func (r *managedREPL) resolveAndApplyTheme(name string) (appconfig.ThemeSelection, uint64, error) {
+	selection, err := appconfig.ResolveThemeSelection(name)
 	if err != nil {
-		return themeSelection{}, style.Epoch(), err
+		return appconfig.ThemeSelection{}, style.Epoch(), err
 	}
-	epoch := r.applyTheme(selection.theme)
+	epoch := r.applyTheme(selection.Theme)
 	r.setActiveTheme(name, selection)
 	return selection, epoch, nil
 }
@@ -131,9 +132,9 @@ func (r *managedREPL) applyThemeByName(name string) (uint64, error) {
 // A selection that came from a built-in preset has no file of its own, but the
 // watcher still follows the user file the name would shadow, so creating one is
 // picked up like any other edit.
-func (r *managedREPL) setActiveTheme(name string, selection themeSelection) {
+func (r *managedREPL) setActiveTheme(name string, selection appconfig.ThemeSelection) {
 	if r.config != nil {
-		r.config.activeTheme = selection
+		r.config.ActiveTheme = selection
 	}
 	w := &r.themeWatch
 	w.requested = name
@@ -155,8 +156,8 @@ func (r *managedREPL) activeThemeSource() (string, bool) {
 	if r == nil {
 		return "", false
 	}
-	if r.config != nil && r.config.activeTheme.path != "" {
-		return r.config.activeTheme.path, true
+	if r.config != nil && r.config.ActiveTheme.Path != "" {
+		return r.config.ActiveTheme.Path, true
 	}
 	path := themeWatchPath(r.activeThemeName())
 	return path, path != ""
@@ -167,12 +168,12 @@ func (r *managedREPL) activeThemeSource() (string, bool) {
 // that has not looked yet.
 func (r *managedREPL) activeThemeName() string {
 	if r == nil {
-		return themeNameDefault
+		return appconfig.ThemeNameDefault
 	}
 	if name := r.themeWatch.requested; name != "" {
 		return name
 	}
-	return themeFollowFlag(r.config)
+	return appconfig.ThemeFollowFlag(r.config)
 }
 
 // themeWatchPath is the file to stat for a --theme value: the path itself, or
@@ -180,13 +181,13 @@ func (r *managedREPL) activeThemeName() string {
 // compiled-in preset. Empty for the reserved default name, which has no user
 // file shadow (resolveThemeSelection ignores one) and no editable preset.
 func themeWatchPath(name string) string {
-	if name == "" || name == themeNameDefault {
+	if name == "" || name == appconfig.ThemeNameDefault {
 		return ""
 	}
-	if isThemePath(name) {
+	if appconfig.IsThemePath(name) {
 		return name
 	}
-	path, err := themeUserPath(name)
+	path, err := appconfig.ThemeUserPath(name)
 	if err != nil {
 		return ""
 	}
@@ -206,7 +207,7 @@ func statThemeFile(path string) (themeFileStamp, error) {
 // POLLYTOOL_THEME. A path that cannot be resolved stamps zero, which reads as
 // "unchanged" until it can be.
 func configThemeStamp() (themeFileStamp, error) {
-	path, err := userConfigPath()
+	path, err := appconfig.UserConfigPath()
 	if err != nil {
 		return themeFileStamp{}, err
 	}
@@ -236,10 +237,10 @@ func (r *managedREPL) pollTheme(now time.Time) bool {
 		// The first look only records what is already there, so a theme can
 		// never be applied twice for the same content.
 		w.primed = true
-		w.configName, w.configSet = themeSelectionFromConfig()
+		w.configName, w.configSet = appconfig.ThemeSelectionFromConfig()
 		w.configStamp, _ = configThemeStamp()
 		if w.requested == "" {
-			w.requested = themeFollowFlag(r.config)
+			w.requested = appconfig.ThemeFollowFlag(r.config)
 		}
 		if w.stamp == (themeFileStamp{}) {
 			if path, ok := r.activeThemeSource(); ok {
@@ -255,7 +256,7 @@ func (r *managedREPL) pollTheme(now time.Time) bool {
 		// through userConfigValue is the point: that cache is keyed on the path
 		// and cleared only by writeUserConfig, so a hand edit would be
 		// invisible.
-		name, ok := themeSelectionFromConfig()
+		name, ok := appconfig.ThemeSelectionFromConfig()
 		if name == w.configName && ok == w.configSet {
 			// The edit did not touch the theme selection.
 			w.configStamp = stamp
@@ -264,7 +265,7 @@ func (r *managedREPL) pollTheme(now time.Time) bool {
 			if !ok {
 				// The selection was removed, so the flag or environment value
 				// the process started with is in effect again.
-				effective = themeFollowFlag(r.config)
+				effective = appconfig.ThemeFollowFlag(r.config)
 			}
 			if !r.reloadThemeOnLoop(effective) {
 				// Leave the baseline alone so the next tick retries: a theme
@@ -320,7 +321,7 @@ func (r *managedREPL) reloadTheme(name string) bool {
 // The apply also records the selection as the theme the session follows, as
 // /theme does: the picker's Escape restores it rather than the theme the tool
 // replaced, and the reload watcher follows the file this name would load.
-func (t *gotuiTurnUI) ThemeChanged(selection themeSelection) {
+func (t *gotuiTurnUI) ThemeChanged(selection appconfig.ThemeSelection) {
 	if t == nil || t.repl == nil {
 		return
 	}
@@ -336,8 +337,8 @@ func (t *gotuiTurnUI) ThemeChanged(selection themeSelection) {
 		}
 		r.model.mu.Lock()
 		defer r.model.mu.Unlock()
-		r.applyTheme(selection.theme)
-		r.setActiveTheme(selection.theme.Name, selection)
+		r.applyTheme(selection.Theme)
+		r.setActiveTheme(selection.Theme.Name, selection)
 	})
 }
 
@@ -383,7 +384,7 @@ func completeThemeCommand(_ *replCommandContext, fields []string, prefix string)
 	if completionArgPos(fields, prefix) != 1 {
 		return nil
 	}
-	names := allThemeNames()
+	names := appconfig.AllThemeNames()
 	return matchingWords(names, prefix)
 }
 
@@ -525,7 +526,7 @@ func (r *managedREPL) openThemePicker() {
 		return
 	}
 	active := r.activeThemeName()
-	names := allThemeNames()
+	names := appconfig.AllThemeNames()
 	items := make([]replModalItem, 0, len(names))
 	selected := 0
 	for i, name := range names {
@@ -549,8 +550,8 @@ func (r *managedREPL) openThemePicker() {
 		onSelect: func(name string) {
 			// A file that does not load previews as nothing; choosing it
 			// reports why.
-			if selection, err := resolveThemeSelection(name); err == nil {
-				r.applyTheme(selection.theme)
+			if selection, err := appconfig.ResolveThemeSelection(name); err == nil {
+				r.applyTheme(selection.Theme)
 			}
 		},
 		onSubmit: func(name string) {
@@ -583,7 +584,7 @@ func (r *managedREPL) switchTheme(name string) []string {
 		return append(lines, "Warning: theme not saved for later launches: "+err.Error())
 	}
 	lines[0] += " · saved as default for later launches"
-	if warning := themeShadowedWarning(name); warning != "" {
+	if warning := appconfig.ThemeShadowedWarning(name); warning != "" {
 		lines = append(lines, "Warning: "+warning)
 	}
 	return lines

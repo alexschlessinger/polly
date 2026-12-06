@@ -2,6 +2,8 @@ package main
 
 import (
 	"encoding/json"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnui"
 	"strings"
 	"testing"
 	"time"
@@ -12,7 +14,7 @@ import (
 
 func TestInlineBashFitsPaneThroughCompletionResizeAndReload(t *testing.T) {
 	withDisplayTTY(t)
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	m := r.model
 	m.beginTurn("run tests")
 	command := "cd /workspace/polly && GOCACHE=/tmp/polly-cache go test ./cmd/polly -run TestExpandedToolDisclosure -count=1 | tail -40"
@@ -83,7 +85,7 @@ func TestInlineBashFitsPaneThroughCompletionResizeAndReload(t *testing.T) {
 
 func TestInlineBashRetainsFailureAndLiteralSyntax(t *testing.T) {
 	call := messages.ChatMessageToolCall{Name: "bash", Arguments: `{"command":"grep '[' cmd/polly/repl_inline_tool.go"}`}
-	row := toolDisclosureRow{label: toolLabel(call)}
+	row := toolDisclosureRow{label: turnui.ToolLabel(call)}
 	row.setCall(call)
 	for _, meta := range []string{"exit 2", "denied", "canceled"} {
 		row.setLine(inlineToolLine{glyph: "✗", tone: "err", modifier: "bold", meta: meta, duration: "1.2s"})
@@ -104,5 +106,23 @@ func TestInlineBashRetainsFailureAndLiteralSyntax(t *testing.T) {
 	// The canonical transcript still carries the same safe literal styling.
 	if got := plainStyledText(row.line); !strings.Contains(got, "bash grep '['") || strings.Contains(got, "fg:") {
 		t.Fatalf("canonical row changed: %q", got)
+	}
+}
+
+func TestToolDisclosureLinesAndInlineGlyphs(t *testing.T) {
+	if got := plainStyledText(toolDeniedLine("write")); got != "  ✗ write · denied" {
+		t.Fatalf("denied line = %q", got)
+	}
+	if got := plainStyledText(toolOKLine("read_file", "1.0s", "12 lines")); got != "  ✓ read_file · 12 lines · 1.0s" {
+		t.Fatalf("ok line = %q", got)
+	}
+	for outcome, want := range map[turnui.ToolOutcome][2]string{
+		turnui.ToolOutcomeOK: {"✓", "ok"}, turnui.ToolOutcomeFailed: {"✗", "err"}, turnui.ToolOutcomeDenied: {"✗", "err"},
+		turnui.ToolOutcomeCanceled: {"✗", "err"}, turnui.ToolOutcomeRunning: {"→", "run"}, turnui.ToolOutcomeUnknown: {"·", "muted"},
+	} {
+		line := inlineToolPresentation(turnui.ToolPresentation{Outcome: outcome})
+		if line.glyph != want[0] || line.tone != want[1] || line.modifier != "bold" {
+			t.Fatalf("%q inline = %+v", outcome, line)
+		}
 	}
 }

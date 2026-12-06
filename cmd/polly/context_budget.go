@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"fmt"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnui"
 	"strings"
 	"time"
 
@@ -16,13 +18,12 @@ import (
 )
 
 const contextWindowDiscoveryTimeout = 5 * time.Second
-const defaultContextBudget = 256_000
 
 // contextWindowFor asks the model metadata service for the model's context
 // window each turn; freshness and identity belong to that service, and legacy
 // session ContextWindows are not consulted. 0 means unknown.
 func (s *conversationState) contextWindowFor(ctx context.Context, model string) int {
-	info, host, ok := s.modelInfoFor(ctx, model, s.settings.ModelHost)
+	info, host, ok := s.ModelInfoFor(ctx, model, s.settings.ModelHost)
 	if !ok {
 		return 0
 	}
@@ -31,7 +32,7 @@ func (s *conversationState) contextWindowFor(ctx context.Context, model string) 
 
 // modelInfoFor looks up the model's catalog entry for a route, with the host
 // its capabilities and prices are read for.
-func (s *conversationState) modelInfoFor(ctx context.Context, model, modelHost string) (llm.ModelInfo, string, bool) {
+func (s *conversationState) ModelInfoFor(ctx context.Context, model, modelHost string) (llm.ModelInfo, string, bool) {
 	if s.agent == nil {
 		return llm.ModelInfo{}, "", false
 	}
@@ -58,18 +59,6 @@ func modelMetadataBaseURL(provider, baseURL string) string {
 		return ""
 	}
 	return baseURL
-}
-
-// contextLimit resolves the configured limit before the room a request keeps
-// for its reply: the agent clamps it to the model's window.
-func (s *Settings) contextLimit(window int) int {
-	if !s.AutoMaxContext {
-		return s.MaxHistoryTokens
-	}
-	if window > 0 {
-		return window
-	}
-	return defaultContextBudget
 }
 
 // contextSnapshot describes the request view beside the stored transcript.
@@ -100,7 +89,7 @@ type contextTrendPoint struct {
 // collectContextSnapshot uses history as the agent sends it, compaction markers
 // applied, with the same generated system guidance as a request. It does not
 // project, hydrate media, or persist.
-func collectContextSnapshot(ctx context.Context, config *Config, state *conversationState, history []messages.ChatMessage) (contextSnapshot, error) {
+func collectContextSnapshot(ctx context.Context, config *appconfig.Config, state *conversationState, history []messages.ChatMessage) (contextSnapshot, error) {
 	const trendLimit = 32
 	snapshot := contextSnapshot{storedMessages: len(history), cache: "unknown"}
 	var cache turnfmt.CacheUsage
@@ -173,29 +162,18 @@ func (s contextSnapshot) details() []string {
 		details = append(details, fmt.Sprintf("%-10s %d · ~%s tokens", usage.role, usage.count, turnfmt.HumanizeTokens(usage.tokens)))
 	}
 	details = append(details,
-		fmt.Sprintf("compactions: %d %s · %d %s", s.summaries, pluralWord(s.summaries, "summary", "summaries"), s.clears, pluralWord(s.clears, "clear", "clears")),
-		fmt.Sprintf("transcript: %d %s · ~%s tokens stored", s.storedMessages, pluralWord(s.storedMessages, "msg", "msgs"), turnfmt.HumanizeTokens(s.storedTokens)))
+		fmt.Sprintf("compactions: %d %s · %d %s", s.summaries, turnui.PluralWord(s.summaries, "summary", "summaries"), s.clears, turnui.PluralWord(s.clears, "clear", "clears")),
+		fmt.Sprintf("transcript: %d %s · ~%s tokens stored", s.storedMessages, turnui.PluralWord(s.storedMessages, "msg", "msgs"), turnfmt.HumanizeTokens(s.storedTokens)))
 	details = append(details, "", "session cache: "+s.cache, "")
 	return append(details, s.usage.details()...)
 }
 
-func contextStats(ctx context.Context, config *Config, state *conversationState, history []messages.ChatMessage) ([]string, error) {
+func contextStats(ctx context.Context, config *appconfig.Config, state *conversationState, history []messages.ChatMessage) ([]string, error) {
 	snapshot, err := collectContextSnapshot(ctx, config, state, history)
 	if err != nil {
 		return nil, err
 	}
 	return snapshot.details(), nil
-}
-
-// requestBudget is how a request on a model with caps is sized, as the
-// agent clamps it.
-func (s *Settings) requestBudget(caps llm.ModelCapabilities) turnfmt.BudgetDetails {
-	window := caps.ContextWindow()
-	req := &llm.CompletionRequest{Model: s.Model, MaxTokens: s.MaxTokens, MaxContextTokens: s.contextLimit(window)}
-	if prepared, _, err := llm.PrepareCapabilities(req, caps, false); err == nil {
-		req = prepared
-	}
-	return turnfmt.BudgetDetails{Window: window, Input: req.MaxContextTokens, Response: req.MaxTokens}
 }
 
 // sizedBudget is how a request was sized, and under which settings (see
@@ -206,12 +184,12 @@ type sizedBudget struct {
 }
 
 // budgetKey names the settings that decide how requests are sized.
-func budgetKey(s *Settings) string {
+func budgetKey(s *appconfig.Settings) string {
 	return fmt.Sprint(s.Model, "\x00", s.ModelHost, "\x00", s.AutoMaxContext, s.MaxHistoryTokens, "\x00", s.MaxTokens)
 }
 
 // recordBudget keeps how a request under settings was sized.
-func (s *conversationState) recordBudget(settings *Settings, budget turnfmt.BudgetDetails) {
+func (s *conversationState) recordBudget(settings *appconfig.Settings, budget turnfmt.BudgetDetails) {
 	if s == nil || settings == nil {
 		return
 	}
@@ -223,7 +201,7 @@ func (s *conversationState) recordBudget(settings *Settings, budget turnfmt.Budg
 // when settings have not changed since; else from model metadata already
 // cached. It makes no network request, so the UI may ask on its goroutine,
 // and is nil when nothing is known.
-func (s *conversationState) currentBudget(settings *Settings) *turnfmt.BudgetDetails {
+func (s *conversationState) CurrentBudget(settings *appconfig.Settings) *turnfmt.BudgetDetails {
 	if s == nil || settings == nil {
 		return nil
 	}
@@ -239,7 +217,7 @@ func (s *conversationState) currentBudget(settings *Settings) *turnfmt.BudgetDet
 	if info == nil {
 		return nil
 	}
-	budget := settings.requestBudget(info.EffectiveCapabilities(llm.RouteHost(target)))
+	budget := settings.RequestBudget(info.EffectiveCapabilities(llm.RouteHost(target)))
 	return &budget
 }
 

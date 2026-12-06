@@ -1,6 +1,7 @@
 package main
 
 import (
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
 	"strings"
 	"testing"
 
@@ -55,23 +56,23 @@ func TestContextMeterSeedsFromTheLastCount(t *testing.T) {
 // budget a provider's rejection taught included, until the settings that size
 // requests change; an unlimited budget reads as one.
 func TestContextReportsTheBudgetTheLastRequestUsed(t *testing.T) {
-	state := &conversationState{settings: Settings{Model: "test/model", AutoMaxContext: true, MaxTokens: 32_000}}
+	state := &conversationState{settings: appconfig.Settings{Model: "test/model", AutoMaxContext: true, MaxTokens: 32_000}}
 	state.recordBudget(&state.settings, turnfmt.BudgetDetails{Window: 200_000, Input: 150_000, Response: 32_000, Learned: true})
-	spec, _ := settingSpecFor("maxcontext")
-	env := settingContext{session: state.settingSession()}
-	if got := spec.show(env, &state.settings); got != "auto (window 200000 → budget 150000)" {
+	spec, _ := appconfig.SettingSpecFor("maxcontext")
+	env := appconfig.SettingContext{Session: state.settingSession()}
+	if got := spec.Show(env, &state.settings); got != "auto (window 200000 → budget 150000)" {
 		t.Fatalf("maxcontext = %q", got)
 	}
-	if budget := state.currentBudget(&state.settings); budget == nil || !budget.Learned || !strings.Contains(strings.Join(budget.Details(""), "\n"), "input budget: 150k (provider limit)") {
+	if budget := state.CurrentBudget(&state.settings); budget == nil || !budget.Learned || !strings.Contains(strings.Join(budget.Details(""), "\n"), "input budget: 150k (provider limit)") {
 		t.Fatalf("current budget = %+v", budget)
 	}
 	state.settings.MaxTokens = 16_000
-	if state.currentBudget(&state.settings) != nil {
+	if state.CurrentBudget(&state.settings) != nil {
 		t.Fatal("a budget sized under other settings was reported")
 	}
 	state.settings.AutoMaxContext, state.settings.MaxHistoryTokens = false, 0
 	state.recordBudget(&state.settings, turnfmt.BudgetDetails{Window: 200_000})
-	if got := spec.show(env, &state.settings); got != "0 (window 200000 → unlimited)" {
+	if got := spec.Show(env, &state.settings); got != "0 (window 200000 → unlimited)" {
 		t.Fatalf("unlimited maxcontext = %q", got)
 	}
 }
@@ -95,7 +96,7 @@ func TestTruncationNamesTheLimitThatApplied(t *testing.T) {
 
 // Settings that leave requests sized as they were keep the meter as it is.
 func TestSettingsThatDoNotResizeKeepTheMeter(t *testing.T) {
-	cfg := &Config{Launch: Settings{Model: "anthropic/claude-sonnet-4-6", MaxHistoryTokens: 256_000, Temperature: 1}}
+	cfg := &appconfig.Config{Launch: appconfig.Settings{Model: "anthropic/claude-sonnet-4-6", MaxHistoryTokens: 256_000, Temperature: 1}}
 	r := newManagedREPL(cfg, "ctx", 0, 0)
 	r.state = &conversationState{settings: cfg.Launch}
 	budget := &turnfmt.BudgetDetails{Window: 200_000, Input: 168_000, Response: 32_000}

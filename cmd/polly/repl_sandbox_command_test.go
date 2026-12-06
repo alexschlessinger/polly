@@ -1,6 +1,7 @@
 package main
 
 import (
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
 	"os"
 	"path/filepath"
 	"slices"
@@ -14,7 +15,7 @@ import (
 // sandboxCommandREPL is a managed REPL on a session in the profile test
 // workspace, with bash loaded under a no-op sandbox and the workspace's
 // profile opened the way a start opens it.
-func sandboxCommandREPL(t *testing.T, config *Config) *managedREPL {
+func sandboxCommandREPL(t *testing.T, config *appconfig.Config) *managedREPL {
 	t.Helper()
 	store := testOpenMemoryStore(t, nil)
 	session := testAcquireSession(t, store, "ctx")
@@ -52,7 +53,7 @@ func TestSandboxCommandAllowsShowsAndForgets(t *testing.T) {
 	mkdirs(t, protos)
 	writeFile(t, filepath.Join(home, ".zshrc"), "")
 	t.Setenv("NPM_TOKEN", "secret")
-	r := sandboxCommandREPL(t, &Config{})
+	r := sandboxCommandREPL(t, &appconfig.Config{})
 	profile := r.state.sandboxProfile
 
 	if got := commandOutput(r, "/sandbox"); !strings.Contains(got, "no sandbox profile for this workspace") {
@@ -138,7 +139,7 @@ func TestSandboxCommandWithoutAProfileThisLaunch(t *testing.T) {
 	mkdirs(t, filepath.Join(home, "src", "protos"))
 
 	// --nosandboxprofile saves a change for later launches only.
-	r := sandboxCommandREPL(t, &Config{NoSandboxProfile: true})
+	r := sandboxCommandREPL(t, &appconfig.Config{NoSandboxProfile: true})
 	if got := commandOutput(r, "/sandbox allow read ~/src/protos"); !strings.Contains(got, "saved to the workspace profile; applies on later launches (this one runs with --nosandboxprofile)") {
 		t.Fatalf("allow under --nosandboxprofile = %q", got)
 	}
@@ -158,7 +159,7 @@ func TestSandboxCommandWithoutAProfileThisLaunch(t *testing.T) {
 
 func TestSandboxCommandShowsLaunchPosture(t *testing.T) {
 	profileTestHome(t)
-	r := sandboxCommandREPL(t, &Config{SandboxPreset: "workspace+net+git"})
+	r := sandboxCommandREPL(t, &appconfig.Config{SandboxPreset: "workspace+net+git"})
 	for _, command := range []string{"/sandbox", "/sandbox show"} {
 		got := commandOutput(r, command)
 		for _, want := range []string{"sandbox (this launch): active (preset: workspace+net+git", "tools: 1 sandboxed, 0 not", "no sandbox profile for this workspace"} {
@@ -178,7 +179,7 @@ func TestSandboxForgetSessionOnlyDoesNotClaimPersistence(t *testing.T) {
 	for _, selector := range []string{"1", "GOCACHE", "all"} {
 		t.Run(selector, func(t *testing.T) {
 			profileTestHome(t)
-			r := sandboxCommandREPL(t, &Config{})
+			r := sandboxCommandREPL(t, &appconfig.Config{})
 			profile := r.state.sandboxProfile
 			if err := profile.Update(r.state.toolRegistry, nil, func(items []sandboxprofile.Item) []sandboxprofile.Item {
 				return append(items, sandboxprofile.Item{Kind: sandboxprofile.KindEnv, Name: "GOCACHE", Value: "@cache/go-build"})

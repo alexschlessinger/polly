@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
 	"io"
 	"os"
 	"path/filepath"
@@ -139,54 +140,61 @@ func (f *shotFixture) launch() *shotSession {
 	return nil
 }
 
+// loadedShotFixture is the parsed fixture and replay bus attached to a single
+// --shot-fixture run.
+type loadedShotFixture struct {
+	launch  string
+	fixture *shotFixture
+	bus     *replay.Bus
+}
+
 // loadShotFixture parses config.ShotFixture, installs its turns as the
-// replay model and points the launch at it. It returns the name of the
-// context the run opens, or "" when the fixture seeds no session.
-func loadShotFixture(config *Config) (string, error) {
+// replay model and points the launch at it.
+func loadShotFixture(config *appconfig.Config) (*loadedShotFixture, error) {
 	if config.ShotScript == "" {
-		return "", errors.New("--shot-fixture seeds a --shot-script run: pass the script too")
+		return nil, errors.New("--shot-fixture seeds a --shot-script run: pass the script too")
 	}
 	data, err := os.ReadFile(config.ShotFixture)
 	if err != nil {
-		return "", fmt.Errorf("read shot fixture: %w", err)
+		return nil, fmt.Errorf("read shot fixture: %w", err)
 	}
 	fixture, err := parseShotFixture(data)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	name := fixture.Name
 	if name == "" {
 		name = strings.TrimSuffix(filepath.Base(config.ShotFixture), filepath.Ext(config.ShotFixture))
 	}
 	if name == "" || strings.ContainsAny(name, "/ \t") {
-		return "", fmt.Errorf("fixture name %q must be one word without a slash", name)
+		return nil, fmt.Errorf("fixture name %q must be one word without a slash", name)
 	}
 	if len(fixture.Sessions) > 0 && (config.ContextID != "" || config.UseLastContext) {
-		return "", errors.New("the fixture seeds its own sessions and opens one of them: drop --context and --last")
+		return nil, errors.New("the fixture seeds its own sessions and opens one of them: drop --context and --last")
 	}
 	bus := replay.NewBus()
 	replay.Install(name, fixture.Turns, bus)
-	config.shotFixture, config.shotBus = fixture, bus
 	config.Launch.Model, config.Launch.ModelHost = "replay/"+name, ""
+	launchName := ""
 	if launch := fixture.launch(); launch != nil {
-		return launch.Name, nil
+		launchName = launch.Name
 	}
-	return "", nil
+	return &loadedShotFixture{launch: launchName, fixture: fixture, bus: bus}, nil
 }
 
 // seedShotFixture writes every fixture session into store, in fixture order
 // so a parent exists before the child linked under it. A session already
 // stored under a fixture name is replaced.
-func seedShotFixture(ctx context.Context, store sessions.SessionStore, config *Config) error {
-	for _, entry := range config.shotFixture.Sessions {
-		if err := seedShotSession(ctx, store, config, entry); err != nil {
+func seedShotFixture(ctx context.Context, store sessions.SessionStore, config *appconfig.Config, fixture *shotFixture) error {
+	for _, entry := range fixture.Sessions {
+		if err := seedShotSession(ctx, store, config, fixture, entry); err != nil {
 			return fmt.Errorf("seed fixture session %q: %w", entry.Name, err)
 		}
 	}
 	return nil
 }
 
-func seedShotSession(ctx context.Context, store sessions.SessionStore, config *Config, entry shotSession) (retErr error) {
+func seedShotSession(ctx context.Context, store sessions.SessionStore, config *appconfig.Config, fixture *shotFixture, entry shotSession) (retErr error) {
 	exists, err := store.Exists(ctx, entry.Name)
 	if err != nil {
 		return err
@@ -208,7 +216,7 @@ func seedShotSession(ctx context.Context, store sessions.SessionStore, config *C
 	// A fixture with turns is answered by the replay model, whatever the
 	// session ran on; one without keeps the stored model, which is only
 	// ever shown.
-	if info.Model == "" || len(config.shotFixture.Turns) > 0 {
+	if info.Model == "" || len(fixture.Turns) > 0 {
 		info.Model, info.ModelHost = config.Launch.Model, ""
 	}
 	now := time.Now()

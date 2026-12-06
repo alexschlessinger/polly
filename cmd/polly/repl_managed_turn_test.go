@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnui"
 	"io"
 	"os"
 	"path/filepath"
@@ -18,7 +20,7 @@ import (
 )
 
 func TestEnterWaitsForClipboardCapture(t *testing.T) {
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	r.model.ed.SetText("describe the clipboard image")
 	r.model.clipboardCapture = true
 
@@ -49,7 +51,7 @@ func TestEnterWaitsForClipboardCapture(t *testing.T) {
 func TestBusyAttachAppliesBeforeFollowingQueuedPrompt(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "queued-attach.png")
 	writeImageFixture(t, path, 8, 8)
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	r.model.beginTurn("current turn")
 
 	r.model.ed.SetText("/attach " + path)
@@ -83,7 +85,7 @@ func TestQueuedAttachmentTurnKeepsPreparedBytesAfterSourceMutation(t *testing.T)
 			session := testAcquireSession(t, store, "queued-"+mutation)
 			artifactStore := session.ArtifactStore()
 
-			r := newManagedREPL(&Config{}, "ctx", 0, 0)
+			r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 			r.state = &conversationState{session: session, artifactStore: artifactStore}
 			r.model.artifactStore = artifactStore
 			r.model.beginTurn("current turn")
@@ -105,7 +107,7 @@ func TestQueuedAttachmentTurnKeepsPreparedBytesAfterSourceMutation(t *testing.T)
 			r.endTurn(nil)
 
 			seen := make(chan messages.ChatMessage, 1)
-			done := r.startNextQueued(context.Background(), func(_ context.Context, _ string, turnUI TurnUI) error {
+			done := r.startNextQueued(context.Background(), func(_ context.Context, _ string, turnUI turnui.TurnUI) error {
 				seen <- turnUI.(*gotuiTurnUI).turn.userMessage.Clone()
 				return nil
 			})
@@ -161,7 +163,7 @@ func TestRestoredAttachmentDraftReusesExactPreparedMessageAfterSourceMutation(t 
 				session := testAcquireSession(t, store, "retry")
 				artifactStore := session.ArtifactStore()
 
-				r := newManagedREPL(&Config{}, "ctx", 0, 0)
+				r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 				r.state = &conversationState{session: session, artifactStore: artifactStore}
 				r.model.artifactStore = artifactStore
 				token := r.model.registerAttachment(path, "retry.png")
@@ -210,7 +212,7 @@ func TestFailedBarePathTurnRestoresAsPlainText(t *testing.T) {
 	// A bare typed path is prose now: no attachment, so the failed draft
 	// restores byte-for-byte with the path still in it, and the model is
 	// expected to call view_image on it.
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	r.state = &conversationState{session: session, artifactStore: session.ArtifactStore()}
 	r.model.artifactStore = session.ArtifactStore()
 	r.model.ed.SetText("inspect " + path)
@@ -264,7 +266,7 @@ func TestDiskSessionReloadRestoresPersistedImageWithoutSource(t *testing.T) {
 
 	reopenedStore := testOpenDiskStore(t, dbPath, nil)
 	reopened := testAcquireSession(t, reopenedStore, "image-reload")
-	r := newManagedREPL(&Config{}, "image-reload", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "image-reload", 0, 0)
 	r.state = &conversationState{session: reopened, artifactStore: reopened.ArtifactStore()}
 	r.model.artifactStore = reopened.ArtifactStore()
 	r.model.hydrateHistory(testSessionHistory(t, reopened), "image-reload")
@@ -302,7 +304,7 @@ func TestAttachmentProjectionDoesNotChargeHistoricalImages(t *testing.T) {
 
 	path := filepath.Join(t.TempDir(), "candidate.png")
 	writeImageFixture(t, path, 8, 8)
-	r := newManagedREPL(&Config{}, "budget", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "budget", 0, 0)
 	r.state = &conversationState{session: session, artifactStore: session.ArtifactStore()}
 	r.model.artifactStore = session.ArtifactStore()
 	token := r.model.registerAttachment(path, "candidate.png")
@@ -368,7 +370,7 @@ func TestAttachmentPreparationFailuresLeaveComposerDraft(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			r := newManagedREPL(&Config{}, "ctx", 0, 0)
+			r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 			draft := tc.setup(t, r)
 			r.model.ed.SetText(draft)
 			r.handleEvent(ui.Event{Type: ui.KeyboardEvent, ID: "<Enter>"})
@@ -408,7 +410,7 @@ func TestManagedTurnPreparationDoesNotReplayUnpersistedCurrentImages(t *testing.
 		t.Fatal(err)
 	}
 
-	r := newManagedREPL(&Config{}, "identical-current", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "identical-current", 0, 0)
 	r.state = &conversationState{session: session, artifactStore: session.ArtifactStore()}
 	r.model.artifactStore = session.ArtifactStore()
 	r.model.beginManagedTurn(managedTurnInput{displayText: "same image again", userMessage: imageMessage})
@@ -433,7 +435,7 @@ func TestProjectedBudgetHonorsQueuedResetBarrier(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	r := newManagedREPL(&Config{}, "reset-budget", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "reset-budget", 0, 0)
 	r.state = &conversationState{session: session, artifactStore: session.ArtifactStore()}
 	r.model.artifactStore = session.ArtifactStore()
 	r.model.beginTurn("current")
@@ -456,7 +458,7 @@ func TestManagedTurnPreparationDoesNotWaitForPersistenceAck(t *testing.T) {
 	}
 	store := testOpenMemoryStore(t, nil)
 	session := testAcquireSession(t, store, "persistence-ack")
-	r := newManagedREPL(&Config{}, "persistence-ack", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "persistence-ack", 0, 0)
 	r.state = &conversationState{session: session, artifactStore: session.ArtifactStore()}
 	r.model.artifactStore = session.ArtifactStore()
 	r.model.beginManagedTurn(managedTurnInput{displayText: "current image", userMessage: imageMessage})

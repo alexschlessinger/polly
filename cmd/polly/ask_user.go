@@ -23,6 +23,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnui"
 	"strings"
 	"unicode/utf8"
 
@@ -30,7 +31,7 @@ import (
 	"github.com/alexschlessinger/pollytool/tools"
 )
 
-const askUserToolName = "ask_user"
+const askUserToolName = turnui.AskUserToolName
 
 // The limits one call may name. They bound the dialog, not the model: a
 // question longer than the window would be unreadable, and a description
@@ -54,8 +55,8 @@ const (
 // The outcomes an answer reports. answered and dismissed are results;
 // busy and unreachable are failures the tool turns into ToolErrors.
 const (
-	askOutcomeAnswered    = "answered"
-	askOutcomeDismissed   = "dismissed"
+	askOutcomeAnswered    = turnui.AskOutcomeAnswered
+	askOutcomeDismissed   = turnui.AskOutcomeDismissed
 	askOutcomeBusy        = "busy"
 	askOutcomeUnreachable = "unreachable"
 )
@@ -117,7 +118,7 @@ func (*askUserTool) ContextIndependent() bool { return true }
 // registry restricts its tools, must keep the tool they ask with. The surface
 // gate is the whole availability rule.
 func registerAskUserTool(state *conversationState) {
-	if state == nil || state.toolRegistry == nil || state.outputCapabilities.surface != outputSurfaceManagedTUI {
+	if state == nil || state.toolRegistry == nil || state.outputCapabilities.Surface != turnui.OutputSurfaceManagedTUI {
 		return
 	}
 	state.toolRegistry.Register(&askUserTool{Func: tools.Func{

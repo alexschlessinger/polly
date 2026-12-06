@@ -1,6 +1,7 @@
 package main
 
 import (
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
 	"os"
 	"path/filepath"
 	"slices"
@@ -70,7 +71,7 @@ func TestProjectSkillDiscoveryScopeAndPrecedence(t *testing.T) {
 	}
 	t.Chdir(cwd)
 
-	config := &Config{}
+	config := &appconfig.Config{}
 	result, err := loadSkillCatalog(config, nil, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -120,7 +121,7 @@ func TestProjectSkillDiscoveryNearestRootAndNonRepository(t *testing.T) {
 				writeRepositoryTestFile(t, filepath.Join(cwd, ".git"), "gitdir: elsewhere")
 			}
 			t.Chdir(cwd)
-			result, err := loadSkillCatalog(&Config{}, nil, nil)
+			result, err := loadSkillCatalog(&appconfig.Config{}, nil, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -164,7 +165,7 @@ func TestProjectSkillDiscoveryExplicitSources(t *testing.T) {
 		{name: "flag replaces persisted source", sources: []string{flagSource}, persisted: []string{"/missing/old-skill"}, wantRoot: source, wantAuto: []string{"shared"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			result, err := loadSkillCatalog(&Config{Skills: tc.sources}, tc.dirs, tc.persisted)
+			result, err := loadSkillCatalog(&appconfig.Config{Skills: tc.sources}, tc.dirs, tc.persisted)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -181,10 +182,10 @@ func TestProjectSkillDiscoveryExplicitSources(t *testing.T) {
 	}
 	other := t.TempDir()
 	createSkillWithScript(t, other, "shared")
-	if _, err := loadSkillCatalog(&Config{}, []string{explicit, other}, nil); err == nil || !strings.Contains(err.Error(), "duplicate skill") {
+	if _, err := loadSkillCatalog(&appconfig.Config{}, []string{explicit, other}, nil); err == nil || !strings.Contains(err.Error(), "duplicate skill") {
 		t.Fatalf("duplicate explicit names error = %v", err)
 	}
-	if _, err := loadSkillCatalog(&Config{}, []string{filepath.Join(cwd, "missing")}, nil); err == nil {
+	if _, err := loadSkillCatalog(&appconfig.Config{}, []string{filepath.Join(cwd, "missing")}, nil); err == nil {
 		t.Fatal("missing explicit directory should remain an error")
 	}
 }
@@ -194,13 +195,13 @@ func TestProjectSkillDiscoveryMissingDisabledAndList(t *testing.T) {
 	cwd := t.TempDir()
 	writeRepositoryTestFile(t, filepath.Join(cwd, ".git"), "gitdir: elsewhere")
 	t.Chdir(cwd)
-	if _, err := loadSkillCatalog(&Config{}, nil, nil); err != nil {
+	if _, err := loadSkillCatalog(&appconfig.Config{}, nil, nil); err != nil {
 		t.Fatalf("absent project/user directories: %v", err)
 	}
 	project := filepath.Join(cwd, ".agents", "skills")
 	createSkillWithScript(t, project, "new-skill")
 	output := captureStdout(t, func() {
-		if err := handleListSkills(&Config{}); err != nil {
+		if err := handleListSkills(&appconfig.Config{}); err != nil {
 			t.Fatal(err)
 		}
 	})
@@ -208,10 +209,10 @@ func TestProjectSkillDiscoveryMissingDisabledAndList(t *testing.T) {
 		t.Fatalf("--listskills did not rediscover project skill: %s", output)
 	}
 	writeRepositoryTestFile(t, filepath.Join(project, "broken", "SKILL.md"), "not a skill")
-	if _, err := loadSkillCatalog(&Config{}, nil, nil); err == nil || !strings.Contains(err.Error(), "SKILL.md") {
+	if _, err := loadSkillCatalog(&appconfig.Config{}, nil, nil); err == nil || !strings.Contains(err.Error(), "SKILL.md") {
 		t.Fatalf("malformed project skill error = %v", err)
 	}
-	result, err := loadSkillCatalog(&Config{NoSkills: true, Skills: []string{"/missing/skill"}}, nil, []string{"/missing/persisted"})
+	result, err := loadSkillCatalog(&appconfig.Config{NoSkills: true, Skills: []string{"/missing/skill"}}, nil, []string{"/missing/persisted"})
 	if err != nil || result.catalog != nil || len(result.autoActivate) != 0 || len(result.sources) != 0 {
 		t.Fatalf("--noskills must skip discovery and sources: %+v, %v", result, err)
 	}
@@ -227,7 +228,7 @@ func TestProjectSkillDiscoveryHonorsMasks(t *testing.T) {
 			createSkillWithScript(t, project, "hidden")
 			createSkillWithScript(t, project, "visible")
 			manifest := filepath.Join(project, "hidden", "SKILL.md")
-			config := &Config{}
+			config := &appconfig.Config{}
 			var privatePaths []string
 			switch target {
 			case "project":
@@ -285,15 +286,15 @@ func TestProjectSkillDiscoveryHonorsExplicitGrants(t *testing.T) {
 	t.Chdir(cwd)
 	for _, tc := range []struct {
 		name   string
-		config Config
+		config appconfig.Config
 		want   bool
 	}{
-		{"denial alone", Config{DenyPaths: []string{cwd}}, false},
-		{"read grant", Config{DenyPaths: []string{cwd}, ReadPaths: []string{project}}, true},
-		{"write grant", Config{DenyPaths: []string{cwd}, WritePaths: []string{project}}, true},
-		{"readonly read grant", Config{SandboxPreset: "base+readonly", DenyPaths: []string{cwd}, ReadPaths: []string{project}}, true},
-		{"readonly ignores write grant", Config{SandboxPreset: "base+readonly", DenyPaths: []string{cwd}, WritePaths: []string{project}}, false},
-		{"disabled sandbox", Config{NoSandbox: true, DenyPaths: []string{cwd}}, true},
+		{"denial alone", appconfig.Config{DenyPaths: []string{cwd}}, false},
+		{"read grant", appconfig.Config{DenyPaths: []string{cwd}, ReadPaths: []string{project}}, true},
+		{"write grant", appconfig.Config{DenyPaths: []string{cwd}, WritePaths: []string{project}}, true},
+		{"readonly read grant", appconfig.Config{SandboxPreset: "base+readonly", DenyPaths: []string{cwd}, ReadPaths: []string{project}}, true},
+		{"readonly ignores write grant", appconfig.Config{SandboxPreset: "base+readonly", DenyPaths: []string{cwd}, WritePaths: []string{project}}, false},
+		{"disabled sandbox", appconfig.Config{NoSandbox: true, DenyPaths: []string{cwd}}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			result, err := loadSkillCatalog(&tc.config, nil, nil)
@@ -322,14 +323,14 @@ func TestProjectSkillDiscoveryRejectsExternalSymlink(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Chdir(cwd)
-	result, err := loadSkillCatalog(&Config{NoSandbox: true}, nil, nil)
+	result, err := loadSkillCatalog(&appconfig.Config{NoSandbox: true}, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, ok := result.catalog.Get("external-skill"); ok {
 		t.Fatal("automatically followed project skill symlink outside the project")
 	}
-	result, err = loadSkillCatalog(&Config{NoSandbox: true}, []string{project}, nil)
+	result, err = loadSkillCatalog(&appconfig.Config{NoSandbox: true}, []string{project}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

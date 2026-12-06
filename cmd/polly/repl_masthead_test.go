@@ -1,6 +1,7 @@
 package main
 
 import (
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
 	"strings"
 	"testing"
 
@@ -190,7 +191,7 @@ func TestMastheadStaysOutOfInspectorSnapshots(t *testing.T) {
 }
 
 func TestMastheadIsOffUntilTheTUIRuns(t *testing.T) {
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	if r.model.masthead.enabled || r.model.mastheadRowCount(80) != 0 {
 		t.Fatal("a unit-test REPL grew a masthead")
 	}

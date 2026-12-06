@@ -1,6 +1,7 @@
 package main
 
 import (
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnui"
 	"strings"
 	"testing"
 	"time"
@@ -21,7 +22,7 @@ func testToolEnd(m *replModel, call messages.ChatMessageToolCall, output string,
 	record, row := m.toolDisclosureRowForCall(call.ID)
 	row.settled = true
 	row.setPresentation(m.displayCatalog.toolForCall(call.ID).pres)
-	row.output = newInlineToolOutput(call, liveToolResult(call, output, err))
+	row.output = newInlineToolOutput(call, turnui.LiveToolResult(call, output, err))
 	m.takeActiveTool(call.ID)
 	m.refreshToolDisclosure(record)
 	if len(m.activeTools) == 0 {

@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnui"
 	"strings"
 	"testing"
 	"time"
@@ -18,10 +20,10 @@ import (
 // drained open still produces a runtime to close.
 func testSessionOpener(store sessions.SessionStore) *sessionOpener {
 	return &sessionOpener{
-		prepare: func(_ context.Context, name string, _ func(string)) (string, Settings, error) {
-			return name, Settings{}, nil
+		prepare: func(_ context.Context, name string, _ func(string)) (string, appconfig.Settings, error) {
+			return name, appconfig.Settings{}, nil
 		},
-		open: func(ctx context.Context, name string, settings Settings, auto bool) (*conversationState, error) {
+		open: func(ctx context.Context, name string, settings appconfig.Settings, auto bool) (*conversationState, error) {
 			session, err := getOrCreateSession(context.WithoutCancel(ctx), store, name, true, auto)
 			if err != nil {
 				return nil, err
@@ -51,7 +53,7 @@ func sessionInUse(t *testing.T, store sessions.SessionStore, name string) bool {
 // through the test opener in order, with the last one visible.
 func newTabTestREPL(t *testing.T, store sessions.SessionStore, names ...string) *managedREPL {
 	t.Helper()
-	r := newManagedREPL(&Config{}, "-", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "-", 0, 0)
 	t.Cleanup(func() { _ = r.closeTabs() })
 	r.opener = testSessionOpener(store)
 	for _, name := range names {
@@ -114,7 +116,7 @@ func startBlockedTurn(t *testing.T, r *managedREPL) chan error {
 	r.model.mu.Lock()
 	r.model.beginTurn("keep going")
 	r.model.mu.Unlock()
-	return r.startTurn(context.Background(), "keep going", func(turnCtx context.Context, _ string, _ TurnUI) error {
+	return r.startTurn(context.Background(), "keep going", func(turnCtx context.Context, _ string, _ turnui.TurnUI) error {
 		<-turnCtx.Done()
 		return context.Cause(turnCtx)
 	})
@@ -186,11 +188,11 @@ func TestOpenFailureKeepsVisibleTabAndItsSettings(t *testing.T) {
 	current := r.state.session
 	r.state.settings.Model = "anthropic/claude-sonnet-4-6"
 	r.opener = &sessionOpener{
-		prepare: func(_ context.Context, name string, notify func(string)) (string, Settings, error) {
+		prepare: func(_ context.Context, name string, notify func(string)) (string, appconfig.Settings, error) {
 			notify("System prompt changed, resetting conversation...")
-			return name, Settings{Model: "openai/gpt-5.4"}, nil
+			return name, appconfig.Settings{Model: "openai/gpt-5.4"}, nil
 		},
-		open: func(context.Context, string, Settings, bool) (*conversationState, error) {
+		open: func(context.Context, string, appconfig.Settings, bool) (*conversationState, error) {
 			return nil, sessions.ErrSessionInUse
 		},
 	}
@@ -293,7 +295,7 @@ func TestHiddenTurnSettlesOnItsOwnTabAndRunsItsQueue(t *testing.T) {
 	r := newTabTestREPL(t, store, "first-work", "current-work")
 	busy := r.tabs[1]
 	release := make(chan struct{})
-	runTurn := func(context.Context, string, TurnUI) error {
+	runTurn := func(context.Context, string, turnui.TurnUI) error {
 		<-release
 		return nil
 	}
@@ -340,7 +342,7 @@ func TestPendingTurnStartsOnTheTabThatTookIt(t *testing.T) {
 	store := testOpenMemoryStore(t, nil)
 	r := newTabTestREPL(t, store, "first-work", "second-work")
 	started := make(chan *replModel, 1)
-	runTurn := func(_ context.Context, _ string, turnUI TurnUI) error {
+	runTurn := func(_ context.Context, _ string, turnUI turnui.TurnUI) error {
 		started <- turnUI.(*gotuiTurnUI).model
 		return nil
 	}
@@ -759,7 +761,7 @@ func TestTitleFromPickerUpdatesSessionOpenInAnotherTab(t *testing.T) {
 }
 
 func TestComposerHoldsInputWhileOpening(t *testing.T) {
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	r.opening = "older-work"
 	r.model.mu.Lock()
 	defer r.model.mu.Unlock()
@@ -789,7 +791,7 @@ func TestComposerHoldsInputWhileOpening(t *testing.T) {
 func TestTurnContextFollowsSessionLeaseAndRunContext(t *testing.T) {
 	store := testOpenMemoryStore(t, nil)
 	session := testAcquireSession(t, store, "leased")
-	r := newManagedREPL(&Config{}, "leased", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "leased", 0, 0)
 	r.state = &conversationState{sessionStore: store, session: session}
 
 	runCtx, cancelRun := context.WithCancelCause(context.Background())
@@ -838,7 +840,7 @@ func TestClosingAWorkspaceClosesItsKeptOpenAgents(t *testing.T) {
 	if err := seed.Close(); err != nil {
 		t.Fatal(err)
 	}
-	agentState, err := r.opener.open(context.Background(), "agent", Settings{}, false)
+	agentState, err := r.opener.open(context.Background(), "agent", appconfig.Settings{}, false)
 	if err != nil {
 		t.Fatal(err)
 	}

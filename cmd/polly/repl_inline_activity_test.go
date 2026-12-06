@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnui"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -51,7 +53,7 @@ func TestExpandedActivityBoundarySpacing(t *testing.T) {
 func TestOpenChunkShowsItsViewedImages(t *testing.T) {
 	withDisplayTTY(t)
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	m := r.model
 	m.beginTurn("compare screenshots")
 	tui := &gotuiTurnUI{repl: r, model: r.model, config: r.config, turnID: m.turnID}
@@ -63,7 +65,7 @@ func TestOpenChunkShowsItsViewedImages(t *testing.T) {
 		call := messages.ChatMessageToolCall{ID: fmt.Sprintf("view-%d", i+1), Name: "view_image"}
 		tui.AppendToolStart([]messages.ChatMessageToolCall{call})
 		tui.AppendToolEnd(call, "attached", time.Millisecond, nil)
-		tui.AppendToolMedia(call, inspectionTranscriptImages(testToolImageResult(t, path, call.ID), nil))
+		tui.AppendToolMedia(call, turnui.InspectionTranscriptImages(testToolImageResult(t, path, call.ID), nil))
 	}
 
 	activity := activityBlocks(m, 120)[0]
@@ -143,7 +145,7 @@ func TestInlineActivityRunningLabelsPreserveLiteralText(t *testing.T) {
 		{"path markup", "read_file", "path", "[draft](fg:err).go", "read [draft](fg:err).go", "Reading [draft](fg:err).go"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			r := newManagedREPL(&Config{}, "ctx", 0, 0)
+			r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 			m := r.model
 			m.beginTurn("work")
 			tui := &gotuiTurnUI{repl: r, model: m, config: r.config, turnID: m.turnID}
@@ -189,7 +191,7 @@ func TestInlineActivityToolEndRefreshesFoldedHeader(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			const width = 160
-			r := newManagedREPL(&Config{}, "ctx", 0, 0)
+			r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 			m := r.model
 			m.beginTurn("work")
 			tui := &gotuiTurnUI{repl: r, model: m, config: r.config, turnID: m.turnID}
@@ -232,7 +234,7 @@ func TestInlineActivityToolEndRefreshesFoldedHeader(t *testing.T) {
 // the evidence one click at a time.
 func TestInlineActivitySmoke(t *testing.T) {
 	withDisplayTTY(t)
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	m := r.model
 	m.beginTurn("do work")
 	tui := &gotuiTurnUI{repl: r, model: r.model, config: r.config, turnID: m.turnID}
@@ -309,7 +311,7 @@ func TestInlineActivitySmoke(t *testing.T) {
 
 func TestInlineActivityAggregatesUntilAssistantProse(t *testing.T) {
 	withDisplayTTY(t)
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	m := r.model
 	m.beginTurn("ls")
 	tui := &gotuiTurnUI{repl: r, model: r.model, config: r.config, turnID: m.turnID}
@@ -365,7 +367,7 @@ func TestInlineActivityAggregatesUntilAssistantProse(t *testing.T) {
 // wraps, and the hit target is what was painted.
 func TestNarrowChunkHeaderClipsOnOneRow(t *testing.T) {
 	withDisplayTTY(t)
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	m := r.model
 	m.beginTurn("go") // a prompt that fits the narrowest width on one row
 	tui := &gotuiTurnUI{repl: r, model: r.model, config: r.config, turnID: m.turnID}
@@ -395,7 +397,7 @@ func TestNarrowChunkHeaderClipsOnOneRow(t *testing.T) {
 func TestChunkTogglesReanchorProjectedVisualBlockOnce(t *testing.T) {
 	withDisplayTTY(t)
 	const width = 28
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	m := r.model
 	m.beginTurn("inspect")
 	tui := &gotuiTurnUI{repl: r, model: r.model, config: r.config}
@@ -472,7 +474,7 @@ func TestChunkTogglesReanchorProjectedVisualBlockOnce(t *testing.T) {
 // and the agents. The click mappings for agents and calls follow their rows.
 func TestOpenChunkSectionsStackUnderItsHeader(t *testing.T) {
 	withDisplayTTY(t)
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	m := r.model
 	m.beginTurn("delegate")
 	tui := &gotuiTurnUI{repl: r, model: m, config: r.config, turnID: m.turnID}

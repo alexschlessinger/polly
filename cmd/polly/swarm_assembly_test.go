@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -39,7 +40,7 @@ func TestRegisterSwarmChildOnlySandbox(t *testing.T) {
 	r.config.SwarmDirectory = filepath.Join(t.TempDir(), "runtime")
 	r.config.AgentSandbox = "workspace+private-home"
 	state := r.state
-	state.settings = Settings{Model: "test/model", MaxTokens: 128, MaxIterations: 10}
+	state.settings = appconfig.Settings{Model: "test/model", MaxTokens: 128, MaxIterations: 10}
 	state.toolRegistry = tools.NewToolRegistry(nil, tools.WithNativeTools(), tools.WithUnsafeNoSandbox())
 	for _, name := range []string{"bash", "read_file"} {
 		if _, err := state.toolRegistry.LoadToolAuto(name); err != nil {
@@ -93,7 +94,7 @@ func TestRegisterSwarmMembersReadRepositoryInstructionsThroughTheirBinding(t *te
 	r := newTabTestREPL(t, testOpenMemoryStore(t, nil), "parent-work")
 	r.config.SwarmDirectory = filepath.Join(t.TempDir(), "runtime")
 	state := r.state
-	state.settings = Settings{Model: "test/model", MaxTokens: 128, MaxIterations: 10, SystemPrompt: "PARENT PERSONA"}
+	state.settings = appconfig.Settings{Model: "test/model", MaxTokens: 128, MaxIterations: 10, SystemPrompt: "PARENT PERSONA"}
 	state.toolRegistry = tools.NewToolRegistry(nil, tools.WithNativeTools(), tools.WithUnsafeNoSandbox())
 	storage, err := newSessionStorage(state.sessionStore)
 	if err != nil {

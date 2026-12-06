@@ -5,6 +5,9 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/host"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnui"
 	"io"
 	"os"
 	"strings"
@@ -19,12 +22,12 @@ import (
 // lineTurnUI streams raw output or owns a terminal Markdown tail and footer,
 // according to each stream's capabilities. It also serves fallback REPL turns.
 type lineTurnUI struct {
-	turnUIBase
+	turnui.Base
 	settledOutput bool
 	// interactive marks a REPL turn: the answer streams as it arrives. Settled
 	// output, one answer after the run, is for one-shot and piped runs only.
 	interactive bool
-	config      *Config
+	config      *appconfig.Config
 	writer      io.Writer
 	errWriter   io.Writer
 	approver    *toolApprover
@@ -34,8 +37,8 @@ type lineTurnUI struct {
 	// across turns so canceled prompts never race subsequent REPL reads.
 	input                    *bufio.Reader
 	lineReader               *fallbackLineReader
-	capabilities             outputCapabilities
-	stderrCaps               outputCapabilities
+	capabilities             turnui.OutputCapabilities
+	stderrCaps               turnui.OutputCapabilities
 	imageBaseDir             string
 	markdownBuffer           strings.Builder
 	bufferSeparator          bool
@@ -67,18 +70,18 @@ type lineTurnUI struct {
 	pending   bytes.Buffer
 }
 
-func newLineTurnUIWithCapabilities(config *Config, inputReader *bufio.Reader, capabilities outputCapabilities) *lineTurnUI {
+func newLineTurnUIWithCapabilities(config *appconfig.Config, inputReader *bufio.Reader, capabilities turnui.OutputCapabilities) *lineTurnUI {
 	baseDir, _ := os.Getwd()
-	stderrTTY := terminalFD(int(os.Stderr.Fd()))
+	stderrTTY := host.TerminalFD(int(os.Stderr.Fd()))
 	ui := &lineTurnUI{
 		config:       config,
 		writer:       os.Stdout,
 		errWriter:    os.Stderr,
 		capabilities: capabilities,
-		stderrCaps:   resolveStderrMediaCapabilities(capabilities, stderrTTY, os.Getenv),
+		stderrCaps:   turnui.ResolveStderrMediaCapabilities(capabilities, stderrTTY, os.Getenv),
 		imageBaseDir: baseDir,
 		stderrTTY:    stderrTTY,
-		stdoutTTY:    terminalFD(int(os.Stdout.Fd())),
+		stdoutTTY:    host.TerminalFD(int(os.Stdout.Fd())),
 	}
 	// Two TTYs are one screen: /dev/tty and /dev/ttysNNN stat differently
 	// yet paint the same terminal, so an inode comparison would split the
@@ -87,7 +90,7 @@ func newLineTurnUIWithCapabilities(config *Config, inputReader *bufio.Reader, ca
 	// Only prompt for confirmation when stdin can actually answer. A piped
 	// prompt or `< /dev/null` leaves the approval reader at EOF, which would
 	// otherwise deny every tool call.
-	if inputReader != nil && canPromptOnStdin() {
+	if inputReader != nil && host.CanPromptOnStdin() {
 		ui.input = inputReader
 		if config.Confirm {
 			ui.approver = newToolApprover(inputReader)
@@ -128,7 +131,7 @@ func (ui *lineTurnUI) Start() {
 	ui.answerOpen = false
 	ui.activity, ui.stream, ui.fx = nil, nil, nil
 	ui.statusFrame = lineTerminalFrame{}
-	if ui.capabilities.rendersLineANSI() && ui.stdoutTTY && ui.config.SchemaPath == "" {
+	if ui.capabilities.RendersLineANSI() && ui.stdoutTTY && ui.config.SchemaPath == "" {
 		ui.stream = &lineStream{displayedImages: make(map[int]bool)}
 	}
 	ui.startActivityLocked()
@@ -138,10 +141,10 @@ func (ui *lineTurnUI) Start() {
 func (ui *lineTurnUI) Stop() {
 	ui.toolMu.Lock()
 	ui.clearActivityLocked()
-	if !ui.finished && ui.config.SchemaPath == "" && ui.capabilities.rendersLineANSI() {
+	if !ui.finished && ui.config.SchemaPath == "" && ui.capabilities.RendersLineANSI() {
 		ui.flushBufferedMarkdown()
 	}
-	if ui.config.SchemaPath == "" && (ui.stdoutTTY || ui.capabilities.rendersLineANSI()) && ui.contentPrinted && !ui.endsWithNewline {
+	if ui.config.SchemaPath == "" && (ui.stdoutTTY || ui.capabilities.RendersLineANSI()) && ui.contentPrinted && !ui.endsWithNewline {
 		fmt.Fprintln(ui.writer)
 		ui.endsWithNewline = true
 	}
@@ -199,7 +202,7 @@ func (ui *lineTurnUI) AppendAssistantText(content string) {
 	if ui.completed {
 		return
 	}
-	if !ui.capabilities.rendersLineANSI() {
+	if !ui.capabilities.RendersLineANSI() {
 		ui.clearActivityLocked()
 	}
 	defer ui.renderActivityLocked()
@@ -213,7 +216,7 @@ func (ui *lineTurnUI) AppendAssistantText(content string) {
 	if content != "" {
 		ui.answerOpen = true
 	}
-	if ui.capabilities.rendersLineANSI() {
+	if ui.capabilities.RendersLineANSI() {
 		if content == "" {
 			return
 		}
@@ -242,7 +245,7 @@ func (ui *lineTurnUI) AppendAssistantText(content string) {
 func (ui *lineTurnUI) endAnswerLocked() {
 	ui.flushBufferedMarkdown()
 	ui.needsSeparator = !ui.settledOutput
-	if ui.contentPrinted && !ui.endsWithNewline && (ui.stdoutTTY || ui.capabilities.rendersLineANSI()) {
+	if ui.contentPrinted && !ui.endsWithNewline && (ui.stdoutTTY || ui.capabilities.RendersLineANSI()) {
 		fmt.Fprintln(ui.writer)
 		ui.endsWithNewline = true
 	}
@@ -250,7 +253,7 @@ func (ui *lineTurnUI) endAnswerLocked() {
 }
 
 func (ui *lineTurnUI) flushBufferedMarkdown() {
-	if ui.prompting || !ui.capabilities.rendersLineANSI() || ui.markdownBuffer.Len() == 0 {
+	if ui.prompting || !ui.capabilities.RendersLineANSI() || ui.markdownBuffer.Len() == 0 {
 		return
 	}
 	if ui.stream != nil {
@@ -279,7 +282,7 @@ func (ui *lineTurnUI) AppendToolStart(calls []messages.ChatMessageToolCall) {
 		return
 	}
 	defer ui.renderActivityLocked()
-	if ui.markdownBuffer.Len() > 0 || (ui.contentPrinted && (ui.stdoutTTY || ui.capabilities.rendersLineANSI())) {
+	if ui.markdownBuffer.Len() > 0 || (ui.contentPrinted && (ui.stdoutTTY || ui.capabilities.RendersLineANSI())) {
 		ui.clearActivityLocked()
 		ui.flushBufferedMarkdown()
 	}
@@ -288,7 +291,7 @@ func (ui *lineTurnUI) AppendToolStart(calls []messages.ChatMessageToolCall) {
 	if !ui.activityEnabled() {
 		return
 	}
-	if ui.contentPrinted && (ui.stdoutTTY || ui.capabilities.rendersLineANSI()) {
+	if ui.contentPrinted && (ui.stdoutTTY || ui.capabilities.RendersLineANSI()) {
 		if !ui.endsWithNewline {
 			fmt.Fprintln(ui.writer)
 			ui.endsWithNewline = true
@@ -303,11 +306,11 @@ func (ui *lineTurnUI) AppendToolStart(calls []messages.ChatMessageToolCall) {
 
 func (ui *lineTurnUI) ApproveToolCalls(_ context.Context, _ string, calls []messages.ChatMessageToolCall) []bool {
 	if ui.approver == nil {
-		return approveAllToolCalls(calls)
+		return turnui.ApproveAllToolCalls(calls)
 	}
 	promptMsg := "Approval needed"
 	if len(calls) > 0 {
-		promptMsg = "Approve " + toolLabel(calls[0])
+		promptMsg = "Approve " + turnui.ToolLabel(calls[0])
 	}
 	var approved []bool
 	ui.whilePrompting(promptMsg, func() { approved = ui.approver.approveToolCalls(calls) })
@@ -398,12 +401,12 @@ func (ui *lineTurnUI) AppendToolMedia(_ messages.ChatMessageToolCall, images []s
 		ui.activity.images += len(images)
 	}
 	caps := ui.stderrCaps
-	if caps == (outputCapabilities{}) {
+	if caps == (turnui.OutputCapabilities{}) {
 		caps = ui.capabilities
 	}
 	for _, img := range images {
 		ui.activityLineLocked("    "+style.ImageCaptionText(img), false)
-		if !ui.interactive || !caps.rendersLineANSI() || !ui.stderrTTY {
+		if !ui.interactive || !caps.RendersLineANSI() || !ui.stderrTTY {
 			continue
 		}
 		if payload := lineImagePayload(img, caps, 4); len(payload) > 0 {
@@ -471,4 +474,49 @@ func (ui *lineTurnUI) FinishTextTurn() {
 		ui.endsWithNewline = true
 	}
 	ui.finished = true
+}
+
+// The prompt shares stderr with the status line, so out is the same stream
+// the line UI writes to; tests capture both to check their ordering.
+type toolApprover struct {
+	approveAll bool
+	reader     *bufio.Reader
+	out        io.Writer
+}
+
+func newToolApprover(reader *bufio.Reader) *toolApprover {
+	return &toolApprover{reader: reader, out: os.Stderr}
+}
+
+func (ta *toolApprover) approveToolCalls(calls []messages.ChatMessageToolCall) []bool {
+	approved := make([]bool, len(calls))
+	if ta.approveAll {
+		for i := range approved {
+			approved[i] = true
+		}
+		return approved
+	}
+
+	for i, tc := range calls {
+		summary := turnui.SummarizeToolArgs(tc.Name, tc.Arguments)
+		label := tc.Name
+		if summary != "" {
+			label += ": " + style.Truncate(summary, 80)
+		}
+		fmt.Fprintf(ta.out, "  %s\n", label)
+
+		switch host.PromptYesNoAllWithReader(ta.out, "  allow?", ta.reader) {
+		case 'y':
+			approved[i] = true
+		case 'a':
+			ta.approveAll = true
+			for j := i; j < len(calls); j++ {
+				approved[j] = true
+			}
+			return approved
+		default:
+			approved[i] = false
+		}
+	}
+	return approved
 }

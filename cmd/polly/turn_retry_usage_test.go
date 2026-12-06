@@ -1,10 +1,12 @@
 package main
 
 import (
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
 	"testing"
 	"time"
 
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnfmt"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnui"
 	"github.com/alexschlessinger/pollytool/llm"
 	"github.com/alexschlessinger/pollytool/messages"
 )
@@ -182,5 +184,64 @@ func TestReconcileMembersAddsOnlyWhatLiveEventsMissed(t *testing.T) {
 	agg.ReconcileMembers(10, 1)
 	if again := agg.Snapshot(); again.In != 1800 || again.Out != 190 {
 		t.Fatalf("reconciling twice changed the totals: %d in, %d out", again.In, again.Out)
+	}
+}
+
+func TestTurnCallbacksThroughputTracksModelCallWallTime(t *testing.T) {
+	now := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
+	agg := &turnfmt.Aggregate{Now: func() time.Time { return now }}
+	exec := &turnExecution{
+		config: &appconfig.Config{},
+		state:  &conversationState{},
+		turnUI: turnui.Noop{},
+		agg:    agg,
+	}
+	cb := exec.callbacks()
+
+	// Iteration 0: tool-call-only call (no text/reasoning chunks) with a 10s HTTP retry backoff.
+	cb.OnModelRequest(0, 0)
+	cb.OnModelAttempt(llm.ModelAttemptEvent{ID: "a0", Purpose: "conversation", Iteration: 0, Attempt: 0})
+	now = now.Add(1 * time.Second)
+	cb.OnRetry(llm.RetryEvent{Waiting: true, Source: "http", RetryCount: 1})
+	now = now.Add(10 * time.Second) // backoff wait excluded
+	cb.OnRetry(llm.RetryEvent{Waiting: false, Source: "http", RetryCount: 1})
+	now = now.Add(1 * time.Second)
+	cb.OnModelAttempt(llm.ModelAttemptEvent{ID: "a0", Purpose: "conversation", Iteration: 0, Attempt: 0, Finished: true})
+	cb.OnIterationUsage(0, 1000, 200)
+
+	snap := agg.Snapshot()
+	if !snap.Throughput.Known || snap.Throughput.TokensPerSec < 99 || snap.Throughput.TokensPerSec > 101 {
+		t.Fatalf("tool-call-only throughput = %+v, want ~100 tok/s", snap.Throughput)
+	}
+
+	// Compaction (including a compaction retry) between iterations must not count toward model-call time.
+	cb.OnModelAttempt(llm.ModelAttemptEvent{ID: "c0", Purpose: "compaction", Iteration: 1, Attempt: 0})
+	cb.OnRetry(llm.RetryEvent{Waiting: true, Source: "http", RetryCount: 1})
+	now = now.Add(5 * time.Second)
+	cb.OnRetry(llm.RetryEvent{Waiting: false, Source: "http", RetryCount: 1})
+	now = now.Add(5 * time.Second)
+	cb.OnModelAttempt(llm.ModelAttemptEvent{ID: "c0", Purpose: "compaction", Iteration: 1, Attempt: 0, Finished: true})
+	cb.OnCompactionUsage("", llm.UsageUpdate{InputTokens: 500, OutputTokens: 80})
+
+	// Iteration 1: 1s TTFT + 1s streaming 80 five-byte chunks (400 bytes -> 100 estimated tokens).
+	cb.OnModelRequest(1, 0)
+	cb.OnModelAttempt(llm.ModelAttemptEvent{ID: "a1", Purpose: "conversation", Iteration: 1, Attempt: 0})
+	now = now.Add(1 * time.Second) // TTFT
+	for range 80 {
+		cb.OnContent("hello")
+	}
+	now = now.Add(1 * time.Second) // decode
+	// Live total: 200 settled + 100 streamed = 300 tokens over 4s active model-call time -> 75 tok/s.
+	live := agg.Snapshot()
+	if !live.Throughput.Known || !live.Throughput.Estimated || live.Throughput.TokensPerSec < 74.5 || live.Throughput.TokensPerSec > 75.5 {
+		t.Fatalf("live throughput = %+v, want ~75 tok/s estimated", live.Throughput)
+	}
+	cb.OnModelAttempt(llm.ModelAttemptEvent{ID: "a1", Purpose: "conversation", Iteration: 1, Attempt: 0, Finished: true})
+	cb.OnIterationUsage(1, 1200, 100)
+	agg.Finish()
+
+	settled := agg.Snapshot()
+	if !settled.Throughput.Known || settled.Throughput.Estimated || settled.Throughput.TokensPerSec < 74.5 || settled.Throughput.TokensPerSec > 75.5 {
+		t.Fatalf("settled throughput = %+v, want ~75 tok/s exact", settled.Throughput)
 	}
 }

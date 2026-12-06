@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
 	"strings"
 	"testing"
 
@@ -20,17 +21,17 @@ func TestAutomaticContextConfigAndPersistence(t *testing.T) {
 	}{
 		{nil, true, 256000}, {[]string{"--maxcontext", "256000"}, false, 256000}, {[]string{"--maxcontext", "0"}, false, 0},
 	} {
-		tracker := newFlagTracker()
-		cmd := &cli.Command{Flags: historyConfigFlags(tracker), Metadata: tracker.metadata(), Action: func(_ context.Context, c *cli.Command) error {
-			s := parseConfig(c).Launch
+		tracker := appconfig.NewFlagTracker()
+		cmd := &cli.Command{Flags: appconfig.HistoryConfigFlags(tracker), Metadata: tracker.Metadata(), Action: func(_ context.Context, c *cli.Command) error {
+			s := appconfig.ParseConfig(c).Launch
 			if s.AutoMaxContext != tc.auto || s.MaxHistoryTokens != tc.budget {
 				t.Fatalf("%v: %+v", tc.args, s)
 			}
-			spec, _ := settingSpecFor("maxcontext")
+			spec, _ := appconfig.SettingSpecFor("maxcontext")
 			md := &sessions.Metadata{}
-			spec.toMeta(&s, md)
-			restored := Settings{}
-			spec.fromMeta(&restored, md)
+			spec.ToMeta(&s, md)
+			restored := appconfig.Settings{}
+			spec.FromMeta(&restored, md)
 			if restored.AutoMaxContext != s.AutoMaxContext || restored.MaxHistoryTokens != s.MaxHistoryTokens {
 				t.Fatalf("restore: %+v", restored)
 			}
@@ -40,22 +41,22 @@ func TestAutomaticContextConfigAndPersistence(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	spec, _ := settingSpecFor("maxcontext")
-	s := Settings{AutoMaxContext: true}
-	spec.fromMeta(&s, &sessions.Metadata{MaxHistoryTokens: 256000})
+	spec, _ := appconfig.SettingSpecFor("maxcontext")
+	s := appconfig.Settings{AutoMaxContext: true}
+	spec.FromMeta(&s, &sessions.Metadata{MaxHistoryTokens: 256000})
 	if s.AutoMaxContext {
 		t.Fatal("legacy numeric setting became automatic")
 	}
-	if err := spec.parse(&s, "auto"); err != nil || !s.AutoMaxContext {
+	if err := spec.Parse(&s, "auto"); err != nil || !s.AutoMaxContext {
 		t.Fatalf("auto: %+v %v", s, err)
 	}
-	if err := spec.parse(&s, "0"); err != nil || s.AutoMaxContext || s.MaxHistoryTokens != 0 {
+	if err := spec.Parse(&s, "0"); err != nil || s.AutoMaxContext || s.MaxHistoryTokens != 0 {
 		t.Fatalf("unlimited: %+v %v", s, err)
 	}
 }
 
 func TestAutomaticContextFollowsDetectedCapacity(t *testing.T) {
-	settings := Settings{Model: "openai/test", AutoMaxContext: true, MaxHistoryTokens: 256000, MaxTokens: 4096}
+	settings := appconfig.Settings{Model: "openai/test", AutoMaxContext: true, MaxHistoryTokens: 256000, MaxTokens: 4096}
 	capsFor := func(window int) llm.ModelCapabilities {
 		if window == 0 {
 			return llm.ModelCapabilities{}
@@ -63,17 +64,17 @@ func TestAutomaticContextFollowsDetectedCapacity(t *testing.T) {
 		return llm.ModelCapabilities{ContextTokens: &window}
 	}
 	for _, tc := range []struct{ window, want int }{{1000000, 995904}, {128000, 123904}, {0, 256000}} {
-		if got := settings.requestBudget(capsFor(tc.window)); got.Input != tc.want {
+		if got := settings.RequestBudget(capsFor(tc.window)); got.Input != tc.want {
 			t.Fatalf("window %d: %d, want %d", tc.window, got.Input, tc.want)
 		}
 	}
 	settings.AutoMaxContext = false
 	settings.MaxHistoryTokens = 64000
-	if got := settings.requestBudget(capsFor(2000)); got.Input != 1500 || got.Response != 500 {
+	if got := settings.RequestBudget(capsFor(2000)); got.Input != 1500 || got.Response != 500 {
 		t.Fatalf("explicit: %+v", got)
 	}
 	settings.MaxHistoryTokens = 0
-	if got := settings.requestBudget(capsFor(2000)); got.Input != 0 {
+	if got := settings.RequestBudget(capsFor(2000)); got.Input != 0 {
 		t.Fatalf("unlimited: %d", got.Input)
 	}
 }
@@ -141,7 +142,7 @@ func TestModelFormContextDraftPrecedenceAndPersistence(t *testing.T) {
 		store := testOpenMemoryStore(t, nil)
 		r.state.session = testAcquireSession(t, store, "form")
 		r.state.settings.AutoMaxContext = true
-		r.state.settings.MaxHistoryTokens = defaultContextBudget
+		r.state.settings.MaxHistoryTokens = appconfig.DefaultContextBudget
 		r.openSetupForm()
 		f := r.model.modal.modelForm
 		f.syncContextLimit()
@@ -166,7 +167,7 @@ func TestModelFormContextDraftPrecedenceAndPersistence(t *testing.T) {
 			t.Fatalf("draft replaced: %s", got)
 		}
 		window = 1000000
-		if !r.state.settings.AutoMaxContext || r.state.settings.MaxHistoryTokens != defaultContextBudget {
+		if !r.state.settings.AutoMaxContext || r.state.settings.MaxHistoryTokens != appconfig.DefaultContextBudget {
 			t.Fatal("draft changed live settings")
 		}
 		formKey(r, "<Enter>")
@@ -187,7 +188,7 @@ func TestModelFormContextDraftPrecedenceAndPersistence(t *testing.T) {
 func TestModelFormContextInvalidAndCancelLeaveSettings(t *testing.T) {
 	r, mp := newFormREPL(t)
 	f := r.model.modal.modelForm
-	before := r.state.settings.clone()
+	before := r.state.settings.Clone()
 	r.focusModelForm(f, formFieldContext)
 	formKey(r, "<C-u>")
 	for _, ch := range "-1" {

@@ -1,10 +1,11 @@
-package main
+package appconfig
 
 import (
 	"bufio"
 	"cmp"
 	"context"
 	"fmt"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/host"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -29,7 +30,7 @@ func authStorePath() (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("resolve home directory: %w", err)
 	}
-	return filepath.Join(home, userConfigDirName, authFileName), nil
+	return filepath.Join(home, UserConfigDirName, authFileName), nil
 }
 
 // openAuthStore opens provider's sign-in store. Every store on the path reads
@@ -44,7 +45,7 @@ func openAuthStore(provider string) (llm.LoginStore, error) {
 
 // newLLMRouter builds the provider router on the environment's keys and
 // the sign-ins on disk.
-func newLLMRouter() *llm.MultiPass {
+func NewLLMRouter() *llm.MultiPass {
 	var opts []llm.ClientOption
 	for _, provider := range llm.LoginProviders() {
 		if store, err := openAuthStore(provider); err == nil {
@@ -53,12 +54,12 @@ func newLLMRouter() *llm.MultiPass {
 			slog.Debug("auth_store_unavailable", "provider", provider, "error", err)
 		}
 	}
-	return llm.NewMultiPass(loadAPIKeys(), opts...)
+	return llm.NewMultiPass(LoadAPIKeys(), opts...)
 }
 
 // loginProvider names the provider a sign-in command is for: the default
 // sign-in provider when none is given, and only a provider served on a sign-in.
-func loginProvider(name string) (string, error) {
+func LoginProvider(name string) (string, error) {
 	name = strings.ToLower(strings.TrimSpace(name))
 	if name == "" {
 		providers := llm.LoginProviders()
@@ -67,8 +68,8 @@ func loginProvider(name string) (string, error) {
 		}
 		return providers[0], nil
 	}
-	if !slices.Contains(validModelProviders, name) {
-		return "", fmt.Errorf("unknown provider '%s'. Valid providers: %s", name, strings.Join(validModelProviders, ", "))
+	if !slices.Contains(ValidModelProviders, name) {
+		return "", fmt.Errorf("unknown provider '%s'. Valid providers: %s", name, strings.Join(ValidModelProviders, ", "))
 	}
 	if !llm.ProviderRequiresLogin(name + "/model") {
 		return "", fmt.Errorf("provider '%s' takes an API key, not a sign-in: export %s, or set a process-only override with /setup", name, llm.ProviderKeyEnvVar(name))
@@ -77,7 +78,7 @@ func loginProvider(name string) (string, error) {
 }
 
 // signedInNotice reports a sign-in without revealing anything but who.
-func signedInNotice(provider string, acct llm.Account) string {
+func SignedInNotice(provider string, acct llm.Account) string {
 	who := acct.Email
 	if who == "" {
 		who = acct.ID
@@ -109,47 +110,47 @@ func loginConfigFlags() []cli.Flag {
 }
 
 // handleLoginFlag is --login: the text sign-in on this terminal.
-func handleLoginFlag(ctx context.Context, name string, device bool) error {
-	provider, err := loginProvider(name)
+func HandleLoginFlag(ctx context.Context, name string, device bool) error {
+	provider, err := LoginProvider(name)
 	if err != nil {
 		return err
 	}
-	flow, err := newLoginFlow(provider)
+	flow, err := NewLoginFlow(provider)
 	if err != nil {
 		return err
 	}
 	var readInput func(string) (string, error)
-	if canPromptOnStdin() {
+	if host.CanPromptOnStdin() {
 		reader := bufio.NewReader(os.Stdin)
 		readInput = func(prompt string) (string, error) {
 			fmt.Fprint(os.Stderr, prompt)
-			return readLine(reader)
+			return host.ReadLine(reader)
 		}
 	}
 	say := func(line string) { fmt.Fprintln(os.Stderr, line) }
-	acct, err := runTextLogin(ctx, flow, device, readInput, say, browserOpener)
+	acct, err := RunTextLogin(ctx, flow, device, readInput, say, host.BrowserOpener)
 	if err != nil {
 		return err
 	}
-	say(signedInNotice(provider, acct))
+	say(SignedInNotice(provider, acct))
 	return nil
 }
 
 // handleLogoutFlag is --logout.
-func handleLogoutFlag(name string) error {
-	provider, err := loginProvider(name)
+func HandleLogoutFlag(name string) error {
+	provider, err := LoginProvider(name)
 	if err != nil {
 		return err
 	}
-	flow, err := newLoginFlow(provider)
+	flow, err := NewLoginFlow(provider)
 	if err != nil {
 		return err
 	}
-	if _, ok := flow.account(); !ok {
+	if _, ok := flow.Account(); !ok {
 		fmt.Fprintf(os.Stderr, "not signed in to %s\n", provider)
 		return nil
 	}
-	if err := flow.signOut(); err != nil {
+	if err := flow.SignOut(); err != nil {
 		return err
 	}
 	fmt.Fprintf(os.Stderr, "signed out of %s\n", provider)
@@ -157,37 +158,37 @@ func handleLogoutFlag(name string) error {
 }
 
 // browserLogin is a browser sign-in in progress.
-type browserLogin = llm.BrowserLogin
+type BrowserLogin = llm.BrowserLogin
 
 // deviceLogin is a device sign-in in progress.
-type deviceLogin = llm.DeviceLogin
+type DeviceLogin = llm.DeviceLogin
 
 // loginFlow is what a sign-in command does with a provider's store: start
 // a sign-in either way, describe the current one, and forget it.
-type loginFlow struct {
-	label   string
-	browser func() (browserLogin, error)
-	device  func(context.Context) (deviceLogin, error)
-	account func() (llm.Account, bool)
-	signOut func() error
+type LoginFlow struct {
+	Label   string
+	Browser func() (BrowserLogin, error)
+	Device  func(context.Context) (DeviceLogin, error)
+	Account func() (llm.Account, bool)
+	SignOut func() error
 }
 
 // storeLoginFlow builds a loginFlow backed by a provider's persistent sign-in store.
-func storeLoginFlow(provider string, store llm.LoginStore) loginFlow {
-	return loginFlow{
-		label:   llm.LoginProviderLabel(provider),
-		browser: store.StartBrowserLogin,
-		device:  store.StartDeviceLogin,
-		account: store.Account,
-		signOut: store.Clear,
+func storeLoginFlow(provider string, store llm.LoginStore) LoginFlow {
+	return LoginFlow{
+		Label:   llm.LoginProviderLabel(provider),
+		Browser: store.StartBrowserLogin,
+		Device:  store.StartDeviceLogin,
+		Account: store.Account,
+		SignOut: store.Clear,
 	}
 }
 
 // newLoginFlow opens the flow for a provider; tests substitute one.
-var newLoginFlow = func(provider string) (loginFlow, error) {
+var NewLoginFlow = func(provider string) (LoginFlow, error) {
 	store, err := openAuthStore(provider)
 	if err != nil {
-		return loginFlow{}, err
+		return LoginFlow{}, err
 	}
 	return storeLoginFlow(provider, store), nil
 }
@@ -198,9 +199,9 @@ var newLoginFlow = func(provider string) (loginFlow, error) {
 // could not. A device sign-in prints the code and waits. say prints a
 // line; readInput is nil where nothing can be asked, and the sign-in then
 // waits for the callback alone.
-func runTextLogin(ctx context.Context, flow loginFlow, device bool, readInput func(prompt string) (string, error), say func(string), open func(string) error) (llm.Account, error) {
+func RunTextLogin(ctx context.Context, flow LoginFlow, device bool, readInput func(prompt string) (string, error), say func(string), open func(string) error) (llm.Account, error) {
 	if device {
-		d, err := flow.device(ctx)
+		d, err := flow.Device(ctx)
 		if err != nil {
 			return llm.Account{}, err
 		}
@@ -208,12 +209,12 @@ func runTextLogin(ctx context.Context, flow loginFlow, device bool, readInput fu
 		say("Waiting for the code to be approved…")
 		return d.Wait(ctx)
 	}
-	l, err := flow.browser()
+	l, err := flow.Browser()
 	if err != nil {
 		return llm.Account{}, err
 	}
 	defer l.Close()
-	say(fmt.Sprintf("Sign in to %s at:", cmp.Or(flow.label, "your account")))
+	say(fmt.Sprintf("Sign in to %s at:", cmp.Or(flow.Label, "your account")))
 	say("  " + l.URL())
 	if open != nil && open(l.URL()) == nil {
 		say("The browser is opening that page.")

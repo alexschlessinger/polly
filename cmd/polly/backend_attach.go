@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnui"
 	"os"
 	"time"
 
@@ -68,7 +70,7 @@ func (b *remoteBackend) stopSession(ctx context.Context, name string, out *os.Fi
 		return err
 	}
 	if c == nil {
-		return &exitError{code: 1, err: fmt.Errorf("no turn of session %s runs", md.Name)}
+		return &turnui.ExitError{Code: 1, Err: fmt.Errorf("no turn of session %s runs", md.Name)}
 	}
 	defer c.Close()
 	watched, err := c.Watch(ctx, control.Watch{Agent: view.ID, Kinds: []string{control.KindEnd}})
@@ -77,14 +79,14 @@ func (b *remoteBackend) stopSession(ctx context.Context, name string, out *os.Fi
 	}
 	defer c.Unwatch(context.WithoutCancel(ctx), view.ID)
 	if watched.Row == nil || !watched.Row.Running() || watched.Row.From == nil {
-		return &exitError{code: 1, err: fmt.Errorf("no turn of session %s runs", md.Name)}
+		return &turnui.ExitError{Code: 1, Err: fmt.Errorf("no turn of session %s runs", md.Name)}
 	}
 	stopped, err := c.Stop(ctx, control.StopReq{Agent: view.ID, From: watched.Row.From})
 	if err != nil {
 		return err
 	}
 	if !stopped.Running {
-		return &exitError{code: 1, err: fmt.Errorf("no turn of session %s runs", md.Name)}
+		return &turnui.ExitError{Code: 1, Err: fmt.Errorf("no turn of session %s runs", md.Name)}
 	}
 	fmt.Fprintf(out, "stopped the running turn of %s\n", md.Name)
 	return nil
@@ -94,8 +96,8 @@ func (b *remoteBackend) stopSession(ctx context.Context, name string, out *os.Fi
 // its own lines from where the turn began, then what it tells, to its end.
 // Ctrl-C detaches and leaves the turn running. A session at rest says how
 // its last turn ended.
-func (b *remoteBackend) attachSession(ctx context.Context, config *Config, name string, turnUI TurnUI) error {
-	settings := config.Launch.clone()
+func (b *remoteBackend) attachSession(ctx context.Context, config *appconfig.Config, name string, turnUI turnui.TurnUI) error {
+	settings := config.Launch.Clone()
 	sess, remote, err := b.Open(ctx, name, settings, false, false)
 	if err != nil {
 		return err
@@ -119,9 +121,9 @@ func (b *remoteBackend) attachSession(ctx context.Context, config *Config, name 
 	}
 	ui := turnUI
 	if ui == nil {
-		ui = noopTurnUI{}
+		ui = turnui.Noop{}
 	}
-	setTurnModel(ui, settings.Model, turnModelSpeed(config, nil, &settings))
+	turnui.SetTurnModel(ui, settings.Model, appconfig.TurnModelSpeed(config, nil, &settings))
 	view := newRemoteTurnView(remoteTurnViewConfig{
 		root:          id,
 		settings:      settings,
@@ -178,7 +180,7 @@ func (b *remoteBackend) attachSession(ctx context.Context, config *Config, name 
 	code, err := view.finish(ctx, config, nil, reply, complete, settings.Model, started)
 	if code != 0 {
 		finalErr = err
-		return &exitError{code: code, err: err}
+		return &turnui.ExitError{Code: code, Err: err}
 	}
 	finalErr = err
 	return err
@@ -249,7 +251,7 @@ func (r *remoteSession) FollowTurn(ctx context.Context, req remoteFollowRequest)
 	defer r.session.ShowAll()
 	turnUI := req.TurnUI
 	if turnUI == nil {
-		turnUI = noopTurnUI{}
+		turnUI = turnui.Noop{}
 	}
 	turnUI.Start()
 	defer turnUI.Stop()

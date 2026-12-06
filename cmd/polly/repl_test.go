@@ -6,6 +6,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnui"
 	"image"
 	"os"
 	"path/filepath"
@@ -29,16 +31,16 @@ import (
 func TestSelectConversationMode(t *testing.T) {
 	cases := []struct {
 		name      string
-		config    *Config
+		config    *appconfig.Config
 		stdinData bool
-		want      conversationMode
+		want      turnui.ConversationMode
 		wantErr   bool
 	}{
-		{"prompt set → oneshot", &Config{PromptSet: true}, false, conversationModeOneShot, false},
-		{"stdin available → oneshot", &Config{}, true, conversationModeOneShot, false},
-		{"no input, no constraints → repl", &Config{}, false, conversationModeREPL, false},
-		{"files require prompt", &Config{Files: []string{"x"}}, false, conversationModeOneShot, true},
-		{"schema requires prompt", &Config{SchemaPath: "x.json"}, false, conversationModeOneShot, true},
+		{"prompt set → oneshot", &appconfig.Config{PromptSet: true}, false, turnui.ConversationModeOneShot, false},
+		{"stdin available → oneshot", &appconfig.Config{}, true, turnui.ConversationModeOneShot, false},
+		{"no input, no constraints → repl", &appconfig.Config{}, false, turnui.ConversationModeREPL, false},
+		{"files require prompt", &appconfig.Config{Files: []string{"x"}}, false, turnui.ConversationModeOneShot, true},
+		{"schema requires prompt", &appconfig.Config{SchemaPath: "x.json"}, false, turnui.ConversationModeOneShot, true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -62,15 +64,15 @@ func TestSelectConversationMode(t *testing.T) {
 func TestResolveConversationInputPipedStdin(t *testing.T) {
 	cases := []struct {
 		name       string
-		config     *Config
+		config     *appconfig.Config
 		stdin      string
 		wantPrompt string
 		wantPiped  string
 	}{
-		{"prompt and piped input", &Config{PromptSet: true, Prompt: "explain this changeset"}, "diff --git a/x b/x\r\n+added\n", "explain this changeset", "diff --git a/x b/x\n+added"},
-		{"piped input alone is the prompt", &Config{}, "hello\n", "hello", ""},
-		{"empty prompt takes piped input", &Config{PromptSet: true}, "hello\n", "hello", ""},
-		{"empty pipe attaches nothing", &Config{PromptSet: true, Prompt: "hi"}, "", "hi", ""},
+		{"prompt and piped input", &appconfig.Config{PromptSet: true, Prompt: "explain this changeset"}, "diff --git a/x b/x\r\n+added\n", "explain this changeset", "diff --git a/x b/x\n+added"},
+		{"piped input alone is the prompt", &appconfig.Config{}, "hello\n", "hello", ""},
+		{"empty prompt takes piped input", &appconfig.Config{PromptSet: true}, "hello\n", "hello", ""},
+		{"empty pipe attaches nothing", &appconfig.Config{PromptSet: true, Prompt: "hi"}, "", "hi", ""},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -80,7 +82,7 @@ func TestResolveConversationInputPipedStdin(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if input.mode != conversationModeOneShot || input.prompt != tc.wantPrompt {
+			if input.mode != turnui.ConversationModeOneShot || input.prompt != tc.wantPrompt {
 				t.Fatalf("input = %+v, want one-shot prompt %q", input, tc.wantPrompt)
 			}
 			if tc.wantPiped == "" {
@@ -107,7 +109,7 @@ func TestResolveConversationInputPipedStdin(t *testing.T) {
 }
 
 func TestValidateREPLConfigRejectsBoth(t *testing.T) {
-	err := validateREPLConfig(&Config{Files: []string{"a"}, SchemaPath: "s.json"})
+	err := validateREPLConfig(&appconfig.Config{Files: []string{"a"}, SchemaPath: "s.json"})
 	if err == nil || !strings.Contains(err.Error(), "--file") || !strings.Contains(err.Error(), "--schema") {
 		t.Fatalf("expected combined message, got %v", err)
 	}
@@ -621,7 +623,7 @@ func TestHandleEventTabCompletesAndLists(t *testing.T) {
 }
 
 func TestHandleEventSlashOpensPopupOnInsert(t *testing.T) {
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	send := func(id string) { r.handleEvent(ui.Event{Type: ui.KeyboardEvent, ID: id}) }
 
 	send("/")
@@ -652,7 +654,7 @@ func TestHandleEventSlashOpensPopupOnInsert(t *testing.T) {
 }
 
 func TestPopupDismissesOnBackspaceEnterAndHistory(t *testing.T) {
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	send := func(id string) { r.handleEvent(ui.Event{Type: ui.KeyboardEvent, ID: id}) }
 
 	send("/")
@@ -700,7 +702,7 @@ func TestPopupDismissesOnBackspaceEnterAndHistory(t *testing.T) {
 }
 
 func TestPopupLiveFilterAndEscape(t *testing.T) {
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	send := func(id string) { r.handleEvent(ui.Event{Type: ui.KeyboardEvent, ID: id}) }
 
 	// The popup narrows with each typed rune, no Tab required.
@@ -740,7 +742,7 @@ func TestPopupLiveFilterAndEscape(t *testing.T) {
 }
 
 func TestTabOpensArgumentChoices(t *testing.T) {
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	send := func(id string) { r.handleEvent(ui.Event{Type: ui.KeyboardEvent, ID: id}) }
 
 	// /set with a fresh argument: Tab lists the setting keys in the popup
@@ -772,7 +774,7 @@ func TestTabOpensArgumentChoices(t *testing.T) {
 }
 
 func TestArgumentPopupFiltersAndEscapes(t *testing.T) {
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	send := func(id string) { r.handleEvent(ui.Event{Type: ui.KeyboardEvent, ID: id}) }
 
 	r.model.ed.SetText("/set thinking ")
@@ -810,7 +812,7 @@ func TestArgumentPopupFiltersAndEscapes(t *testing.T) {
 }
 
 func TestTabDoesNotInsertLiteralTabInSlashInput(t *testing.T) {
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	r.model.ed.SetText("/bogus x")
 	r.handleEvent(ui.Event{Type: ui.KeyboardEvent, ID: "<Tab>"})
 	if got := r.model.ed.Text(); got != "/bogus x" {
@@ -819,7 +821,7 @@ func TestTabDoesNotInsertLiteralTabInSlashInput(t *testing.T) {
 }
 
 func TestBracketedPasteInsertsMultiLine(t *testing.T) {
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	send := func(id string) { r.handleEvent(ui.Event{Type: ui.KeyboardEvent, ID: id}) }
 
 	send(pasteStartID)
@@ -856,7 +858,7 @@ func TestBracketedPasteInsertsMultiLine(t *testing.T) {
 }
 
 func TestCtrlJInsertsNewline(t *testing.T) {
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	send := func(id string) { r.handleEvent(ui.Event{Type: ui.KeyboardEvent, ID: id}) }
 	send("a")
 	send("<C-j>")
@@ -1058,7 +1060,7 @@ func TestPersistentHistoryFiltersAttachmentTokens(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	r.histFile = file
 	r.recordAcceptedInput("inspect [image #1]")
 	r.recordAcceptedInput("plain prompt")
@@ -1085,7 +1087,7 @@ func TestInitHistoryTrimsAndPersists(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	r.initHistory()
 
 	if len(r.model.hist.Entries()) != maxPersistedHistory {
@@ -1178,7 +1180,7 @@ func TestInitHistoryReadsLockedHandleAcrossRestart(t *testing.T) {
 		return err
 	}
 
-	first := newManagedREPL(&Config{}, "ctx", 0, 0)
+	first := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	first.initHistory()
 
 	if len(first.model.hist.Entries()) != maxPersistedHistory {
@@ -1205,7 +1207,7 @@ func TestInitHistoryReadsLockedHandleAcrossRestart(t *testing.T) {
 	first.appendHistory("after-restart")
 	first.closeHistory()
 
-	second := newManagedREPL(&Config{}, "ctx", 0, 0)
+	second := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	second.initHistory()
 	if len(second.model.hist.Entries()) != maxPersistedHistory {
 		t.Fatalf("second initHistory loaded %d entries, want %d", len(second.model.hist.Entries()), maxPersistedHistory)
@@ -1217,7 +1219,7 @@ func TestInitHistoryReadsLockedHandleAcrossRestart(t *testing.T) {
 	second.closeHistory()
 
 	// Verify a third open preserves both sessions' appends cleanly.
-	third := newManagedREPL(&Config{}, "ctx", 0, 0)
+	third := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	third.initHistory()
 	defer third.closeHistory()
 	if got := third.model.hist.Entries()[len(third.model.hist.Entries())-2:]; strings.Join(got, ",") != "after-restart,second-session" {
@@ -1234,7 +1236,7 @@ func TestInitHistoryReadsLockedHandleAcrossRestart(t *testing.T) {
 	if err := os.WriteFile(smallPath, []byte("alpha\nbeta\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	small1 := newManagedREPL(&Config{}, "ctx", 0, 0)
+	small1 := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	small1.initHistory()
 	if strings.Join(small1.model.hist.Entries(), ",") != "alpha,beta" {
 		t.Fatalf("small1 entries = %v", small1.model.hist.Entries())
@@ -1242,7 +1244,7 @@ func TestInitHistoryReadsLockedHandleAcrossRestart(t *testing.T) {
 	small1.appendHistory("gamma")
 	small1.closeHistory()
 
-	small2 := newManagedREPL(&Config{}, "ctx", 0, 0)
+	small2 := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	small2.initHistory()
 	defer small2.closeHistory()
 	if strings.Join(small2.model.hist.Entries(), ",") != "alpha,beta,gamma" {
@@ -1258,8 +1260,8 @@ func TestRunCommandSessionCommands(t *testing.T) {
 	answer.SetTokenUsage(100, 20)
 	testAddMessage(t, session, answer)
 
-	r := newManagedREPL(&Config{}, "ctx-test", 0, 0)
-	r.state = &conversationState{session: session, toolRegistry: tools.NewToolRegistry(nil), settings: Settings{MaxHistoryTokens: 5678}}
+	r := newManagedREPL(&appconfig.Config{}, "ctx-test", 0, 0)
+	r.state = &conversationState{session: session, toolRegistry: tools.NewToolRegistry(nil), settings: appconfig.Settings{MaxHistoryTokens: 5678}}
 	r.model.hydrateHistory(testSessionHistory(t, session), "ctx-test")
 
 	// /context text reports the session name and message stats without a popup.
@@ -1344,7 +1346,7 @@ func TestRunREPLLoopShowsHelp(t *testing.T) {
 }
 
 func TestHandleInterruptCancelsThenQuits(t *testing.T) {
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	canceled := false
 	r.visibleTab().turnCancel = func() { canceled = true }
 	reply := make(chan []bool, 1)
@@ -1387,7 +1389,7 @@ func TestHandleInterruptCancelsThenQuits(t *testing.T) {
 }
 
 func TestMouseLeftOpensThumbnailUnderCursor(t *testing.T) {
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	var opened []string
 	r.openImage = func(path string) error { opened = append(opened, path); return nil }
 	r.model.imagePlacements = []termimg.Placement{
@@ -1415,7 +1417,7 @@ func TestMouseLeftOpensThumbnailUnderCursor(t *testing.T) {
 }
 
 func TestEscapeCancelsTurnButNeverQuits(t *testing.T) {
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	canceled := false
 	r.visibleTab().turnCancel = func() { canceled = true }
 	r.model.busy = true
@@ -1454,7 +1456,7 @@ func TestEscapeCancelsTurnButNeverQuits(t *testing.T) {
 }
 
 func TestAbandonCanceledTurnRestoresPromptAndInvalidatesCallbacks(t *testing.T) {
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	m := r.model
 	m.busy = true
 	m.canceling = true
@@ -1487,7 +1489,7 @@ func TestAbandonCanceledTurnRestoresPromptAndInvalidatesCallbacks(t *testing.T) 
 }
 
 func TestGotuiTurnUIDeniesApprovalWhileCanceling(t *testing.T) {
-	r := newManagedREPL(&Config{Confirm: false}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{Confirm: false}, "ctx", 0, 0)
 	r.model.turnID = 1
 	r.model.canceling = true
 	tui := &gotuiTurnUI{repl: r, model: r.model, config: r.config, turnID: 1}
@@ -1503,7 +1505,7 @@ func TestEnterSlashCommandRecordsHistoryAndPersists(t *testing.T) {
 	path := filepath.Join(dir, "hist")
 	t.Setenv("POLLY_HISTORY_FILE", path)
 
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	r.initHistory()
 
 	r.model.ed.SetText("/help")
@@ -1528,7 +1530,7 @@ func TestEnterSlashCommandRecordsHistoryAndPersists(t *testing.T) {
 }
 
 func TestEnterWhileBusyQueues(t *testing.T) {
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	send := func(id string) { r.handleEvent(ui.Event{Type: ui.KeyboardEvent, ID: id}) }
 
 	r.model.beginTurn("current")
@@ -1565,7 +1567,7 @@ func TestEnterWhileBusyQueues(t *testing.T) {
 }
 
 func TestEnterWhileBusyQueuesSlashCommandInHistory(t *testing.T) {
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	send := func(id string) { r.handleEvent(ui.Event{Type: ui.KeyboardEvent, ID: id}) }
 
 	// A mutating command queues behind the running turn (busy-safe read-only
@@ -1591,11 +1593,11 @@ func TestEnterWhileBusyQueuesSlashCommandInHistory(t *testing.T) {
 }
 
 func TestStartNextQueuedRunsPromptAfterCommand(t *testing.T) {
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	r.model.queue = queuedTextInputs("/help", "hello")
 
 	ran := make(chan string, 1)
-	runTurn := func(ctx context.Context, prompt string, _ TurnUI) error {
+	runTurn := func(ctx context.Context, prompt string, _ turnui.TurnUI) error {
 		ran <- prompt
 		return nil
 	}
@@ -1622,15 +1624,15 @@ func TestStartNextQueuedRunsPromptAfterCommand(t *testing.T) {
 }
 
 func TestStartNextQueuedEmptyReturnsNil(t *testing.T) {
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
-	runTurn := func(context.Context, string, TurnUI) error { return nil }
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
+	runTurn := func(context.Context, string, turnui.TurnUI) error { return nil }
 	if done := r.startNextQueued(context.Background(), runTurn); done != nil {
 		t.Fatal("empty queue should not start a turn")
 	}
 }
 
 func TestHandleInterruptQuitsWhenIdle(t *testing.T) {
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	if quit := r.handleInterrupt(); !quit {
 		t.Fatal("interrupt at an idle prompt should quit")
 	}
@@ -2007,7 +2009,7 @@ func TestCompletedTurnMetricsMoveFromStatusToLastTurn(t *testing.T) {
 }
 
 func TestTurnTokensStayPerTurnInAttachedTrailers(t *testing.T) {
-	r := newManagedREPL(&Config{}, "ctx", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	m := r.model
 	// A settled turn's outcome rides on its prompt's row.
 	trailers := func() (docks []*turnDockState) {
@@ -2145,9 +2147,9 @@ func TestHistoryFileSurvivesConcurrentSessions(t *testing.T) {
 	}
 
 	// Two pollys open the shared history; each keeps its own handle.
-	first := newManagedREPL(&Config{}, "ctx", 0, 0)
+	first := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	first.initHistory()
-	second := newManagedREPL(&Config{}, "ctx", 0, 0)
+	second := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	second.initHistory()
 
 	first.appendHistory("from first")

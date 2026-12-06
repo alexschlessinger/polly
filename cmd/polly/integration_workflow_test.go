@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -122,8 +123,8 @@ func TestIntegrationWorkflowClientsInSandboxedLinkedCheckout(t *testing.T) {
 			defer cancel()
 			var managed *managedREPL
 			if client == "tui command" {
-				managed = newManagedREPL(&Config{}, "integration-parent", 0, 0)
-				state := &conversationState{sessionStore: store, session: parent, artifactStore: parent.ArtifactStore(), toolRegistry: registry, swarm: r, settings: Settings{Model: "test/model", MaxIterations: 20}}
+				managed = newManagedREPL(&appconfig.Config{}, "integration-parent", 0, 0)
+				state := &conversationState{sessionStore: store, session: parent, artifactStore: parent.ArtifactStore(), toolRegistry: registry, swarm: r, settings: appconfig.Settings{Model: "test/model", MaxIterations: 20}}
 				if err := managed.addTab(state); err != nil {
 					t.Fatal(err)
 				}

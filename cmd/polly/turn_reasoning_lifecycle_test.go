@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"errors"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnui"
 	"io"
 	"path/filepath"
 	"strings"
@@ -47,7 +49,7 @@ func TestThinkingClockStartsOncePerInterval(t *testing.T) {
 func TestTurnHiddenTextPausesThinking(t *testing.T) {
 	m := newReplModel()
 	m.busy = true
-	ui := &gotuiTurnUI{model: m, config: &Config{}}
+	ui := &gotuiTurnUI{model: m, config: &appconfig.Config{}}
 	execution := &turnExecution{turnUI: ui, config: ui.config, state: &conversationState{}}
 	cb := execution.callbacks()
 	cb.OnModelRequest(0, 0)
@@ -84,7 +86,7 @@ func TestTurnHiddenTextPausesThinking(t *testing.T) {
 }
 
 func TestLineHiddenTextPausesThinking(t *testing.T) {
-	ui := &lineTurnUI{config: &Config{}, writer: io.Discard, errWriter: io.Discard,
+	ui := &lineTurnUI{config: &appconfig.Config{}, writer: io.Discard, errWriter: io.Discard,
 		activity: &lineActivity{}}
 	execution := &turnExecution{turnUI: ui, config: ui.config, state: &conversationState{}}
 	cb := execution.callbacks()
@@ -108,7 +110,7 @@ func TestReasoningKeepsToolAndModelRoundSeparators(t *testing.T) {
 		t.Run("tui/"+boundary, func(t *testing.T) {
 			m := newReplModel()
 			m.busy = true
-			ui := &gotuiTurnUI{model: m, config: &Config{}}
+			ui := &gotuiTurnUI{model: m, config: &appconfig.Config{}}
 			ui.ShowThinking("first")
 			ui.ThinkingEnded() // completion may stop the clock before the boundary
 			if boundary == "tool" {
@@ -131,7 +133,7 @@ func TestReasoningKeepsToolAndModelRoundSeparators(t *testing.T) {
 func TestInterruptedSharedReasoningPreservesInResponseText(t *testing.T) {
 	m := newReplModel()
 	m.busy = true
-	ui := &gotuiTurnUI{model: m, config: &Config{}}
+	ui := &gotuiTurnUI{model: m, config: &appconfig.Config{}}
 	ui.ModelAttemptStarted(0, 0)
 	ui.ShowThinking("saved")
 	ui.ThinkingEnded()
@@ -194,10 +196,10 @@ func TestInterruptedReasoningKeepsSavedPrefixAcrossReload(t *testing.T) {
 				session := testAcquireSession(t, store, "interrupted-reasoning")
 				m := newReplModel()
 				m.busy = true
-				ui := &gotuiTurnUI{model: m, config: &Config{ShotScript: "test"}}
+				ui := &gotuiTurnUI{model: m, config: &appconfig.Config{ShotScript: "test"}}
 				state := &conversationState{session: session, artifactStore: session.ArtifactStore(), toolRegistry: registry}
 				user := messages.ChatMessage{Role: messages.MessageRoleUser, Content: "run probe"}
-				execution := &turnExecution{ctx: ctx, turnUI: ui, config: ui.config, state: state, settings: &Settings{}, userMsg: user}
+				execution := &turnExecution{ctx: ctx, turnUI: ui, config: ui.config, state: state, settings: &appconfig.Settings{}, userMsg: user}
 				cb := execution.callbacks()
 				reasoning := cb.OnReasoning
 				cb.OnReasoning = func(chunk string) {
@@ -216,10 +218,10 @@ func TestInterruptedReasoningKeepsSavedPrefixAcrossReload(t *testing.T) {
 					t.Fatalf("run: calls=%d executed=%d err=%v", calls, executed, runErr)
 				}
 				err := execution.settlePersistence(response, runErr)
-				if !errors.Is(err, wantErr) || !turnProgressSaved(err) {
+				if !errors.Is(err, wantErr) || !turnui.TurnProgressSaved(err) {
 					t.Fatalf("settlement = %v, want failure with saved progress", err)
 				}
-				m.settleTurnActivity("interrupted", !turnProgressSaved(err))
+				m.settleTurnActivity("interrupted", !turnui.TurnProgressSaved(err))
 				if len(m.reasoningOrder) != 2 {
 					t.Fatalf("reasoning disclosures = %d, want saved prefix and unsaved suffix", len(m.reasoningOrder))
 				}
@@ -291,7 +293,7 @@ func commentaryReasoningStream() turnReasoningStream {
 func TestLineReasoningClockStopsOnCompletion(t *testing.T) {
 	agent := llm.NewAgent(commentaryReasoningStream(), nil, llm.AgentConfig{})
 	defer agent.Close()
-	ui := &lineTurnUI{config: &Config{}, writer: io.Discard, errWriter: io.Discard,
+	ui := &lineTurnUI{config: &appconfig.Config{}, writer: io.Discard, errWriter: io.Discard,
 		activity: &lineActivity{}}
 	execution := &turnExecution{turnUI: ui, config: ui.config, state: &conversationState{}}
 	cb := execution.callbacks()
@@ -315,10 +317,10 @@ func TestTurnResumedReasoningTimingMatchesReload(t *testing.T) {
 	session := newTurnPersistenceTestSession(t)
 	m := newReplModel()
 	m.busy = true
-	ui := &gotuiTurnUI{model: m, config: &Config{}}
+	ui := &gotuiTurnUI{model: m, config: &appconfig.Config{}}
 	user := messages.ChatMessage{Role: messages.MessageRoleUser, Content: "answer"}
 	execution := &turnExecution{ctx: context.Background(), turnUI: ui, config: ui.config,
-		state: &conversationState{session: session}, settings: &Settings{}, userMsg: user}
+		state: &conversationState{session: session}, settings: &appconfig.Settings{}, userMsg: user}
 	cb := execution.callbacks()
 	reasoning, commentary := cb.OnReasoning, cb.OnCommentary
 	cb.OnReasoning = func(chunk string) {

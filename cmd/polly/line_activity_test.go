@@ -6,6 +6,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnui"
 	"io"
 	"regexp"
 	"strconv"
@@ -19,6 +21,10 @@ import (
 	"github.com/alexschlessinger/pollytool/llm"
 	"github.com/alexschlessinger/pollytool/messages"
 )
+
+func mapGetenv(env map[string]string) func(string) string {
+	return func(key string) string { return env[key] }
+}
 
 func TestLineStatusCapabilities(t *testing.T) {
 	for _, tt := range []struct {
@@ -41,11 +47,11 @@ func TestLineStatusCapabilities(t *testing.T) {
 	}
 }
 
-func activityTestUI(t *testing.T, live bool, config *Config) (*lineTurnUI, *bytes.Buffer, *bytes.Buffer) {
+func activityTestUI(t *testing.T, live bool, config *appconfig.Config) (*lineTurnUI, *bytes.Buffer, *bytes.Buffer) {
 	t.Helper()
 	t.Setenv("TERM", "xterm-256color")
 	t.Setenv("NO_COLOR", "1")
-	ui := newLineTurnUIWithCapabilities(config, nil, outputCapabilities{columns: 80})
+	ui := newLineTurnUIWithCapabilities(config, nil, turnui.OutputCapabilities{Columns: 80})
 	out, status := new(bytes.Buffer), new(bytes.Buffer)
 	// Exercise the fallback REPL scrollback contract here. One-shot is covered separately.
 	ui.interactive = true
@@ -57,7 +63,7 @@ func activityTestUI(t *testing.T, live bool, config *Config) (*lineTurnUI, *byte
 }
 
 func TestLineActivityLiveSettlesOnceAndLeavesAnswerClean(t *testing.T) {
-	ui, out, status := activityTestUI(t, true, &Config{})
+	ui, out, status := activityTestUI(t, true, &appconfig.Config{})
 	ui.ShowThinking("private reasoning")
 	call := messages.ChatMessageToolCall{ID: "call", Name: "read_file", Arguments: `{"path":"main.go"}`}
 	ui.AppendToolStart([]messages.ChatMessageToolCall{call})
@@ -99,7 +105,7 @@ func TestLineActivityLiveSettlesOnceAndLeavesAnswerClean(t *testing.T) {
 }
 
 func TestLineActivityChildrenAreAttributedAndConcurrent(t *testing.T) {
-	ui, out, status := activityTestUI(t, true, &Config{})
+	ui, out, status := activityTestUI(t, true, &appconfig.Config{})
 	spawn := []messages.ChatMessageToolCall{
 		{ID: "a", Name: "spawn_agent", Arguments: `{"label":"review"}`},
 		{ID: "b", Name: "spawn_agent", Arguments: `{"label":"tests"}`},
@@ -107,7 +113,7 @@ func TestLineActivityChildrenAreAttributedAndConcurrent(t *testing.T) {
 	ui.AppendToolStart(spawn)
 	var wg sync.WaitGroup
 	for _, call := range spawn {
-		child := &childTurnUI{parent: ui, activity: ui.childActivity(call)}
+		child := &childTurnUI{parent: ui, activity: ui.ChildActivity(call)}
 		wg.Go(func() {
 			child.ShowThinking("hidden child reasoning")
 			tool := messages.ChatMessageToolCall{ID: "same-provider-id", Name: "read_file", Arguments: `{"path":"a.go"}`}
@@ -142,7 +148,7 @@ func TestLineActivityChildrenAreAttributedAndConcurrent(t *testing.T) {
 }
 
 func TestLineActivityPlainWarningsDoNotSplitRedirectedAnswer(t *testing.T) {
-	ui, out, status := activityTestUI(t, false, &Config{})
+	ui, out, status := activityTestUI(t, false, &appconfig.Config{})
 	ui.AppendAssistantText("the ")
 	ui.AppendWarning("check\x1b]52;payload\a")
 	ui.AppendAssistantText("answer")
@@ -159,7 +165,7 @@ func TestLineActivityPlainWarningsDoNotSplitRedirectedAnswer(t *testing.T) {
 func TestLineActivityQuietAndSchema(t *testing.T) {
 	for _, quiet := range []bool{false, true} {
 		t.Run(fmt.Sprint(quiet), func(t *testing.T) {
-			ui, out, status := activityTestUI(t, true, &Config{Quiet: quiet, SchemaPath: "schema.json"})
+			ui, out, status := activityTestUI(t, true, &appconfig.Config{Quiet: quiet, SchemaPath: "schema.json"})
 			ui.ShowThinking("hidden")
 			ui.AppendAssistantText("hidden")
 			ui.PauseActivity()
@@ -179,7 +185,7 @@ func TestLineActivityQuietAndSchema(t *testing.T) {
 }
 
 func TestLineActivityInterruptedToolsAndFailedResults(t *testing.T) {
-	ui, _, status := activityTestUI(t, false, &Config{})
+	ui, _, status := activityTestUI(t, false, &appconfig.Config{})
 	calls := []messages.ChatMessageToolCall{{ID: "1", Name: "read_file"}, {ID: "2", Name: "bash"}}
 	ui.AppendToolStart(calls)
 	ui.AppendToolEnd(calls[0], "private", time.Second, errors.New("private error"))
@@ -220,7 +226,7 @@ func TestLineActivityUsesTheTUIBusyLabels(t *testing.T) {
 	}
 
 	t.Run("live", func(t *testing.T) {
-		ui, _, status := activityTestUI(t, true, &Config{})
+		ui, _, status := activityTestUI(t, true, &appconfig.Config{})
 		ui.toolMu.Lock()
 		ui.activity.waitingHold = 0
 		ui.toolMu.Unlock()
@@ -238,7 +244,7 @@ func TestLineActivityUsesTheTUIBusyLabels(t *testing.T) {
 	})
 
 	t.Run("log", func(t *testing.T) {
-		ui, _, status := activityTestUI(t, false, &Config{})
+		ui, _, status := activityTestUI(t, false, &appconfig.Config{})
 		drive(ui, func(string) {})
 		if got := status.String(); !strings.HasPrefix(got, "waiting\nthinking\nrunning tool\nstreaming\n  thought ") {
 			t.Fatalf("logged states = %q", got)
@@ -259,7 +265,7 @@ func TestLineActivitySummaryOutcomesMatchTheTUITrailer(t *testing.T) {
 		{"incomplete", messages.StopReasonMaxIterations, llm.ErrMaxIterations, `\n  incomplete · `},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			ui, _, status := activityTestUI(t, false, &Config{})
+			ui, _, status := activityTestUI(t, false, &appconfig.Config{})
 			ui.SetTurnOutcome(tt.reason, tt.err)
 			ui.Stop()
 			if got := settledActivityLines(status.String()); !regexp.MustCompile(tt.want).MatchString(got) || strings.Contains(got, "✓") {
@@ -270,7 +276,7 @@ func TestLineActivitySummaryOutcomesMatchTheTUITrailer(t *testing.T) {
 }
 
 func TestLineActivitySummaryFoldsAgentOutcomesLikeTheTUI(t *testing.T) {
-	ui, _, status := activityTestUI(t, false, &Config{})
+	ui, _, status := activityTestUI(t, false, &appconfig.Config{})
 	spawn := []messages.ChatMessageToolCall{{ID: "a", Name: "spawn_agent"}, {ID: "b", Name: "spawn_agent"}, {ID: "c", Name: "spawn_agent"}}
 	ui.AppendToolStart(spawn)
 	ui.AppendToolEnd(spawn[0], "", time.Second, nil)
@@ -315,11 +321,11 @@ func settledActivityLines(raw string) string {
 func TestLineActivitySuccessfulFanoutLeavesOnlySummary(t *testing.T) {
 	for _, live := range []bool{false, true} {
 		t.Run(fmt.Sprint(live), func(t *testing.T) {
-			ui, _, status := activityTestUI(t, live, &Config{})
+			ui, _, status := activityTestUI(t, live, &appconfig.Config{})
 			for i := range 5 {
 				spawn := messages.ChatMessageToolCall{ID: fmt.Sprint(i), Name: "spawn_agent", Arguments: `{"task":"Read the file /Users/alex/workspace/polly/README.md in full"}`}
 				ui.AppendToolStart([]messages.ChatMessageToolCall{spawn})
-				child := &childTurnUI{parent: ui, activity: ui.childActivity(spawn)}
+				child := &childTurnUI{parent: ui, activity: ui.ChildActivity(spawn)}
 				if got := child.activity.(*lineChildActivity).label; got != fmt.Sprintf("agent %d", i+1) {
 					t.Fatalf("verbose unnamed agent: %q", got)
 				}
@@ -327,7 +333,7 @@ func TestLineActivitySuccessfulFanoutLeavesOnlySummary(t *testing.T) {
 				// the parent's later agents away from their launch rows.
 				if i == 0 {
 					nested := messages.ChatMessageToolCall{ID: "nested", Name: "spawn_agent", Arguments: `{"task":"look deeper"}`}
-					grandchild := child.childActivity(nested)
+					grandchild := child.ChildActivity(nested)
 					if grandchild == nil || !strings.HasPrefix(grandchild.(*lineChildActivity).label, "agent 1: agent ") {
 						t.Fatalf("nested agent label: %#v", grandchild)
 					}
@@ -373,7 +379,7 @@ func TestLineActivityColorsOnlyFailuresAndWarnings(t *testing.T) {
 		{"redirected", false, "", false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			ui, _, status := activityTestUI(t, tt.live, &Config{})
+			ui, _, status := activityTestUI(t, tt.live, &appconfig.Config{})
 			ui.Stop()
 			t.Setenv("NO_COLOR", tt.noColor)
 			status.Reset()
@@ -411,7 +417,7 @@ func TestLineActivityColorsOnlyFailuresAndWarnings(t *testing.T) {
 
 func TestLineActivityAlertSeverityIsExplicitNotStringSniffed(t *testing.T) {
 	t.Run("interactive notices and captions containing alert glyphs stay plain", func(t *testing.T) {
-		ui, _, status := activityTestUI(t, true, &Config{})
+		ui, _, status := activityTestUI(t, true, &appconfig.Config{})
 		ui.Stop()
 		t.Setenv("NO_COLOR", "")
 		status.Reset()
@@ -478,7 +484,7 @@ func TestLineActivityAlertSeverityIsExplicitNotStringSniffed(t *testing.T) {
 	t.Run("one-shot live notice carries explicit alert severity", func(t *testing.T) {
 		t.Setenv("TERM", "xterm-256color")
 		t.Setenv("NO_COLOR", "")
-		ui := newLineTurnUIWithCapabilities(&Config{}, nil, outputCapabilities{columns: 100})
+		ui := newLineTurnUIWithCapabilities(&appconfig.Config{}, nil, turnui.OutputCapabilities{Columns: 100})
 		var answer, status bytes.Buffer
 		ui.writer, ui.errWriter = &answer, &status
 		ui.stderrTTY = true
@@ -519,7 +525,7 @@ func TestFormatLiveTokPerSecPlaceholderMatchesWidth(t *testing.T) {
 // and the thought timer wait for the settled trailer, and a narrow terminal
 // drops fields rather than wrapping.
 func TestLineActivityLiveRowIsOneStillLine(t *testing.T) {
-	ui, _, status := activityTestUI(t, true, &Config{})
+	ui, _, status := activityTestUI(t, true, &appconfig.Config{})
 	ui.toolMu.Lock()
 	ui.activity.waitingHold = 0
 	ui.toolMu.Unlock()
@@ -548,7 +554,7 @@ func TestLineActivityLiveRowIsOneStillLine(t *testing.T) {
 	}
 	ui.Stop()
 
-	narrow, _, _ := activityTestUI(t, false, &Config{})
+	narrow, _, _ := activityTestUI(t, false, &appconfig.Config{})
 	narrow.activity.caps = lineStatusCapabilities{live: true, columns: 24}
 	narrow.activity.model = "openai/gpt-5.4"
 	narrow.ShowThinking("private")
@@ -562,7 +568,7 @@ func TestLineActivityLiveRowIsOneStillLine(t *testing.T) {
 }
 
 func TestLineActivityDoesNotAddToolBoundaryNewlinesToPipedAnswer(t *testing.T) {
-	ui, out, _ := activityTestUI(t, false, &Config{})
+	ui, out, _ := activityTestUI(t, false, &appconfig.Config{})
 	ui.AppendAssistantText("before")
 	call := messages.ChatMessageToolCall{ID: "1", Name: "read_file"}
 	ui.AppendToolStart([]messages.ChatMessageToolCall{call})
@@ -576,7 +582,7 @@ func TestLineActivityDoesNotAddToolBoundaryNewlinesToPipedAnswer(t *testing.T) {
 }
 
 func TestLineActivityNarrowStatusAndPause(t *testing.T) {
-	ui, _, status := activityTestUI(t, false, &Config{})
+	ui, _, status := activityTestUI(t, false, &appconfig.Config{})
 	ui.toolMu.Lock()
 	status.Reset()
 	ui.activity.caps = lineStatusCapabilities{live: true, columns: 2}
@@ -595,10 +601,10 @@ func TestLineActivityNarrowStatusAndPause(t *testing.T) {
 }
 
 func TestLineActivityQuietSuppressesToolsAndImages(t *testing.T) {
-	ui, _, status := activityTestUI(t, true, &Config{Quiet: true})
+	ui, _, status := activityTestUI(t, true, &appconfig.Config{Quiet: true})
 	call := messages.ChatMessageToolCall{ID: "1", Name: "spawn_agent"}
 	ui.AppendToolStart([]messages.ChatMessageToolCall{call})
-	if child := ui.childActivity(call); child != nil {
+	if child := ui.ChildActivity(call); child != nil {
 		t.Fatal("quiet turn created child display")
 	}
 	ui.AppendToolMedia(call, []style.Image{{Alt: "frame.png", Inspection: true}})
@@ -614,7 +620,7 @@ func TestLineActivityQuietSuppressesToolsAndImages(t *testing.T) {
 }
 
 func TestLineActivityInterruptedRawAnswerPreservesPartialBytes(t *testing.T) {
-	ui, out, _ := activityTestUI(t, false, &Config{})
+	ui, out, _ := activityTestUI(t, false, &appconfig.Config{})
 	ui.AppendAssistantText("partial")
 	ui.SetTurnOutcome(messages.StopReasonError, errors.New("interrupted"))
 	ui.Stop()
@@ -659,7 +665,7 @@ func waitForStatusCount(t *testing.T, status *lockedBuffer, want string, count i
 func TestLineActivityApprovalPromptDoesNotBlockSiblings(t *testing.T) {
 	t.Setenv("TERM", "xterm-256color")
 	t.Setenv("NO_COLOR", "1")
-	ui := newLineTurnUIWithCapabilities(&Config{}, nil, outputCapabilities{columns: 80})
+	ui := newLineTurnUIWithCapabilities(&appconfig.Config{}, nil, turnui.OutputCapabilities{Columns: 80})
 	status := new(lockedBuffer)
 	stdin, answers := io.Pipe()
 	ui.writer, ui.errWriter = io.Discard, status
@@ -677,8 +683,8 @@ func TestLineActivityApprovalPromptDoesNotBlockSiblings(t *testing.T) {
 		{ID: "b", Name: "spawn_agent", Arguments: `{"label":"tests"}`},
 	}
 	ui.AppendToolStart(spawn)
-	review := &childTurnUI{parent: ui, activity: ui.childActivity(spawn[0])}
-	tests := &childTurnUI{parent: ui, activity: ui.childActivity(spawn[1])}
+	review := &childTurnUI{parent: ui, activity: ui.ChildActivity(spawn[0])}
+	tests := &childTurnUI{parent: ui, activity: ui.ChildActivity(spawn[1])}
 	tool := messages.ChatMessageToolCall{ID: "t", Name: "read_file", Arguments: `{"path":"a.go"}`}
 	const prompt = "allow? (Y/n/a): "
 
@@ -754,7 +760,7 @@ func TestOneShotActivityKeepsSettledTrailerOnTTYOnly(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("TERM", "xterm-256color")
 			t.Setenv("NO_COLOR", "1")
-			ui := newLineTurnUIWithCapabilities(&Config{Metadata: tc.metadata}, nil, outputCapabilities{columns: 120})
+			ui := newLineTurnUIWithCapabilities(&appconfig.Config{Metadata: tc.metadata}, nil, turnui.OutputCapabilities{Columns: 120})
 			var answer, status bytes.Buffer
 			ui.writer, ui.errWriter = &answer, &status
 			ui.stderrTTY = tc.live

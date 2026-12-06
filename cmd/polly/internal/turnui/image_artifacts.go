@@ -1,4 +1,4 @@
-package main
+package turnui
 
 import (
 	"bytes"
@@ -22,17 +22,17 @@ import (
 	"github.com/alexschlessinger/pollytool/messages"
 )
 
-const maxLocalImageBytes = images.MaxSourceBytes
+const MaxLocalImageBytes = images.MaxSourceBytes
 
-// readImageArtifact returns the stored bytes of an image artifact, refusing a
+// ReadImageArtifact returns the stored bytes of an image artifact, refusing a
 // missing store, invalid metadata, and a blob whose size no longer matches
 // ref. Every projection of a stored image back into the inline form reads
 // through here.
-func readImageArtifact(ctx context.Context, store artifacts.Store, ref *artifacts.Ref) ([]byte, error) {
+func ReadImageArtifact(ctx context.Context, store artifacts.Store, ref *artifacts.Ref) ([]byte, error) {
 	if store == nil {
 		return nil, fmt.Errorf("no session store")
 	}
-	if ref == nil || ref.Kind != artifacts.KindImage || !artifacts.ValidID(ref.ID) || ref.Bytes < 0 || ref.Bytes > int64(maxLocalImageBytes) {
+	if ref == nil || ref.Kind != artifacts.KindImage || !artifacts.ValidID(ref.ID) || ref.Bytes < 0 || ref.Bytes > int64(MaxLocalImageBytes) {
 		return nil, fmt.Errorf("invalid artifact metadata")
 	}
 	r, err := store.Open(ctx, ref.ID)
@@ -49,18 +49,18 @@ func readImageArtifact(ctx context.Context, store artifacts.Store, ref *artifact
 	return data, nil
 }
 
-// artifactImagePart projects a stored image artifact back into the inline
+// ArtifactImagePart projects a stored image artifact back into the inline
 // image_base64 form under the given user-visible reference.
-func artifactImagePart(ref *artifacts.Ref, data []byte, reference string) messages.ContentPart {
+func ArtifactImagePart(ref *artifacts.Ref, data []byte, reference string) messages.ContentPart {
 	return messages.ContentPart{
 		Type: "image_base64", ImageData: base64.StdEncoding.EncodeToString(data),
 		MimeType: ref.MIMEType, FileName: ref.Name, Reference: reference,
 	}
 }
 
-// storeImagePart puts an inline image_base64 part into the artifact store.
+// StoreImagePart puts an inline image_base64 part into the artifact store.
 // reference becomes the blob's ImageToken and Reference; "" leaves both unset.
-func storeImagePart(ctx context.Context, store artifacts.Store, part messages.ContentPart, reference string) (artifacts.Ref, error) {
+func StoreImagePart(ctx context.Context, store artifacts.Store, part messages.ContentPart, reference string) (artifacts.Ref, error) {
 	data, err := base64.StdEncoding.DecodeString(part.ImageData)
 	if err != nil || len(data) == 0 {
 		return artifacts.Ref{}, fmt.Errorf("invalid or empty base64 data")
@@ -71,12 +71,12 @@ func storeImagePart(ctx context.Context, store artifacts.Store, part messages.Co
 	})
 }
 
-// attachmentCacheDir holds clipboard captures and exact-byte prepared-message
+// AttachmentCacheDir holds clipboard captures and exact-byte prepared-message
 // previews. Files must outlive the turn that created them (scrollback
 // thumbnails read them on every draw) but not the machine; stale cache entries
 // are swept on REPL start.
-func attachmentCacheDir() (string, error) {
-	dir, err := attachmentCachePath()
+func AttachmentCacheDir() (string, error) {
+	dir, err := AttachmentCachePath()
 	if err != nil {
 		return "", err
 	}
@@ -86,8 +86,8 @@ func attachmentCacheDir() (string, error) {
 	return dir, nil
 }
 
-// attachmentCachePath names the attachment cache without creating it.
-func attachmentCachePath() (string, error) {
+// AttachmentCachePath names the attachment cache without creating it.
+func AttachmentCachePath() (string, error) {
 	base, err := sandboxprofile.PollyCacheDir()
 	if err != nil {
 		return "", err
@@ -102,7 +102,7 @@ const attachmentCacheMaxAge = 14 * 24 * time.Hour
 // image from another result in this process.
 var preparedImageCacheMu sync.Mutex
 
-func sweepAttachmentCache(dir string, now time.Time) {
+func SweepAttachmentCache(dir string, now time.Time) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return
@@ -118,24 +118,24 @@ func sweepAttachmentCache(dir string, now time.Time) {
 	}
 }
 
-// prepareImageForUpload converts a local image file into a provider-ready
+// PrepareImageForUpload converts a local image file into a provider-ready
 // content part. Eligible PNG, JPEG, and WebP images ship byte-for-byte. An
 // animated GIF is reduced to its first frame, and GIF/BMP rasters are normalized
 // to PNG so the durable message can be replayed through every native provider.
 // They remain PNG after any size-driven downscaling; other oversized formats
 // may be re-encoded as JPEG to meet the upload byte cap.
-func prepareImageForUpload(path string) (*messages.ContentPart, error) {
-	data, err := images.ReadBoundedFile(path, maxLocalImageBytes)
+func PrepareImageForUpload(path string) (*messages.ContentPart, error) {
+	data, err := images.ReadBoundedFile(path, MaxLocalImageBytes)
 	if err != nil {
 		return nil, err
 	}
-	return prepareImageBytesForUpload(data, filepath.Base(path))
+	return PrepareImageBytesForUpload(data, filepath.Base(path))
 }
 
-// prepareImageBytesForUpload applies the portable image contract at every
+// PrepareImageBytesForUpload applies the portable image contract at every
 // ingestion boundary, before bytes enter durable history. fileName is display
 // metadata only; the format is always detected from the bytes.
-func prepareImageBytesForUpload(data []byte, fileName string) (*messages.ContentPart, error) {
+func PrepareImageBytesForUpload(data []byte, fileName string) (*messages.ContentPart, error) {
 	part, err := messages.ImagePart(data, fileName)
 	if err != nil {
 		return nil, err
@@ -143,36 +143,36 @@ func prepareImageBytesForUpload(data []byte, fileName string) (*messages.Content
 	return &part, nil
 }
 
-// preparedMessageTranscriptImagesWithStore materializes the exact portable
+// PreparedMessageTranscriptImagesWithStore materializes the exact portable
 // image bytes accepted into a durable message. Transcript thumbnails then
 // remain faithful if the original path is changed or removed before the turn
 // is rendered.
-func preparedMessageTranscriptImagesWithStore(msg messages.ChatMessage, store artifacts.Store) []style.Image {
+func PreparedMessageTranscriptImagesWithStore(msg messages.ChatMessage, store artifacts.Store) []style.Image {
 	if store != nil {
 		msg = msg.Clone()
 		for i, part := range msg.Parts {
 			if part.Artifact == nil || part.Artifact.Kind != artifacts.KindImage {
 				continue
 			}
-			data, err := readImageArtifact(context.Background(), store, part.Artifact)
+			data, err := ReadImageArtifact(context.Background(), store, part.Artifact)
 			if err != nil {
 				continue
 			}
-			msg.Parts[i] = artifactImagePart(part.Artifact, data, part.Artifact.ImageToken)
+			msg.Parts[i] = ArtifactImagePart(part.Artifact, data, part.Artifact.ImageToken)
 		}
 	}
-	dir, err := attachmentCacheDir()
+	dir, err := AttachmentCacheDir()
 	if err != nil {
 		return nil
 	}
 	return preparedMessageTranscriptImagesInDir(msg, dir)
 }
 
-// inspectionTranscriptImages returns the exact image parts a tool attached to
+// InspectionTranscriptImages returns the exact image parts a tool attached to
 // the model-visible result, projected as compact human-facing receipts. This
 // deliberately ignores path-looking tool text: only typed media the model
 // actually received earns an always-visible inspection preview.
-func inspectionTranscriptImages(msg messages.ChatMessage, store artifacts.Store) []style.Image {
+func InspectionTranscriptImages(msg messages.ChatMessage, store artifacts.Store) []style.Image {
 	if !msg.HasImages() {
 		return nil
 	}
@@ -182,7 +182,7 @@ func inspectionTranscriptImages(msg messages.ChatMessage, store artifacts.Store)
 		if !partMessage.HasImages() {
 			continue
 		}
-		prepared := preparedMessageTranscriptImagesWithStore(partMessage, store)
+		prepared := PreparedMessageTranscriptImagesWithStore(partMessage, store)
 		if len(prepared) == 0 {
 			label := strings.TrimSpace(part.FileName)
 			if label == "" && part.Artifact != nil {

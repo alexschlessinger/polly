@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
 	"strings"
 	"testing"
 
@@ -35,10 +36,10 @@ func TestModelFormShowsTheAccountForASignedInProvider(t *testing.T) {
 	mp := llm.NewMultiPass(nil, llm.WithLogin("codex", login))
 	a := llm.NewAgent(mp, nil, llm.AgentConfig{})
 	t.Cleanup(func() { a.Close() })
-	r := newManagedREPL(&Config{}, "form", 0, 0)
+	r := newManagedREPL(&appconfig.Config{}, "form", 0, 0)
 	_ = r.work.close()
 	r.work = nil
-	r.state = &conversationState{agent: a, settings: Settings{Model: "codex/gpt-5.5"}}
+	r.state = &conversationState{agent: a, settings: appconfig.Settings{Model: "codex/gpt-5.5"}}
 	r.openSetupForm()
 	f := r.model.modal.modelForm
 	if f.provider != "codex" || !f.login || f.hasKey {

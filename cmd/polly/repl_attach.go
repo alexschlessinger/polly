@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnui"
 	"regexp"
 	"strconv"
 	"strings"
@@ -66,7 +67,7 @@ func (m *replModel) rememberArtifactAttachments(msg messages.ChatMessage) {
 			ref := *part.Artifact
 			imageRef = &ref
 		} else if part.Type == "image_base64" && part.ImageData != "" && m.artifactStore != nil {
-			if ref, err := storeImagePart(context.Background(), m.artifactStore, part, part.Reference); err == nil {
+			if ref, err := turnui.StoreImagePart(context.Background(), m.artifactStore, part, part.Reference); err == nil {
 				imageRef = &ref
 			}
 		}
@@ -108,7 +109,7 @@ func (m *replModel) rememberArtifactAttachments(msg messages.ChatMessage) {
 }
 
 func availableImageArtifact(store artifacts.Store, ref *artifacts.Ref) bool {
-	_, err := readImageArtifact(context.Background(), store, ref)
+	_, err := turnui.ReadImageArtifact(context.Background(), store, ref)
 	return err == nil
 }
 
@@ -283,7 +284,7 @@ func buildREPLUserMessage(prompt string, attachments []composerAttachment) (mess
 			})
 			continue
 		}
-		part, err := prepareImageForUpload(att.Path)
+		part, err := turnui.PrepareImageForUpload(att.Path)
 		if err != nil {
 			return messages.ChatMessage{}, err
 		}

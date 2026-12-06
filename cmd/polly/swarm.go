@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnui"
 	"os"
 	"sort"
 	"strconv"
@@ -21,7 +23,7 @@ import (
 	"github.com/alexschlessinger/pollytool/worktree"
 )
 
-func registerSwarm(state *conversationState, config *Config, client llm.LLM) error {
+func registerSwarm(state *conversationState, config *appconfig.Config, client llm.LLM) error {
 	meta, err := state.session.GetMetadata(state.session.Context())
 	if err != nil {
 		return err
@@ -30,7 +32,7 @@ func registerSwarm(state *conversationState, config *Config, client llm.LLM) err
 	return err
 }
 
-func buildConversationSwarm(state *conversationState, config *Config, client llm.LLM, parent string, registry *tools.ToolRegistry, agentConfig llm.AgentConfig) (*swarm.Runtime, error) {
+func buildConversationSwarm(state *conversationState, config *appconfig.Config, client llm.LLM, parent string, registry *tools.ToolRegistry, agentConfig llm.AgentConfig) (*swarm.Runtime, error) {
 	// A child opened for human inspection must not acquire parent authority.
 	if parent != "" {
 		return nil, nil
@@ -63,8 +65,8 @@ func buildConversationSwarm(state *conversationState, config *Config, client llm
 					ui = run.ui
 				}
 			}
-			agg.MemberPauseGen(e.Member)
-			if host, ok := ui.(memberActivityHost); ok {
+			agg.MemberEndAttempt(e.Member)
+			if host, ok := ui.(turnui.MemberActivityHost); ok {
 				status := "done"
 				switch e.Kind {
 				case "paused":
@@ -88,7 +90,7 @@ func buildConversationSwarm(state *conversationState, config *Config, client llm
 						}
 					}
 				}
-				host.finishMember(e.Member, status)
+				host.FinishMember(e.Member, status)
 			}
 		},
 	}
@@ -101,7 +103,7 @@ func buildConversationSwarm(state *conversationState, config *Config, client llm
 }
 
 type swarmMemberRun struct {
-	ui  TurnUI
+	ui  turnui.TurnUI
 	agg *turnfmt.Aggregate
 	err error
 }
@@ -115,7 +117,7 @@ func newSwarmMemberRuns() *swarmMemberRuns {
 	return &swarmMemberRuns{runs: make(map[string]*swarmMemberRun)}
 }
 
-func (r *swarmMemberRuns) start(memberID string, ui TurnUI, agg *turnfmt.Aggregate) {
+func (r *swarmMemberRuns) start(memberID string, ui turnui.TurnUI, agg *turnfmt.Aggregate) {
 	if r == nil || memberID == "" {
 		return
 	}
@@ -173,7 +175,7 @@ func nativeWorktrees(registry *tools.ToolRegistry) func(context.Context, worktre
 
 // updateSwarmDefaults snapshots the current parent settings for both model and
 // typed launches; subsequent member executions use the runtime's copy.
-func updateSwarmDefaults(state *conversationState, req *llm.CompletionRequest, settings Settings) {
+func updateSwarmDefaults(state *conversationState, req *llm.CompletionRequest, settings appconfig.Settings) {
 	state.swarm.UpdateDefaults(*req, state.agentConfig(settings), swarmInstructions(settings.SystemPrompt))
 }
 
@@ -197,11 +199,11 @@ func repositoryInstructionsFor(registry *tools.ToolRegistry) string {
 // from a turn reports through that turn's UI; one launched by a command or
 // woken by peer mail has no turn, so the session's host screen takes over.
 // Under --confirm a member nobody can ask is refused rather than run unattended.
-func memberCallbacks(config *Config, state *conversationState) func(context.Context, swarm.Member) *llm.AgentCallbacks {
+func memberCallbacks(config *appconfig.Config, state *conversationState) func(context.Context, swarm.Member) *llm.AgentCallbacks {
 	return memberCallbacksWithRuns(config, state, nil)
 }
 
-func memberCallbacksWithRuns(config *Config, state *conversationState, runs *swarmMemberRuns) func(context.Context, swarm.Member) *llm.AgentCallbacks {
+func memberCallbacksWithRuns(config *appconfig.Config, state *conversationState, runs *swarmMemberRuns) func(context.Context, swarm.Member) *llm.AgentCallbacks {
 	return func(ctx context.Context, m swarm.Member) *llm.AgentCallbacks {
 		agg := turnAggregateFrom(ctx)
 		if agg == nil {
@@ -221,14 +223,14 @@ func memberCallbacksWithRuns(config *Config, state *conversationState, runs *swa
 			if m.Model == "" {
 				return turnfmt.Rates{}
 			}
-			info, host, ok := state.modelInfoFor(state.sessionContext(), m.Model, m.ModelHost)
+			info, host, ok := state.ModelInfoFor(state.sessionContext(), m.Model, m.ModelHost)
 			if !ok {
 				return turnfmt.Rates{}
 			}
 			return turnfmt.ModelRatesFor(info, host)
 		}}
 		spend.ModelRates = func(model string) turnfmt.Rates {
-			info, host, ok := state.modelInfoFor(state.sessionContext(), model, "")
+			info, host, ok := state.ModelInfoFor(state.sessionContext(), model, "")
 			if !ok {
 				return turnfmt.Rates{}
 			}
@@ -236,6 +238,15 @@ func memberCallbacksWithRuns(config *Config, state *conversationState, runs *swa
 		}
 		memberID := m.ID
 		var localIn, localOut int
+		modelAttempt := cb.OnModelAttempt
+		cb.OnModelAttempt = func(event llm.ModelAttemptEvent) {
+			if event.Purpose == "conversation" && event.Finished {
+				agg.MemberEndAttempt(memberID)
+			}
+			if modelAttempt != nil {
+				modelAttempt(event)
+			}
+		}
 		request := cb.OnModelRequest
 		cb.OnModelRequest = func(iteration, attempt int) {
 			spend.BeginAttempt()
@@ -267,7 +278,7 @@ func memberCallbacksWithRuns(config *Config, state *conversationState, runs *swa
 		}
 		toolStart := cb.OnToolStart
 		cb.OnToolStart = func(calls []messages.ChatMessageToolCall) {
-			agg.MemberPauseGen(memberID)
+			agg.MemberEndAttempt(memberID)
 			if toolStart != nil {
 				toolStart(calls)
 			}
@@ -276,6 +287,8 @@ func memberCallbacksWithRuns(config *Config, state *conversationState, runs *swa
 		cb.OnRetry = func(event llm.RetryEvent) {
 			if event.Waiting {
 				agg.MemberPauseGen(memberID)
+			} else if !event.Canceled && event.WaitError == nil {
+				agg.MemberResumeAttempt(memberID)
 			}
 			if retry != nil {
 				retry(event)
@@ -283,7 +296,7 @@ func memberCallbacksWithRuns(config *Config, state *conversationState, runs *swa
 		}
 		onErr := cb.OnError
 		cb.OnError = func(err error) {
-			agg.MemberPauseGen(memberID)
+			agg.MemberEndAttempt(memberID)
 			runs.setError(memberID, err)
 			if onErr != nil {
 				onErr(err)
@@ -296,7 +309,7 @@ func memberCallbacksWithRuns(config *Config, state *conversationState, runs *swa
 			localIn += in
 			localOut += out
 			if child != nil && child.activity != nil {
-				child.activity.usage(localIn, localOut)
+				child.activity.Usage(localIn, localOut)
 			}
 			if abort != nil {
 				abort(iteration, attempt, err)
@@ -312,7 +325,7 @@ func memberCallbacksWithRuns(config *Config, state *conversationState, runs *swa
 			localIn += in
 			localOut += out
 			if child != nil && child.activity != nil {
-				child.activity.usage(localIn, localOut)
+				child.activity.Usage(localIn, localOut)
 			}
 		}
 		cb.OnCompactionUsage = func(model string, u llm.UsageUpdate) {
@@ -321,7 +334,7 @@ func memberCallbacksWithRuns(config *Config, state *conversationState, runs *swa
 			localIn += u.InputTokens
 			localOut += u.OutputTokens
 			if child != nil && child.activity != nil {
-				child.activity.usage(localIn, localOut)
+				child.activity.Usage(localIn, localOut)
 			}
 		}
 		return cb
@@ -330,7 +343,7 @@ func memberCallbacksWithRuns(config *Config, state *conversationState, runs *swa
 
 // memberUICallbacks routes a member's output and approvals to the screen
 // that can show them.
-func memberUICallbacks(ctx context.Context, config *Config, state *conversationState, m swarm.Member) *llm.AgentCallbacks {
+func memberUICallbacks(ctx context.Context, config *appconfig.Config, state *conversationState, m swarm.Member) *llm.AgentCallbacks {
 	agg := turnAggregateFrom(ctx)
 	if agg == nil {
 		agg = state.hostTurnAggregate()
@@ -339,7 +352,7 @@ func memberUICallbacks(ctx context.Context, config *Config, state *conversationS
 	return cb
 }
 
-func memberUICallbacksWithAggregate(ctx context.Context, config *Config, state *conversationState, m swarm.Member, agg *turnfmt.Aggregate) (*llm.AgentCallbacks, *childTurnUI) {
+func memberUICallbacksWithAggregate(ctx context.Context, config *appconfig.Config, state *conversationState, m swarm.Member, agg *turnfmt.Aggregate) (*llm.AgentCallbacks, *childTurnUI) {
 	ui := parentTurnUIFrom(ctx)
 	if ui == nil {
 		ui = state.hostTurnUI()
@@ -349,19 +362,19 @@ func memberUICallbacksWithAggregate(ctx context.Context, config *Config, state *
 			return &llm.AgentCallbacks{}, nil
 		}
 		return &llm.AgentCallbacks{ApproveToolCalls: func(ctx context.Context, calls []messages.ChatMessageToolCall) ([]bool, error) {
-			return denyToolCalls(calls), ctx.Err()
+			return turnui.DenyToolCalls(calls), ctx.Err()
 		}}, nil
 	}
 	child := &childTurnUI{parent: ui}
 	if isSwarmMemberInvocation(m) {
-		if host, ok := ui.(memberActivityHost); ok {
-			child.activity = host.memberActivity(toolCallFrom(ctx), m.ID, memberDisplayLabel(m))
-		} else if host, ok := ui.(childActivityHost); ok {
-			child.activity = host.childActivity(toolCallFrom(ctx))
+		if host, ok := ui.(turnui.MemberActivityHost); ok {
+			child.activity = host.MemberActivity(toolCallFrom(ctx), m.ID, memberDisplayLabel(m))
+		} else if host, ok := ui.(turnui.ChildActivityHost); ok {
+			child.activity = host.ChildActivity(toolCallFrom(ctx))
 		}
 	}
 	return &llm.AgentCallbacks{OnAttemptAborted: child.ModelAttemptAborted, OnRetry: child.ModelRetry, OnReasoning: child.ShowThinking, OnContent: child.AppendAssistantText, OnToolStart: child.AppendToolStart, OnToolEnd: child.AppendToolEnd, ApproveToolCalls: func(ctx context.Context, calls []messages.ChatMessageToolCall) ([]bool, error) {
-		return approveToolCalls(ctx, ui, m.ID, calls), ctx.Err()
+		return turnui.ApproveToolCalls(ctx, ui, m.ID, calls), ctx.Err()
 	}, BeforeToolExecute: func(ctx context.Context, call messages.ChatMessageToolCall, _ map[string]any) context.Context {
 		// The member's own name rides the call so ask_user labels its question
 		// with who is asking; approvals carry the same attribution separately.
@@ -776,5 +789,5 @@ func swarmMemberLabel(s *swarm.State, member *swarm.Member) string {
 	if brief == "" {
 		brief = member.Name
 	}
-	return spawnLabel(member.Label, brief)
+	return turnui.SpawnLabel(member.Label, brief)
 }

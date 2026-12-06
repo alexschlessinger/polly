@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnui"
 	"image"
 	"io"
 	"regexp"
@@ -60,11 +61,11 @@ type inlineToolOutput struct {
 func newInlineToolOutput(call messages.ChatMessageToolCall, result messages.ChatMessage) *inlineToolOutput {
 	o := &inlineToolOutput{body: result.GetContent(), loaded: true}
 	if call.Name == askUserToolName {
-		o.question = askUserQuestionOf(call.Arguments)
+		o.question = turnui.AskUserQuestionOf(call.Arguments)
 		if o.question != "" {
 			o.rendered = &renderedQuestionCache{}
 		}
-		o.answer = askUserAnswerLine(result.GetContent())
+		o.answer = turnui.AskUserAnswerLine(result.GetContent())
 	}
 	if call.Name == "read_file" || call.Name == "read" {
 		if file := fileSummaryOf(call); file != nil {
