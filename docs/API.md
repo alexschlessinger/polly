@@ -1,8 +1,8 @@
 # Go API
 
-Polly's streaming clients, agent loop, tools, and sessions are all ordinary Go
-packages, so you can embed any of them in your own program. If you're after the
-terminal app instead, start with the [CLI guide](CLI.md).
+Polly's streaming clients, agent loop, tools, sessions, swarms, and Rex client
+are ordinary Go packages you can embed in any program. For the terminal app,
+see the [CLI guide](CLI.md).
 
 ```sh
 go get github.com/alexschlessinger/pollytool
@@ -12,1526 +12,402 @@ go get github.com/alexschlessinger/pollytool
 
 - [Quick start](#quick-start)
 - [Requests and messages](#requests-and-messages)
-- [Providers and model metadata](#providers)
+- [Providers](#providers)
 - [The agent loop](#the-agent-loop)
-- [Tools](#tools)
-- [Shell tools and sandboxing](#shell-tools)
-- [MCP servers](#mcp-servers)
-- [Derived registries](#derived-registries)
-- [Opening tools for a workspace](#opening-tools-for-a-workspace)
-- [Skills](#skills)
-- [Subagents](#subagents)
+- [Tools and registries](#tools-and-registries)
+- [Skills and subagents](#skills-and-subagents)
 - [Swarms and workflows](#swarms-and-workflows)
 - [Integration](#integration)
 - [JavaScript API](#javascript-api)
-- [Sessions and artifacts](#sessions)
+- [Sessions and artifacts](#sessions-and-artifacts)
 - [Rex](#rex)
 - [Errors, concurrency, and ownership](#errors-concurrency-and-ownership)
 
 [Documentation index](README.md) · [Sandbox policy](SANDBOX.md) ·
-[Workflow guide](WORKFLOWS.md)
+[Workflow guide](WORKFLOWS.md) · [Control backends](BACKEND.md)
 
 ## Quick start
 
 ```go
-package main
-
-import (
-    "context"
-    "fmt"
-    "log"
-    "os"
-
-    "github.com/alexschlessinger/pollytool/llm"
-    "github.com/alexschlessinger/pollytool/messages"
-)
-
-func main() {
-    ctx := context.Background()
-    client := llm.NewMultiPass(map[string]string{
-        "openai": os.Getenv("POLLYTOOL_OPENAIKEY"),
-    })
-    answer, err := llm.Collect(ctx, client, &llm.CompletionRequest{
-        Model:     "openai/gpt-5.4",
-        Messages:  messages.User("Tell me a joke"),
-        MaxTokens: 500,
-    })
-    if err != nil {
-        log.Fatal(err)
-    }
-    fmt.Println(answer)
-}
+client := llm.NewMultiPass(map[string]string{
+    "openai": os.Getenv("POLLYTOOL_OPENAIKEY"),
+})
+answer, err := llm.Collect(ctx, client, &llm.CompletionRequest{
+    Model:     "openai/gpt-5.4",
+    Messages:  messages.User("Tell me a joke"),
+    MaxTokens: 500,
+})
 ```
 
-`Collect` prepares the request and hands back the text. When you need more than
-text, `Complete(ctx, client, req)` returns the full `*messages.ChatMessage`,
-with usage, reasoning, content parts, tool calls, and the stop reason intact.
-Neither helper executes tools, and both return whatever text had streamed along
-with the error when generation fails.
+`llm.Collect` prepares the request and returns the answer text; `llm.Complete`
+returns the full `*messages.ChatMessage` (usage, reasoning, parts, tool calls,
+stop reason). Neither runs tools, and both return partial text on error.
 
-To stream yourself, call `Prepare` first, then read from
+To stream manually, call `llm.Prepare` first, then read
 `client.ChatCompletionStream(ctx, req, messages.NewStreamProcessor())`. Cancel
-the context to stop early; the provider and processor release any blocked reads
-and writes. A custom `EventStreamProcessor` receives that same context in
-`ProcessMessagesToEvents(ctx, messages)` and must honor its cancellation.
-
-The channel carries these events:
-
-| Event | Read |
-|---|---|
-| `messages.EventTypeContent` | `event.Content`: incremental answer text |
-| `messages.EventTypeReasoning` | `event.Content`: exposed reasoning text |
-| `messages.EventTypeToolCall` | `event.ToolCall` |
-| `messages.EventTypeComplete` | `event.Message`: assembled message |
-| `messages.EventTypeError` | `event.Error` |
-
-When the model should actually run tools, reach for
-[the agent loop](#the-agent-loop).
+`ctx` to stop early. Events: `EventTypeContent` / `EventTypeCommentary` /
+`EventTypeReasoning` (`event.Content`), `EventTypeToolCall` (`event.ToolCall`),
+`EventTypeComplete` (`event.Message`), and `EventTypeError` (`event.Error`).
+For tool execution, use [the agent loop](#the-agent-loop).
 
 ## Requests and messages
 
 Every provider implements `llm.LLM`:
+`ChatCompletionStream(context.Context, *CompletionRequest, EventStreamProcessor) <-chan *messages.StreamEvent`.
 
-```go
-type LLM interface {
-    ChatCompletionStream(
-        context.Context,
-        *CompletionRequest,
-        EventStreamProcessor,
-    ) <-chan *messages.StreamEvent
-}
-```
-
-These are the `llm.CompletionRequest` fields you'll use most:
-
-| Field | Meaning |
+| `CompletionRequest` field | Purpose |
 |---|---|
-| `Model` | `provider/model` through MultiPass; bare model for a direct client |
-| `Messages` | Conversation as `[]messages.ChatMessage` |
-| `APIKey`, `BaseURL` | Request credential and endpoint overrides |
-| `ModelHost` | OpenRouter upstream routing ID; empty means Automatic |
-| `MaxTokens` | Output allowance |
-| `MaxContextTokens` | Input budget the agent compacts the conversation to stay within; zero compacts only when a provider rejects a request |
-| `Temperature` | `*float32`; nil omits it, `llm.Float32Ptr(0.7)` sets it |
-| `Sampling` | `llm.Sampling{TopP, TopK, MinP, PresencePenalty}`; each zero field is omitted |
-| `Timeout`, `Deadline` | Stream stall budget and hard call limit; zero disables each |
+| `Model`, `Messages` | `provider/model` (via `MultiPass`) or bare model (direct); `[]messages.ChatMessage` |
+| `APIKey`, `BaseURL`, `ModelHost` | Per-request credential, endpoint, and OpenRouter upstream host overrides |
+| `MaxTokens`, `MaxContextTokens` | Output cap and input compaction budget (`0` = compact only on provider rejection) |
+| `Temperature`, `Sampling` | `*float32` (`nil` omits; `llm.Float32Ptr`) and `{TopP, TopK, MinP, PresencePenalty}` (`0` omits) |
 | `ThinkingEffort` | `EffortOff`, `EffortLevel`, `EffortBudget`, or `EffortDynamic` |
-| `ServiceTier` | Set `llm.ServiceTierUltrafast` for a [supported OpenAI Responses model or a Codex model whose account catalog offers Ultrafast](CLI.md#processing-speed), or `llm.ServiceTierPriority` for OpenAI priority processing or Codex fast mode. `Prepare` omits unsupported tiers with a note; use `llm.ServiceTierFor` to check before selection. |
-| `Fast` | Shorthand for priority processing when `ServiceTier` is empty. Leave both unset to use the provider default. |
-| `StreamMode` | `llm.Streaming` (zero value) or `llm.Buffered` |
-| `Tools`, `ResponseSchema`, `Skills` | Tool definitions, output contract, and skill catalog |
-| `Capabilities` | Optional authoritative model facts; otherwise discovered |
+| `ServiceTier`, `Fast` | `llm.ServiceTierUltrafast` / `llm.ServiceTierPriority` ([supported models](CLI.md#processing-speed); check with `llm.ServiceTierFor`) |
+| `Timeout`, `Deadline`, `RetryPolicy` | Stall timeout, hard ceiling, and transient retry budget |
+| `StreamMode` | `llm.Streaming` (default) or `llm.Buffered` (same event channel) |
+| `Tools`, `ResponseSchema`, `Skills`, `Capabilities` | Tool defs, JSON Schema, skill catalog, and optional model capability overrides |
 
-`StreamMode` only changes how the upstream delivers the response. Both modes
-use the same event channel and work with `Complete` and `Collect`.
-`Temperature` is a pointer so that "unset" and zero stay distinct: nil leaves
-the parameter out, and `llm.Float32Ptr(0)` explicitly sends zero. The
-`Sampling` fields need no such distinction, since zero is each one's neutral
-value. Each provider sends the fields its API and the model take:
+`Prepare` strips unsupported `Sampling` fields per provider/model with a
+`RequestAdaptation` (Chat Completions & Ollama accept all four; OpenAI
+Responses `top_p` only when non-reasoning; Anthropic `top_p`/`top_k` with
+thinking restrictions; Gemini `top_p`/`top_k` + pre-Gemini-3 presence penalty;
+Codex none).
 
-- Chat Completions endpoints (OpenAI-compatible servers such as llama.cpp and
-  vLLM, OpenRouter, DeepSeek, Qwen Cloud, Hugging Face) send all four. `top_k`
-  and `min_p` are extensions api.openai.com rejects.
-- The OpenAI Responses API has `top_p` alone, and a request that carries a
-  reasoning block sends none: reasoning models refuse it.
-- Anthropic takes `top_p` and `top_k` on the models that accept temperature.
-  While thinking is on, `top_k` is left off and so is a `top_p` under 0.95. A
-  `top_p` that is sent replaces temperature, which those models refuse beside
-  it.
-- Gemini takes `top_p` and `top_k`, and a presence penalty on the generations
-  before Gemini 3.
-- Ollama takes all four, and Codex none.
+`ChatMessage` stores `Role` (`messages.MessageRole*`), `Content`, `Parts`,
+`ToolCalls`, `ToolCallID`, `ToolName`, `Reasoning`, `TextBlocks` (preserving
+Responses `PhaseCommentary` / `PhaseFinalAnswer`), `Metadata`, and `StopReason`.
+Persist parts, blocks, and metadata intact for faithful replay; keep internal
+messages out of provider input. See [request contract](../llm/internal/contract/request.go)
+and [messages](../messages/types.go).
 
-`Prepare` clears a field the provider or the model's catalog rules out and
-reports it as a `RequestAdaptation`. A provider called without `Prepare`
-leaves the same fields off without a note. A swarm member on a model other
-than its parent's gets none of the parent's sampling controls.
-
-A `ChatMessage` carries `Role`, `Content`, multimodal `Parts`, `ToolCalls`,
-`ToolCallID`, `ToolName`, `Reasoning`, `TextBlocks`, `Metadata`, and `StopReason`; use the
-`messages.MessageRole*` constants for roles. Internal messages are application
-state, so keep them out of provider input. When you save messages, keep their
-content parts and metadata, including artifact references and composer
-selections.
-
-Responses replies retain each assistant output message in `TextBlocks`, with its
-ID, text, and optional `PhaseCommentary` or `PhaseFinalAnswer`. `Content` contains
-the answer and unphased text, separated at message boundaries; commentary
-remains in the blocks even when no final answer arrives. `ModelText()` includes
-all blocks for transcript recall and translation to providers without phases.
-Save the blocks and metadata together to preserve phases and output order on
-replay. A replaced `Content` or text/image `Parts` takes precedence over stale
-blocks. `Clone()` copies the block slice as well as the other message fields.
-
-Streams report commentary as `EventTypeCommentary` and answers as
-`EventTypeContent`. Their optional `Text` identifies the original block/delta,
-and `TextStart` marks its first chunk. `EventTypeComplete` still occurs once per
-response. Agents deliver commentary to `OnCommentary(text, start)` separately from
-`OnContent`; commentary is neither reasoning nor a signal that the turn ended.
-
-For the full types, see the [request contract](../llm/internal/contract/request.go),
-[messages](../messages/types.go), and [stream events](../messages/events.go).
-
-### Structured output
-
-Set `ResponseSchema` from a reflected struct, parsed JSON, or a raw schema:
+**Structured output.** Set `req.ResponseSchema` from a struct or JSON:
 
 ```go
 type Person struct {
     Name string `json:"name"`
     Age  int    `json:"age,omitempty"`
 }
-responseSchema, err := llm.SchemaFor(Person{})
-if err != nil {
-    return err
-}
-req.ResponseSchema = responseSchema
-// JSON definitions: llm.SchemaFromJSON(text) also returns (*Schema, error).
-// Static definitions: llm.MustSchemaFor(Person{}) panics on construction errors.
+req.ResponseSchema, err = llm.SchemaFor(Person{}) // or llm.SchemaFromJSON / llm.MustSchemaFor
 ```
-
-`SchemaFor` builds a strict schema in which every field without `omitempty` is
-required. An empty, malformed, or null JSON definition is a construction error;
-the `Must*` variants panic on it instead. A model that explicitly doesn't
-support response schemas fails before generation starts.
 
 ## Providers
 
-`llm.NewMultiPass(keys)` routes each request by its model prefix, with keys
-indexed by provider name. Build the router once and reuse it.
+`llm.NewMultiPass(keys, opts...)` routes by prefix (build once and reuse; see
+[defaultProviders](../llm/providers.go)).
 
-| Prefix | Implementation |
+| Prefix | Package / notes |
 |---|---|
-| `openai/` | [llm/openai](../llm/openai) |
-| `anthropic/` | [llm/anthropic](../llm/anthropic) |
-| `gemini/` | [llm/gemini](../llm/gemini) |
-| `ollama/` | [llm/ollama](../llm/ollama) |
-| `huggingface/` | Hugging Face router through [llm/openai](../llm/openai) |
-| `deepseek/` | [llm/deepseek](../llm/deepseek) |
-| `qwencloud/` | [llm/qwencloud](../llm/qwencloud) |
-| `openrouter/` | [llm/openrouter](../llm/openrouter) |
-| `codex/` | [llm/codex](../llm/codex): OpenAI's Codex backend on a signed-in ChatGPT plan, no key |
-| `replay/` | [llm/replay](../llm/replay): scripted turns installed by a headless shot fixture; inert otherwise |
+| `openai/`, `huggingface/` | [llm/openai](../llm/openai) (Responses when `baseURL == ""`, Chat Completions otherwise; `openai.NewResponsesProvider` forces Responses) |
+| `anthropic/`, `gemini/`, `ollama/` | [llm/anthropic](../llm/anthropic), [llm/gemini](../llm/gemini), [llm/ollama](../llm/ollama) |
+| `deepseek/`, `qwencloud/`, `openrouter/` | [llm/deepseek](../llm/deepseek), [llm/qwencloud](../llm/qwencloud), [llm/openrouter](../llm/openrouter) |
+| `codex/` | [llm/codex](../llm/codex) (ChatGPT sign-in via `llm.Login`, no API key) |
+| `replay/`, `bench/` | [llm/replay](../llm/replay) (shot fixtures), [llm/bench](../llm/bench) (synthetic benchmarks) |
 
-All routing rules live in [defaultProviders](../llm/providers.go).
+Direct provider packages accept bare model names (`openai.NewProvider`,
+`anthropic.NewProvider`, `gemini.NewProvider`, `ollama.NewProvider`,
+`openrouter.NewProvider`, `codex.NewProvider`). Requests send
+`User-Agent: polly/<version> (<os> <arch>)`. Pass `llm.WithHTTPClient(hc)` to
+`NewMultiPass`, `llm.Embed(ctx, req, opts...)`, or `<pkg>.WithHTTPClient` to
+supply a custom transport.
 
-Polly identifies itself on provider HTTP requests with `User-Agent: polly/<version> (<os> <arch>)`.
-This identifies the build in HTTP logs that record the header, not a user or session.
-It does not create an app label in provider dashboards. OpenRouter has separate
-[app-attribution headers](#openrouter-routing-and-reasoning); for Anthropic usage
-reports, use a dedicated Polly API key or workspace.
+**Sign-ins (`codex/`).** Wire a shared file-locked login store via
+`llm.WithLogin("codex", codex.NewStore(authPath))`. Use `StartLogin()` /
+`StartDeviceLogin(ctx)` / `Clear()`, check `client.LoginRequired(model)` and
+`client.Account(provider)`, and read plan meters via `codex.UsageFrom`. Unauthed
+calls fail with `llm.ErrNotSignedIn`.
 
-You can also skip the router and use a provider directly, with bare model
-names. Import the matching `llm/<provider>` package and call
-`openai.NewProvider(key, baseURL)`, `anthropic.NewProvider(key, baseURL)`,
-`gemini.NewProvider(key, baseURL)` (which also returns an error), or
-`ollama.NewProvider(baseURL, key)`. Anthropic and Gemini use their public
-endpoints when `baseURL` is empty. OpenAI uses the Responses API with an empty
-URL and Chat Completions with an explicit one; `openai.NewResponsesProvider`
-gets you Responses at a custom URL.
+**Discovery and `Prepare`.** `ListModels(ctx, target, refresh)` and
+`LookupModel` discover catalogs (cached 1 hour via optional
+`SetModelMetadataCache(*sessions.SQLiteStore)`, credentials never persisted;
+`nil` fields mean unknown). `llm.Prepare(ctx, client, req, requireTools)`
+clamps `MaxTokens` and `MaxContextTokens` (via `ContextReserve` /
+`ClampContextBudget`), adapts unsupported optional features (reporting each
+once per model to `OnAdaptation`), injects skills, and errors on unsupported
+required tools/schemas.
 
-Native OpenAI Responses requests ask for `reasoning.summary: "auto"` when
-model capabilities declare reasoning support, independently of the effort
-setting. With unknown capabilities, an enabled effort (including `dynamic`)
-opts in; `off` leaves the reasoning configuration unset for compatibility.
-Known non-reasoning models omit it. `off` and `dynamic` do not send an effort
-value, leaving the model's effort default unchanged. Codex requests summaries
-independently of effort.
-
-OpenAI exposes summaries rather than raw internal reasoning. Responses streams
-forward reasoning as it arrives and fill missing suffixes from completed items
-without repeating streamed text. On gateways that expose both raw text and a
-summary, the first nonempty representation for each reasoning item is displayed;
-the alternate representation is not appended as duplicate reasoning. Separate
-items remain independent. Incompatible completed snapshots cannot rewrite
-already-emitted text and are ignored rather than concatenated onto it.
-
-### HTTP clients
-
-To use your own transport for inference and model discovery, pass
-`llm.WithHTTPClient(httpClient)` to `NewMultiPass`. Direct provider constructors
-take the same option from their own package, such as
-`openai.WithHTTPClient(httpClient)`, and so do the OpenAI, Anthropic, and Gemini
-wire-client constructors. For embeddings, use
-`llm.Embed(ctx, req, llm.WithHTTPClient(httpClient))`.
-
-Polly reuses your client without modifying its configuration, and nil selects a
-default. The exceptions are Ollama and Codex, which copy the client to wrap its
-transport for authentication. You own the client, so don't mutate it while
-requests are in flight. Request cancellation and configured stream budgets
-still apply, and model discovery keeps its ten-second bound.
-
-### Sign-ins
-
-The `codex/` provider takes no API key. It draws its credential from a
-`llm.Login` at request time, because the ChatGPT tokens rotate:
-
-```go
-store := codex.NewStore(filepath.Join(home, ".pollytool", "auth.json"))
-client := llm.NewMultiPass(keys, llm.WithLogin("codex", store))
-```
-
-`codex.Store` keeps the sign-in in one file that every process on the machine
-shares, readable by its owner alone, and refreshes it under a file lock so two
-processes never spend the same refresh token. `store.StartLogin()` begins a
-browser sign-in: open `URL()`, wait on `Wait(ctx)` for the loopback callback
-(port 1455 or 1457), or hand `Submit` the redirect the user pasted;
-`store.StartDeviceLogin(ctx)` gives a code to enter on a web page instead.
-`store.Clear()` signs out. `client.LoginRequired(model)` reports a provider
-that needs a sign-in it does not have, and `client.Account(provider)` describes
-the sign-in without revealing tokens; `Agent` mirrors both. Without a sign-in,
-requests for `codex/` models fail with `llm.ErrNotSignedIn`.
-
-To use the provider directly, call `codex.NewProvider(login, baseURL)` with any
-`llm.Login`. Requests identify as `polly`, stream always, carry no sampling or
-output-length parameters, send every tool and response format non-strict (as
-the Codex client does: a strict schema the backend cannot compile ends the
-reply before any output), and replay reasoning only through this provider. A
-reply records the plan's usage meters under `Metadata["codex"]`, which
-`codex.UsageFrom` reads back.
-
-### Discovery
-
-`MultiPass` and `Agent` both expose `ListModels(ctx, target, refresh)` and
-`LookupModel(ctx, target, refresh)`. A `ModelTarget` holds the `Provider`, the
-bare `Model`, and optionally a `Host`, `BaseURL`, and `APIKey`.
-
-When the target omits credentials, discovery uses the effective runtime key. An
-explicit preview key never changes inference credentials, and
-`UseConfiguredKey:true` with an empty key previews what clearing a process
-override would do. Credential fields are never serialized. A provider on a
-sign-in scopes its catalog by the account, so a rotated token never invalidates
-the cache; without a sign-in its catalog is unknown.
-
-A `ModelCatalog` reports its `Source`, `FetchedAt`, `Partial`, `Stale`, and
-`Error`. Throughout, nil means unknown, which is different from false, zero, or
-an explicitly empty list. Descriptions and `Raw` provider records are display
-data, never prompt instructions.
-
-To cache metadata, pass a store to the optional `SetModelMetadataCache(store)`;
-`*sessions.SQLiteStore` works. Entries stay fresh for an hour and refresh in the
-background, credentials are never stored, and `refresh:true` bypasses the
-cache.
-
-### Request preparation
-
-`llm.Prepare(ctx, client, req, requireTools)` copies the request, resolves the
-model's capabilities, adapts unsupported optional features, and injects skill
-guidance. `Agent.Run` calls it on every iteration and `Complete` and `Collect`
-call it once, but if you stream directly, you call it yourself.
-
-A custom client can implement `ModelMetadataProvider`. Callers can also supply
-`Capabilities` directly or call `PrepareCapabilities` themselves. Unknown facts
-never turn into unsupported features. A request's `MaxTokens` is held to the
-model's output limit. Positive context budgets are clamped to the model's
-effective window less the room kept for the reply: the request's `MaxTokens`
-(32,000 when it is zero, the provider's default), within a quarter of the
-window. `MaxTokens` is held to that room too, so input and output always fit
-the window together. Gemini's and Codex's windows bound input alone, output
-having a limit of its own, so requests to them keep no room for the reply.
-`ContextReserve` and `ClampContextBudget` compute the shared-window case on
-their own.
-
-Adaptation only touches the outgoing copy. Unsupported media becomes
-descriptive text, optional tools and settings may be dropped, and completed tool
-exchanges can become plain text. Required tools and output schemas fail instead
-if the model explicitly doesn't support them. Stored messages and settings stay
-exactly as they were, and `AgentCallbacks.OnAdaptation` receives a
-`RequestAdaptation{Feature, Count, Message}` for each change. An agent reports
-a given message once per model across all of its runs, so a dropped setting is
-not repeated on every iteration or turn.
-
-### OpenRouter routing and reasoning
-
-`ModelHost` pins OpenRouter to one upstream with `provider.only` and fallbacks
-disabled. Other providers reject it; Hugging Face picks hosts through its
-`model:host` suffix instead. A child given an explicit model drops its inherited
-host pin unless it's given a new one.
-
-`openrouter.NewProvider(key, baseURL)` uses Chat Completions, as MultiPass does,
-and `openrouter.WithAPI(openrouter.ResponsesAPI)` switches to Responses. Both
-support the gateway's reasoning controls, host pinning, session IDs, and
-reasoning replay. Both identify the app as **Polly** in OpenRouter activity using
-`HTTP-Referer: https://github.com/alexschlessinger/polly` and
-`X-OpenRouter-Title: Polly`. OpenRouter also uses this [app attribution](https://openrouter.ai/docs/app-attribution)
-for its public app rankings.
-
-A request that carries a session identity also sends a top-level
-`cache_control: {"type": "ephemeral"}` when its model is an `anthropic/` one,
-since those cache only on request; the upstream then keeps one breakpoint on
-the last cacheable block, with the default five-minute lifetime. Other models
-cache implicitly and get no control.
-
-`ResolveOpenRouterThinking` validates a preference and returns `Request`,
-`Display`, and `Notice`. `ResolveOpenRouterRequestThinking` adapts a saved
-preference the model no longer supports so a request can still run. Neither one
-rewrites the saved preference. `ThinkingEffortWordsFor` supplies the
-model-aware choices for a form. The [CLI reasoning rules](CLI.md#thinking-on-openrouter)
-describe the resulting behavior.
-
-Reasoning replay is tied to the endpoint, the requested model, and the API
-dialect. It lives in message metadata under `"openrouter"`, so preserve that
-metadata when you save messages.
+**OpenRouter.** `ModelHost` pins an upstream (`provider.only`, no fallbacks).
+`openrouter.WithAPI(openrouter.ResponsesAPI)` selects Responses. Both APIs send
+Polly attribution headers and preserve reasoning replay under
+`Metadata["openrouter"]`. Use `ResolveOpenRouterThinking`,
+`ResolveOpenRouterRequestThinking`, and `ThinkingEffortWordsFor` for model-aware
+effort controls ([CLI reasoning rules](CLI.md#reasoning-effort)).
 
 ## The agent loop
 
-`llm.NewAgent(client, registry, config)` handles the whole cycle: preparing
-requests, running tool calls, asking for approvals, streaming output, and
-continuing the model's turn. Call `Run` with a request and an optional
-`*llm.AgentCallbacks`.
+`llm.NewAgent(client, registry, config)` runs the prepare → stream → approve →
+execute-tools loop via `agent.Run(ctx, req, callbacks)` (one `Run` at a time;
+use `llm.WithIterationLimit(ctx, n)` to tighten a single call).
 
 | `AgentConfig` field | Purpose |
 |---|---|
-| `MaxIterations` | Model calls per run; default 1,024 |
-| `ToolTimeout`, `MaxParallelTools` | Per-tool timeout and parallelism; zero means unlimited |
-| `DisableTools` | Disable all model tools, including private helpers |
-| `Builtins` | Which private helpers to install; nil means all, empty means none |
-| `ResponseTool` | Require a named final-response tool |
-| `RequireResponseToolSuccess` | Require its successful receipt, not merely a call |
-| `ArtifactStore`, `OpenArtifact` | Private output storage and optional authorized external reads |
-| `InlineToolResultTokens` | Size above which a tool's text result is stored as an artifact and previewed; default 10,000, held within a tenth of the request budget (at least 1,000), as are the pages tools return |
-| `CompactionModel` | Provider-qualified model that summarizes the conversation when it outgrows its budget; empty uses the request's model |
+| `MaxIterations` | Model calls per run (default `1024`) |
+| `ToolTimeout`, `MaxParallelTools` | Per-tool timeout and parallelism (`0` = unlimited) |
+| `DisableTools`, `Builtins` | Disable all tools, or select agent helpers (`read_transcript`, `read_artifact`, `list_artifacts`, `restore_artifact`; `nil` = all) |
+| `ResponseTool`, `RequireResponseToolSuccess` | Require a named final-response tool (and optional success receipt) |
+| `ArtifactStore`, `OpenArtifact` | Session artifact storage and optional external-ref authorizer |
+| `InlineToolResultTokens` | Threshold above which text results spill to artifacts (default `10000`, capped to budget) |
+| `CompactionModel` | Optional `provider/model` for compaction summaries (empty = request model) |
 
-The agent owns a derived registry that adds its built-ins: `read_transcript`,
-plus `read_artifact`, `list_artifacts`, and `restore_artifact` when an
-`ArtifactStore` is set.
+`agent.Close()` releases the agent's derived registry; the caller still owns
+the original registry, MCP clients, and artifact store.
 
-`Builtins` names the ones to install (`llm.BuiltinReadTranscript` and friends;
-`BuiltinToolNames()` is the catalog), and `config.BuiltinTools()` reports the
-effective set for a tool selection to validate against. Compaction notes
-recommend `read_transcript` only when the model has it. A host that keeps an
-`ArtifactStore` but omits the artifact readers must serve stored tool output
-some other way, since stored-output previews and receipts point at
-`read_artifact`. `view_image` comes from the registry you supply; the agent
-never constructs or replaces it. `agent.ToolRegistry()` shows the effective
-tools.
+**Compaction.** Automatic compaction triggers above 90% of `MaxContextTokens`:
+it clears old tool results first (free), then summarizes via `CompactionModel`
+(falling back to the request model, reusing prompt cache when fitting).
+Provider context-length rejections teach the real window and trigger one retry
+(else `*llm.ContextOverflowError`). `agent.Compact(ctx, req, callbacks)`
+summarizes on demand (no tools, no iterations; supports `OnAdaptation`,
+`OnCompactionUsage`, `OnRequestProjection`). Markers are stored as internal
+`messages.Compaction` entries without mutating history (`read_transcript` sees
+everything).
 
-`agent.Close()` releases the agent's view, but you still own the original
-registry, MCP clients, and artifact store. An agent runs one `Run` at a time.
+**Model-call retries.** `CompletionRequest.RetryPolicy` defaults to
+`llm.DefaultRetryPolicy()` (12 retries within 5 minutes, 500 ms–30 s jittered
+backoff + `Retry-After`; `MaxRetries: 0` disables). Retries handle transient
+HTTP/transport/stall failures without replaying tools or spending iterations;
+exhaustion returns `*llm.RetryExhaustedError`. To retry after partial output
+reaches the UI, supply a synchronous `OnAttemptAborted` hook to discard or
+separate the failed attempt.
 
-To lower a single run's allowance without touching the agent, use
-`llm.WithIterationLimit(ctx, n)`. Nested limits can only lower it further.
+**Callbacks and persistence.** Key `llm.AgentCallbacks`:
 
-### Context compaction
-
-Each request carries the conversation as its compaction markers leave it. The
-markers are `internal` messages (`messages.Compaction`) in the history a run
-returns, so save `AllMessages` whole. The history itself is never rewritten,
-and `read_transcript` pages and searches all of it.
-
-Before each request the agent sizes it from the input tokens the provider
-reported for the last response and the estimated change since that request
-(`ProjectionStats.CountedTokens`). Each response records its request estimate.
-Compaction removes the proportional share of the count/estimate correction
-belonging to discarded input, whether positive or negative. Accounting uses
-prepared, projected input: unselected images are not charged, and images kept
-beside a summary remain measured. Retained systems, tool schemas and history
-keep their share; replacement summaries and cleared notes are estimated as new
-input. Planning and the final budget check use the same calculation, and a
-summary must reduce the estimated request size too.
-
-Calibration is scoped to the recorded model, endpoint, upstream host and
-message-projection settings using an opaque hash. A changed scope, or a request
-with no usable measurement, uses its estimate. Older histories without route
-identity retain best-effort calibration until a new response records it.
-Estimates are four bytes a token for text, three for JSON and 2,000 an image,
-and charge reasoning as the provider replays it: signed thinking and encrypted
-reasoning items, or, for DeepSeek and Qwen Cloud, the
-plain text. When a request comes to more than 90% of its
-`MaxContextTokens` budget, the agent compacts first, pricing each way of
-compacting by the request it would leave:
-
-- Clearing: tool results older than the newest 20% of the budget, which the
-  model has already read, become short notes: a stored result's receipt, a
-  recall tool's stub, or a note of what was cleared. This needs no model call,
-  and stands when it brings the request under 60% of the budget, or under 90%
-  when the request does not fit as it is or a provider rejected it.
-- Summarizing: otherwise the compaction model (`CompactionModel`, or the
-  request's model) summarizes the conversation from a text transcript, in
-  about a tenth of the budget (256 to 4,096 tokens, and no more than half the
-  request's `MaxTokens` when the request's model summarizes), and requests
-  carry the summary in place of everything before it. A turn in progress no
-  larger than a quarter of the budget stays verbatim after the summary; when
-  the summary covers the turn, the images its request attached are still
-  sent. The transcript leaves out the system messages, which requests keep
-  beside the summary, and shows recall results whole. A transcript too long
-  for the compaction model is sent again with the tool results the model has
-  read cleared (those after its last reply stay whole), then cut to what the
-  model's window leaves and to half that (to a half and a quarter when the
-  window is unknown); a summary cut off at its output limit is refused. When
-  a `CompactionModel` other than the request's fails, the request's model
-  summarizes instead. When the request's own model summarizes a request that
-  fits, it is sent that request as it stands, with the same system prompt,
-  tools, settings and cache keys and the request for a summary appended, so
-  the provider's prompt cache covers the conversation; a reply that calls a
-  tool, or a rejection as too long, falls back to the transcript. The
-  summary's usage is kept as an internal usage record, which names its model
-  when that is not the request's.
-
-A summary must bring the request under 90% of the budget, so the next request
-does not compact again, or, when the request does not fit as it is, within
-the budget. When no summary can, a clear that brings the request within the
-budget is taken. Input the caller has not yet cleared through
-`BeforeFirstRequest` is never summarized: a prompt that no compaction keeping
-it verbatim can fit fails before the gate with a `*llm.ContextLimitError`, as
-does any request no compaction can bring within budget. When a compaction
-fails, or a summary comes out too long for the room it was planned for, a
-request that fits as it is goes uncompacted, with a note, and the run makes no
-more summaries unless a provider rejects a request; a request that does not
-fit fails. A failed run still returns a clear, or a summary that shrank the
-request, in `AllMessages`, so the next run starts from it; a summary that did
-not shrink it is withdrawn. `Compact` withdraws any marker it cannot fit.
-
-Compaction runs between tool batches as well as before a turn, after the first
-request clears `BeforeFirstRequest`. Every agent that runs a conversation,
-such as a swarm member's next slice, sees the same markers. `OnAdaptation`
-reports a summary starting, and each compaction once its request is known to
-fit, with what it did and the request's size before and after, under the
-feature `compaction`; a compaction that fails or is withdrawn, or a
-compaction model that fails, is reported under `compaction-failure`.
-`OnCompactionUsage` reports what each summary spent, on its model.
-
-#### Manual compaction
-
-```go
-response, err := agent.Compact(ctx, req, callbacks)
-```
-
-`Agent.Compact` summarizes the entire effective conversation in `req.Messages`
-on demand, even below the automatic threshold or with a zero
-`MaxContextTokens` budget. It uses the same summary sizing, transcript overflow
-recovery, `CompactionModel` fallback and usage accounting as automatic
-compaction. The latest exchange is covered too: the returned
-`messages.Compaction` summary has `KeepsTurn: false`. System messages remain
-verbatim in future requests. `RequestView` applies the marker, while
-`read_transcript` can still read all originals from unchanged durable history.
-
-Compact adds no user input, executes no tools (even when history ends in an
-incomplete tool batch), and makes no continuation request. Its summary requests
-carry a text transcript without tools or a response schema. Endpoint, timeout,
-deadline and stream-mode settings are retained; the request's own model also
-retains its model host, key, capabilities, cache-session identity, output limit,
-reasoning, temperature, sampling and service tier. Another compaction model uses
-its own model-specific defaults instead. Serialize calls with `Run`, other
-`Compact` calls and configuration changes on the same agent.
-
-`response.Message` is nil, `IterationCount` is zero (summary calls do not count
-as agent-loop iterations), and `PersistedMessages` is zero. Empty or system-only
-history, or an existing summary with no new content to cover, is a no-op with
-empty `AllMessages` and no provider call. A summary that keeps a turn verbatim
-still has that turn to cover. A failed or canceled summary returns an error and
-no new marker. A summary that exceeds the effective input budget or does not
-reduce the projected request size is withdrawn and returns an error too; a
-manual compaction never replaces a small conversation with a larger summary.
-Usage from completed summaries remains in `AllMessages` even on failure.
-
-Only these callbacks are supported:
-
-- `OnAdaptation`: preparation notices, summary starting, fallback and failure
-  notices. It does **not** announce compaction success before persistence.
-- `OnCompactionUsage`: each completed summary's usage, including refused or
-  withdrawn summaries; the model is empty for the request's own model.
-- `OnRequestProjection`: once for an accepted resulting conversation projection,
-  with iteration zero; not for the summary provider requests or a no-op.
-
-No checkpoint, admission, continuation, streaming, tool or completion/error
-callback is called. The caller owns persistence: append all returned
-`AllMessages` to the original history, including usage returned with an error,
-and announce success only after saving a new summary marker. On a no-op there
-is no marker to save or announce.
-
-A provider's rejection of a request as too long for its window is a
-measurement, which the agent keeps for its later runs to the same model and
-endpoint. Requests keep within the window it states less the room kept for
-the reply; when it states no window, within three quarters of the larger of
-what it counted and the agent's own count. An output reserve larger than
-that room is cut to it, and when the input was within budget, the request is sent
-again with the cut reserve, uncompacted. Otherwise the request is compacted
-to fit and sent again, once. The
-agent recognizes OpenRouter's `context_length_exceeded` and the wording of
-OpenAI, DeepSeek, Anthropic, Gemini, xAI, vLLM, llama.cpp, Ollama and LM
-Studio. A second rejection, or one with nothing to compact, ends the run with
-a `*llm.ContextOverflowError`.
-
-On OpenRouter the agent turns off the gateway's context compression, which
-would otherwise drop messages from the middle of a request too long for a
-small endpoint, parting tool calls from their results. The rejection comes
-back instead, and is answered.
-
-### Model-call recovery
-
-`Agent.Run` and its compaction calls use `CompletionRequest.RetryPolicy`.
-Nil selects `llm.DefaultRetryPolicy()`: up to 12 additional attempts, within
-five minutes of the first transient failure, with jittered exponential backoff
-starting at 500 ms and capped at 30 seconds. Set `MaxRetries: 0` to disable
-retries. HTTP failures and broken response streams share a budget for the same
-model call; retry attempts do not execute tools or consume additional agent
-iterations. The elapsed recovery window does not cancel a healthy generation.
-The request's silence timeout and hard deadline still apply separately.
-
-Transport failures, HTTP 408/409/429/5xx, recognized provider overload/rate-limit
-errors, and silence watchdog failures can recover. Authentication, known quota
-exhaustion, invalid requests, hard request deadlines, and user cancellation do
-not. A server's `Retry-After` is never shortened to fit the remaining budget.
-Exhaustion returns `*llm.RetryExhaustedError`, wrapping the original error and
-carrying `Attempts`, `RetryCount`, and `NextRetryAt` for explicit continuation.
-Direct provider clients outside `Agent` retain their own request-layer policy.
-
-Once output has reached a display callback, retry requires a nonnil
-`OnAttemptAborted`. This synchronous hook must discard or clearly separate the
-failed attempt's provisional output before replacement output arrives. It also
-runs on cancellation, terminal failure, and recoverable exhaustion; it does not
-promise another attempt. Callers without the hook retain fail-on-partial-output
-behavior. `OnRetry` alone never opts a caller in. Failed response text, tool
-arguments, and provider replay state are excluded from conversation history.
-Reported failed-attempt usage is retained as content-free accounting records;
-unreported spend remains unknown.
-Providers may charge for attempts that fail partway through generation.
-
-### Callbacks and persistence
-
-| Callback | Use |
+| Hook | Purpose |
 |---|---|
-| `OnContent`, `OnCommentary`, `OnReasoning`, `OnComplete`, `OnError` | Display streamed output and outcomes |
-| `OnMessageStart` | Announce a fresh host display ID before each actual stream attempt's deltas |
-| `OnMessage` | Observe a cloned accepted message and its zero-based generated index; acceptance is not a persistence acknowledgement |
-| `ApproveToolCalls` | `func(context.Context, []messages.ChatMessageToolCall) ([]bool, error)`; nil approves all |
-| `BeforeToolExecute`, `OnToolStart`, `OnToolEnd` | Supply execution context and observe calls |
-| `OnToolResult` | Observe durable rich results, including media/artifact parts |
-| `BeforeFirstRequest` | Persist new input after successful projection, before any provider call; an error vetoes the run |
-| `OnRequestProjection`, `OnIterationUsage` | Track each request's size and measured usage |
-| `OnModelRequest`, `OnStreamActivity` | Observe each provider attempt (including retries) and incoming data, including tool argument chunks. `OnStreamActivity` runs on the provider goroutine and must be fast and safe for concurrent use. |
-| `OnModelAttempt` | Observe stream start/end timestamps, a local request ID (the successful message's display ID), model, conversation/compaction purpose, iteration and retry attempt, stop reason and error. Context cancellation retains its typed cause. This observer does not authorize replay after output. |
-| `OnAttemptAborted` | Explicitly opt into replay after partial output; separate/discard the failed attempt synchronously |
-| `OnRetry` | Observe HTTP/stream backoff: source, reason, retry count, delay, next time; `Waiting` is false when the wait ends or is canceled, with `WaitError` if another attempt could not start. May run on the provider goroutine; must be concurrency-safe. |
-| `OnUsageProgress` | Observe provider usage and billed cost while a response streams |
-| `OnCompactionUsage` | Observe what a compaction summary spent, on its model; empty when the request's model made it |
-| `AdmitInput`, `Checkpoint`, `JournalToolBatch` | Coordinate durable peer input and recoverable tool intent. A batch whose tools all implement `ReadOnlyTool` is not journaled |
-| `BeforeToolBatch`, `AfterToolBatch`, `ContinueAfterFinal` | Validate batches, park executions, or continue provisional answers |
+| `OnContent`, `OnCommentary`, `OnReasoning`, `OnComplete`, `OnError` | Stream output and run outcome |
+| `OnMessageStart`, `OnMessage` | Display ID before stream deltas; cloned accepted message |
+| `ApproveToolCalls` | Return one bool per call (mismatch → `ErrInvalidToolApproval`; `nil` approves all) |
+| `BeforeToolExecute`, `OnToolStart`, `OnToolEnd`, `OnToolResult` | Tool context, lifecycle, and durable rich results |
+| `BeforeFirstRequest`, `OnRequestProjection` | Persist input before provider call (error vetoes); track request sizing |
+| `OnModelRequest`, `OnModelAttempt`, `OnStreamActivity`, `OnRetry`, `OnAttemptAborted` | Attempt/stream telemetry and retry/abort handling |
+| `OnUsageProgress`, `OnIterationUsage`, `OnCompactionUsage` | Streaming, per-iteration, and summary usage |
+| `AdmitInput`, `Checkpoint`, `JournalToolBatch` | Durable peer mail, checkpoints, and tool journaling (**reserved by `swarm`** → `swarm.ErrCallbackOwnership`) |
+| `BeforeToolBatch`, `AfterToolBatch`, `ContinueAfterFinal` | Batch validation, parking, and provisional-answer continuation |
 
-`ApproveToolCalls` returns exactly one decision per call, in order. An error
-aborts the batch, and a mismatched count returns `llm.ErrInvalidToolApproval`
-before any tool runs. Honor the supplied context while you wait for the user.
+Persist `AgentResponse.AllMessages` (or `AllMessages[PersistedMessages:]` when
+checkpointing) even on early failure. `response.TokenUsage()` aggregates
+`TotalInput`, `TotalOutput`, `PeakInput`, `CacheRead`, `CacheWrite`,
+`ReportedCostUSD`, and external `Compaction` usage.
 
-If you call `Agent.Run` directly, every callback is yours. Managed parent and
-member runs are different: the swarm reserves `AdmitInput`, `Checkpoint`, and
-`JournalToolBatch` for its atomic input receipts, transcript checkpoints, and
-tool intent. Passing any of them through `RunParent` or `Config.Callbacks`
-returns `swarm.ErrCallbackOwnership`, naming every conflicting hook, before the
-agent runs.
+## Tools and registries
 
-The rest of your hooks still work. The runtime copies your callbacks before
-binding its own, so your observers, approvals, and execution-context hooks stay
-active, and they run in a predictable order:
-
-- `BeforeFirstRequest` can veto a member assignment before its input is saved.
-- Your `BeforeToolBatch` runs before the runtime's batch fence and journal.
-- Your `AfterToolBatch` runs before the member parks. An error from either batch
-  hook stops the run, and completed results are still checkpointed.
-- Your `ContinueAfterFinal` runs before parent settlement or member completion
-  checks. Returning input continues the run within the same iteration budget, an
-  error stops it, and an empty successful return lets the runtime's final checks
-  proceed.
-- `OnComplete` fires only once those checks accept a final response.
-
-`AgentResponse.AllMessages` holds the messages the run generated, any peer
-input it admitted, and the internal compaction markers and summary usage
-records, but not the initial history. Save it even when the run ends early, with every content part
-intact. If you use checkpoints, save only `AllMessages[PersistedMessages:]`.
-The `Message` field on its own isn't enough for durable replay.
-
-`OnUsageProgress` may fire repeatedly with rising counts while a response
-streams; `OnIterationUsage` is the final word for each iteration.
-`response.TokenUsage()` returns `TokenUsage{TotalInput, TotalOutput, PeakInput,
-CacheRead, CacheWrite, ReportedCostUSD, Compaction}`. Use the totals for
-accounting and peak input (the largest of the conversation's requests) for
-context display. `Compaction` is the part of the totals the run's summaries
-on a model other than the request's spent, on `Compaction.Model`, to price at
-that model's rates; summaries the request's model made count as its requests
-do. Summaries never count toward `PeakInput`. `ReportedCostUSD` is what gateways such as
-OpenRouter billed, and zero when none reported a cost.
-
-## Tools
-
-Implement [tools.Tool](../tools/interface.go), or reach for `tools.Func` when a
-closure will do:
+Implement [tools.Tool](../tools/interface.go) or wrap a closure with `tools.Func`:
 
 ```go
-func runAgent(ctx context.Context, client llm.LLM) (*llm.AgentResponse, error) {
-    registry := tools.NewToolRegistry([]tools.Tool{
-        &tools.Func{
-            Name: "echo",
-            Desc: "Return the supplied text",
-            Params: schema.Params{"text": schema.S("Text to return")},
-            Required: []string{"text"},
-            Run: func(ctx context.Context, args tools.Args) (string, error) {
-                return args.String("text"), nil
-            },
-        },
-    })
-    defer registry.Close()
-    agent := llm.NewAgent(client, registry, llm.AgentConfig{MaxIterations: 8})
-    defer agent.Close()
-    return agent.Run(ctx, &llm.CompletionRequest{
-        Model: "openai/gpt-5.4",
-        Messages: messages.User("Echo hello using the tool"),
-    }, nil)
-}
-```
-
-`schema.Params` has helpers such as `S`, `Int`, `Bool`, `Enum`, and `Array`,
-and `tools.Args` gives typed access to arguments, which matters most for numbers
-decoded from JSON.
-
-A tool can opt into more behavior by implementing any of these:
-
-| Optional interface | Contract |
-|---|---|
-| `OutputTool` | Return `ToolOutput{Text, Data, Media}`; wrappers must preserve all three |
-| `UntimedTool` | Exempt a long call from the per-tool timeout, not cancellation |
-| `ExclusiveTool` | Require the call to be alone in its model batch |
-| `ReadOnlyTool` | Declare that calls only read, so a batch made only of such tools needs no recovery journal |
-| `RecallTool` | Supply a stub for results reproducible on demand |
-| `CoordinationTool` | Declare trusted orchestration behavior at the execution gate |
-| `ContextTool` | Bind implementation and authority to another execution context |
-| `ContextIndependentTool` | Declare safe independence from the current workspace |
-
-A custom host that resolves and approves tools itself should then call
-`registry.ExecuteTool(ctx, tool, args, timeout)`. It applies the timeout and the
-execution gate, checks again after waiting on the gate that the approved handle
-is still registered and allowed, and preserves rich output. It returns the
-original error alongside `ToolExecution{Output, Invoked, ContextErr}`. Approval,
-artifact persistence, and presentation are still up to you.
-
-Keep in mind that custom in-process Go tools run inside your host. They have to
-enforce their own filesystem and network authority, because registering one
-doesn't put your process in a sandbox.
-
-### Native setup
-
-`NewToolRegistry` serves exactly the tools you give it. Add
-`tools.WithNativeTools()` to install the native constructors for Bash and the
-file tools and to register `view_image`; sandbox options configure authority
-separately. A host that restores native tools through `LoadRegistry` needs to
-pass the option there too (CLI setup already does).
-
-A generic registry and `Derive` install no native tools. A derived view inherits
-the native constructors and live sandbox policy without preparing a new sandbox,
-but native bindings need a source built with `WithNativeTools` and otherwise
-return `ErrNativeToolsRequired`.
-
-`MarkBuiltin(name)` keeps a tool visible through derived allow-lists, execution
-bindings, and skill policies; native setup marks `view_image` this way, and a
-custom image tool can use the same marker. Built-ins are left out of
-`GetActiveToolLoaders`, so session persistence records only the tools that were
-actually selected.
-
-## Shell tools
-
-A shell tool is an executable that implements `--schema` and
-`--execute <json-args>`; the [CLI guide](CLI.md#shell-tools) has the protocol
-and an example.
-
-```go
-registry := tools.NewToolRegistry(nil,
-    tools.WithSandboxFactory(sandbox.New, sandbox.DefaultConfig()),
-)
+registry := tools.NewToolRegistry([]tools.Tool{
+    &tools.Func{
+        Name: "echo", Desc: "Return text",
+        Params:   schema.Params{"text": schema.S("Text to return")},
+        Required: []string{"text"},
+        Run:      func(ctx context.Context, args tools.Args) (string, error) { return args.String("text"), nil },
+    },
+})
 defer registry.Close()
-if _, err := tools.LoadShellToolsWithRegistry(registry, []string{"./uppercase.sh"}); err != nil {
-    return err
-}
+agent := llm.NewAgent(client, registry, llm.AgentConfig{MaxIterations: 8})
+defer agent.Close()
 ```
 
-Any process-backed tool needs either a sandbox factory or an explicit
-`tools.WithUnsafeNoSandbox()`; without one, loading fails before `--schema`
-even runs. The [CLI guide](CLI.md#bash) describes how Bash calls behave.
+Optional interfaces: `OutputTool` (`ToolOutput{Text, Data, Media}`),
+`UntimedTool`, `ExclusiveTool`, `ReadOnlyTool` (skips recovery journal),
+`RecallTool`, `CoordinationTool`, `ContextTool` (workspace rebinding), and
+`ContextIndependentTool`. Custom executors should run tools through
+`registry.ExecuteTool(ctx, tool, args, timeout)`.
+
+Pass `tools.WithNativeTools()` to install native `bash`/file constructors and
+`view_image` (generic registries and `Derive` install none; missing native setup
+returns `ErrNativeToolsRequired`). `MarkBuiltin(name)` preserves a tool across
+allow-lists without recording it in `GetActiveToolLoaders`. In-process Go tools
+run unsandboxed and must enforce their own boundaries.
 
 ### Sandboxing in the library
 
-The CLI's opt-in rules don't apply to library construction.
-`sandbox.DefaultConfig()` and `ParsePreset("")` give you temporary writes and no
-network, while `ParsePreset(sandbox.DefaultPresetSpec)` gives you
-`workspace+net+git`. The [sandbox guide](SANDBOX.md) is the complete policy
-reference.
+Unlike the CLI, library callers must pass either
+`tools.WithSandboxFactory(sandbox.New, cfg)` or `tools.WithUnsafeNoSandbox()`
+before loading process-backed tools (`LoadShellToolsWithRegistry`, `bash`,
+stdio MCP). `sandbox.DefaultConfig()` gives minimal `base` (temp writes, no
+net); `sandbox.ParsePreset(sandbox.DefaultPresetSpec)` gives
+`workspace+net+git`. See [SANDBOX.md](SANDBOX.md) for policy details.
 
-| Registry API | Effect |
-|---|---|
-| `WithSandboxFactory(factory, base)` | Install and freeze the base process policy |
-| `AppendBaseReadPaths(paths...)` | Extend reads and rebuild loaded/staged Bash and shell tools transactionally |
-| `WithSandboxLayer`, `SetSandboxLayer(name, layer)` | Add/replace a named layer; nil removes it |
-| `SetSandboxLayerAndCommit(name, layer, commit)` | Publish only after both reconstruction and persistence succeed |
-| `SandboxPolicyRevision()` | Read a shared revision for invalidating cached bindings after successful base/layer changes; no native preparation |
-| `SandboxContext()` | Describe effective authority without environment values |
-| `RunTrial(ctx, command, candidate)` | Execute a diagnostic overlay without changing registry policy |
-| `ExecutionPolicy(root, grant)` | Derive a narrowed workspace policy |
-| `BindExecutionContext(policy, allowedTools)` | Build a registry bound to that workspace; return omitted tools too |
-| `GuardExecution` | Hold the execution gate for a custom executor |
-| `BeginEnvironmentMaintenance` | Try to hold the registry's exclusive storage-maintenance gate |
+- **Registry policy APIs:** `AppendBaseReadPaths`, `WithSandboxLayer` /
+  `SetSandboxLayer` / `SetSandboxLayerAndCommit` (named layers merge between
+  base and tool declarations; never reach stdio MCP, schema discovery, or admin
+  Git), `SandboxPolicyRevision`, `SandboxContext` (`llm.WithSandboxContext` for
+  direct calls), `RunTrial`, `ExecutionPolicy`, `BindExecutionContext`,
+  `GuardExecution`, `BeginEnvironmentMaintenance`.
+- **Managed processes:** Wrap commands with `sandbox.WrapCmdManaged` /
+  `WrapFiniteCmdManaged` and always run the returned cleanup. Truncated pipe
+  drains return `ErrCommandOutputIncomplete`.
+- **Context files & diffs:** `ReadContextFile` / `ContextFilePaths` enforce
+  policy-checked reads. `WithChangeTracker(worktree.NewChangeTracker(...))`
+  attaches `tools.FileChanges` to Bash/file results (`CaptureBaseline` /
+  `RestoreBaseline` / `WorkspaceChanges` for net multi-turn diffs).
 
-Layers merge by name, between the base policy and each tool's own declaration.
-Derived registries share live layers, while bound members get the applicable
-`Members` policy at binding time. **Layers don't reach stdio MCP, schema
-discovery, or administrative Git.** `SandboxChange` names the servers still
-running under their previous base policy.
-
-The commit callback must not reenter the registry. If the save or the rebuild
-fails, the previous tools and policy stay active. `SandboxLayer.Environment`
-materializes managed storage per checkout, or as read-only scratch. Leasing that
-storage across processes is up to the host.
-
-`Agent.Run` adds a summary of the current sandbox to each outgoing request. If
-you call the model directly, `llm.WithSandboxContext` composes the same summary;
-apply it to unaugmented history after resolving skills. The summary describes
-the policy to the model and enforces nothing.
-
-### Process and trial ownership
-
-Wrap commands with `sandbox.WrapCmdManaged` or `WrapCmdWithEnvManaged`, and run
-the idempotent cleanup they return after `Start` or `Run`, even when those fail.
-Cleanup releases the wrapper's own resources and leaves caller-owned
-`ExtraFiles` alone.
-
-For finite commands, `sandbox.WrapFiniteCmdManaged` requires a command with its
-own cancelable context. You still call `Wait` and drain the output. It's meant
-for commands that finish, not for long-lived MCP servers.
-
-If a command exits while background writers still hold its output pipes,
-capture waits at most a second and then returns `ErrCommandOutputIncomplete`
-rather than an ordinary `CommandError`.
-
-A trial reports the process's exit in `TrialResult.ExitCode` and its observed
-denials where the backend can see them. On Linux with a readable home it can't,
-and an empty observation never proves the access was sufficient.
-
-### Context files and change tracking
-
-`ReadContextFile(ctx, path, maxBytes)` reads a file under the registry's policy
-with safe regular-file reads and returns `(absolutePath, data, error)`.
-Oversized content is rejected, not truncated. `ContextFilePaths` discovers
-bounded, Gitignore-aware candidates without running Git, and a failed discovery
-doesn't stop explicit reads.
-
-`edit_file` and `write_file` return `tools.FileChanges` in `ToolOutput.Data`.
-Given a `ChangeTracker`, Bash includes the same payload in
-`CommandResult.Changes`. `WithChangeTracker` / `SetChangeTracker` propagate the
-tracker to derived and bound registries. `worktree.NewChangeTracker` uses a
-private Git index and object store, and reports `Tracked:false` with a reason
-when it can't observe changes. A directory outside any repository reports
-`worktree.ChangeReasonNotRepository`; that miss is not remembered, so a
-repository initialized later is tracked from the next request on.
-`CountsUnknown` distinguishes incomplete counts from zero.
-
-For net changes across turns, use `CaptureBaseline`, `RestoreBaseline`, and
-`WorkspaceChanges`. The self-contained baseline pack is limited to 64 MiB. Keep
-the baseline and the latest report in session-owned artifacts, and close the
-tracker once its users are done. A tool result's delta describes that one call,
-not the net workspace.
-
-## MCP servers
-
-```go
-_, err := registry.LoadMCPServer("./mcp.json#filesystem")
-if err != nil {
-    return err
-}
-```
-
-MCP tools are namespaced, as in `filesystem__read_file`. Stdio servers run under
-the registry's base policy plus their own declaration. Restarting a server
-applies the current base policy, and named layers stay excluded. If a
-replacement fails to start, the old server keeps running. Remote servers execute
-elsewhere and can't be sandboxed locally.
-
-A result's text becomes `ToolOutput.Text`, followed by its structured content as
-JSON unless one of its text blocks already carries that JSON. Images, audio and
-binary resources become `Media`. `Data` stays nil: it carries only what Polly's
-own tools record.
-
-`tools.NewUnsafeMCPClient(spec)` is an explicit, standalone opt-out, and its
-caller owns and closes the client. When tools should share a policy, load them
-through the registry instead.
-
-## Derived registries
-
+**MCP, derived registries, and workspaces.** `registry.LoadMCPServer("./mcp.json#fs")`
+registers `fs__<tool>` under base sandbox + server declaration (restarts keep
+the old server on failure; `tools.NewUnsafeMCPClient` opts out standalone).
 `registry.Derive(tools.AllowTools(...), tools.DenyTools(...))` creates a private
-view that inherits the parent's tools, clients, and policy. A child can shadow
-parent names with its own tools, but the parent's policy still bounds access.
-Anything the child loads or activates later stays private to it. Closing a child
-closes only its own clients, while closing the parent removes its inherited
-tools from every descendant.
+child view bounded by parent policy (close agent → derived → parent; use
+`subagent.ChildRegistry` to strip root-only tools). `tools.OpenTools`
+(`func(context.Context, ToolScope) (ToolBinding, error)`) and
+`tools.NativeOpenTools(source, opts...)` open workspace-scoped registries with
+rebound `ContextTool`s, reconnected local MCP servers, and optional
+`WithNativeInstructions`; validate selections with `ValidateToolSelection`.
 
-Close things in reverse order: agent, derived registry, then parent registry.
-For delegated work, use `subagent.ChildRegistry`, which also strips out
-parent-only tools.
+## Skills and subagents
 
-## Opening tools for a workspace
+**Skills.** Load directories with `skills.LoadCatalog(dirs, skills.WithDiscoveryFilter(fn))`
+and bind activation tools via `tools.NewSkillRuntime(catalog, registry)`
+(`Activate`, `ActivatedSkills`, `Restore`, `Derive` for children). Set
+`CompletionRequest.Skills` or call `catalog.RuntimeSystemPrompt` to inject
+guidance.
 
-`tools.OpenTools` is a function type,
-`func(context.Context, tools.ToolScope) (tools.ToolBinding, error)`, that opens
-a tool set for one workspace. A scope carries the `Root`, `SourceRoot`,
-`ExecutionGrant`, extra `ReadPaths`, `AllowedTools`, and an optional shared
-`ExecutionGate`. A nil tool selection inherits, an empty slice disables tools in
-the runner, and patterns select names while keeping built-ins.
-
-The binding gives you a ready `Registry`, repository `Instructions`,
-`ToolInstructions`, diagnostics for omitted tools, and a non-nil, idempotent
-`Close`. The constructor either enforces the scope or fails, releasing anything
-it had partly built. Close the agent first and the binding second. Borrowed
-source resources remain owned by whoever lent them.
-
-`tools.NativeOpenTools(source, opts...)` is the native implementation. It
-narrows native authority with `ExecutionPolicy`, rebinds tools through
-`ContextTool`, reconnects local MCP servers, and renders skill guidance. When
-`ToolScope.SourceRoot` is set, it overrides `ExecutionGrant.SourceRoot` for both
-tool paths and member-layer environment paths. `WithNativeInstructions(loader)`
-supplies repository guidance read under the bound registry's policy. Other
-constructors return their own tools without native rebinding.
-
-After registering host tools, validate a selection with
-`Registry.ValidateToolSelection(allowed, llm.BuiltinToolNames())`. Compose the
-two guidance fields under your host's prompt rules, and clear inherited request
-skills when the binding has already rendered them.
-
-## Skills
-
-`skills.LoadCatalog(directories)` reads skill directories, and
-`tools.NewSkillRuntime(catalog, registry)` registers the activation tools.
-`Activate(name)` turns a skill on, and `ActivatedSkills()` and `Restore(names)`
-let you persist those choices. Handle catalog and runtime errors before using
-either. Project-local discovery is a CLI policy; the library does not implicitly
-walk the working directory. `skills.Discover` and `skills.LoadCatalog` accept
-`skills.WithDiscoveryFilter(func(path string) bool)` to skip disallowed search
-paths, skill directories, and manifests before reading them. Filtered reads check
-canonical paths too, open files without following symlinks in the approved route,
-and reject manifests larger than 1 MiB.
-
-Set `CompletionRequest.Skills` to have skill guidance injected into the prompt
-automatically, or compose it yourself with `catalog.RuntimeSystemPrompt(systemPrompt)`.
-`skillRuntime.Derive(childRegistry)` inherits activations and policy without
-reconnecting the parent's MCP clients, and anything the child activates stays
-private to it.
-
-## Subagents
-
-For a simple in-memory child, register
-`subagent.NewTool(subagent.AgentRunner(client, registry, request, config))`.
-`AgentRunner` runs the same agent loop with a derived tool view and the request
-context you supply. It has no durable sessions or background delivery, so
-background requests finish synchronously. The CLI uses the managed swarm
-runtime described below instead.
-
-`subagent.RunnerWithTools(client, open, scope, request, config, opts...)` opens
-a fresh binding per child rather than deriving a view. The child's tool
-selection becomes `scope.AllowedTools`, its repository and tool guidance are
-composed into its request, and the agent closes before the binding. Both runners
-keep partial output and usage when a run returns an error.
-
-`Request.Model` and `ModelHost` optionally override the inherited route.
-`Request.Sandbox` adds a child-only sandbox preset through `RunnerWithTools`;
-the supplied opener must honor `ToolScope.Grant.SandboxPresets`.
-`tools.NativeOpenTools` enforces those restrictions even when its source registry
-uses `WithUnsafeNoSandbox`. `AgentRunner` has no fresh execution binding and
-rejects an explicit sandbox request rather than silently ignoring it.
-
-New children need a label of 1–80 characters. A nil `Request.Tools` inherits,
-and an explicitly empty slice disables tools. Children never get `spawn_agent`,
-nor any root-only identity, theme, setup, or coordination-control tools.
-`WithCallbacks(factory)` can supply approvals and display hooks.
-
-`NewTool` allows 32 concurrent children by default; `WithMaxConcurrent` changes
-that. A custom runner whose child outlives the call must return `Result.Done`,
-even on cancellation, and close it once the child settles.
-`WithRuntimeScheduler` hands admission to an enclosing runtime. Model-facing
-calls can't set `MaxIterations`, but trusted Go hosts can.
+**Subagents.** Register `subagent.NewTool(runner, opts...)` (default 32
+concurrent; `WithMaxConcurrent`, `WithCallbacks`, `WithRuntimeScheduler`).
+`subagent.AgentRunner` derives an in-memory child view (no fresh workspace or
+child-only sandbox); `subagent.RunnerWithTools(client, open, scope, req, cfg)`
+opens a fresh `ToolBinding` per child and honors `Request.Sandbox`. Labels are
+1–80 chars; `Request.Tools == nil` inherits, empty slice disables tools, and
+root-only/spawn tools are always stripped.
 
 ## Swarms and workflows
 
-The managed runtime handles model spawns, `/spawn`, and workflow agents through
-one system. [WORKFLOWS.md](WORKFLOWS.md) walks through the task lifecycle with
-user-facing examples; this section covers hosting it.
-
-### Host setup
-
-Construct the runtime with `swarm.New(swarm.Config{...})`, supplying `Store`,
-`Parent`, `Registry`, `OpenTools`, `Client`, `Request`, `Agent`, and `Root`.
-Native hosts pass `tools.NativeOpenTools(registry)` as `OpenTools`.
-`Config.AgentSandbox` sets a mandatory child-only sandbox preset. Each
-`AgentRequest.Sandbox` may narrow it further; neither can weaken a sandboxed
-parent's restrictions. Omission keeps existing inheritance. Native bindings
-activate a sandbox for an explicit child policy even under an unsandboxed parent,
-and fail closed when the backend or policy is unavailable. Custom `OpenTools`
-implementations must enforce the supplied `ToolScope.Grant.SandboxPresets`.
-
-Supply `OpenWorktrees` for Git workspace construction. It receives the runtime's
-root, directory, capacity and private paths, with no registry selected:
+`swarm.New(swarm.Config{...})` hosts managed subagents and JS workflows (see
+[WORKFLOWS.md](WORKFLOWS.md) for user-facing concepts). Supply `Store`
+(`sessions.SessionCreator`), `Parent` (`sessions.CoordinationSession`),
+`Registry`, `OpenTools` (e.g. `tools.NativeOpenTools(registry)`), `Client`,
+`Request`, `Agent`, `Root`, `PrivatePaths`, and `OpenWorktrees`:
 
 ```go
-OpenWorktrees: func(ctx context.Context, config worktree.Config) (*worktree.Manager, error) {
-    config.Registry = gitRegistry // host-owned native administrative tools
-    return worktree.New(ctx, config)
+OpenWorktrees: func(ctx context.Context, cfg worktree.Config) (*worktree.Manager, error) {
+    cfg.Registry = gitRegistry // host-owned native admin tools
+    return worktree.New(ctx, cfg)
 },
 ```
 
-The constructor must honor the supplied settings. It runs lazily and a successful
-manager is shared by members, workflows, integration and cleanup. Errors remain
-retryable. The host keeps `gitRegistry` alive until the runtime closes; model
-tools can use a different registry. A missing constructor returns
-`swarm.ErrWorktreesUnavailable` when construction is requested and rejects recovery
-of saved Git state. Only `worktree.ErrNotRepository` permits new live read-only
-workspaces; other errors propagate.
-
-`OpenTools` is called for every member slice while it holds its session lease,
-and the binding is closed before the lease is released. The parent keeps its
-existing registry.
-
-`Parent` and every acquired member must implement `sessions.CoordinationSession`,
-every member `sessions.SpawnOutcomeSession` as well, and `Store`
-`sessions.SessionCreator`, which the SQLite store and its disk and memory
-sessions do. `New` refuses a store that cannot create sessions, and the
-runtime rejects and closes incompatible child handles at acquisition,
-including resumed members.
-The shared storage contracts exercise SQLite and an independent reopenable test
-store through these interfaces.
-Cross-process recovery needs persistent storage, and `Promote`
-lets a host arrange that before coordination starts changing state.
-The host also supplies `PrivatePaths` for its active storage, promotion target,
-sidecars and canonical aliases. Resolve these before constructing tools or MCP
-clients, and use the same exclusions for workspace construction and snapshots.
-Swarm does not inspect `sessions.DurableStore` or infer SQLite paths. The CLI
-freezes this storage configuration when it opens each conversation.
-
-On each turn, register `runtime.RegisterParentTools(registry)` and call
-`RunParent(ctx, agent, request, callbacks, persistenceAllowed)`, which wires in
-mail admission, checkpoints, tool intent, and settlement. Save only the
-response's unpersisted suffix, then report the persistence and output verdict
-with `ParentTurnSettled(err)`. Close the runtime before the parent session and
-registry.
-
-The CLI supplies `NativeOpenTools` with a repository-instruction loader, so
-members read guidance under their own bound policy; a custom constructor
-supplies its own guidance. Native Git administration, CLI repository reads, and
-sandbox management still need native services, and custom model tools don't
-replace those host operations.
-
-`Config.Callbacks` supplies host hooks for each member slice, under the same
-[callback ownership rules](#callbacks-and-persistence) as `RunParent`.
-
-`PrepareMember` installs session-scoped tools on each slice under its current
-lease, and a member's tool selection may name them. A nil registry means tools
-are disabled. Bind member tools to the session you're handed, never to a
-captured parent session. `UpdateDefaults` changes future defaults without
-widening any existing member's authority.
-
-### Runtime methods
+`Config.AgentSandbox` sets a mandatory child-only preset (narrowable per
+`AgentRequest.Sandbox`, never weakening a parent sandbox). Per turn: call
+`runtime.RegisterParentTools(registry)`, run `runtime.RunParent(ctx, agent, req,
+cb, persistOK)`, persist the unpersisted `AllMessages` suffix, then call
+`runtime.ParentTurnSettled(err)`. `PrepareMember` installs per-slice session
+tools; `Config.Callbacks` runs under the same reserved-hook rules as `RunParent`.
 
 | Area | Methods |
 |---|---|
 | Parent | `RegisterParentTools`, `RunParent`, `ParentTurnSettled`, `ParentState`, `UpdateDefaults`, `Close` |
-| Launch/control | `Agent`, `Spawn`, `Followup`, `Resume`, `ResumeWithIterations`, `StopMember`, `HasActive` |
+| Control | `Agent`, `Spawn`, `Followup` (creates task only in Go — call `Agent`/`Spawn` next), `Resume`, `ResumeWithIterations`, `StopMember`, `HasActive` |
 | Tasks | `CreateTask`, `ReadTask`, `Claim`, `Submit`, `Review`, `UpdateTask`, `BlockTask`, `CancelTask` |
-| Sharing/settlement | `Send`, `Publish`, `Integrate`, `Settle` |
-| Workflows | `RunWorkflow`, `StartWorkflow`, `CancelWorkflow`, `SaveWorkflow`, `AcknowledgeWorkflow`, `DeferWorkflow` |
-| Resources | `Cleanup(ctx, contextID)`; empty ID selects the family. `Forget(ctx)` also removes settled snapshot refs |
-| Inspection | `State`; package functions `ReadStateView`, `Present`, `MemberState`, `TaskStatus`, `DecisionCounts` |
+| Delivery & workflows | `Send`, `Publish`, `Integrate`, `Settle`, `RunWorkflow`, `StartWorkflow`, `CancelWorkflow`, `SaveWorkflow`, `AcknowledgeWorkflow`, `DeferWorkflow` |
+| Resources & inspection | `Cleanup(ctx, id)`, `Forget(ctx)`, `State`; package funcs `ReadStateView`, `Present`, `MemberState`, `TaskStatus`, `DecisionCounts` |
 
-One thing to watch: in Go, `Followup` **creates a linked task but doesn't
-launch it**. Call `Agent` or `Spawn` afterward. The model and JavaScript
-follow-up operations do both.
-
-An `AgentRequest` picks the brief and label, session and task,
-source/snapshot/context, read-only or review mode, tools, model and host, sandbox
-preset, result schema and input, and a trusted call ID. An `AgentResult` returns `Value`,
-`Session`, `Context`, `Task`, `Execution`, `Revision`, and `Usage`. The returned
-context may be released later.
-
-Each task's completion requirement is fixed when it's created: `delivered`,
-`reviewed`, or `applied`. Unowned tasks default to `delivered`, so create
-unowned editing work with an explicit `applied`. Dependencies need `done`.
-Review either accepts reviewed research or requests changes, while editing work
-completes through integration.
-
-### Budgets and final values
-
-The defaults are 32 concurrent executions, 256 starts per run, and 512
-workspace slots. `Resume` keeps the remaining model calls, and a positive grant
-extends the start budget if the launch succeeds. `ResumeWithIterations` adds
-calls to a paused execution without spending a start. Active workflow
-reservations must settle or be canceled. Only trusted Go hosts can override
-`AgentRequest.MaxIterations`.
-
-When a member runs out, it's saved as `paused` / `max_iterations` and returns a
-`*swarm.IterationLimitError` carrying the IDs and the used and allowed counts.
-It wraps `llm.ErrMaxIterations`, and `llm.IsIterationLimit` excludes errors
-joined with persistence or provider failures.
-
-A result `Schema` requires an exclusive `swarm_complete({value})` call when
-tools are enabled, or validated JSON when they're disabled. Scalars and null
-are fine when the schema permits them; duplicate keys, trailing JSON, and schema
-violations fail. A `value` that is a JSON string is decoded once and accepted
-when the decoded value validates; a root type mismatch is reported by type
-only, other errors are clipped to 512 bytes, and a key that differs from the
-schema only by case is named (`did you mean "detail"?`). A missing or invalid
-completion gets at most three corrections within the allowance, counted down in
-the correction (`Correction 1 of 3` through `Correction 3 of 3`); the fourth
-invalid result fails the task. An empty unstructured final gets one correction. Partial work
-stays inspectable either way. JSON parse errors in any tool call name the byte
-offset and quote the text around it.
-
-### Records, display, and recovery
-
-Swarm records carry a `format` domain entry with key `swarm` and value
-`{"version":2}`, written by the first coordination mutation. Incompatible
-records return `swarm.ErrUnsupportedFormat` without touching saved files. This
-is separate from SQLite schema versioning.
-
-| Record | Source |
-|---|---|
-| Run, member, task, execution, mail, publication, parent turn, parent (publication receipts) | [swarm/state.go](../swarm/state.go) |
-| Completion requirements and deferrals | [delivery.go](../swarm/delivery.go), [task_settlement.go](../swarm/task_settlement.go) |
-| Workspace and snapshot | [worktree/worktree.go](../worktree/worktree.go) |
-| Integration candidate and apply receipt | [integration.go](../swarm/integration.go), [apply.go](../swarm/apply.go) |
-| Workflow report and step | [workflow/workflow.go](../workflow/workflow.go) |
-
-Deleting or expiring a root session removes its family's records but not its
-Git workspaces. To find a result's code, follow the task and execution
-provenance, since a member's current context may have been released or
-replaced.
-
-`swarm.Present` produces typed lifecycle, execution, task, decision, and control
-fields. Build logic on those; `Display` is text for humans. An idle member isn't
-necessarily accepted or integrated. `ReadStateView` reads through a trusted
-read-only store without opening a live runtime or taking a lease.
-
-### Workflow host and contexts
-
-`RunWorkflow` waits for the saved report. `StartWorkflow` returns an ID right
-away and detaches from the caller's cancellation, though runtime shutdown still
-stops it. A terminal foreground result is acknowledged only once its matching
-tool result or artifact reference commits, so a failed save leaves the notice
-available. Background and direct Go launches deliver through notices. Failed,
-canceled, or interrupted reports need an acknowledgment or an explicit deferral,
-and neither one accepts their tasks.
-
-A workflow worker's explicit `BlockTask`/`swarm_block` interrupts the entire
-attempt after saving its blocker. The report has status `interrupted` and a
-`workflow.Error` with code `workflow_blocked`, the worker's `Session`, and
-`Result` fields `task`, `execution`, `revision`, and `reason`. Workers and host
-calls drain before the terminal report is saved. Completed candidates and
-unfinished work remain available for explicit parent recovery; ordinary waiting
-does not trigger this interruption. If the blocker write returns an uncertain
-commit error, the runtime reads back the exact blocker receipt before signaling
-interruption. It never retries the mutation, and `BlockTask` still returns the
-original write error. An unreadable or mismatched receipt requires explicit
-recovery rather than assuming the write committed.
-
-The standalone `workflow.Runner{Host, Config}` takes a trusted host with `Call`
-and an optional `Recorder.SaveWorkflow`. Teardown drains host calls and records
-late apply receipts. JavaScript is never replayed automatically.
-
-An `ExecutionContext` binds a root, scratch space, read-only state, and a
-narrowed policy. A tool has to implement `ContextTool` or declare
-`ContextIndependentTool` to survive rebinding. Stdio MCP servers relaunch inside
-the context, and remote MCP needs `contextIndependent:true`. Indexed semantic
-search isn't available to members.
+Defaults: 32 concurrent executions, 256 starts, 512 workspace slots. Exhausted
+members save as `paused`/`max_iterations` and return `*swarm.IterationLimitError`
+(wrapping `llm.ErrMaxIterations`). Task completion modes are `delivered`,
+`reviewed`, or `applied`. Structured `Schema` results require exclusive
+`swarm_complete({value})` (up to 3 corrections). A worker's `BlockTask`
+interrupts its workflow attempt cleanly (`workflow_blocked`) for parent
+recovery. Standalone workflows run via `workflow.Runner{Host, Config}`; tools
+surviving an `ExecutionContext` need `ContextTool` or `ContextIndependentTool`.
 
 ## Integration
 
-`Runtime.Integrate` takes exactly one of: exact task revisions, or a candidate
-ID. When preparing from tasks, `Drift` can be `paths` (the default) or `tree`;
-it doesn't apply to an existing candidate. The result carries the status,
-candidate, tasks, unchanged state, receipt, and next action. A conflict returns
-a repairable candidate inside the structured error.
-
-For finer control, integration also breaks into steps:
-
-| Method | Purpose |
-|---|---|
-| `PrepareIntegration` | Build an ordered candidate; stop on the first conflict |
-| `ReadIntegration` | Inspect the current candidate and receipt |
-| `ReviseIntegration` | Adopt a repair based on the exact intermediate state |
-| `RefreshIntegration` | Rebase a ready candidate against current parent files; report `Changed` |
-| `AcceptIntegration`, `ApplyIntegration` | Stepwise acceptance/application |
-| `ReconcileApply` | Observe an interrupted outcome without replaying its patch |
-
-Applied receipts make retries idempotent, even after snapshot cleanup. An
-unchanged outcome needs explicit filesystem proof, and an uncertain write blocks
-new integration until it's reconciled. Apply times out after two minutes by
-default, followed by bounded outcome recording, and runtime shutdown waits for
-both.
-
-`paths` drift allows unrelated parent edits, while `tree` requires the whole
-parent tree to match. Validate merged candidates in disposable contexts before
-applying them. See [integration and repair](WORKFLOWS.md#integrating-editing-results)
-for the user-facing side.
+`Runtime.Integrate` accepts either exact task revisions (`Drift`: `paths`
+default or `tree`) or an existing candidate ID; conflicts return a repairable
+candidate in the structured error. Stepwise methods: `PrepareIntegration`,
+`ReadIntegration`, `ReviseIntegration`, `RefreshIntegration`,
+`AcceptIntegration`, `ApplyIntegration`, and `ReconcileApply`. Applied receipts
+are idempotent; uncertain writes block new integration until reconciled. Apply
+times out after 2 minutes by default. See [integration and repair](WORKFLOWS.md#integrating-editing-results).
 
 ## JavaScript API
 
-A workflow script defines exactly one workflow, with
-`polly.workflow(name, inputSchema, run)` or its object form
-`polly.defineWorkflow({name, inputSchema, run})`. Put every effect inside `run`,
-return JSON-compatible output, and await every operation.
+Each script registers one workflow with `polly.workflow(name, inputSchema, run)`
+(or `polly.defineWorkflow({...})`), awaiting all host operations inside `run`.
 
-| Method on `polly` | Result / rule |
+| `polly.*` | Behavior |
 |---|---|
-| `agent(label, task, options?)` or `agent({...})` | `AgentResult`; new agents need a label, continuations inherit it |
-| `research(label, task, options?)` | Agent forced read-only |
-| `editor(source, label, task, options?)` | Agent bound to a nonblank source checkout |
-| `followup({task, question, commit?, label?})` | Create and run a linked task on the same member |
-| `integrate({tasks?, candidate?, drift?})` | Accept and integrate exact editing results |
-| `context({source?, commit?, context?, readOnly?, disposable?})` | Opaque isolated-copy ID |
-| `scope({context, label?}, async work => ...)` | Scoped host methods; no `cwd` override |
-| `tool(name, args, {context})` | `{text, data, artifacts, step}` |
-| `exec(command, {context, check?})` | Tool result plus `exitCode`; Bash with `pipefail`, no `errexit`; `check` defaults true |
-| `snapshot(context)` | Immutable `{commit, tree, source}` |
-| `release(context)` | Remove an inactive owned context after proof checks |
-| `tasks.create`, `tasks.update`, `tasks.read` / `get`, `tasks.review` | Explicit dependencies, ownership, and research review |
-| `integration.prepare`, `read`, `revise`, `refresh`, `accept`, `apply`, `reconcile` | Advanced candidate repair/recovery |
-| `parallel(items, callback, options?)` | Ordered success/error results; default concurrency 8, allowed 1–256 |
-| `log(message)`, `fail(message, result?)` | Saved progress or structured failure |
-| `schema` | `string`, `number`, `integer`, `boolean`, `enum`, `array`, `object`, `keyed`; short aliases available |
+| `agent` / `research` / `editor` / `followup` | Launch or continue read-only or workspace-bound agents (`AgentResult`) |
+| `context` / `scope` / `snapshot` / `release` | Manage isolated workspace copies and immutable Git snapshots |
+| `tool(name, args, {context})` / `exec(cmd, {context, check?})` | Run a tool or `bash` with `pipefail` (`check` defaults `true`) |
+| `integrate({tasks?, candidate?, drift?})` | Accept and apply exact editing results |
+| `tasks.{create,update,read,get,review}` | Manage task graph and research review |
+| `integration.{prepare,read,revise,refresh,accept,apply,reconcile}` | Stepwise candidate repair and apply recovery |
+| `parallel(items, fn, {concurrency?})` | Ordered results (default 8, max 256) |
+| `log`, `fail`, `schema.{string,number,integer,boolean,enum,array,object,keyed}` | Progress logs, structured failures, and schemas |
 
-Agent options include `input`, `schema`, `tools`, `model`, `modelHost`,
-`readOnly`, `review`, `source`, `commit`, `context`, `session`, and `taskID`.
-`tools` can never widen inherited authority. A full local Git commit ID selects
-that exact commit, while omitting `commit` captures the current eligible dirty
-and untracked files.
+No Node, FS, network, process, or timer APIs exist in the VM; pending work at
+return fails the attempt. Full signatures: [workflow_help.md](../swarm/workflow_help.md).
 
-The VM has no Node, module, filesystem, network, process, or timer APIs, and
-returning while host work is still pending fails the attempt.
+## Sessions and artifacts
 
-For complete signatures, errors, and examples, see the shipped
-[workflow reference](../swarm/workflow_help.md), also available as
-`workflow_help()`.
-
-## Sessions
-
-`sessions.OpenStore(StoreConfig)` opens the same SQLite implementation either in
-memory or on disk. Disk mode needs an explicit literal path, so expand `~`
-yourself. The CLI uses `~/.pollytool/polly.db`.
+`sessions.OpenStore(StoreConfig{Mode, Path})` opens SQLite in memory or at an
+explicit disk path (CLI: `~/.pollytool/polly.db`):
 
 ```go
-store, err := sessions.OpenStore(sessions.StoreConfig{
-    Mode: sessions.ModeDisk,
-    Path: "/path/to/polly.db",
-})
-if err != nil {
-    return err
-}
+store, err := sessions.OpenStore(sessions.StoreConfig{Mode: sessions.ModeDisk, Path: "/path/to/polly.db"})
 defer store.Close()
-session, err := store.Acquire(ctx, "project", sessions.AcquireOptions{})
-if err != nil {
-    return err
-}
-defer session.Close()
-ctx = session.Context() // canceled if this process loses its lease
-err = session.AddMessage(ctx, messages.ChatMessage{
-    Role: messages.MessageRoleUser, Content: "Hello",
-})
+sess, err := store.Acquire(ctx, "project", sessions.AcquireOptions{})
+defer sess.Close()
+ctx = sess.Context() // canceled if the lease is lost
+_ = sess.AddMessage(ctx, messages.ChatMessage{Role: messages.MessageRoleUser, Content: "Hello"})
 ```
 
-| Operation / option | Contract |
-|---|---|
-| `Acquire` | Exclusive lease; a competing owner gets `ErrSessionInUse` |
-| `ExistingOnly` | Refuse missing/expired sessions with `ErrSessionNotFound` |
-| `ExpectedID` | Verify a viewed stable identity; implies `ExistingOnly` |
-| `Auto:true`, `AutoSessionTTL` | Give newly created automatic sessions a retention limit; reopen preserves the class |
-| `GetHistory`, `GetMetadata` | Detached copies |
-| `Clear`, `Reset` | Clear transcript/artifacts; Reset also replaces settings |
-| `ListSummaries` | Stable IDs, parent IDs, metadata, counts, and lease state |
-| `Parent` | Link a child by stable identity, independent of rename |
-| `SessionCreator.Create` | `Acquire` for a session that must not exist (`ErrSessionExists`), stored in one transaction as the caller's `configure` leaves the default metadata, title included. With `AcquireOptions.Member` the same transaction makes it a member of the family its `Parent` roots, which keeps it until the parent is removed; the parent must be the family's root and open in the same store. A store that cannot do this refuses the option |
-| `DurableStore.Promote` | Move a memory store to disk while preserving handles, IDs, and artifacts |
-| `SyncStore.Sync` | Wait until everything accepted so far is on disk. The SQLite store commits without waiting for the disk, so a power loss can lose the latest commits |
-
-### Session plans and todos
-
-The SQLite session implements the optional `sessions.PlanSession` interface.
-`GetPlan` returns nil when the session has no plan. `StartPlan` and `ExitPlan`
-enter and leave draft mode without starting implementation. The caller reads
-and displays the draft and its extracted steps (`sessions.ParsePlanSteps`).
-On approval, it re-reads the file and passes the reviewed `PlanRevision` and
-current text to `AcceptPlan`. Only a successful call returning `started=true`
-should launch work; reopening the session or repeating the acceptance is not
-permission to replay it.
-
-There is one accepted plan per session. Its snapshot, digest, and ordered
-outcomes are independent of the draft file. Acceptance does not write todos.
-
-SQLite also implements `sessions.TodoSession`, independent of `PlanSession`.
-`GetTodos` returns the session checklist in stable number order, even when
-there is no plan. The CLI's `update_todos` tool uses `AddTodo`, `RenameTodo`,
-`SetTodoState`, and `InitPlanTodos`. The last operation takes the accepted
-revision and imports its exact outcomes once, without replacing ordinary items.
-`PlanTodo.Number` identifies an item across the session. `PlanTodo.PlanStep`
-is zero for an ordinary item or the one-based outcome in the accepted plan;
-linked wording is immutable. The `Todos` field returned by `GetPlan` contains
-only linked items.
-Read progress from the store, not from the transcript or Markdown.
-
-### Metadata and titles
-
-`Metadata.Name` is the handle you resume by, and `Title` is a descriptive
-label. The optional `TitleSession.SetTitle(ctx, title, source)` normalizes
-whitespace, rejects control characters and empty text, and caps titles at 80
-Unicode characters. Duplicate titles are fine. An agent can't replace a title
-the user set (`ErrTitleProtected`). `SetMetadata`, `Clear`, and `Reset` all
-preserve who owns the title, so use `SetTitle` to change it.
-`sessions.DisplayLabel` picks the title, then the child task, then the handle.
-
-`ExtraReadDirs` stores the session's canonical read grants and survives reset
-and clear. `SpawnCallID` identifies the delegation that created a session, and
-`SpawnOutcome` records only that first run; follow-ups don't rewrite it.
-`SpawnOutcomeSession.RecordSpawnOutcome` sets it without reading or rewriting
-the rest of the session's settings; the swarm runtime calls it when a
-member's run ends. For a member of a family
-the store drives, the SQLite store queues the outcome with the family's
-updates: the member's own `GetMetadata` returns it at once, and the store's
-lease-free reads and other processes after the next checkpoint.
-`Metadata.Parent` is a display name, while the stable `ParentID` is the real
-ancestry key.
-
-CLI conversation turns save `turn_id` and `turn_started_at` on new user input
-before the first provider call. At run settlement, an internal message carries
-version 1 `turn_audit` metadata (`messages.TurnAudit`): run/input identities, UTC
-start/end timestamps, each conversation or automatic-compaction stream attempt,
-and HTTP/stream retry wait transitions. An explicit retry of an unanswered
-persisted input gets a new run ID linked to the original input ID. The audit is
-not model-visible and does not create transcript text or mark input-only failure
-as completed work. Typed origins distinguish interactive tab stops, process
-signals, session lease/store loss, deadlines and cancellation of unknown origin;
-`interactive_stop` covers Ctrl-C, stop, quit and detach cleanup without guessing
-the gesture. These records describe model/tool run settlement, not subsequent
-output flushing or storage latency. They do not cover standalone `/compact` or
-member runs. They are saved at settlement: abrupt process death, a lost lease,
-storage failure or a detached turn may leave no final audit, and late provider
-cleanup observations may be absent. Absence is not evidence of a completed run.
-SQLite's final append is sequence-fenced so an old turn cannot append its audit
-or results after a newer turn's input/checkpoint. A custom plain `Session`
-without `CoordinationSession` retains the UI gate and lease checks but cannot
-make that ordering check atomic.
-
-### Read-only views
-
-`SQLiteStore.ReadView(ctx, ViewTarget, knownRevision)` returns a session's
-identity, revision, metadata, history, lease state, and a read-only artifact
-store, without acquiring a lease or bumping its last-used time. `Sequence` is the
-next message sequence read atomically with that snapshot. If the revision hasn't
-changed, history is left out but the sequence is still returned. Target a view by
-name, by stable ID, or by parent and spawn-call pair, and pass `ExpectedID` when
-you later acquire the viewed session to write to it.
-
-Managed member assignments and checkpoints atomically save
-`Metadata.Transcript`, containing their execution ID, generation, and saved
-sequence. Inspectors can match a saved-only conversation to its execution across
-processes when this sequence matches the view's `Sequence`, without comparing
-augmented assignment text. Ordinary settings writes preserve the identity;
-clear/reset remove it, and independent appends invalidate its sequence. Older
-conversations may lack this identity and require conservative display handling.
-
-`swarm.Runtime.LiveTranscript(memberID)` observes only executions owned by that
-runtime. Its bounded, independently owned messages are display data, not model
-input or durable history. Sample it **before** `ReadView`, then combine only when
-`Ready`, session/execution/generation identities match, and `BaseSequence` equals
-the saved `Sequence`. On mismatch, refresh or use saved history alone. A checkpoint
-atomically advances this boundary and removes the acknowledged live prefix;
-projection may change the number of messages, so generated indices are not
-storage sequences. `Epoch`/`Revision` identify live display changes, including
-retry aborts; `Truncated` and `Incomplete` must remain visible to readers. Settled
-snapshots are bounded and may be evicted. `LiveActivities` remains the lightweight
-phase/status source for lists.
-
-`ChatMessage.DisplayID()` and `ChatMessageToolCall.DisplayID` are host-owned
-identities for display continuity. They survive local persistence but never
-replace provider call IDs or appear in provider requests. Older histories may
-lack them. An admitted message can be checkpointed before its `OnMessage`
-notification; observers must respect the acknowledged generated prefix.
-
-`sessions.ViewStore`, `ViewIdentity`, and `CoordinationViewStore` are optional
-capabilities. Coordination views let you inspect a family's saved state without
-giving model tools access to another family. Missing or expired identities are
-refused. Views don't extend retention, so a reset or deletion can remove their
-artifacts, and store shutdown cancels their readers. Writes return
-`ErrReadOnlyView`.
-
-### Artifacts
-
-`session.ArtifactStore()` is scoped to its session, and SQLite commits artifact
-bytes in the same database as transcripts. Pass it to `AgentConfig.ArtifactStore`.
-
-`OpenArtifact` is an optional callback that authorizes references the
-conversation doesn't contain. It returns the matching `artifacts.Ref` metadata
-and an `io.ReadCloser` positioned at zero, which `read_artifact` closes. For
-swarms, bind `CoordinationSession.OpenPublishedArtifact` to the actual member's
-session. With a nil callback, reads are limited to references in the
-conversation. Either way, it doesn't expand `list_artifacts` or allow reading a
-peer's unpublished artifacts. `restore_artifact({id,path})` uses the same
-reference authorization to stream exact bytes to a new file under the agent's
-registry write policy. The destination directory must already exist and permit
-a temporary sibling file; the filesystem must support hard links. It refuses
-overwrites, validates byte count and content ID, and does not execute content or
-preserve source permissions. It is a mutating tool, not a recall reader, and
-respects tool selections.
-
-For swarm handoffs, a member's output directory (`tools.OutputDir(scratch)`,
-exported as `POLLYTOOL_OUTPUT_DIR`) is captured when it completes: the regular
-files there become artifacts of its session, pinned to the swarm and listed as
-`outputs` on the task revision and the `AgentResult`, each named by its relative
-path. `swarm_publish({files:[paths],text:"..."})` captures local
-regular files in the author's session store and pins them with the publication.
-The returned `artifacts` refs include the source path as `name`, the content ID,
-byte count and media kind. Capture is read-policy checked and bounded to 16 files,
-16 MiB each and 64 MiB total. Existing `artifacts:[IDs]` can be included in the
-same publication. Publication failures expose no partial handoff. Workspace
-release removes scratch, not the published bytes; session/family reset and
-deletion still govern retention. See [durable file handoff](WORKFLOWS.md#durable-file-handoff)
-for the capture/restore protocol and verification guidance.
+- **Leases & CRUD:** `Acquire` takes an exclusive lease (`ErrSessionInUse` on
+  contention; `ExistingOnly`, `ExpectedID`, `Auto`/`AutoSessionTTL`, `Parent`,
+  `Member`). `GetHistory`/`GetMetadata` return copies; `Clear`/`Reset` wipe
+  history; `ListSummaries` lists metadata and leases; `SessionCreator.Create`
+  creates atomically; `DurableStore.Promote` moves memory → disk; `SyncStore.Sync`
+  flushes to disk.
+- **Optional interfaces:** `PlanSession` (`GetPlan`, `StartPlan`, `ExitPlan`,
+  `AcceptPlan`, `ParsePlanSteps`), `TodoSession` (`GetTodos`, `AddTodo`,
+  `RenameTodo`, `SetTodoState`, `InitPlanTodos`), `TitleSession` (`SetTitle`,
+  80-char cap, `ErrTitleProtected`), and `ViewStore` (`ReadView` without taking
+  a lease; combine with `Runtime.LiveTranscript` when session/execution/sequence
+  identities match).
+- **Artifacts:** Pass `sess.ArtifactStore()` to `AgentConfig.ArtifactStore`.
+  Optional `OpenArtifact` authorizes out-of-history refs (for swarms, bind
+  `OpenPublishedArtifact`); `restore_artifact` streams exact bytes under write
+  policy without overwriting. Member files in `POLLYTOOL_OUTPUT_DIR`
+  (`tools.OutputDir(scratch)`) and `swarm_publish({files, text})` pin artifacts
+  to the swarm (≤ 16 files, 16 MiB each, 64 MiB total; see
+  [durable file handoff](WORKFLOWS.md#durable-file-handoff)).
 
 ## Rex
 
-Package `github.com/alexschlessinger/pollytool/rex` drives a local or remote
-Rex multiplexer server directly over Rex's control WebSocket (`/api/control`,
-subprotocol `rex.control.v1`) and HTTP help endpoint (`/api/help`), with
-automatic CLI fallback for CLI-only features (`rex do` ad-hoc Lua evaluation,
-`rex hosts check`, active `rex forward` tunnels, remote `ssh://`/Tailscale `-S`
-hosts, and explicit `WithAutoStart(true)` daemon startup).
+Package `github.com/alexschlessinger/pollytool/rex` drives Rex over its control
+WebSocket (`/api/control`) and `/api/help`, falling back to the `rex` CLI only
+for CLI-only commands (`EvalLua`, `CheckHosts`, `NewForward`, `-S` remote hosts,
+`WithAutoStart(true)`):
 
 ```go
-client := rex.NewClient(
-    rex.WithTimeout(10 * time.Second),
-)
+client := rex.NewClient(rex.WithTimeout(10 * time.Second))
 defer client.Close()
 view, err := client.InspectSession(ctx, "")
 ```
 
-| Surface | API |
-|---|---|
-| Client & scoping | `NewClient(opts...)`, `Close`, `WithBinary`, `WithServer`, `WithClient`, `WithSession`, `WithBlock`, `WithTimeout`, `WithAutoStart`, `WithCommandRunner`, `WithDialContext`, `WithClientInfo`, `WithCLIFallback`, `WithEnvLookup`, `Clone`, `ForServer`, `ForSession`, `ForBlock`, `ForClient` |
-| Generic RPC & schemas | `ListMethods`, `DescribeMethod`, `Call`, `CallSession`, `CallRaw`, `CallBlock` |
-| Sessions, tabs & layouts | `Whoami`, `Version`, `Status`, `BlockTypes`, `ListSessions`, `CreateSession`, `InspectSession`, `RenameSession`, `DestroySession`, `NewWindow`, `RenameWindow`, `CloseWindow`, `FocusWindow`, `MoveWindow`, `BlockLayout`, `ShellLayout`, `HorizontalSplit`, `VerticalSplit`, `NewSplit`, `NewBlock`, `MoveBlock`, `SwapBlocks`, `ResizePane`, `ZoomBlock`, `FocusBlock`, `FocusDirection`, `SetBlockLabel`, `DetachBlock`, `CloseBlock`, `FloatBlock`, `NewLayer`, `ResizeLayer`, `SetLayerState`, `RaiseLayer`, `LowerLayer`, `CloseLayer` |
-| Terminals | `Capture` (with automatic `blob_read` pagination), `ReadBlob`, `Write`, `SendKey`, `Process`, `Modes`, `Ports`, `ProgramStatus`, `PWD`, `Title`, `Size`, `Resize`, `Clear`, `Reset`, `ClipboardRead` |
-| Clients & actions | `ListClients`, `InspectClient`, `ListActions`, `PerformClientAction`, `InvokeAction` |
-| Prompts & navigation | `HasAction`, `Pick`, `Input`, `AskActionLua`, `SelectWindow`, `PromptError`, `ErrNoAskAction`, `PickRequest`, `PickItem`, `PickAnswer`, `InputRequest` |
-| Hosts & forwards | `ListHosts`, `CheckHosts`, `ListForwards`, `CloseForwards`, `OpenForward`, `ShareForward`, `NewForward` (`*Forward` handle with `Address`, `Wait`, `Close`) |
-| Lua & events | `EvalLua`, `EvalLuaRaw`, `Subscribe` (`*EventStream`), `WaitEvent` |
-
-When `WithServer` or `ForServer` is set, ambient `REX_SESSION` and `REX_BLOCK`
-environment variables are ignored unless `WithSession` or `WithBlock` is passed
-explicitly. Direct API clients share a persistent `/api/control` connection
-across `Clone`/`ForSession`/`ForBlock`/`ForClient`, call `target.resolve` for
-labels or block-ID-as-session targets, and close idle connections cleanly
-(call `Close()` on long-lived clients). Passing `WithCommandRunner` without
-`WithDialContext` keeps CLI-only execution; `WithCLIFallback(false)` guarantees
-the `rex` binary is never invoked. Server and CLI errors decode into
-`*rex.APIError` and unwrap to typed sentinels (`ErrBinaryNotFound`,
-`ErrRemoteControlDisabled`, `ErrNotFound`, `ErrBadRequest`, `ErrConflict`,
-`ErrUnreachable`). Prompt failures decode into `*rex.PromptError` (`Dismissed()`
-distinguishes user cancellation or timeout from host errors), and missing ask
-actions return `ErrNoAskAction`.
-
-For agent loops, `tools.WithNativeTools()` registers six opt-in native tools
-(`rex_inspect` as a `ReadOnlyTool`, `rex_layout`, `rex_terminal`, `rex_lua`,
-`rex_api`, and `rex_client`) that enforce the registry's sandbox policy
-in-process for direct API calls (`AllowUnixSockets`, `AllowNetwork`/`DenyDNS`,
-and `PassEnv`) and route CLI-only fallbacks through the sandbox factory.
+Supports sessions/windows/splits/floating layers, terminal capture/input,
+client actions, prompts (`Pick`, `Input`, `AskActionLua`), hosts/forwards, Lua,
+and event subscriptions (run `go doc ./rex` for all methods). `ForServer`/
+`ForSession`/`ForBlock`/`ForClient` scope a shared connection; `WithCLIFallback(false)`
+forbids invoking the binary. Errors decode to `*rex.APIError` (wrapping
+`ErrNotFound`, `ErrRemoteControlDisabled`, `ErrUnreachable`, etc.),
+`*rex.PromptError` (`Dismissed()`), or `ErrNoAskAction`. `tools.WithNativeTools()`
+exposes six opt-in sandbox-aware tools (`rex_inspect`, `rex_layout`,
+`rex_terminal`, `rex_lua`, `rex_api`, `rex_client`).
 
 ## Errors, concurrency, and ownership
 
-Provider streams report failures as error events, while `Collect` and
-`Agent.Run` return errors. Keep any partial agent output before you report a
-failure. Tool failures use the structured `*tools.ToolError`.
+Streams emit error events; `Collect` and `Agent.Run` return errors (preserve
+partial output first). Tool errors use `*tools.ToolError`; normal non-zero
+shell exits use `*tools.CommandError` (distinct from sandbox/timeout/approval
+failures). Unmanaged retry exhaustion returns `*llm.RetryExhaustedError`;
+checkpointed managed pauses return `*swarm.RetryPauseError` (matching
+`subagent.ErrRetryPaused`) and require explicit resumption after `NextRetryAt`.
 
-A raw `*llm.RetryExhaustedError` says recovery was exhausted, not that progress
-was saved. Managed runs return `*swarm.RetryPauseError` only for a confirmed
-checkpointed pause; it retains the original error, session/execution identity,
-and `RetryPause` metadata. It matches `subagent.ErrRetryPaused`. Save failures
-must not be treated as permission to resume: retain their errors and reconcile
-the stored boundary. A retry pause requires explicit continuation after
-`NextRetryAt`; it does not restart a workflow or authorize replaying tools.
-
-`tools.CommandError` means the target ran and exited normally, with its output
-fully captured. Sandbox setup, approval, cancellation, timeout, and incomplete
-capture are all distinct failures. Workflow `exec(command, {check:false})`
-recovers only from ordinary exits. A denial inside a shell that has already
-started is still that shell's exit, since Polly doesn't guess intent from
-stderr.
-
-A few rules of thumb:
-
-- `MultiPass` and `SQLiteStore` are safe to share concurrently. Run one turn per
-  agent at a time.
-- Tool implementations must tolerate parallel calls. `UntimedTool` alone doesn't
-  bypass coordination gates.
-- Session mutations are transactional, but a read-modify-write spread over
-  several calls needs coordination from the host. Use the lease context for
-  work tied to ownership.
-- Close agents before their registries, and stop runtimes and trackers before
-  closing sessions and stores. `Runtime.Close` waits for integration and outcome
-  recording to finish.
-- Custom stores must preserve leases, stable identity, atomic coordination and
-  transcript updates, and artifact ownership. Implement whichever optional
-  capabilities your host actually uses.
-- A store that can tell when a family's records changed sets
-  `CoordinationState.Revision` and implements
-  `sessions.CoordinationRevisionSession`; the swarm runtime then answers a
-  read from memory while the revision stands. A store that leaves `Revision`
-  zero is compared record by record instead. A store that also implements
-  `sessions.CoordinationDeltaSession` is given only the records an update
-  changed, instead of a copy of the family to edit.
-- The SQLite store answers `UpdateCoordinationFrom` and coordination reads
-  from memory for a family whose root session it holds, and writes the
-  updates into the database behind them, at checkpoints a fraction of a
-  second apart. A disk store first writes each update to an update log, the
-  directory `<path>-log` beside the database. An update that returned before
-  that write carries `CoordinationState.Written`, which returns once the log
-  holds it; the swarm runtime waits on it before an edit returns, so a crash
-  of the process loses nothing an edit returned from, and the next store to
-  open the database writes what the log holds. A memory store has no log and
-  nothing to wait for. The exception is a member's checkpoint before a model
-  request, which returns at once: the journal of the next tool batch that
-  can act, or the last checkpoint of the slice, waits for that write too, so
-  nothing is changed and no result is reported on a transcript a crash could
-  take back. A member is in the database, as a member, from the transaction
-  that created or registered it, and the records that describe it are queued
-  like any other update, so a crash between the two leaves a member's
-  session retained by a family with no record of it, until the family's root
-  is deleted. The swarm runtime creates its members with
-  `AcquireOptions.Member` and deletes the session of one it could not
-  record, as far as it can: when it cannot read the family or delete the
-  session, it logs `member_session_retained`. An update that pins artifacts
-  is written whole before it returns.
-- One store handle drives a family: the one that holds its root session. A
-  second handle on the same database reads the family as of the driver's last
-  checkpoint, and a change it makes to the family's records fails with
-  `sessions.ErrFamilyDriven` until the root is free. It can still save to
-  the transcript of a member it holds. An update reaches the database only
-  while the leases it was accepted under stand: when another handle has
-  taken over the root or the member since, it is dropped.
-- The SQLite store renews every lease it holds in one transaction per
-  heartbeat. When the handle on a member of a family it drives closes, the
-  store keeps the member's lease for fifteen seconds, and hands it to the
-  next `Acquire` that asks for the session by its name and `ExpectedID`
-  without a database transaction. The swarm runtime acquires a member this
-  way for each slice, the first included: a member's handle knows its family
-  from its creation, so its lease is kept from the first close on. To the
-  store's own callers the session is free meanwhile: its `ListSummaries` and
-  `ReadView` report it not in use, and
-  `Delete`, or `Acquire` by name alone, ends the kept lease first. Another
-  process sees the session leased until the store gives the lease up, which
-  it does at the first heartbeat after the fifteen seconds and when the
-  family's root closes.
-- `CoordinationState.Volatile` names record changes that say what the caller
-  is doing at the moment. A store may keep them in memory only. The SQLite
-  store does so for a family it drives: its own readers see the change at
-  once, and it is written with the record's next change that is not
-  volatile. The swarm runtime marks two things this way: that a member is
-  queued or running, and the count of a model call whose tools only read.
-  A second process therefore reads a member's status and counts as of the
-  last thing the member saved. A member's transcript is saved with its
-  counts (`TranscriptIdentity.Counts`), and after a restart the member's
-  next slice takes them from there.
-- A store whose commits may trail the disk implements `sessions.SyncStore`;
-  the swarm runtime calls `Sync` after recording that it is about to apply a
-  result and before it writes to the source tree, and after recording a
-  workspace's release and before it removes the workspace's files.
-- `Runtime.State` returns a state shared with the runtime's own readers.
-  Treat it as read-only, and copy it before editing.
+- `MultiPass` and `SQLiteStore` are concurrency-safe; run one `Agent.Run` (or
+  `Compact`) at a time per agent. Tool implementations must be concurrency-safe.
+- Always close in reverse ownership order: agents → derived registries → parent
+  registries / runtimes / trackers → sessions → stores.
+- Tie session mutations to `session.Context()` so lost leases cancel cleanly.
+- Custom stores may implement `CoordinationRevisionSession`,
+  `CoordinationDeltaSession`, and `SyncStore` for fast reads and durable apply
+  barriers; one store handle drives a family at a time (`ErrFamilyDriven`).
+- Treat `Runtime.State()` snapshots as read-only; copy before mutating.

@@ -36,8 +36,8 @@ Docs start at `docs/README.md`; local CI is `.github/local-ci/README.md`.
 
 ## Adding things
 
-- Provider: `llm/<provider>/` exporting `NewProvider`, `ListModels` (returning `contract.ModelCatalog`), optionally `Embed` and `DefaultBaseURL`; one row in `defaultProviders()` (`llm/providers.go`) carries every routing rule as a `providerSpec` field and is the only place a provider may be named; env key `POLLYTOOL_<PROVIDER>KEY` via `getEnvVarNameForProvider`. Update `docs/API.md` §Providers and `README.md` §Models.
-- Builtin tool: implement `tools.Tool` in `tools/<name>.go` (or a declarative `tools.Func`); register in `installNativeTools` (`tools/native_tools.go`, enabled by `WithNativeTools`) or via `RegisterNative` — generic registry construction and `Derive` install none. Rich output implements `OutputTool`; long-running exemption is `UntimedTool`. Processes go through the sandbox factory; path access policy-checks like the builtin file tools. Update `README.md` §Built-in tools.
+- Provider: `llm/<provider>/` exporting `NewProvider`, `ListModels` (returning `contract.ModelCatalog`), optionally `Embed` and `DefaultBaseURL`; one row in `defaultProviders()` (`llm/providers.go`) carries every routing rule as a `providerSpec` field and is the only place a provider may be named; env key `POLLYTOOL_<PROVIDER>KEY` via `getEnvVarNameForProvider`. Update `docs/API.md` §Providers and `docs/CLI.md` §Models.
+- Builtin tool: implement `tools.Tool` in `tools/<name>.go` (or a declarative `tools.Func`); register in `installNativeTools` (`tools/native_tools.go`, enabled by `WithNativeTools`) or via `RegisterNative` — generic registry construction and `Derive` install none. Rich output implements `OutputTool`; long-running exemption is `UntimedTool`. Processes go through the sandbox factory; path access policy-checks like the builtin file tools. Update `docs/CLI.md` §Tools.
 - Sandbox preset or config: update `docs/SANDBOX.md` ("How policies merge").
 
 ## Sandbox invariants
