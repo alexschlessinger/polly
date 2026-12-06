@@ -1,11 +1,16 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/backend"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/engine"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/lineui"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/tui"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnui"
 	"io"
 	"os"
@@ -112,8 +117,8 @@ func (u *recordingTurnUI) ModelRetry(llm.RetryEvent) {
 type backendRig struct {
 	srv     *controltest.Server
 	config  *appconfig.Config
-	backend *remoteBackend
-	opener  *conversationOpener
+	backend *backend.RemoteBackend
+	opener  *engine.ConversationOpener
 }
 
 func newBackendRig(t *testing.T, script controltest.Script) *backendRig {
@@ -129,17 +134,17 @@ func newBackendRig(t *testing.T, script controltest.Script) *backendRig {
 	t.Chdir(work)
 	srv := controltest.New(t, script)
 	config := &appconfig.Config{Backend: appconfig.BackendConfig{URL: srv.URL()}, Launch: appconfig.Settings{Model: "openai/test-model", MaxIterations: 8, ToolTimeout: time.Minute}}
-	backend, err := newRemoteBackend(config)
+	b, err := backend.NewRemoteBackend(config)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { backend.Close() })
-	return &backendRig{srv: srv, config: config, backend: backend, opener: &conversationOpener{config: config, sessionStore: backend.store, backend: backend}}
+	t.Cleanup(func() { b.Close() })
+	return &backendRig{srv: srv, config: config, backend: b, opener: &engine.ConversationOpener{Config: config, SessionStore: b.Store(), Backend: b}}
 }
 
-func (rig *backendRig) open(t *testing.T, name string) *conversationState {
+func (rig *backendRig) open(t *testing.T, name string) *engine.ConversationState {
 	t.Helper()
-	state, err := rig.opener.open(context.Background(), name, rig.config.Launch.Clone(), false)
+	state, err := rig.opener.Open(context.Background(), name, rig.config.Launch.Clone(), false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -147,18 +152,18 @@ func (rig *backendRig) open(t *testing.T, name string) *conversationState {
 	return state
 }
 
-func newTestRemoteTurnView(state *conversationState, ui turnui.TurnUI, settled, schema bool) *remoteTurnView {
-	cfg := remoteTurnViewConfig{ui: ui, settled: settled, schema: schema}
+func newTestRemoteTurnView(state *engine.ConversationState, ui turnui.TurnUI, settled, schema bool) *backend.RemoteTurnView {
+	cfg := backend.RemoteTurnViewConfig{Ui: ui, Settled: settled, Schema: schema}
 	if state != nil {
-		cfg.settings = state.settings.Clone()
-		cfg.session = state.session
-		cfg.artifactStore = state.artifactStore
-		cfg.budget = state
-		if state.remote != nil {
-			cfg.root = state.remote.SessionID()
+		cfg.Settings = state.Settings.Clone()
+		cfg.Session = state.Session
+		cfg.ArtifactStore = state.ArtifactStore
+		cfg.Budget = state
+		if state.Remote != nil {
+			cfg.Root = state.Remote.SessionID()
 		}
 	}
-	return newRemoteTurnView(cfg)
+	return backend.NewRemoteTurnView(cfg)
 }
 
 func TestBackendTurnTellsTheUIWhatTheBackendDid(t *testing.T) {
@@ -183,7 +188,7 @@ func TestBackendTurnTellsTheUIWhatTheBackendDid(t *testing.T) {
 	})
 	state := rig.open(t, "first-try")
 	ui := &recordingTurnUI{}
-	code, err := runRemoteTurn(context.Background(), rig.config, state, messages.ChatMessage{Role: "user", Content: "look around"}, nil, ui)
+	code, err := engine.RunRemoteTurn(context.Background(), rig.config, state, messages.ChatMessage{Role: "user", Content: "look around"}, nil, ui)
 	if err != nil || code != 0 {
 		t.Fatalf("turn = %d, %v", code, err)
 	}
@@ -220,19 +225,19 @@ func TestBackendTurnTellsTheUIWhatTheBackendDid(t *testing.T) {
 		t.Fatalf("prompt content = %s", prompts[0].Content)
 	}
 	sess := rig.srv.ByName("first-try")
-	if sess == nil || sess.ID != state.remote.SessionID() || state.remote.Pending() {
+	if sess == nil || sess.ID != state.Remote.SessionID() || state.Remote.Pending() {
 		t.Fatalf("session made = %+v", sess)
 	}
 	// Its transcript reads back through the store.
-	history, err := state.session.GetHistory(context.Background())
+	history, err := state.Session.GetHistory(context.Background())
 	if err != nil || len(history) != 4 || history[2].ToolCallID != "call_1" {
 		t.Fatalf("history = %d messages, %v", len(history), err)
 	}
 	// A second turn names the session by its id.
-	if _, err := runRemoteTurn(context.Background(), rig.config, state, messages.ChatMessage{Role: "user", Content: "again"}, nil, &recordingTurnUI{}); err != nil {
+	if _, err := engine.RunRemoteTurn(context.Background(), rig.config, state, messages.ChatMessage{Role: "user", Content: "again"}, nil, &recordingTurnUI{}); err != nil {
 		t.Fatal(err)
 	}
-	if p := rig.srv.Prompts(); len(p) != 2 || p[1].Session.ID != state.remote.SessionID() {
+	if p := rig.srv.Prompts(); len(p) != 2 || p[1].Session.ID != state.Remote.SessionID() {
 		t.Fatalf("second prompt = %+v", p[1].Session)
 	}
 }
@@ -253,12 +258,12 @@ func TestBackendTurnCancelStopsItInTheBackend(t *testing.T) {
 		cancel(errInterrupt)
 	}()
 	ui := &recordingTurnUI{}
-	code, err := runRemoteTurn(ctx, rig.config, state, messages.ChatMessage{Role: "user", Content: "go"}, nil, ui)
+	code, err := engine.RunRemoteTurn(ctx, rig.config, state, messages.ChatMessage{Role: "user", Content: "go"}, nil, ui)
 	if code != 130 || !errors.Is(err, errInterrupt) {
 		t.Fatalf("turn = %d, %v", code, err)
 	}
 	stops := rig.srv.Stops()
-	if len(stops) == 0 || stops[0].Agent != state.remote.SessionID() {
+	if len(stops) == 0 || stops[0].Agent != state.Remote.SessionID() {
 		t.Fatalf("stops = %+v", stops)
 	}
 	if ui.text.String() != "working" {
@@ -271,26 +276,26 @@ func TestBackendTurnStoppedElsewhereExits130(t *testing.T) {
 		return control.Reply{Stop: control.StopCancelled}
 	})
 	state := rig.open(t, "elsewhere")
-	code, err := runRemoteTurn(context.Background(), rig.config, state, messages.ChatMessage{Role: "user", Content: "go"}, nil, &recordingTurnUI{})
-	if code != 130 || !errors.Is(err, errStoppedElsewhere) {
+	code, err := engine.RunRemoteTurn(context.Background(), rig.config, state, messages.ChatMessage{Role: "user", Content: "go"}, nil, &recordingTurnUI{})
+	if code != 130 || !errors.Is(err, backend.ErrStoppedElsewhere) {
 		t.Fatalf("turn = %d, %v", code, err)
 	}
 }
 
 // promptElsewhere asks a turn of session id as another launch would, on a
 // connection of its own.
-func (rig *backendRig) promptElsewhere(t *testing.T, id control.ID, text string) <-chan promptAnswer {
+func (rig *backendRig) promptElsewhere(t *testing.T, id control.ID, text string) <-chan backend.PromptAnswer {
 	t.Helper()
-	other, err := newRemoteBackend(rig.config)
+	other, err := backend.NewRemoteBackend(rig.config)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { other.Close() })
-	worker, err := other.workerFor(context.Background(), rig.config.Launch.Model)
+	worker, err := other.WorkerFor(context.Background(), rig.config.Launch.Model)
 	if err != nil {
 		t.Fatal(err)
 	}
-	client, err := worker.conn(context.Background())
+	client, err := worker.Conn(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -298,15 +303,15 @@ func (rig *backendRig) promptElsewhere(t *testing.T, id control.ID, text string)
 	if err != nil {
 		t.Fatal(err)
 	}
-	answer := make(chan promptAnswer, 1)
+	answer := make(chan backend.PromptAnswer, 1)
 	go func() {
 		reply, err := client.Prompt(context.Background(), control.Prompt{
-			Cwd:     worker.boot.Start.Setup.Dir,
+			Cwd:     worker.Boot.Start.Setup.Dir,
 			Model:   rig.config.Launch.Model,
 			Session: control.Session{ID: id},
 			Content: content,
 		})
-		answer <- promptAnswer{reply, err}
+		answer <- backend.PromptAnswer{Reply: reply, Err: err}
 	}()
 	return answer
 }
@@ -340,8 +345,8 @@ func TestRemoteFollowStopsAgainOnlyItsOwnRunningTurn(t *testing.T) {
 		{name: "where the turn began is not known", interrupted: true, row: running(at(4))},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			f := &remoteFollow{view: &remoteTurnView{interrupted: tc.interrupted}, stopFrom: tc.stopFrom, began: tc.began, lastRow: tc.row}
-			got := f.stopAgainFrom()
+			f := &backend.RemoteFollow{View: &backend.RemoteTurnView{Interrupted: tc.interrupted}, StopFrom: tc.stopFrom, Began: tc.began, LastRow: tc.row}
+			got := f.StopAgainFrom()
 			if (got == nil) != (tc.want == nil) || (got != nil && *got != *tc.want) {
 				t.Fatalf("stopAgainFrom() = %v, want %v", deref(got), deref(tc.want))
 			}
@@ -386,7 +391,7 @@ func TestBackendTurnStopsItsOwnTurnAgainByNameAfterReconnecting(t *testing.T) {
 		cancel(errInterrupt)
 	}()
 	ui := &recordingTurnUI{}
-	code, err := runRemoteTurn(ctx, rig.config, state, messages.ChatMessage{Role: "user", Content: "go"}, nil, ui)
+	code, err := engine.RunRemoteTurn(ctx, rig.config, state, messages.ChatMessage{Role: "user", Content: "go"}, nil, ui)
 	if code != 130 || !errors.Is(err, errInterrupt) {
 		t.Fatalf("turn = %d, %v (notices %v)", code, err, ui.notices)
 	}
@@ -436,7 +441,7 @@ func TestBackendTurnReconnectedAfterCancelLeavesALaterTurnAlone(t *testing.T) {
 					return control.Reply{Stop: control.StopEndTurn}
 				}
 			})
-			rig.backend.rejoinFn = func(ctx context.Context, boot control.Bootstrap) (*control.Client, error) {
+			rig.backend.RejoinFn = func(ctx context.Context, boot control.Bootstrap) (*control.Client, error) {
 				select {
 				case <-mayRejoin:
 				case <-ctx.Done():
@@ -445,20 +450,20 @@ func TestBackendTurnReconnectedAfterCancelLeavesALaterTurnAlone(t *testing.T) {
 				return control.Rejoin(ctx, boot)
 			}
 			state := rig.open(t, "handed-on")
-			id := state.remote.SessionID()
+			id := state.Remote.SessionID()
 			ctx, cancel := context.WithCancelCause(context.Background())
 			ui := &recordingTurnUI{}
 			returned := make(chan struct{})
 			go func() {
 				defer close(returned)
-				_, _ = runRemoteTurn(ctx, rig.config, state, messages.ChatMessage{Role: "user", Content: "go"}, nil, ui)
+				_, _ = engine.RunRemoteTurn(ctx, rig.config, state, messages.ChatMessage{Role: "user", Content: "go"}, nil, ui)
 			}()
 			<-firstRunning
 			cancel(errors.New("interrupted by the user"))
 			<-dropped
 			controltest.Wait(t, "the cancelled turn to end", func() bool { return !rig.srv.Running(id) })
 
-			var later <-chan promptAnswer
+			var later <-chan backend.PromptAnswer
 			if tc.laterFirst {
 				later = rig.promptElsewhere(t, id, "and then")
 				<-laterRunning
@@ -485,8 +490,8 @@ func TestBackendTurnReconnectedAfterCancelLeavesALaterTurnAlone(t *testing.T) {
 			close(releaseLater)
 			select {
 			case a := <-later:
-				if a.err != nil || a.reply.Stop != control.StopEndTurn {
-					t.Fatalf("the later turn = %+v, %v, want it to end on its own", a.reply, a.err)
+				if a.Err != nil || a.Reply.Stop != control.StopEndTurn {
+					t.Fatalf("the later turn = %+v, %v, want it to end on its own", a.Reply, a.Err)
 				}
 			case <-time.After(10 * time.Second):
 				t.Fatal("the later turn never ended")
@@ -506,7 +511,7 @@ func TestBackendTurnReconnectedAfterCancelLeavesALaterTurnAlone(t *testing.T) {
 // rejoinAfter holds the launch's way back to the backend, once its connection
 // has ended, until may is closed.
 func (rig *backendRig) rejoinAfter(may <-chan struct{}) {
-	rig.backend.rejoinFn = func(ctx context.Context, boot control.Bootstrap) (*control.Client, error) {
+	rig.backend.RejoinFn = func(ctx context.Context, boot control.Bootstrap) (*control.Client, error) {
 		select {
 		case <-may:
 		case <-ctx.Done():
@@ -558,11 +563,11 @@ func TestBackendTurnReconnectedFollowsOnlyItsOwnTurn(t *testing.T) {
 	})
 	rig.rejoinAfter(mayRejoin)
 	state := rig.open(t, "handed-on")
-	id := state.remote.SessionID()
+	id := state.Remote.SessionID()
 	ui := &recordingTurnUI{}
 	returned := make(chan turnExit, 1)
 	go func() {
-		code, err := runRemoteTurn(context.Background(), rig.config, state, messages.ChatMessage{Role: "user", Content: "go"}, nil, ui)
+		code, err := engine.RunRemoteTurn(context.Background(), rig.config, state, messages.ChatMessage{Role: "user", Content: "go"}, nil, ui)
 		returned <- turnExit{code, err}
 	}()
 	<-ownRunning
@@ -598,8 +603,8 @@ func TestBackendTurnReconnectedFollowsOnlyItsOwnTurn(t *testing.T) {
 	close(endLater)
 	select {
 	case a := <-later:
-		if a.err != nil || a.reply.Stop != control.StopMaxIterations {
-			t.Fatalf("the later turn = %+v, %v, want it to end on its own", a.reply, a.err)
+		if a.Err != nil || a.Reply.Stop != control.StopMaxIterations {
+			t.Fatalf("the later turn = %+v, %v, want it to end on its own", a.Reply, a.Err)
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("the later turn never ended")
@@ -624,11 +629,11 @@ func TestBackendTurnReconnectedToASessionAtRestSaysItsAnswerWasNotKept(t *testin
 	})
 	rig.rejoinAfter(mayRejoin)
 	state := rig.open(t, "unkept")
-	id := state.remote.SessionID()
+	id := state.Remote.SessionID()
 	ui := &recordingTurnUI{}
 	returned := make(chan turnExit, 1)
 	go func() {
-		code, err := runRemoteTurn(context.Background(), rig.config, state, messages.ChatMessage{Role: "user", Content: "go"}, nil, ui)
+		code, err := engine.RunRemoteTurn(context.Background(), rig.config, state, messages.ChatMessage{Role: "user", Content: "go"}, nil, ui)
 		returned <- turnExit{code, err}
 	}()
 	<-running
@@ -694,17 +699,17 @@ func TestBackendTurnLearnsItsNewSessionWasMadeThoughItsFirstTurnFailed(t *testin
 				return control.Reply{Stop: control.StopEndTurn}
 			})
 			if tc.lost {
-				rig.backend.rejoinFn = func(context.Context, control.Bootstrap) (*control.Client, error) {
+				rig.backend.RejoinFn = func(context.Context, control.Bootstrap) (*control.Client, error) {
 					return nil, errors.New("the backend is not there")
 				}
 			} else {
 				rig.rejoinAfter(mayRejoin)
 			}
 			state := rig.open(t, "made-late")
-			id := state.remote.SessionID()
+			id := state.Remote.SessionID()
 			returned := make(chan turnExit, 1)
 			go func() {
-				code, err := runRemoteTurn(context.Background(), rig.config, state, messages.ChatMessage{Role: "user", Content: "go"}, nil, &recordingTurnUI{})
+				code, err := engine.RunRemoteTurn(context.Background(), rig.config, state, messages.ChatMessage{Role: "user", Content: "go"}, nil, &recordingTurnUI{})
 				returned <- turnExit{code, err}
 			}()
 			<-running
@@ -732,14 +737,14 @@ func TestBackendTurnLearnsItsNewSessionWasMadeThoughItsFirstTurnFailed(t *testin
 			}
 			if tc.lost {
 				endFirst()
-			} else if history, err := state.session.GetHistory(context.Background()); err != nil || len(history) != 2 {
+			} else if history, err := state.Session.GetHistory(context.Background()); err != nil || len(history) != 2 {
 				// The launch was back at the backend when the turn failed: it
 				// knows the session from then, and reads what the turn kept.
 				t.Errorf("history after the first turn = %d messages, %v, want the prompt and the line the turn kept", len(history), err)
 			}
 
 			ui := &recordingTurnUI{}
-			code, err := runRemoteTurn(context.Background(), rig.config, state, messages.ChatMessage{Role: "user", Content: "again"}, nil, ui)
+			code, err := engine.RunRemoteTurn(context.Background(), rig.config, state, messages.ChatMessage{Role: "user", Content: "again"}, nil, ui)
 			if err != nil || code != 0 {
 				t.Fatalf("next turn = %d, %v, want it to run in the session the backend made", code, err)
 			}
@@ -747,8 +752,8 @@ func TestBackendTurnLearnsItsNewSessionWasMadeThoughItsFirstTurnFailed(t *testin
 			if len(prompts) != 2 || prompts[1].Session.New || prompts[1].Session.ID != id {
 				t.Fatalf("next prompt named its session %+v, want it by the id %s", prompts[len(prompts)-1].Session, id)
 			}
-			if state.remote.Pending() || !ui.said("made after all") {
-				t.Fatalf("pending %v, text = %q, want the session made and its next turn told", state.remote.Pending(), ui.text.String())
+			if state.Remote.Pending() || !ui.said("made after all") {
+				t.Fatalf("pending %v, text = %q, want the session made and its next turn told", state.Remote.Pending(), ui.text.String())
 			}
 		})
 	}
@@ -787,7 +792,7 @@ func TestBackendTurnReconnectedKnowsItsOwnTurnPastAnOldCount(t *testing.T) {
 		},
 	})
 	state := rig.open(t, "handed-back")
-	code, err := runRemoteTurn(context.Background(), rig.config, state, messages.ChatMessage{Role: "user", Content: "go"}, nil, ui)
+	code, err := engine.RunRemoteTurn(context.Background(), rig.config, state, messages.ChatMessage{Role: "user", Content: "go"}, nil, ui)
 	if err != nil || code != 0 {
 		t.Fatalf("turn = %d, %v, want the launch to follow its own turn to its end", code, err)
 	}
@@ -801,7 +806,7 @@ func TestBackendTurnReconnectedKnowsItsOwnTurnPastAnOldCount(t *testing.T) {
 // is the attach finding the turn, and is not held.
 func (rig *backendRig) rejoinRunningAfter(may <-chan struct{}) {
 	var found atomic.Bool
-	rig.backend.joinSessionFn = func(ctx context.Context, boot control.Bootstrap, id control.ID) (*control.Client, error) {
+	rig.backend.JoinSessionFn = func(ctx context.Context, boot control.Bootstrap, id control.ID) (*control.Client, error) {
 		if found.Swap(true) {
 			select {
 			case <-may:
@@ -839,7 +844,7 @@ func TestBackendTurnAttachFollowsTheTurnItFoundToItsEnd(t *testing.T) {
 	ui := &recordingTurnUI{}
 	returned := make(chan error, 1)
 	go func() {
-		returned <- rig.backend.attachSession(context.Background(), rig.config, "followed", ui)
+		returned <- rig.backend.AttachSession(context.Background(), rig.config, "followed", ui)
 	}()
 	controltest.Wait(t, "the attach to tell the turn it found", func() bool { return ui.said("kept before the attach") })
 	close(end)
@@ -901,7 +906,7 @@ func TestBackendTurnAttachReconnectedFollowsOnlyTheTurnItFound(t *testing.T) {
 	ui := &recordingTurnUI{}
 	returned := make(chan error, 1)
 	go func() {
-		returned <- rig.backend.attachSession(context.Background(), rig.config, "followed", ui)
+		returned <- rig.backend.AttachSession(context.Background(), rig.config, "followed", ui)
 	}()
 	controltest.Wait(t, "the attach to tell the turn it found", func() bool { return ui.said("kept before the attach") })
 	rig.srv.DropConnections(false)
@@ -935,8 +940,8 @@ func TestBackendTurnAttachReconnectedFollowsOnlyTheTurnItFound(t *testing.T) {
 	close(endLater)
 	select {
 	case a := <-later:
-		if a.err != nil || a.reply.Stop != control.StopMaxIterations {
-			t.Fatalf("the later turn = %+v, %v, want it to end on its own", a.reply, a.err)
+		if a.Err != nil || a.Reply.Stop != control.StopMaxIterations {
+			t.Fatalf("the later turn = %+v, %v, want it to end on its own", a.Reply, a.Err)
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("the later turn never ended")
@@ -979,17 +984,17 @@ func TestRemoteFollowTakesAnAnswerOnlyOfItsOwnTurn(t *testing.T) {
 		{name: "the backend knows no turn of the session", began: at(4), watched: control.Watched{}, over: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			view := &remoteTurnView{}
-			f := &remoteFollow{view: view, stopFrom: tc.stopFrom, began: tc.began, found: tc.found}
-			f.settle(tc.watched)
-			if view.ended != tc.over || (view.endReply != nil || view.endRefused != nil) != tc.answered {
-				t.Fatalf("over %v with reply %v, refusal %v; want over %v, answered %v", view.ended, view.endReply, view.endRefused, tc.over, tc.answered)
+			view := &backend.RemoteTurnView{}
+			f := &backend.RemoteFollow{View: view, StopFrom: tc.stopFrom, Began: tc.began, Found: tc.found}
+			f.Settle(tc.watched)
+			if view.Ended != tc.over || (view.EndReply != nil || view.EndRefused != nil) != tc.answered {
+				t.Fatalf("over %v with reply %v, refusal %v; want over %v, answered %v", view.Ended, view.EndReply, view.EndRefused, tc.over, tc.answered)
 			}
 			if !tc.over {
 				return
 			}
-			_, err := view.endAnswer()
-			if kept := err == nil || view.endRefused != nil; kept != tc.answered {
+			_, err := view.EndAnswer()
+			if kept := err == nil || view.EndRefused != nil; kept != tc.answered {
 				t.Fatalf("endAnswer() = %v, want an answer: %v", err, tc.answered)
 			}
 		})
@@ -1022,11 +1027,11 @@ func TestRemoteFollowTakesAnEndOnlyOfItsOwnTurn(t *testing.T) {
 		{name: "an earlier turn where one was followed", stopFrom: at(7), end: control.End{From: at(4), Reply: reply}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			view := &remoteTurnView{root: root}
-			f := &remoteFollow{id: root, view: view, stopFrom: tc.stopFrom, began: tc.began, found: tc.found}
-			f.tell(control.Event{Agent: root, End: &tc.end})
-			if view.ended != tc.over || (view.endReply != nil || view.endRefused != nil) != tc.answered {
-				t.Fatalf("over %v with reply %v, refusal %v; want over %v, answered %v", view.ended, view.endReply, view.endRefused, tc.over, tc.answered)
+			view := &backend.RemoteTurnView{Root: root}
+			f := &backend.RemoteFollow{Id: root, View: view, StopFrom: tc.stopFrom, Began: tc.began, Found: tc.found}
+			f.Tell(control.Event{Agent: root, End: &tc.end})
+			if view.Ended != tc.over || (view.EndReply != nil || view.EndRefused != nil) != tc.answered {
+				t.Fatalf("over %v with reply %v, refusal %v; want over %v, answered %v", view.Ended, view.EndReply, view.EndRefused, tc.over, tc.answered)
 			}
 		})
 	}
@@ -1038,7 +1043,7 @@ func TestRemoteFollowTakesAnEndOnlyOfItsOwnTurn(t *testing.T) {
 // kept none, cannot give it again.
 func TestRemoteFollowKeepsTheAnswerOfAPromptWhoseConnectionEnded(t *testing.T) {
 	rig := newBackendRig(t, controltest.Say("all done"))
-	worker, err := rig.backend.workerFor(context.Background(), rig.config.Launch.Model)
+	worker, err := rig.backend.WorkerFor(context.Background(), rig.config.Launch.Model)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1061,61 +1066,61 @@ func TestRemoteFollowKeepsTheAnswerOfAPromptWhoseConnectionEnded(t *testing.T) {
 				asked++
 				name := fmt.Sprintf("answered-%d", asked)
 				state := rig.open(t, name)
-				client, err := worker.conn(context.Background())
+				client, err := worker.Conn(context.Background())
 				if err != nil {
 					t.Fatal(err)
 				}
 				ui := &recordingTurnUI{}
 				view := newTestRemoteTurnView(state, ui, false, false)
-				id := state.remote.SessionID()
-				follow := &remoteFollow{worker: worker, client: client, id: id, view: view, reach: func(context.Context) (*control.Client, error) {
+				id := state.Remote.SessionID()
+				follow := &backend.RemoteFollow{Worker: worker, Client: client, Id: id, View: view, Reach: func(context.Context) (*control.Client, error) {
 					return nil, errors.New("the backend is gone")
 				}}
-				if err := follow.watch(context.Background(), false); err != nil {
+				if err := follow.Watch(context.Background(), false); err != nil {
 					t.Fatal(err)
 				}
-				answered := make(chan promptAnswer, 1)
+				answered := make(chan backend.PromptAnswer, 1)
 				go func() {
 					reply, err := client.Prompt(context.Background(), control.Prompt{
-						Cwd:     worker.boot.Start.Setup.Dir,
+						Cwd:     worker.Boot.Start.Setup.Dir,
 						Model:   rig.config.Launch.Model,
 						Session: control.Session{New: true, NewID: id, NewName: name},
 						Content: json.RawMessage(`{"role":"user","content":"go"}`),
 					})
-					answered <- promptAnswer{reply, err}
+					answered <- backend.PromptAnswer{Reply: reply, Err: err}
 				}()
 				controltest.Wait(t, "the prompt's answer", func() bool { return len(answered) == 1 })
 				replies := answered
 				if tc.late {
-					replies = make(chan promptAnswer, 1)
+					replies = make(chan backend.PromptAnswer, 1)
 					// Nothing is left to wake the follower but the end: what the
 					// connection brought before it is told then.
 					select {
-					case <-follow.sub.Ready():
+					case <-follow.Sub.Ready():
 					default:
 					}
 				}
 				rig.srv.DropConnections(false)
 				<-client.Done()
 
-				ran := make(chan promptAnswer, 1)
+				ran := make(chan backend.PromptAnswer, 1)
 				go func() {
-					reply, err := follow.run(context.Background(), replies)
-					ran <- promptAnswer{reply, err}
+					reply, err := follow.Run(context.Background(), replies)
+					ran <- backend.PromptAnswer{Reply: reply, Err: err}
 				}()
 				if tc.late {
 					controltest.Wait(t, "the follower to hear of the end", func() bool { return ui.said("all done") })
 					replies <- <-answered
 				}
-				var got promptAnswer
+				var got backend.PromptAnswer
 				select {
 				case got = <-ran:
 				case <-time.After(10 * time.Second):
 					t.Fatalf("round %d: the follower never returned", round)
 				}
-				follow.close()
-				if got.err != nil || got.reply.Stop != control.StopEndTurn {
-					t.Fatalf("round %d: run() = stop %q, %v, want the answer the prompt was given", round, got.reply.Stop, got.err)
+				follow.Close()
+				if got.Err != nil || got.Reply.Stop != control.StopEndTurn {
+					t.Fatalf("round %d: run() = stop %q, %v, want the answer the prompt was given", round, got.Reply.Stop, got.Err)
 				}
 				if text := ui.text.String(); text != "all done" {
 					t.Fatalf("round %d: text = %q, want what the connection brought before it ended", round, text)
@@ -1146,7 +1151,7 @@ func TestBackendTurnCatchesUpAfterItsConnectionEnds(t *testing.T) {
 	})
 	state := rig.open(t, "dropped")
 	ui := &recordingTurnUI{}
-	code, err := runRemoteTurn(context.Background(), rig.config, state, messages.ChatMessage{Role: "user", Content: "go"}, nil, ui)
+	code, err := engine.RunRemoteTurn(context.Background(), rig.config, state, messages.ChatMessage{Role: "user", Content: "go"}, nil, ui)
 	if err != nil || code != 0 {
 		t.Fatalf("turn = %d, %v (notices %v)", code, err, ui.notices)
 	}
@@ -1162,7 +1167,7 @@ func TestBackendTurnRefusedAsBusyNamesAttach(t *testing.T) {
 	rig := newBackendRig(t, nil)
 	rig.srv.Add(&controltest.Session{Name: "busy-one", Running: true})
 	state := rig.open(t, "busy-one")
-	_, err := runRemoteTurn(context.Background(), rig.config, state, messages.ChatMessage{Role: "user", Content: "go"}, nil, &recordingTurnUI{})
+	_, err := engine.RunRemoteTurn(context.Background(), rig.config, state, messages.ChatMessage{Role: "user", Content: "go"}, nil, &recordingTurnUI{})
 	if err == nil || !strings.Contains(err.Error(), "--attach busy-one") {
 		t.Fatalf("busy prompt = %v", err)
 	}
@@ -1223,16 +1228,13 @@ func TestBackendConfigFailsClosed(t *testing.T) {
 func TestBackendSessionRefusesInProcessCommands(t *testing.T) {
 	rig := newBackendRig(t, nil)
 	state := rig.open(t, "commands")
-	var replies []string
-	ctx := &replCommandContext{state: state, reply: func(line string) error {
-		replies = append(replies, line)
-		return nil
-	}}
+	var out bytes.Buffer
+	ctx := tui.NewWriterReplCommandContext(nil, state, &out)
 	for _, line := range []string{"/compact", "/sandbox", "/rename x", "/clear", "/spawn look"} {
-		replies = nil
-		handled, _, err := defaultReplCommands.dispatch(line, ctx)
-		if !handled || err != nil || len(replies) != 1 || !strings.Contains(replies[0], "not available on a --backend session") {
-			t.Fatalf("%s: handled %v, err %v, replies %v", line, handled, err, replies)
+		out.Reset()
+		handled, _, err := tui.DefaultReplCommands.Dispatch(line, ctx)
+		if !handled || err != nil || !strings.Contains(out.String(), "not available on a --backend session") {
+			t.Fatalf("%s: handled %v, err %v, out %q", line, handled, err, out.String())
 		}
 	}
 }
@@ -1252,22 +1254,22 @@ func TestBackendHeadlessTUIRunsATurnAndListsSessions(t *testing.T) {
 	}
 	rig := newBackendRig(t, controltest.Say("all is well here"))
 	rig.srv.Add(&controltest.Session{Name: "older-one", Model: "openai/test-model", LastUsed: time.Now().Add(-time.Hour), Lines: []json.RawMessage{json.RawMessage(`{"role":"user","content":"long ago"}`)}})
-	rig.opener.followRunning = true
+	rig.opener.FollowRunning = true
 	scriptPath := filepath.Join(t.TempDir(), "script.txt")
 	if err := os.WriteFile(scriptPath, []byte(":ready 20\nhow is it\n:wait \"all is well here\" 20\n/compact\n:wait \"not available\" 10\n/sessions\n:wait \"older-one\" 10\n:key esc\n:quit\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	script, err := loadHeadlessRun(scriptPath, 100, 30, nil, nil)
+	script, err := tui.LoadHeadlessRun(scriptPath, 100, 30, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	state := rig.open(t, "tui-one")
-	opener := &sessionOpener{prepare: rig.opener.prepare, open: rig.opener.open, newName: func(ctx context.Context) (string, error) {
-		return generateSessionName(ctx, rig.backend.store)
+	opener := &engine.SessionOpener{Prepare: rig.opener.Prepare, Open: rig.opener.Open, NewName: func(ctx context.Context) (string, error) {
+		return engine.GenerateSessionName(ctx, rig.backend.Store())
 	}}
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
-	if err := runManagedREPL(ctx, rig.config, openResult{name: "tui-one", store: rig.backend.store, state: state}, opener, script); err != nil {
+	if err := tui.RunManagedREPL(ctx, rig.config, tui.OpenResult{Name: "tui-one", Store: rig.backend.Store(), State: state}, opener, script); err != nil {
 		t.Fatal(err)
 	}
 	if len(rig.srv.Prompts()) != 1 {
@@ -1299,7 +1301,7 @@ func TestBackendTurnTellsLinesItMissedWhileAway(t *testing.T) {
 	// does not.
 	rig.rejoinAfter(kept)
 	state := rig.open(t, "away")
-	code, err := runRemoteTurn(context.Background(), rig.config, state, messages.ChatMessage{Role: "user", Content: "go"}, nil, ui)
+	code, err := engine.RunRemoteTurn(context.Background(), rig.config, state, messages.ChatMessage{Role: "user", Content: "go"}, nil, ui)
 	if err != nil || code != 0 {
 		t.Fatalf("turn = %d, %v", code, err)
 	}
@@ -1338,31 +1340,31 @@ func TestRemoteFollowRecoveryPreservesExactCommittedCount(t *testing.T) {
 	appendLine(sess, controltest.Assistant("second "))
 
 	state := rig.open(t, "recover-committed")
-	worker, err := rig.backend.workerFor(context.Background(), rig.config.Launch.Model)
+	worker, err := rig.backend.WorkerFor(context.Background(), rig.config.Launch.Model)
 	if err != nil {
 		t.Fatal(err)
 	}
-	client, err := worker.conn(context.Background())
+	client, err := worker.Conn(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
 	ui := &recordingTurnUI{}
 	view := newTestRemoteTurnView(state, ui, false, false)
-	view.committed = 1 // user prompt already committed
-	follow := &remoteFollow{
-		worker: worker,
-		client: client,
-		id:     sess.ID,
-		view:   view,
-		reach:  func(ctx context.Context) (*control.Client, error) { return worker.conn(ctx) },
+	view.Committed = 1 // user prompt already committed
+	follow := &backend.RemoteFollow{
+		Worker: worker,
+		Client: client,
+		Id:     sess.ID,
+		View:   view,
+		Reach:  func(ctx context.Context) (*control.Client, error) { return worker.Conn(ctx) },
 	}
-	defer follow.close()
+	defer follow.Close()
 
-	if err := follow.recoverBehind(context.Background()); err != nil {
+	if err := follow.RecoverBehind(context.Background()); err != nil {
 		t.Fatalf("first recoverBehind: %v", err)
 	}
-	if view.committed != 3 {
-		t.Fatalf("committed after first recoverBehind = %d, want 3", view.committed)
+	if view.Committed != 3 {
+		t.Fatalf("committed after first recoverBehind = %d, want 3", view.Committed)
 	}
 	if got := ui.text.String(); got != "first second " {
 		t.Fatalf("text after first recoverBehind = %q, want %q", got, "first second ")
@@ -1370,11 +1372,11 @@ func TestRemoteFollowRecoveryPreservesExactCommittedCount(t *testing.T) {
 
 	// Subsequent recovery must fetch from line 3, not skip past double-counted lines.
 	appendLine(sess, controltest.Assistant("third "))
-	if err := follow.recoverBehind(context.Background()); err != nil {
+	if err := follow.RecoverBehind(context.Background()); err != nil {
 		t.Fatalf("second recoverBehind: %v", err)
 	}
-	if view.committed != 4 {
-		t.Fatalf("committed after second recoverBehind = %d, want 4", view.committed)
+	if view.Committed != 4 {
+		t.Fatalf("committed after second recoverBehind = %d, want 4", view.Committed)
 	}
 	if got := ui.text.String(); got != "first second third " {
 		t.Fatalf("text after second recoverBehind = %q, want %q", got, "first second third ")
@@ -1382,18 +1384,18 @@ func TestRemoteFollowRecoveryPreservesExactCommittedCount(t *testing.T) {
 
 	// rejoin must also preserve exact committed line count across consecutive rejoins.
 	appendLine(sess, controltest.Assistant("fourth "))
-	if err := follow.rejoin(context.Background()); err != nil {
+	if err := follow.Rejoin(context.Background()); err != nil {
 		t.Fatalf("first rejoin: %v", err)
 	}
-	if view.committed != 5 {
-		t.Fatalf("committed after first rejoin = %d, want 5", view.committed)
+	if view.Committed != 5 {
+		t.Fatalf("committed after first rejoin = %d, want 5", view.Committed)
 	}
 	appendLine(sess, controltest.Assistant("fifth"))
-	if err := follow.rejoin(context.Background()); err != nil {
+	if err := follow.Rejoin(context.Background()); err != nil {
 		t.Fatalf("second rejoin: %v", err)
 	}
-	if view.committed != 6 {
-		t.Fatalf("committed after second rejoin = %d, want 6", view.committed)
+	if view.Committed != 6 {
+		t.Fatalf("committed after second rejoin = %d, want 6", view.Committed)
 	}
 	if got := ui.text.String(); got != "first second third fourth fifth" {
 		t.Fatalf("text after second rejoin = %q, want %q", got, "first second third fourth fifth")
@@ -1417,47 +1419,47 @@ func TestRemoteFollowRecoversSubscriptionOverflowWhenReplyWins(t *testing.T) {
 	})
 
 	state := rig.open(t, "overflow-reply-wins")
-	worker, err := rig.backend.workerFor(context.Background(), rig.config.Launch.Model)
+	worker, err := rig.backend.WorkerFor(context.Background(), rig.config.Launch.Model)
 	if err != nil {
 		t.Fatal(err)
 	}
-	client, err := worker.conn(context.Background())
+	client, err := worker.Conn(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	ui := &recordingTurnUI{}
 	view := newTestRemoteTurnView(state, ui, false, false)
-	id := state.remote.SessionID()
-	follow := &remoteFollow{worker: worker, client: client, id: id, view: view}
-	if err := follow.watch(context.Background(), false); err != nil {
+	id := state.Remote.SessionID()
+	follow := &backend.RemoteFollow{Worker: worker, Client: client, Id: id, View: view}
+	if err := follow.Watch(context.Background(), false); err != nil {
 		t.Fatal(err)
 	}
-	defer follow.close()
+	defer follow.Close()
 
-	replies := make(chan promptAnswer, 1)
+	replies := make(chan backend.PromptAnswer, 1)
 	go func() {
 		reply, err := client.Prompt(context.Background(), control.Prompt{
-			Cwd:     worker.boot.Start.Setup.Dir,
+			Cwd:     worker.Boot.Start.Setup.Dir,
 			Model:   rig.config.Launch.Model,
 			Session: control.Session{New: true, NewID: id, NewName: "overflow-reply-wins"},
 			Content: json.RawMessage(`{"role":"user","content":"go"}`),
 		})
-		replies <- promptAnswer{reply, err}
+		replies <- backend.PromptAnswer{Reply: reply, Err: err}
 	}()
 
 	// Wait until both the subscription has overflowed AND the prompt reply is buffered.
 	controltest.Wait(t, "subscription overflow and prompt reply", func() bool {
-		return errors.Is(follow.sub.Err(), control.ErrSubscriptionBehind) && len(replies) == 1
+		return errors.Is(follow.Sub.Err(), control.ErrSubscriptionBehind) && len(replies) == 1
 	})
 	// Consume the single buffered Ready signal so case a := <-replies deterministically wins.
 	select {
-	case <-follow.sub.Ready():
+	case <-follow.Sub.Ready():
 	default:
 	}
 
 	start := time.Now()
-	reply, err := follow.run(context.Background(), replies)
+	reply, err := follow.Run(context.Background(), replies)
 	elapsed := time.Since(start)
 	if err != nil {
 		t.Fatalf("follow.run() error = %v", err)
@@ -1471,14 +1473,14 @@ func TestRemoteFollowRecoversSubscriptionOverflowWhenReplyWins(t *testing.T) {
 	if got := ui.text.String(); !strings.Contains(got, "final answer") {
 		t.Fatalf("recovered text = %q, want it to contain %q", got, "final answer")
 	}
-	if view.lastAnswer != "final answer" {
-		t.Fatalf("view.lastAnswer = %q, want %q", view.lastAnswer, "final answer")
+	if view.LastAnswer != "final answer" {
+		t.Fatalf("view.lastAnswer = %q, want %q", view.LastAnswer, "final answer")
 	}
 	if len(ui.ends) != 1 || ui.ends[0] != "bash:ok:tool-out" {
 		t.Fatalf("recovered tool ends = %v, want [bash:ok:tool-out]", ui.ends)
 	}
-	if want := uint64(rig.srv.Lines(id)); view.committed != want {
-		t.Fatalf("view.committed = %d, want exact server line count %d", view.committed, want)
+	if want := uint64(rig.srv.Lines(id)); view.Committed != want {
+		t.Fatalf("view.committed = %d, want exact server line count %d", view.Committed, want)
 	}
 	if len(ui.notices) == 0 || !strings.Contains(ui.notices[0], "fell behind") {
 		t.Fatalf("notices = %v, want fell-behind notice", ui.notices)
@@ -1513,11 +1515,11 @@ func TestRemoteFollowRecoversSubscriptionOverflowDuringInnerDrain(t *testing.T) 
 	})
 
 	state := rig.open(t, "overflow-inner-drain")
-	worker, err := rig.backend.workerFor(context.Background(), rig.config.Launch.Model)
+	worker, err := rig.backend.WorkerFor(context.Background(), rig.config.Launch.Model)
 	if err != nil {
 		t.Fatal(err)
 	}
-	client, err := worker.conn(context.Background())
+	client, err := worker.Conn(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1534,29 +1536,29 @@ func TestRemoteFollowRecoversSubscriptionOverflowDuringInnerDrain(t *testing.T) 
 		},
 	}
 	view := newTestRemoteTurnView(state, ui, false, false)
-	id := state.remote.SessionID()
-	follow := &remoteFollow{worker: worker, client: client, id: id, view: view}
-	if err := follow.watch(context.Background(), false); err != nil {
+	id := state.Remote.SessionID()
+	follow := &backend.RemoteFollow{Worker: worker, Client: client, Id: id, View: view}
+	if err := follow.Watch(context.Background(), false); err != nil {
 		t.Fatal(err)
 	}
-	defer follow.close()
+	defer follow.Close()
 
-	promptDone := make(chan promptAnswer, 1)
+	promptDone := make(chan backend.PromptAnswer, 1)
 	go func() {
 		reply, err := client.Prompt(context.Background(), control.Prompt{
-			Cwd:     worker.boot.Start.Setup.Dir,
+			Cwd:     worker.Boot.Start.Setup.Dir,
 			Model:   rig.config.Launch.Model,
 			Session: control.Session{New: true, NewID: id, NewName: "overflow-inner-drain"},
 			Content: json.RawMessage(`{"role":"user","content":"go"}`),
 		})
-		promptDone <- promptAnswer{reply, err}
+		promptDone <- backend.PromptAnswer{Reply: reply, Err: err}
 	}()
 	<-turnStarted
 
 	// Pre-deliver the reply so follow.run enters the inner for !f.view.ended drain loop
 	// before the subscription overflows.
-	replies := make(chan promptAnswer, 1)
-	replies <- promptAnswer{reply: control.Reply{Stop: control.StopEndTurn}}
+	replies := make(chan backend.PromptAnswer, 1)
+	replies <- backend.PromptAnswer{Reply: control.Reply{Stop: control.StopEndTurn}}
 
 	type runResult struct {
 		reply control.Reply
@@ -1564,7 +1566,7 @@ func TestRemoteFollowRecoversSubscriptionOverflowDuringInnerDrain(t *testing.T) 
 	}
 	runDone := make(chan runResult, 1)
 	go func() {
-		reply, err := follow.run(context.Background(), replies)
+		reply, err := follow.Run(context.Background(), replies)
 		runDone <- runResult{reply, err}
 	}()
 
@@ -1576,7 +1578,7 @@ func TestRemoteFollowRecoversSubscriptionOverflowDuringInnerDrain(t *testing.T) 
 	// follow.run is paused inside the inner drain loop.
 	<-promptDone
 	controltest.Wait(t, "inner drain subscription overflow", func() bool {
-		return errors.Is(follow.sub.Err(), control.ErrSubscriptionBehind)
+		return errors.Is(follow.Sub.Err(), control.ErrSubscriptionBehind)
 	})
 
 	start := time.Now()
@@ -1605,7 +1607,7 @@ func TestRemoteFollowRecoversSubscriptionOverflowDuringInnerDrain(t *testing.T) 
 
 // A child's text told twice counts once, as the root's does.
 func TestRemoteChildrenCountReplayedDeltasOnce(t *testing.T) {
-	c := newRemoteChildren()
+	c := backend.NewRemoteChildren()
 	child := control.ID("child-1")
 	for _, step := range []struct {
 		delta control.Delta
@@ -1618,7 +1620,7 @@ func TestRemoteChildrenCountReplayedDeltasOnce(t *testing.T) {
 		{control.Delta{Last: true}, ""},
 		{control.Delta{Kind: control.TextAnswer, At: 0, Text: "next"}, "next"},
 	} {
-		if got := c.fresh(child, step.delta); got != step.want {
+		if got := c.Fresh(child, step.delta); got != step.want {
 			t.Fatalf("fresh(%+v) = %q, want %q", step.delta, got, step.want)
 		}
 	}
@@ -1646,7 +1648,7 @@ func TestBackendTurnTotalsCountAgentsItsEventsMissed(t *testing.T) {
 	})
 	state := rig.open(t, "unseen-agent")
 	ui := &aggregateTurnUIRecorder{}
-	if code, err := runRemoteTurn(context.Background(), rig.config, state, messages.ChatMessage{Role: "user", Content: "delegate"}, nil, ui); err != nil || code != 0 {
+	if code, err := engine.RunRemoteTurn(context.Background(), rig.config, state, messages.ChatMessage{Role: "user", Content: "delegate"}, nil, ui); err != nil || code != 0 {
 		t.Fatalf("turn = %d, %v", code, err)
 	}
 	if ui.agg == nil {
@@ -1691,25 +1693,25 @@ func TestBackendSessionsCarryNoSampling(t *testing.T) {
 		t.Fatalf("backend launch: sampling %+v, want none", got)
 	}
 
-	remote := &replCommandContext{state: &conversationState{remote: &remoteSession{}}}
+	remote := tui.NewWriterReplCommandContext(nil, &engine.ConversationState{Remote: &backend.RemoteSession{}}, io.Discard)
 	for _, key := range []string{"topp", "topk", "minp", "presencepenalty"} {
 		draft := appconfig.Settings{}
-		if err := parseReplSetting(remote, &draft, key, "1"); err == nil || !strings.Contains(err.Error(), key+" is not supported with --backend") {
+		if err := tui.ParseReplSetting(remote, &draft, key, "1"); err == nil || !strings.Contains(err.Error(), key+" is not supported with --backend") {
 			t.Fatalf("/set %s 1 on a backend session = %v", key, err)
 		}
 		for _, clear := range []string{"default", "0"} {
-			if err := parseReplSetting(remote, &draft, key, clear); err != nil {
+			if err := tui.ParseReplSetting(remote, &draft, key, clear); err != nil {
 				t.Fatalf("/set %s %s on a backend session: %v", key, clear, err)
 			}
 		}
-		if err := parseReplSetting(&replCommandContext{state: &conversationState{}}, &draft, key, "1"); err != nil {
+		if err := tui.ParseReplSetting(tui.NewWriterReplCommandContext(nil, &engine.ConversationState{}, io.Discard), &draft, key, "1"); err != nil {
 			t.Fatalf("/set %s 1 in process: %v", key, err)
 		}
 	}
 }
 
 type recordingToolEndUI struct {
-	*lineTurnUI
+	*lineui.LineTurnUI
 	ended []struct {
 		id  string
 		err error
@@ -1731,15 +1733,15 @@ func (u *recordingToolEndUI) AppendToolEnd(call messages.ChatMessageToolCall, _ 
 }
 
 func TestRemoteTurnViewFinishMarksFailedAndCanceledUnfinishedToolsInOrder(t *testing.T) {
-	rec := &recordingToolEndUI{lineTurnUI: &lineTurnUI{config: &appconfig.Config{}, writer: io.Discard, errWriter: io.Discard}}
-	state := &conversationState{}
+	rec := &recordingToolEndUI{LineTurnUI: &lineui.LineTurnUI{Config: &appconfig.Config{}, Writer: io.Discard, ErrWriter: io.Discard}}
+	state := &engine.ConversationState{}
 	v := newTestRemoteTurnView(state, rec, false, false)
 
-	v.tool(control.ToolEvent{State: "start", ID: "t1", Name: "bash"})
-	v.tool(control.ToolEvent{State: "start", ID: "t2", Name: "read_file"})
-	v.tool(control.ToolEvent{State: "end", ID: "t1", Failed: true})
+	v.Tool(control.ToolEvent{State: "start", ID: "t1", Name: "bash"})
+	v.Tool(control.ToolEvent{State: "start", ID: "t2", Name: "read_file"})
+	v.Tool(control.ToolEvent{State: "end", ID: "t1", Failed: true})
 
-	code, err := v.finish(context.Background(), &appconfig.Config{}, nil, control.Reply{Stop: control.StopCancelled}, func(messages.StopReason, error) {}, "openai/gpt-5.4", time.Now())
+	code, err := v.Finish(context.Background(), &appconfig.Config{}, nil, control.Reply{Stop: control.StopCancelled}, func(messages.StopReason, error) {}, "openai/gpt-5.4", time.Now())
 	if code != 130 || err == nil {
 		t.Fatalf("finish = (%d, %v), want (130, non-nil)", code, err)
 	}
@@ -1755,8 +1757,8 @@ func TestRemoteTurnViewFinishMarksFailedAndCanceledUnfinishedToolsInOrder(t *tes
 }
 
 func TestRemoteTurnViewCatchUpLinksSpawnAgentChildren(t *testing.T) {
-	rec := &recordingToolEndUI{lineTurnUI: &lineTurnUI{config: &appconfig.Config{}, writer: io.Discard, errWriter: io.Discard}}
-	state := &conversationState{}
+	rec := &recordingToolEndUI{LineTurnUI: &lineui.LineTurnUI{Config: &appconfig.Config{}, Writer: io.Discard, ErrWriter: io.Discard}}
+	state := &engine.ConversationState{}
 	v := newTestRemoteTurnView(state, rec, false, false)
 
 	raw, err := json.Marshal(control.Line{
@@ -1766,26 +1768,26 @@ func TestRemoteTurnViewCatchUpLinksSpawnAgentChildren(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	v.catchUp(0, []json.RawMessage{raw})
+	v.CatchUp(0, []json.RawMessage{raw})
 
-	if v.toolCalls != 1 || v.lastTool != "spawn_agent" {
-		t.Fatalf("catchUp toolCalls=%d lastTool=%q, want 1 / spawn_agent", v.toolCalls, v.lastTool)
+	if v.ToolCalls != 1 || v.LastTool != "spawn_agent" {
+		t.Fatalf("catchUp toolCalls=%d lastTool=%q, want 1 / spawn_agent", v.ToolCalls, v.LastTool)
 	}
-	if len(v.children.calls) != 1 || v.children.calls[0].ID != "call-spawn-1" {
-		t.Fatalf("catchUp did not link spawn_agent call in v.children: %+v", v.children.calls)
+	if len(v.Children.Calls) != 1 || v.Children.Calls[0].ID != "call-spawn-1" {
+		t.Fatalf("catchUp did not link spawn_agent call in v.children: %+v", v.Children.Calls)
 	}
 }
 
 func TestRemoteFollowRejoinHonorsDetachCancel(t *testing.T) {
-	rec := &recordingToolEndUI{lineTurnUI: &lineTurnUI{config: &appconfig.Config{}, writer: io.Discard, errWriter: io.Discard}}
-	v := newTestRemoteTurnView(&conversationState{}, rec, false, false)
+	rec := &recordingToolEndUI{LineTurnUI: &lineui.LineTurnUI{Config: &appconfig.Config{}, Writer: io.Discard, ErrWriter: io.Discard}}
+	v := newTestRemoteTurnView(&engine.ConversationState{}, rec, false, false)
 	ctx, cancel := context.WithCancel(context.Background())
 	reached := make(chan struct{})
-	f := &remoteFollow{
-		id:     "agent-detach",
-		view:   v,
-		detach: true,
-		reach: func(rctx context.Context) (*control.Client, error) {
+	f := &backend.RemoteFollow{
+		Id:     "agent-detach",
+		View:   v,
+		Detach: true,
+		Reach: func(rctx context.Context) (*control.Client, error) {
 			select {
 			case <-reached:
 			default:
@@ -1798,13 +1800,13 @@ func TestRemoteFollowRejoinHonorsDetachCancel(t *testing.T) {
 
 	errCh := make(chan error, 1)
 	go func() {
-		errCh <- f.rejoin(ctx)
+		errCh <- f.Rejoin(ctx)
 	}()
 	<-reached
 	cancel()
 	select {
 	case err := <-errCh:
-		if !errors.Is(err, errDetached) {
+		if !errors.Is(err, backend.ErrDetached) {
 			t.Fatalf("rejoin after detach cancel = %v, want errDetached", err)
 		}
 	case <-time.After(2 * time.Second):
@@ -1813,19 +1815,19 @@ func TestRemoteFollowRejoinHonorsDetachCancel(t *testing.T) {
 }
 
 func TestRemoteTurnViewUsesSettingsSnapshot(t *testing.T) {
-	rec := &recordingToolEndUI{lineTurnUI: &lineTurnUI{config: &appconfig.Config{}, writer: io.Discard, errWriter: io.Discard}}
-	state := &conversationState{settings: appconfig.Settings{MaxHistoryTokens: 4096}}
+	rec := &recordingToolEndUI{LineTurnUI: &lineui.LineTurnUI{Config: &appconfig.Config{}, Writer: io.Discard, ErrWriter: io.Discard}}
+	state := &engine.ConversationState{Settings: appconfig.Settings{MaxHistoryTokens: 4096}}
 	v := newTestRemoteTurnView(state, rec, false, false)
 
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
 		for i := range 100 {
-			state.settings.MaxHistoryTokens = 1000 + i
+			state.Settings.MaxHistoryTokens = 1000 + i
 		}
 	}()
 	for range 100 {
-		if b := v.budgetDetails(); b.Input != 4096 {
+		if b := v.BudgetDetails(); b.Input != 4096 {
 			t.Fatalf("budget.Input = %d, want snapshot 4096", b.Input)
 		}
 	}

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/engine"
 	"reflect"
 	"slices"
 	"strings"
@@ -174,7 +175,7 @@ func TestCompactModelSetting(t *testing.T) {
 func TestCompactModelSettingRefusesAModelWithoutAccess(t *testing.T) {
 	agent := llm.NewAgent(llm.NewMultiPass(map[string]string{}), nil, llm.AgentConfig{})
 	defer agent.Close()
-	env := appconfig.SettingContext{Config: &appconfig.Config{}, Session: (&conversationState{agent: agent}).settingSession()}
+	env := appconfig.SettingContext{Config: &appconfig.Config{}, Session: (&engine.ConversationState{Agent: agent}).SettingSession()}
 	if err := appconfig.ValidateCompactModelAccess(env, nil, "openai/gpt-5.5-mini"); err == nil || !strings.Contains(err.Error(), "no API key") {
 		t.Fatalf("validate = %v, want a missing-key refusal", err)
 	}

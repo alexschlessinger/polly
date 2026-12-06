@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/engine"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/lineui"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnui"
 	"io"
 	"os"
@@ -64,7 +66,7 @@ func TestCompactedSessionRetrySurvivesReopen(t *testing.T) {
 				failures, firstAnswers = 2, 0
 			}
 			summaries, calls, failed, accepted := 0, 0, 0, 0
-			var state *conversationState
+			var state *engine.ConversationState
 
 			// Give each kind of model call a distinct, exactly representable
 			// charge. Failed attempts report usage but must retain no content.
@@ -117,7 +119,7 @@ func TestCompactedSessionRetrySurvivesReopen(t *testing.T) {
 				}
 				// Inspect both the outgoing request and the real store before
 				// failing: the tool receipt must already be checkpointed.
-				for _, history := range [][]messages.ChatMessage{req.Messages, testSessionHistory(t, state.session)} {
+				for _, history := range [][]messages.ChatMessage{req.Messages, testSessionHistory(t, state.Session)} {
 					results := 0
 					for _, msg := range history {
 						if msg.Role == messages.MessageRoleTool && msg.ToolCallID == toolID && msg.Content == receipt {
@@ -146,21 +148,21 @@ func TestCompactedSessionRetrySurvivesReopen(t *testing.T) {
 				return complete(messages.ChatMessage{Role: messages.MessageRoleAssistant, Content: answer, StopReason: messages.StopReasonEndTurn}, 404, 44, 4)
 			})
 			state = openCompactionRecoveryState(t, dbPath, effectPath, receipt, model)
-			attachment, err := externalizeMessageImages(ctx, messages.ChatMessage{
+			attachment, err := engine.ExternalizeMessageImages(ctx, messages.ChatMessage{
 				Role: messages.MessageRoleUser, Content: constraint,
 				Parts: []messages.ContentPart{
 					{Type: "text", Text: constraint},
 					{Type: "image_base64", ImageData: image, MimeType: "image/png", FileName: "layout.png", Reference: "[image #1]"},
 				},
-			}, state.artifactStore)
+			}, state.ArtifactStore)
 			if err != nil {
 				t.Fatal(err)
 			}
-			testAddMessages(t, state.session, []messages.ChatMessage{
+			testAddMessages(t, state.Session, []messages.ChatMessage{
 				attachment,
 				{Role: messages.MessageRoleAssistant, Content: strings.Repeat("Earlier layout discussion. ", 2_000)},
 			})
-			original := testSessionHistory(t, state.session)
+			original := testSessionHistory(t, state.Session)
 			if len(original[0].Parts) != 2 {
 				t.Fatalf("saved attachment parts = %+v", original[0].Parts)
 			}
@@ -170,8 +172,8 @@ func TestCompactedSessionRetrySurvivesReopen(t *testing.T) {
 			}
 			run := func(prompt string) (int, error) {
 				// Settled line output is replay-capable; raw streaming is not.
-				ui := &lineTurnUI{config: config, writer: io.Discard, errWriter: io.Discard}
-				return executeTurnWithUserMessage(ctx, config, state, messages.ChatMessage{
+				ui := &lineui.LineTurnUI{Config: config, Writer: io.Discard, ErrWriter: io.Discard}
+				return engine.ExecuteTurnWithUserMessage(ctx, config, state, messages.ChatMessage{
 					Role: messages.MessageRoleUser, Content: prompt,
 				}, nil, nil, ui, false)
 			}
@@ -191,20 +193,20 @@ func TestCompactedSessionRetrySurvivesReopen(t *testing.T) {
 			if summaries != 1 || failed != failures || calls != 4 || accepted != firstAnswers {
 				t.Fatalf("fixture missed compaction or retries: summaries=%d failed=%d calls=%d answers=%d", summaries, failed, calls, accepted)
 			}
-			history := testSessionHistory(t, state.session)
+			history := testSessionHistory(t, state.Session)
 			assertCompactionRecoveryHistory(t, history, original, summary, answer, discarded, failedID, failures, firstAnswers, pause)
-			if got, want := state.spend.Total(), (turnfmt.Cost{USD: float64(3 + 3*failures + 4*accepted), Known: true}); got != want {
+			if got, want := state.Spend.Total(), (turnfmt.Cost{USD: float64(3 + 3*failures + 4*accepted), Known: true}); got != want {
 				t.Fatalf("live cost=%+v want %+v", got, want)
 			}
 			if err := state.Close(); err != nil {
 				t.Fatal(err)
 			}
-			if err := state.sessionStore.Close(); err != nil {
+			if err := state.SessionStore.Close(); err != nil {
 				t.Fatal(err)
 			}
 
 			state = openCompactionRecoveryState(t, dbPath, effectPath, receipt, model)
-			reloaded := testSessionHistory(t, state.session)
+			reloaded := testSessionHistory(t, state.Session)
 			if !reflect.DeepEqual(reloaded, history) {
 				t.Fatal("reopen changed saved history")
 			}
@@ -212,7 +214,7 @@ func TestCompactedSessionRetrySurvivesReopen(t *testing.T) {
 				t.Fatalf("reopen automatically called the model: calls=%d", calls)
 			}
 			if pause {
-				status := state.swarm.ParentState(nil)
+				status := state.Swarm.ParentState(nil)
 				got, want := status.RetryPause, savedPause.Pause
 				if status.Busy || got.Reason != want.Reason || got.Attempts != want.Attempts || got.RetryCount != want.RetryCount || !got.NextRetryAt.Equal(want.NextRetryAt) {
 					t.Fatalf("reopen lost the saved pause: %+v, want %+v", status, want)
@@ -224,7 +226,7 @@ func TestCompactedSessionRetrySurvivesReopen(t *testing.T) {
 			if calls != 5 || summaries != 1 || accepted != firstAnswers+1 {
 				t.Fatalf("continuation replayed work or summarized again: calls=%d summaries=%d answers=%d", calls, summaries, accepted)
 			}
-			history = testSessionHistory(t, state.session)
+			history = testSessionHistory(t, state.Session)
 			assertCompactionRecoveryHistory(t, history, original, summary, answer, discarded, failedID, failures, firstAnswers+1, pause)
 			prompts := 0
 			for _, msg := range history {
@@ -235,11 +237,11 @@ func TestCompactedSessionRetrySurvivesReopen(t *testing.T) {
 			if prompts != 1 {
 				t.Fatalf("saved original prompt %d times, want 1", prompts)
 			}
-			if got := state.spend.Total(); got != (turnfmt.Cost{USD: 4, Known: true}) {
+			if got := state.Spend.Total(); got != (turnfmt.Cost{USD: 4, Known: true}) {
 				t.Fatalf("reopened process charged historical usage again: %+v", got)
 			}
-			coordination, err := state.swarm.State(ctx)
-			if err != nil || coordination.ParentTurns[state.swarm.ID] != nil || state.swarm.ParentState(nil).Busy {
+			coordination, err := state.Swarm.State(ctx)
+			if err != nil || coordination.ParentTurns[state.Swarm.ID] != nil || state.Swarm.ParentState(nil).Busy {
 				t.Fatalf("continuation left a pending parent turn: state=%+v err=%v", coordination, err)
 			}
 			data, err := os.ReadFile(effectPath)
@@ -250,7 +252,7 @@ func TestCompactedSessionRetrySurvivesReopen(t *testing.T) {
 	}
 }
 
-func openCompactionRecoveryState(t *testing.T, dbPath, effectPath, receipt string, model llm.LLM) *conversationState {
+func openCompactionRecoveryState(t *testing.T, dbPath, effectPath, receipt string, model llm.LLM) *engine.ConversationState {
 	t.Helper()
 	store := testOpenDiskStore(t, dbPath, nil)
 	session := testAcquireSession(t, store, "compaction-recovery")
@@ -262,16 +264,16 @@ func openCompactionRecoveryState(t *testing.T, dbPath, effectPath, receipt strin
 		_, writeErr := fmt.Fprintln(file, receipt)
 		return receipt, errors.Join(writeErr, file.Close())
 	}}})
-	state := &conversationState{
-		sessionStore: store, session: session, artifactStore: session.ArtifactStore(), toolRegistry: registry,
-		settings: appconfig.Settings{Model: "test/model", SystemPrompt: "You are a test assistant.", MaxTokens: 512, MaxHistoryTokens: 8_000, MaxIterations: 8},
+	state := &engine.ConversationState{
+		SessionStore: store, Session: session, ArtifactStore: session.ArtifactStore(), ToolRegistry: registry,
+		Settings: appconfig.Settings{Model: "test/model", SystemPrompt: "You are a test assistant.", MaxTokens: 512, MaxHistoryTokens: 8_000, MaxIterations: 8},
 	}
 	t.Cleanup(func() { _ = state.Close() })
-	state.agent = llm.NewAgent(model, registry, llm.AgentConfig{MaxIterations: 8, ArtifactStore: state.artifactStore})
+	state.Agent = llm.NewAgent(model, registry, llm.AgentConfig{MaxIterations: 8, ArtifactStore: state.ArtifactStore})
 	var err error
-	state.swarm, err = swarm.New(swarm.Config{
+	state.Swarm, err = swarm.New(swarm.Config{
 		Store: store, Parent: session, Registry: registry, Client: model, OpenTools: tools.NativeOpenTools(registry),
-		Root: filepath.Dir(dbPath), Directory: filepath.Join(filepath.Dir(dbPath), "workspaces"), DurableMessages: durableTurnMessages,
+		Root: filepath.Dir(dbPath), Directory: filepath.Join(filepath.Dir(dbPath), "workspaces"), DurableMessages: engine.DurableTurnMessages,
 	})
 	if err != nil {
 		t.Fatal(err)

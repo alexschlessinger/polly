@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/engine"
 	"testing"
 	"time"
 
@@ -46,7 +47,7 @@ func TestRetryConfigurationReachesRequests(t *testing.T) {
 			}
 			registry := tools.NewToolRegistry(nil)
 			defer registry.Close()
-			req := createCompletionRequest(config, &config.Launch, nil, registry, nil, nil)
+			req := engine.CreateCompletionRequest(config, &config.Launch, nil, registry, nil, nil)
 			if req.RetryPolicy == nil || req.RetryPolicy.MaxRetries != tc.wantRetries || req.RetryPolicy.MaxElapsed != tc.wantBudget || req.RetryPolicy.MaxDelay != llm.DefaultRetryPolicy().MaxDelay {
 				t.Fatalf("request policy = %+v", req.RetryPolicy)
 			}

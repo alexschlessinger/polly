@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/engine"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -53,17 +54,17 @@ func TestStorageAssemblySharesExclusionsWithSwarm(t *testing.T) {
 		}
 	}
 	store := &assemblyStorage{SessionStore: testOpenMemoryStore(t, nil), path: private}
-	storage, err := newSessionStorage(store)
+	storage, err := engine.NewSessionStorage(store)
 	if err != nil {
 		t.Fatal(err)
 	}
-	promotion, err := defaultStorePath()
+	promotion, err := engine.DefaultStorePath()
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, database := range []string{private, promotion} {
 		for _, suffix := range []string{"", "-wal", "-shm"} {
-			if !slices.Contains(storage.privatePaths, database+suffix) {
+			if !slices.Contains(storage.PrivatePaths, database+suffix) {
 				t.Fatalf("missing storage exclusion: %s", database+suffix)
 			}
 		}
@@ -81,8 +82,8 @@ func TestStorageAssemblySharesExclusionsWithSwarm(t *testing.T) {
 	if _, err := registry.LoadToolAuto("read_file"); err != nil {
 		t.Fatal(err)
 	}
-	state := &conversationState{sessionStore: store, storage: storage, session: parent, toolRegistry: registry,
-		settings: appconfig.Settings{Model: "test/model", MaxTokens: 128, MaxIterations: 3}}
+	state := &engine.ConversationState{SessionStore: store, Storage: storage, Session: parent, ToolRegistry: registry,
+		Settings: appconfig.Settings{Model: "test/model", MaxTokens: 128, MaxIterations: 3}}
 	var result string
 	model := integrationModel(func(_ context.Context, req *llm.CompletionRequest) messages.ChatMessage {
 		for _, m := range req.Messages {
@@ -94,21 +95,21 @@ func TestStorageAssemblySharesExclusionsWithSwarm(t *testing.T) {
 		return messages.ChatMessage{Role: messages.MessageRoleAssistant, StopReason: messages.StopReasonToolUse,
 			ToolCalls: []messages.ChatMessageToolCall{{ID: "private-read", Name: "read_file", Arguments: tools.Result(map[string]any{"path": private})}}}
 	})
-	if err := registerSwarm(state, &appconfig.Config{SwarmDirectory: filepath.Join(t.TempDir(), "runtime")}, model); err != nil {
+	if err := engine.RegisterSwarm(state, &appconfig.Config{SwarmDirectory: filepath.Join(t.TempDir(), "runtime")}, model); err != nil {
 		t.Fatal(err)
 	}
-	defer state.swarm.Close()
+	defer state.Swarm.Close()
 	if store.locations != 1 || len(store.promoted) != 0 {
 		t.Fatal("swarm rediscovered or eagerly promoted storage")
 	}
-	a, err := state.swarm.Agent(context.Background(), "", swarm.AgentRequest{Label: "Research", Task: "read private storage", ReadOnly: true})
+	a, err := state.Swarm.Agent(context.Background(), "", swarm.AgentRequest{Label: "Research", Task: "read private storage", ReadOnly: true})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(result, "blocked") || strings.Contains(result, "PRIVATE_STORAGE_CONTENT") {
 		t.Fatalf("member was not bound to resolved exclusions: %s", result)
 	}
-	s, err := state.swarm.State(context.Background())
+	s, err := state.Swarm.State(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}

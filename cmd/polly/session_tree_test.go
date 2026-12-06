@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/engine"
 	"strings"
 	"testing"
 
@@ -42,7 +43,7 @@ func TestListContextsNestsAgentsUnlessFlat(t *testing.T) {
 	spawn("delta", "gamma", "count files")
 
 	tree := strings.Split(strings.TrimSpace(captureStdout(t, func() {
-		if err := handleListContexts(ctx, store, false); err != nil {
+		if err := engine.HandleListContexts(ctx, store, false); err != nil {
 			t.Fatal(err)
 		}
 	})), "\n")
@@ -60,7 +61,7 @@ func TestListContextsNestsAgentsUnlessFlat(t *testing.T) {
 	}
 
 	flat := captureStdout(t, func() {
-		if err := handleListContexts(ctx, store, true); err != nil {
+		if err := engine.HandleListContexts(ctx, store, true); err != nil {
 			t.Fatal(err)
 		}
 	})

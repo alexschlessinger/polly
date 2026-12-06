@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/engine"
 	"math"
 	"slices"
 	"strings"
@@ -19,7 +20,7 @@ import (
 func acceptPlanForReadTest(t *testing.T, session sessions.Session, snapshot string) string {
 	t.Helper()
 	ps := session.(sessions.PlanSession)
-	base, err := planWorkspace()
+	base, err := engine.PlanWorkspace()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -34,10 +35,10 @@ func acceptPlanForReadTest(t *testing.T, session sessions.Session, snapshot stri
 	return revision
 }
 
-func bindPlanForReadTest(t *testing.T, state *conversationState) (*turnExecution, func()) {
+func bindPlanForReadTest(t *testing.T, state *engine.ConversationState) (*engine.TurnExecution, func()) {
 	t.Helper()
-	turn := &turnExecution{ctx: t.Context(), state: state}
-	release, err := turn.bindPlan()
+	turn := &engine.TurnExecution{Ctx: t.Context(), State: state}
+	release, err := turn.BindPlan()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -50,18 +51,18 @@ func TestLargeAcceptedPlanRequestAndReadOnlyDispatch(t *testing.T) {
 	snapshot := firstLine + strings.Repeat("large document body\r\n", 30_000) + "## Steps\r\n- Verify the exact result\r\n"
 	phase := 0
 	calls := []messages.ChatMessageToolCall{
-		{ID: "page", Name: readAcceptedPlanToolName, Arguments: `{}`},
+		{ID: "page", Name: engine.ReadAcceptedPlanToolName, Arguments: `{}`},
 		{ID: "inspection", Name: "inspect_config", Arguments: `{}`},
 	}
 	model := &compactTestLLM{reply: func(_ context.Context, req *llm.CompletionRequest) (messages.ChatMessage, error) {
 		phase++
 		if phase == 1 {
 			prompt := req.Messages[0].Content
-			if strings.Contains(prompt, firstLine) || !strings.Contains(prompt, readAcceptedPlanToolName) || !strings.Contains(prompt, "init_plan") || !strings.Contains(prompt, "only at the user's request") {
+			if strings.Contains(prompt, firstLine) || !strings.Contains(prompt, engine.ReadAcceptedPlanToolName) || !strings.Contains(prompt, "init_plan") || !strings.Contains(prompt, "only at the user's request") {
 				return messages.ChatMessage{}, fmt.Errorf("wrong guidance in %d-byte system prompt", len(prompt))
 			}
 			if !slices.ContainsFunc(req.Tools, func(tool tools.Tool) bool {
-				return tool.GetName() == readAcceptedPlanToolName && tools.ReadsOnly(tool)
+				return tool.GetName() == engine.ReadAcceptedPlanToolName && tools.ReadsOnly(tool)
 			}) {
 				return messages.ChatMessage{}, fmt.Errorf("accepted plan reader was not advertised as a normal read")
 			}
@@ -76,16 +77,16 @@ func TestLargeAcceptedPlanRequestAndReadOnlyDispatch(t *testing.T) {
 	}}
 	inspected := false
 	state, session := newInterruptedTurnState(t, model, &tools.Func{Name: "inspect_config", ReadOnly: true, Run: func(ctx context.Context, _ tools.Args) (string, error) {
-		if ctx.Value(acceptedPlanReadKey{}) != nil {
+		if ctx.Value(engine.AcceptedPlanReadKey{}) != nil {
 			return "", fmt.Errorf("accepted plan read authority leaked to another call")
 		}
 		inspected = true
 		return "normal read", nil
 	}})
-	state.settings.MaxHistoryTokens = 8_192
-	state.settings.SystemPrompt = "Test"
+	state.Settings.MaxHistoryTokens = 8_192
+	state.Settings.SystemPrompt = "Test"
 	revision := acceptPlanForReadTest(t, session, snapshot)
-	code, err := executeTurnWithUserMessage(t.Context(), &appconfig.Config{}, state, messages.ChatMessage{
+	code, err := engine.ExecuteTurnWithUserMessage(t.Context(), &appconfig.Config{}, state, messages.ChatMessage{
 		Role: messages.MessageRoleUser, Content: "Read the approved plan before proceeding.",
 	}, nil, nil, &collectingTurnUI{}, false)
 	if err != nil || code != 0 || phase != 2 || !inspected {
@@ -104,20 +105,20 @@ func TestAcceptedPlanReadPagesRecoverExactBytes(t *testing.T) {
 	revision := acceptPlanForReadTest(t, session, snapshot)
 	// PlanSession is independent of TodoSession. This fallback contract must
 	// also bound large accepted snapshots and make their contents available.
-	state.session = struct {
+	state.Session = struct {
 		sessions.Session
 		sessions.PlanSession
 	}{Session: session, PlanSession: session.(sessions.PlanSession)}
 	turn, _ := bindPlanForReadTest(t, state)
-	if got := turn.planContract(); len(got) > 512 || !strings.Contains(got, readAcceptedPlanToolName) || !strings.Contains(got, revision) {
+	if got := turn.PlanContract(); len(got) > 512 || !strings.Contains(got, engine.ReadAcceptedPlanToolName) || !strings.Contains(got, revision) {
 		t.Fatalf("large fallback contract is %d bytes or lacks reader guidance", len(got))
 	}
-	reader, ok := turn.runAgent.ToolRegistry().Get(readAcceptedPlanToolName)
+	reader, ok := turn.RunAgent.ToolRegistry().Get(engine.ReadAcceptedPlanToolName)
 	if !ok {
 		t.Fatal("missing reader without TodoSession")
 	}
 	const capBytes = 513
-	ctx := turn.bindAcceptedPlanRead(tools.WithPageBytes(t.Context(), capBytes), messages.ChatMessageToolCall{Name: readAcceptedPlanToolName})
+	ctx := turn.BindAcceptedPlanRead(tools.WithPageBytes(t.Context(), capBytes), messages.ChatMessageToolCall{Name: engine.ReadAcceptedPlanToolName})
 	var restored strings.Builder
 	for offset := 0; offset < len(snapshot); {
 		page, err := reader.Execute(ctx, map[string]any{"byte_offset": float64(offset)})
@@ -152,39 +153,39 @@ func TestAcceptedPlanReadAuthorizationAndOffsets(t *testing.T) {
 	const snapshot = "🙂\n## Steps\n- Verify result\n"
 	acceptPlanForReadTest(t, session, snapshot)
 	turn, release := bindPlanForReadTest(t, state)
-	reader, ok := turn.runAgent.ToolRegistry().Get(readAcceptedPlanToolName)
+	reader, ok := turn.RunAgent.ToolRegistry().Get(engine.ReadAcceptedPlanToolName)
 	if !ok {
 		t.Fatal("missing accepted reader")
 	}
-	if _, ok := state.toolRegistry.Get(readAcceptedPlanToolName); ok {
+	if _, ok := state.ToolRegistry.Get(engine.ReadAcceptedPlanToolName); ok {
 		t.Fatal("accepted reader leaked into the worker tool source")
 	}
-	call := messages.ChatMessageToolCall{Name: readAcceptedPlanToolName}
+	call := messages.ChatMessageToolCall{Name: engine.ReadAcceptedPlanToolName}
 	ctx := t.Context()
-	bound := turn.bindAcceptedPlanRead(ctx, call)
+	bound := turn.BindAcceptedPlanRead(ctx, call)
 	other, otherSession := newInterruptedTurnState(t, &scriptedStreamLLM{}, nil)
 	ordinary, _ := bindPlanForReadTest(t, other)
-	if _, ok := ordinary.runAgent.ToolRegistry().Get(readAcceptedPlanToolName); ok {
+	if _, ok := ordinary.RunAgent.ToolRegistry().Get(engine.ReadAcceptedPlanToolName); ok {
 		t.Fatal("ordinary turn advertised the accepted reader")
 	}
-	if err := otherSession.(sessions.PlanSession).StartPlan(ctx, "nonexistent.md", turn.plan.Base); err != nil {
+	if err := otherSession.(sessions.PlanSession).StartPlan(ctx, "nonexistent.md", turn.Plan.Base); err != nil {
 		t.Fatal(err)
 	}
 	draft, _ := bindPlanForReadTest(t, other)
-	if _, ok := draft.runAgent.ToolRegistry().Get(readAcceptedPlanToolName); ok {
+	if _, ok := draft.RunAgent.ToolRegistry().Get(engine.ReadAcceptedPlanToolName); ok {
 		t.Fatal("draft turn advertised the accepted reader")
 	}
 	acceptPlanForReadTest(t, otherSession, "## Steps\n- Other session\n")
 	otherTurn, _ := bindPlanForReadTest(t, other)
 	for _, wrong := range []context.Context{
 		ctx,
-		withToolCall(ctx, call),
-		turn.bindAcceptedPlanRead(ctx, messages.ChatMessageToolCall{Name: "start_worker"}),
-		turn.bindAcceptedPlanRead(withAskingMember(ctx, "worker"), call),
-		withAskingMember(bound, "worker"),
-		ordinary.bindAcceptedPlanRead(ctx, call),
-		draft.bindAcceptedPlanRead(ctx, call),
-		otherTurn.bindAcceptedPlanRead(ctx, call),
+		engine.WithToolCall(ctx, call),
+		turn.BindAcceptedPlanRead(ctx, messages.ChatMessageToolCall{Name: "start_worker"}),
+		turn.BindAcceptedPlanRead(engine.WithAskingMember(ctx, "worker"), call),
+		engine.WithAskingMember(bound, "worker"),
+		ordinary.BindAcceptedPlanRead(ctx, call),
+		draft.BindAcceptedPlanRead(ctx, call),
+		otherTurn.BindAcceptedPlanRead(ctx, call),
 	} {
 		if got, err := reader.Execute(wrong, nil); err == nil || got != "" {
 			t.Fatal("unbound, worker or cross-session call read an approved plan")
@@ -213,12 +214,12 @@ func TestAcceptedPlanReadAuthorizationAndOffsets(t *testing.T) {
 	if got, err := reader.Execute(context.WithoutCancel(bound), nil); err == nil || got != "" {
 		t.Fatal("retained dispatch context still reads after release")
 	}
-	if _, ok := turn.runAgent.ToolRegistry().Get(readAcceptedPlanToolName); ok {
+	if _, ok := turn.RunAgent.ToolRegistry().Get(engine.ReadAcceptedPlanToolName); ok {
 		t.Fatal("accepted reader remained advertised after release")
 	}
 
 	todos := session.(sessions.TodoSession)
-	if err := todos.InitPlanTodos(ctx, turn.plan.Revision); err != nil {
+	if err := todos.InitPlanTodos(ctx, turn.Plan.Revision); err != nil {
 		t.Fatal(err)
 	}
 	for _, status := range []sessions.TodoState{sessions.TodoActive, sessions.TodoDone} {
@@ -227,14 +228,14 @@ func TestAcceptedPlanReadAuthorizationAndOffsets(t *testing.T) {
 		}
 	}
 	completed, _ := bindPlanForReadTest(t, state)
-	if strings.Contains(completed.planContract(), "Accepted Markdown") {
+	if strings.Contains(completed.PlanContract(), "Accepted Markdown") {
 		t.Fatal("completed plan injected implementation guidance")
 	}
-	current, ok := completed.runAgent.ToolRegistry().Get(readAcceptedPlanToolName)
+	current, ok := completed.RunAgent.ToolRegistry().Get(engine.ReadAcceptedPlanToolName)
 	if !ok {
 		t.Fatal("cannot reference a completed plan in a later turn")
 	}
-	bound = completed.bindAcceptedPlanRead(ctx, call)
+	bound = completed.BindAcceptedPlanRead(ctx, call)
 	if got, err := reader.Execute(bound, nil); err == nil || got != "" {
 		t.Fatal("a later turn's capability authorized an old reader")
 	}

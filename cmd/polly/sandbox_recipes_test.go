@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/engine"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -16,10 +17,10 @@ import (
 )
 
 type buildRecipe struct {
-	Name     string             `json:"name"`
-	Version  int                `json:"version"`
-	Versions string             `json:"versions"`
-	Prepare  sandboxPreparation `json:"prepare"`
+	Name     string                    `json:"name"`
+	Version  int                       `json:"version"`
+	Versions string                    `json:"versions"`
+	Prepare  engine.SandboxPreparation `json:"prepare"`
 }
 
 func readBuildRecipes(t *testing.T) []buildRecipe {
@@ -63,10 +64,10 @@ func TestSandboxRecipeDeclarations(t *testing.T) {
 				t.Fatal("missing recipe version contract")
 			}
 			_, state := sandboxTryState(t)
-			defer state.sandboxProfile.Close()
-			startSandboxInit(state)
+			defer state.SandboxProfile.Close()
+			engine.StartSandboxInit(state)
 			for range 2 {
-				if out, code := callSandboxTool(t, context.Background(), state, sandboxPrepareTool, recipeArgs(t, r)); code != "" {
+				if out, code := callSandboxTool(t, context.Background(), state, engine.SandboxPrepareTool, recipeArgs(t, r)); code != "" {
 					t.Fatalf("preparation: %s %s", code, out)
 				}
 			}
@@ -167,7 +168,7 @@ func TestSandboxNativeRecipes(t *testing.T) {
 				}
 			}
 			t.Chdir(checkout)
-			open := func() *conversationState {
+			open := func() *engine.ConversationState {
 				cfg, err := sandbox.ParsePreset("workspace+net+git")
 				if err != nil {
 					t.Fatal(err)
@@ -185,27 +186,27 @@ func TestSandboxNativeRecipes(t *testing.T) {
 				if _, err := registry.LoadToolAuto("bash"); err != nil {
 					t.Fatal(err)
 				}
-				state := &conversationState{toolRegistry: registry, sandboxProfile: profile}
+				state := &engine.ConversationState{ToolRegistry: registry, SandboxProfile: profile}
 				t.Cleanup(func() { registry.Close(); profile.Close() })
 				return state
 			}
 			state := open()
-			startSandboxInit(state)
-			if out, code := callSandboxTool(t, context.Background(), state, sandboxPrepareTool, recipeArgs(t, recipe)); code != "" {
+			engine.StartSandboxInit(state)
+			if out, code := callSandboxTool(t, context.Background(), state, engine.SandboxPrepareTool, recipeArgs(t, recipe)); code != "" {
 				t.Fatalf("prepare: %s %s", code, out)
 			}
 			for _, link := range recipe.Prepare.Links {
 				if link.Directory {
 					continue
 				}
-				path, err := state.sandboxProfile.WS.StorageRoots().Resolve(state.sandboxProfile.Profile.Storage, link.Target)
+				path, err := state.SandboxProfile.WS.StorageRoots().Resolve(state.SandboxProfile.Profile.Storage, link.Target)
 				if err != nil {
 					t.Fatal(err)
 				}
-				if _, err := state.toolRegistry.LoadToolAuto("write_file"); err != nil {
+				if _, err := state.ToolRegistry.LoadToolAuto("write_file"); err != nil {
 					t.Fatal(err)
 				}
-				writer, _ := state.toolRegistry.Get("write_file")
+				writer, _ := state.ToolRegistry.Get("write_file")
 				if _, err := writer.Execute(context.Background(), tools.Args{"path": path, "content": ""}); err != nil {
 					t.Fatal(err)
 				}
@@ -216,7 +217,7 @@ func TestSandboxNativeRecipes(t *testing.T) {
 				}
 				ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 				defer cancel()
-				bash, _ := state.toolRegistry.Get("bash")
+				bash, _ := state.ToolRegistry.Get("bash")
 				out, err := bash.Execute(ctx, tools.Args{"command": command})
 				if err != nil {
 					t.Fatalf("%s\n%s\n%v", command, out, err)
@@ -247,20 +248,20 @@ func TestSandboxNativeRecipes(t *testing.T) {
 			git("commit", "-qm", "fixture")
 			for _, phase := range []string{"cold", "warm", "reopened", "new-worktree", "after-reset"} {
 				if phase == "reopened" {
-					state.toolRegistry.Close()
-					state.sandboxProfile.Close()
+					state.ToolRegistry.Close()
+					state.SandboxProfile.Close()
 					state = open()
 				}
 				if phase == "new-worktree" {
-					state.toolRegistry.Close()
-					state.sandboxProfile.Close()
+					state.ToolRegistry.Close()
+					state.SandboxProfile.Close()
 					other := filepath.Join(home, "worktree")
 					git("worktree", "add", "-q", "--detach", other, "HEAD")
 					t.Chdir(other)
 					state = open()
 				}
 				if phase == "after-reset" {
-					p := state.sandboxProfile
+					p := state.SandboxProfile
 					if err := p.WithExclusiveLease(func() error { return p.WS.StorageRoots().Clean(context.Background(), p.Profile.Storage, true) }); err != nil {
 						t.Fatal(err)
 					}

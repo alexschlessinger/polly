@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/engine"
 	"os"
 	"path/filepath"
 	"slices"
@@ -70,7 +71,7 @@ func TestHomeReadGrantsRespectDeniedSkillRoots(t *testing.T) {
 							privatePaths = []string{tc.denied}
 						}
 					}
-					got := homeReadGrants(config, []string{tc.candidate}, privatePaths...)
+					got := engine.HomeReadGrants(config, []string{tc.candidate}, privatePaths...)
 					var want []string
 					if tc.wantGrant {
 						want = []string{tc.candidate}
@@ -113,7 +114,7 @@ func TestHomeReadGrantsPreserveExplicitReadPaths(t *testing.T) {
 				} else {
 					privatePaths = []string{denied}
 				}
-				got := homeReadGrants(config, []string{root}, privatePaths...)
+				got := engine.HomeReadGrants(config, []string{root}, privatePaths...)
 				if !slices.Equal(got, []string{explicit}) {
 					t.Fatalf("homeReadGrants() = %v, want explicit spelling %q only", got, explicit)
 				}
@@ -149,7 +150,7 @@ func TestSandboxRegistryOptionsRespectDeniedSkillRoots(t *testing.T) {
 		t.Fatal(err)
 	}
 	skill, _ := catalog.Get("demo")
-	result := &skillCatalogResult{catalog: catalog}
+	result := &engine.SkillCatalogResult{Catalog: catalog}
 	alias := filepath.Join(home, "skill-alias")
 	if err := os.Symlink(root, alias); err != nil {
 		t.Fatal(err)
@@ -167,11 +168,11 @@ func TestSandboxRegistryOptionsRespectDeniedSkillRoots(t *testing.T) {
 						privatePaths = []string{denied}
 					}
 					skill.RootDir = candidate
-					_, probe, _, err := sandboxRegistryOptionsWithWarnings(config, nil, result, nil, privatePaths...)
+					_, probe, _, err := engine.SandboxRegistryOptionsWithWarnings(config, nil, result, nil, privatePaths...)
 					if err != nil {
 						t.Fatal(err)
 					}
-					if err := probe.wait(context.Background()); err != nil {
+					if err := probe.Wait(context.Background()); err != nil {
 						t.Fatal(err)
 					}
 					for _, path := range []string{root, alias} {

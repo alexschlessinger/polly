@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/engine"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
@@ -29,11 +30,11 @@ func TestRequestBudgetWithoutAWindow(t *testing.T) {
 func TestContextWindowForUndiscoverableProviders(t *testing.T) {
 	store := testOpenMemoryStore(t, nil)
 	session := testAcquireSession(t, store, "window-negative")
-	state := &conversationState{session: session}
+	state := &engine.ConversationState{Session: session}
 	ctx := context.Background()
 
 	// A custom client without metadata keeps the limit unknown.
-	if window := state.contextWindowFor(ctx, "ollama/llama3"); window != 0 {
+	if window := state.ContextWindowFor(ctx, "ollama/llama3"); window != 0 {
 		t.Fatalf("window = %d, want 0", window)
 	}
 }
@@ -49,13 +50,13 @@ func TestOpenPrefetchesModelMetadata(t *testing.T) {
 	}))
 	defer server.Close()
 	ctx := context.Background()
-	opener := &conversationOpener{
-		config:       &appconfig.Config{NoSkills: true, NoSandbox: true, BaseURL: server.URL},
-		llmClient:    llm.NewMultiPass(map[string]string{"openai": "key"}),
-		sessionStore: testOpenMemoryStore(t, nil),
-		cmd:          getCommand(),
+	opener := &engine.ConversationOpener{
+		Config:       &appconfig.Config{NoSkills: true, NoSandbox: true, BaseURL: server.URL},
+		LlmClient:    llm.NewMultiPass(map[string]string{"openai": "key"}),
+		SessionStore: testOpenMemoryStore(t, nil),
+		Cmd:          getCommand(),
 	}
-	state, err := opener.open(ctx, "prefetch", appconfig.Settings{Model: "openai/m"}, false)
+	state, err := opener.Open(ctx, "prefetch", appconfig.Settings{Model: "openai/m"}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -66,7 +67,7 @@ func TestOpenPrefetchesModelMetadata(t *testing.T) {
 		t.Fatal("open did not prefetch the model's metadata")
 	}
 	// The turn's lookup joins the prefetch or reads what it cached.
-	state.contextWindowFor(ctx, state.settings.Model)
+	state.ContextWindowFor(ctx, state.Settings.Model)
 	if n := calls.Load(); n != 1 {
 		t.Fatalf("metadata fetched %d times, want 1", n)
 	}

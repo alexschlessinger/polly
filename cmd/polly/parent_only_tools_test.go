@@ -1,6 +1,7 @@
 package main
 
 import (
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/engine"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnui"
 	"testing"
 
@@ -20,23 +21,23 @@ func TestParentOnlyHostToolsExcludedFromChildRegistry(t *testing.T) {
 	registry := tools.NewToolRegistry([]tools.Tool{&tools.Func{Name: "shared_tool"}}, tools.WithNativeTools(), tools.WithUnsafeNoSandbox())
 	t.Cleanup(func() { _ = registry.Close() })
 
-	state := &conversationState{
-		session:            session,
-		sessionStore:       store,
-		toolRegistry:       registry,
-		outputCapabilities: turnui.OutputCapabilities{Surface: turnui.OutputSurfaceManagedTUI},
+	state := &engine.ConversationState{
+		Session:            session,
+		SessionStore:       store,
+		ToolRegistry:       registry,
+		OutputCapabilities: turnui.OutputCapabilities{Surface: turnui.OutputSurfaceManagedTUI},
 	}
-	registerSessionTitleTool(state)
-	registerThemeTool(state)
-	registerAskUserTool(state)
-	startSandboxInit(state)
+	engine.RegisterSessionTitleTool(state)
+	engine.RegisterThemeTool(state)
+	engine.RegisterAskUserTool(state)
+	engine.StartSandboxInit(state)
 
 	parentOnly := []string{
-		sessionTitleToolName,
-		themeToolName,
-		sandboxTrialTool,
-		sandboxProposeTool,
-		sandboxPrepareTool,
+		engine.SessionTitleToolName,
+		engine.ThemeToolName,
+		engine.SandboxTrialTool,
+		engine.SandboxProposeTool,
+		engine.SandboxPrepareTool,
 	}
 	for _, name := range parentOnly {
 		tool, ok := registry.Get(name)
@@ -47,12 +48,12 @@ func TestParentOnlyHostToolsExcludedFromChildRegistry(t *testing.T) {
 			t.Fatalf("parent tool %s does not declare ParentOnly", name)
 		}
 	}
-	askTool, ok := registry.Get(askUserToolName)
+	askTool, ok := registry.Get(engine.AskUserToolName)
 	if !ok {
-		t.Fatalf("%s was not registered", askUserToolName)
+		t.Fatalf("%s was not registered", engine.AskUserToolName)
 	}
 	if tools.ParentOnly(askTool) {
-		t.Fatalf("%s must not declare ParentOnly", askUserToolName)
+		t.Fatalf("%s must not declare ParentOnly", engine.AskUserToolName)
 	}
 
 	for _, allow := range [][]string{nil, {"*"}, parentOnly} {
@@ -62,8 +63,8 @@ func TestParentOnlyHostToolsExcludedFromChildRegistry(t *testing.T) {
 				t.Errorf("ChildRegistry(allow=%v) inherited parent-only tool %s", allow, name)
 			}
 		}
-		if _, ok := child.Get(askUserToolName); !ok {
-			t.Errorf("ChildRegistry(allow=%v) dropped %s", allow, askUserToolName)
+		if _, ok := child.Get(engine.AskUserToolName); !ok {
+			t.Errorf("ChildRegistry(allow=%v) dropped %s", allow, engine.AskUserToolName)
 		}
 		_ = child.Close()
 	}

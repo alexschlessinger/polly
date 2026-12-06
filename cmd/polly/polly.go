@@ -6,7 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/backend"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/engine"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/host"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/lineui"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/tui"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnui"
 	"os"
 	"strings"
@@ -23,7 +27,7 @@ import (
 func getCommand() *cli.Command {
 	return appconfig.NewRootCommand(
 		runCommand,
-		benchCommand(),
+		tui.BenchCommand(),
 		embedCommand(),
 		paneCommand(),
 	)
@@ -76,9 +80,9 @@ func normalizeCommandArgs(args []string) []string {
 }
 
 type commandRunner struct {
-	conversationOpener
-	controlBackend *remoteBackend
-	shot           *loadedShotFixture
+	engine.ConversationOpener
+	controlBackend *backend.RemoteBackend
+	shot           *tui.LoadedShotFixture
 	ctx            context.Context
 	contextID      string
 	// autoContext marks a generated REPL context name (no -c given): its
@@ -93,7 +97,7 @@ type conversationInput struct {
 	attached []messages.ContentPart
 	// script drives a REPL run off-screen in place of a keyboard
 	// (--shot-script); nil for the interactive REPL.
-	script *headlessRun
+	script *tui.HeadlessRun
 }
 
 func newCommandRunner(ctx context.Context, cmd *cli.Command) (*commandRunner, error) {
@@ -105,14 +109,14 @@ func newCommandRunner(ctx context.Context, cmd *cli.Command) (*commandRunner, er
 	if config.UseLastContext {
 		contextID = ""
 	}
-	var shot *loadedShotFixture
+	var shot *tui.LoadedShotFixture
 	if config.ShotFixture != "" {
 		var err error
-		if shot, err = loadShotFixture(config); err != nil {
+		if shot, err = tui.LoadShotFixture(config); err != nil {
 			return nil, err
 		}
-		if shot.launch != "" {
-			contextID = shot.launch
+		if shot.Launch != "" {
+			contextID = shot.Launch
 		}
 	}
 
@@ -124,25 +128,25 @@ func newCommandRunner(ctx context.Context, cmd *cli.Command) (*commandRunner, er
 	// that never see a turn are discarded on exit.
 	autoContext := contextID == "" && wantsAutoREPLContext(config)
 
-	var backend *remoteBackend
-	var convBackend conversationBackend
+	var remote *backend.RemoteBackend
+	var convBackend engine.ConversationBackend
 	var sessionStore sessions.SessionStore
 	var err error
 	if config.Backend.Enabled() {
 		// Every session is the backend's, read over its socket.
-		if backend, err = newRemoteBackend(config); err != nil {
+		if remote, err = backend.NewRemoteBackend(config); err != nil {
 			return nil, err
 		}
-		convBackend = backend
-		sessionStore = backend.Store()
-	} else if sessionStore, err = setupSessionStore(config, contextID, autoContext); err != nil {
+		convBackend = remote
+		sessionStore = remote.Store()
+	} else if sessionStore, err = engine.SetupSessionStore(config, contextID, autoContext); err != nil {
 		return nil, fmt.Errorf("failed to create context store: %w", err)
 	}
 
 	closeStartup := func(err error) error {
-		err = closeAfterError(sessionStore, "context store", err)
-		if backend != nil {
-			err = closeAfterError(backend, "backend", err)
+		err = engine.CloseAfterError(sessionStore, "context store", err)
+		if remote != nil {
+			err = engine.CloseAfterError(remote, "backend", err)
 		}
 		return err
 	}
@@ -157,20 +161,20 @@ func newCommandRunner(ctx context.Context, cmd *cli.Command) (*commandRunner, er
 		}
 	}
 	if autoContext {
-		contextID, err = generateSessionName(ctx, sessionStore)
+		contextID, err = engine.GenerateSessionName(ctx, sessionStore)
 		if err != nil {
 			return nil, closeStartup(err)
 		}
 	}
-	if shot != nil && shot.fixture != nil {
-		if err := seedShotFixture(ctx, sessionStore, config, shot.fixture); err != nil {
+	if shot != nil && shot.Fixture != nil {
+		if err := tui.SeedShotFixture(ctx, sessionStore, config, shot.Fixture); err != nil {
 			return nil, closeStartup(err)
 		}
 	}
 
 	return &commandRunner{
-		conversationOpener: conversationOpener{config: config, llmClient: appconfig.NewLLMRouter(), sessionStore: sessionStore, cmd: cmd, backend: convBackend},
-		controlBackend:     backend,
+		ConversationOpener: engine.ConversationOpener{Config: config, LlmClient: appconfig.NewLLMRouter(), SessionStore: sessionStore, Cmd: cmd, Backend: convBackend},
+		controlBackend:     remote,
 		shot:               shot,
 		ctx:                ctx,
 		contextID:          contextID,
@@ -184,20 +188,20 @@ func newCommandRunner(ctx context.Context, cmd *cli.Command) (*commandRunner, er
 // process never reaches this; its turns run there, on that process's keys.
 // A run that opens the setup form is not judged: the form is where a
 // provider and key get chosen, and it refuses to apply a keyless provider.
-func (r *commandRunner) openNew(ctx context.Context, contextID string, autoContext bool) (*conversationState, error) {
-	state, err := r.conversationOpener.openNew(ctx, contextID, autoContext)
+func (r *commandRunner) openNew(ctx context.Context, contextID string, autoContext bool) (*engine.ConversationState, error) {
+	state, err := r.ConversationOpener.OpenNew(ctx, contextID, autoContext)
 	if err != nil {
 		return nil, err
 	}
-	if r.config.Setup || state.remote != nil {
+	if r.Config.Setup || state.Remote != nil {
 		// A backend's turns run on the backend's keys, which its worker
 		// checks as it is reached.
 		return state, nil
 	}
-	if err := appconfig.MissingKeyError(r.llmClient, state.settings.Model, r.config.BaseURL); err != nil {
+	if err := appconfig.MissingKeyError(r.LlmClient, state.Settings.Model, r.Config.BaseURL); err != nil {
 		return nil, errors.Join(err, state.Close())
 	}
-	if err := appconfig.LoginRequiredError(r.llmClient, state.settings.Model); err != nil {
+	if err := appconfig.LoginRequiredError(r.LlmClient, state.Settings.Model); err != nil {
 		return nil, errors.Join(err, state.Close())
 	}
 	return state, nil
@@ -208,7 +212,7 @@ func (r *commandRunner) openNew(ctx context.Context, contextID string, autoConte
 // conversation makes later, minus a context-management flag. Only those runs
 // get an auto-generated persistent context.
 func wantsAutoREPLContext(config *appconfig.Config) bool {
-	if needsFileStore(config, "") {
+	if engine.NeedsFileStore(config, "") {
 		return false
 	}
 	mode, err := selectConversationMode(config, host.HasStdinData())
@@ -217,28 +221,28 @@ func wantsAutoREPLContext(config *appconfig.Config) bool {
 
 func (r *commandRunner) Run() (retErr error) {
 	defer func() {
-		if err := r.sessionStore.Close(); err != nil {
+		if err := r.SessionStore.Close(); err != nil {
 			retErr = errors.Join(retErr, fmt.Errorf("close context store: %w", err))
 		}
-		if r.backend != nil {
-			retErr = errors.Join(retErr, r.backend.Close())
+		if r.Backend != nil {
+			retErr = errors.Join(retErr, r.Backend.Close())
 		}
 	}()
-	if op := r.config.Management; op != nil {
-		return r.runManagement(op, r.config.ManagementArg)
+	if op := r.Config.Management; op != nil {
+		return r.runManagement(op, r.Config.ManagementArg)
 	}
-	if b := r.config.Backend; b.Attach || b.Stop {
+	if b := r.Config.Backend; b.Attach || b.Stop {
 		return r.runAttachOrStop()
 	}
-	if err := appconfig.ValidateSandboxFlagCombination(r.cmd, r.config); err != nil {
+	if err := appconfig.ValidateSandboxFlagCombination(r.Cmd, r.Config); err != nil {
 		return err
 	}
 
 	// Auto-generated contexts are created silently inside initializeSession;
 	// the "Created new context" stderr notice would garble the TUI splash.
 	// A backend makes a named session with its first prompt.
-	if r.contextID != "" && !r.autoContext && r.backend == nil {
-		contextID, err := checkAndPromptForMissingContext(r.ctx, r.sessionStore, r.contextID)
+	if r.contextID != "" && !r.autoContext && r.Backend == nil {
+		contextID, err := engine.CheckAndPromptForMissingContext(r.ctx, r.SessionStore, r.contextID)
 		if err != nil {
 			return err
 		}
@@ -254,25 +258,25 @@ func (r *commandRunner) Run() (retErr error) {
 func (r *commandRunner) runManagement(op *appconfig.ManagementFlag, name string) error {
 	switch op.Name {
 	case "reset":
-		return handleResetContext(r.ctx, r.sessionStore, r.config, r.cmd, name)
+		return engine.HandleResetContext(r.ctx, r.SessionStore, r.Config, r.Cmd, name)
 	case "list":
-		return handleListContexts(r.ctx, r.sessionStore, r.cmd.Bool("flat"))
+		return engine.HandleListContexts(r.ctx, r.SessionStore, r.Cmd.Bool("flat"))
 	case "listskills":
-		return handleListSkills(r.config)
+		return engine.HandleListSkills(r.Config)
 	case "delete":
-		return handleDeleteContext(r.ctx, r.sessionStore, name)
+		return engine.HandleDeleteContext(r.ctx, r.SessionStore, name)
 	case "add":
-		return handleAddToContext(r.ctx, r.sessionStore, r.config, r.contextID)
+		return engine.HandleAddToContext(r.ctx, r.SessionStore, r.Config, r.contextID)
 	case "purge":
-		return handlePurgeAll(r.ctx, r.sessionStore)
+		return engine.HandlePurgeAll(r.ctx, r.SessionStore)
 	case "create":
-		return handleCreateContext(r.ctx, r.sessionStore, r.config, name)
+		return engine.HandleCreateContext(r.ctx, r.SessionStore, r.Config, name)
 	case "show":
-		return handleShowContext(r.ctx, r.sessionStore, name)
+		return engine.HandleShowContext(r.ctx, r.SessionStore, name)
 	case "export":
-		return handleExportContext(r.ctx, r.sessionStore, name, r.cmd.Bool("artifacts"))
+		return tui.HandleExportContext(r.ctx, r.SessionStore, name, r.Cmd.Bool("artifacts"))
 	case "login":
-		return appconfig.HandleLoginFlag(r.ctx, name, r.cmd.Bool("device"))
+		return appconfig.HandleLoginFlag(r.ctx, name, r.Cmd.Bool("device"))
 	case "logout":
 		return appconfig.HandleLogoutFlag(name)
 	default:
@@ -284,7 +288,7 @@ func (r *commandRunner) runManagement(op *appconfig.ManagementFlag, name string)
 // the worker that runs the session's turn, whatever its setup, and follows
 // that turn here, or stops it, as Ctrl-C in its own launch would.
 func (r *commandRunner) runAttachOrStop() error {
-	b := r.config.Backend
+	b := r.Config.Backend
 	name := b.AttachName
 	if b.Stop {
 		name = b.StopOf
@@ -306,11 +310,11 @@ func (r *commandRunner) runAttachOrStop() error {
 	signalCtx, cancel := host.SetupSignalHandling(ctx)
 	defer cancel()
 	if b.Stop {
-		return r.controlBackend.stopSession(ctx, name, os.Stdout)
+		return r.controlBackend.StopSession(ctx, name, os.Stdout)
 	}
-	line := newLineTurnUIWithCapabilities(r.config, nil, r.outputCapabilities)
-	line.interactive = true
-	return r.controlBackend.attachSession(signalCtx, r.config, name, line)
+	line := lineui.NewLineTurnUIWithCapabilities(r.Config, nil, r.OutputCapabilities)
+	line.Interactive = true
+	return r.controlBackend.AttachSession(signalCtx, r.Config, name, line)
 }
 
 func runCommand(ctx context.Context, cmd *cli.Command) error {
@@ -325,7 +329,7 @@ func runCommand(ctx context.Context, cmd *cli.Command) error {
 // runConversation runs the one-shot path, the interactive TUI, or a headless
 // shot run.
 func (r *commandRunner) runConversation() (retErr error) {
-	ctx, config := r.ctx, r.config
+	ctx, config := r.ctx, r.Config
 	input, err := resolveConversationInputWithShot(config, r.shot)
 	if err != nil {
 		return err
@@ -334,7 +338,7 @@ func (r *commandRunner) runConversation() (retErr error) {
 	// The frontend is fixed for the life of the run; resolve it once so the
 	// display contract and the REPL flavor cannot disagree. A shot run plays a
 	// script and writes PNGs, so it paints the managed TUI without a tty.
-	managedREPL := supportsManagedREPL() || input.script != nil
+	managedREPL := tui.SupportsManagedREPL() || input.script != nil
 	interactive := input.mode == turnui.ConversationModeREPL && input.script == nil
 	if config.Setup && !interactive {
 		return fmt.Errorf("--setup asks questions in the terminal: run polly --setup without a prompt or piped input, or pass --model, --effort, --theme and --sandbox or --nosandbox to save without them")
@@ -344,13 +348,13 @@ func (r *commandRunner) runConversation() (retErr error) {
 	// input is a script, and a form would swallow it, so an unconfigured run
 	// captures polly's defaults instead.
 	firstRun := !config.Setup && interactive && appconfig.FirstRunPending()
-	if (config.Setup || firstRun) && appconfig.SetupFlagsComplete(r.cmd) {
+	if (config.Setup || firstRun) && appconfig.SetupFlagsComplete(r.Cmd) {
 		// A command line naming every default is setup without a form:
 		// --setup saves it and exits, and a first run saves it and goes on.
 		if config.Setup {
-			return appconfig.SaveSetupFromFlags(config, r.llmClient, os.Stdout)
+			return appconfig.SaveSetupFromFlags(config, r.LlmClient, os.Stdout)
 		}
-		if err := appconfig.SaveSetupFromFlags(config, r.llmClient, os.Stderr); err != nil {
+		if err := appconfig.SaveSetupFromFlags(config, r.LlmClient, os.Stderr); err != nil {
 			return err
 		}
 	} else if (config.Setup || firstRun) && !managedREPL {
@@ -360,7 +364,7 @@ func (r *commandRunner) runConversation() (retErr error) {
 		if !host.TerminalFD(int(os.Stdin.Fd())) || !host.TerminalFD(int(os.Stdout.Fd())) {
 			return fmt.Errorf("setup asks questions in the terminal: run polly --setup in one, or pass --model, --effort, --theme and --sandbox or --nosandbox to save without them")
 		}
-		if err := appconfig.RunTextSetup(ctx, config, r.llmClient, os.Stdin, os.Stdout); err != nil {
+		if err := appconfig.RunTextSetup(ctx, config, r.LlmClient, os.Stdin, os.Stdout); err != nil {
 			return err
 		}
 	} else {
@@ -368,13 +372,13 @@ func (r *commandRunner) runConversation() (retErr error) {
 		// stands aside for it (see openNew).
 		config.Setup = config.Setup || firstRun
 	}
-	r.outputCapabilities = turnui.OutputCapabilitiesForRun(input.mode, managedREPL)
+	r.OutputCapabilities = turnui.OutputCapabilitiesForRun(input.mode, managedREPL)
 	if input.script != nil {
 		// The frame is laid out for the scripted size, so width-dependent
 		// display decisions follow it instead of an absent terminal.
-		r.outputCapabilities.Columns = input.script.width
+		r.OutputCapabilities.Columns = input.script.Width
 	}
-	r.displayContract = displayContractFor(r.outputCapabilities)
+	r.DisplayContract = engine.DisplayContractFor(r.OutputCapabilities)
 	// The theme is applied here, once: it rewrites the process-global color
 	// table every surface resolves through, and both frontends read it. A bad
 	// theme is a notice, never a startup failure.
@@ -386,7 +390,7 @@ func (r *commandRunner) runConversation() (retErr error) {
 
 	if input.mode == turnui.ConversationModeREPL && managedREPL {
 		// A backend session whose turn runs elsewhere opens to follow it.
-		r.followRunning = true
+		r.FollowRunning = true
 		// Each session's lease context parents that session's turns and ends
 		// the run when it is lost (see managedREPL.Run), so the run context
 		// carries signals only. The REPL owns the opened session from here:
@@ -396,14 +400,14 @@ func (r *commandRunner) runConversation() (retErr error) {
 		if err != nil {
 			return err
 		}
-		opener := &sessionOpener{
-			prepare: r.prepare,
-			open:    r.open,
-			newName: func(ctx context.Context) (string, error) {
-				return generateSessionName(ctx, r.sessionStore)
+		opener := &engine.SessionOpener{
+			Prepare: r.Prepare,
+			Open:    r.Open,
+			NewName: func(ctx context.Context) (string, error) {
+				return engine.GenerateSessionName(ctx, r.SessionStore)
 			},
 		}
-		return runManagedREPL(signalCtx, config, first, opener, input.script)
+		return tui.RunManagedREPL(signalCtx, config, first, opener, input.script)
 	}
 
 	state, err := r.openNew(ctx, r.contextID, r.autoContext)
@@ -419,23 +423,23 @@ func (r *commandRunner) runConversation() (retErr error) {
 	// The lease context is the direct parent so lease loss is observable
 	// synchronously by the agent and TUI; signal/caller cancellation is
 	// bridged into the same typed-cause context.
-	ctx, cancelRun := turnContext(signalCtx, state)
+	ctx, cancelRun := engine.TurnContext(signalCtx, state)
 	defer cancelRun()
 
 	switch input.mode {
 	case turnui.ConversationModeOneShot:
-		drainSandboxWarningsToWriter(os.Stderr, state)
-		defer drainSandboxWarningsToWriter(os.Stderr, state)
-		schema, err := loadSchemaFile(config.SchemaPath)
+		lineui.DrainSandboxWarningsToWriter(os.Stderr, state)
+		defer lineui.DrainSandboxWarningsToWriter(os.Stderr, state)
+		schema, err := engine.LoadSchemaFile(config.SchemaPath)
 		if err != nil {
 			return fmt.Errorf("failed to load schema: %w", err)
 		}
-		userMsg, err := buildMessageWithFiles(input.prompt, config.Files, input.attached...)
+		userMsg, err := engine.BuildMessageWithFiles(input.prompt, config.Files, input.attached...)
 		if err != nil {
 			return fmt.Errorf("error processing files: %w", err)
 		}
-		turnUI := newLineTurnUIWithCapabilities(config, bufio.NewReader(os.Stdin), state.outputCapabilities)
-		code, err := executeTurnWithUserMessage(ctx, config, state, userMsg, schema, nil, turnUI, false)
+		turnUI := lineui.NewLineTurnUIWithCapabilities(config, bufio.NewReader(os.Stdin), state.OutputCapabilities)
+		code, err := engine.ExecuteTurnWithUserMessage(ctx, config, state, userMsg, schema, nil, turnUI, false)
 		if err != nil {
 			return &turnui.ExitError{Code: code, Err: err}
 		}
@@ -446,7 +450,7 @@ func (r *commandRunner) runConversation() (retErr error) {
 		}
 		return nil
 	case turnui.ConversationModeREPL:
-		replErr := runFallbackREPL(ctx, config, state)
+		replErr := lineui.RunFallbackREPL(ctx, config, state, newFallbackCommands)
 		if r.autoContext {
 			if err := discardUnusedAutoContext(ctx, state); replErr == nil && err != nil {
 				replErr = err
@@ -458,17 +462,36 @@ func (r *commandRunner) runConversation() (retErr error) {
 	}
 }
 
+func newFallbackCommands(hooks lineui.FallbackCommandHooks) lineui.CommandSession {
+	commandCtx := tui.NewWriterReplCommandContext(hooks.Config, hooks.State, hooks.ErrWriter)
+	commandCtx.Ctx = hooks.Ctx
+	commandCtx.ReadInput = hooks.ReadInput
+	commandCtx.StorageWork = hooks.StorageWork
+	commandCtx.CompactConversation = hooks.CompactConversation
+	if hooks.RunUserMessageTurn != nil {
+		// A command's turn runs here, before the command returns, as the loop
+		// runs every turn; /sandbox-init's names its skill, which activates as
+		// it runs.
+		commandCtx.StartTurn = func(_ string, msg messages.ChatMessage) error {
+			return hooks.RunUserMessageTurn(func(turnCtx context.Context) (messages.ChatMessage, error) {
+				return tui.ActivateComposerSkills(turnCtx, hooks.State, msg)
+			})
+		}
+	}
+	return commandCtx
+}
+
 // discardUnusedAutoContext closes a generated context that never saw a turn,
 // so launch-and-quit REPL runs leave no durable session behind. SQLite session
 // close owns this retention transition: it atomically removes an unused auto
 // session while preserving one promoted to named via /rename. In particular,
 // there must be no follow-up store operation using the now-cancelled session
 // context.
-func discardUnusedAutoContext(ctx context.Context, state *conversationState) error {
-	if state.session == nil {
+func discardUnusedAutoContext(ctx context.Context, state *engine.ConversationState) error {
+	if state.Session == nil {
 		return nil
 	}
-	history, err := sessions.HistorySnapshot(ctx, state.session)
+	history, err := sessions.HistorySnapshot(ctx, state.Session)
 	if err != nil {
 		return fmt.Errorf("read generated context history: %w", err)
 	}
@@ -477,7 +500,7 @@ func discardUnusedAutoContext(ctx context.Context, state *conversationState) err
 			return nil
 		}
 	}
-	if err := state.session.Close(); err != nil {
+	if err := state.Session.Close(); err != nil {
 		return fmt.Errorf("close generated context: %w", err)
 	}
 	return nil
@@ -489,30 +512,30 @@ func discardUnusedAutoContext(ctx context.Context, state *conversationState) err
 // is selected for inspection when it is a descendant. A root another polly
 // holds is not opened; the result carries the store for a read-only tab. A
 // generated or unnamed context opens directly.
-func (r *commandRunner) openFirstWorkspace(ctx context.Context) (openResult, error) {
-	res := openResult{name: r.contextID, store: r.sessionStore}
-	reader, ok := r.sessionStore.(sessions.ViewStore)
+func (r *commandRunner) openFirstWorkspace(ctx context.Context) (tui.OpenResult, error) {
+	res := tui.OpenResult{Name: r.contextID, Store: r.SessionStore}
+	reader, ok := r.SessionStore.(sessions.ViewStore)
 	if ok && !r.autoContext && r.contextID != "" {
 		entry, err := sessiontree.ResolveWorkspace(ctx, reader, r.contextID)
 		if err != nil && !errors.Is(err, sessions.ErrSessionNotFound) {
-			return openResult{}, err
+			return tui.OpenResult{}, err
 		}
 		if entry != nil {
-			res.workspaceEntry = entry
-			res.name = entry.Root.Metadata.Name
+			res.WorkspaceEntry = entry
+			res.Name = entry.Root.Metadata.Name
 			// A backend's session holds no lease here: one whose turn runs
 			// elsewhere opens to follow that turn, not read-only.
-			if entry.Root.InUse && r.backend == nil {
+			if entry.Root.InUse && r.Backend == nil {
 				return res, nil
 			}
-			ctx = context.WithValue(ctx, childViewIdentityKey{}, entry.Root.ID)
+			ctx = context.WithValue(ctx, engine.ChildViewIdentityKey{}, entry.Root.ID)
 		}
 	}
-	state, err := r.openNew(ctx, res.name, r.autoContext)
+	state, err := r.openNew(ctx, res.Name, r.autoContext)
 	if err != nil {
-		return openResult{}, err
+		return tui.OpenResult{}, err
 	}
-	res.state = state
+	res.State = state
 	return res, nil
 }
 
@@ -538,7 +561,7 @@ func resolveConversationInput(config *appconfig.Config) (conversationInput, erro
 	return resolveConversationInputWithShot(config, nil)
 }
 
-func resolveConversationInputWithShot(config *appconfig.Config, shot *loadedShotFixture) (conversationInput, error) {
+func resolveConversationInputWithShot(config *appconfig.Config, shot *tui.LoadedShotFixture) (conversationInput, error) {
 	stdinAvailable := host.HasStdinData()
 	mode, err := selectConversationMode(config, stdinAvailable)
 	if err != nil {
@@ -560,7 +583,7 @@ func resolveConversationInputWithShot(config *appconfig.Config, shot *loadedShot
 		if input.prompt == "" {
 			input.prompt = piped
 		} else if piped != "" {
-			input.attached = []messages.ContentPart{pipedInputPart(piped)}
+			input.attached = []messages.ContentPart{engine.PipedInputPart(piped)}
 		}
 		return input, nil
 	case turnui.ConversationModeREPL:
@@ -568,16 +591,16 @@ func resolveConversationInputWithShot(config *appconfig.Config, shot *loadedShot
 		if config.ShotScript != "" {
 			// The script is the input, so nothing is read from stdin here:
 			// stdin may be the script itself.
-			width, height, err := parseHeadlessSize(config.ShotSize)
+			width, height, err := tui.ParseHeadlessSize(config.ShotSize)
 			if err != nil {
 				return conversationInput{}, err
 			}
-			var fixture *shotFixture
+			var fixture *tui.ShotFixture
 			var bus *replay.Bus
 			if shot != nil {
-				fixture, bus = shot.fixture, shot.bus
+				fixture, bus = shot.Fixture, shot.Bus
 			}
-			if input.script, err = loadHeadlessRun(config.ShotScript, width, height, fixture, bus); err != nil {
+			if input.script, err = tui.LoadHeadlessRun(config.ShotScript, width, height, fixture, bus); err != nil {
 				return conversationInput{}, err
 			}
 		}

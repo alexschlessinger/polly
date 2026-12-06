@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/engine"
 	"os"
 	"path/filepath"
 	"strings"
@@ -63,7 +64,7 @@ func TestRepositoryInstructionsScopeAndOrder(t *testing.T) {
 	writeRepositoryTestFile(t, filepath.Join(root, "sibling", "AGENTS.md"), "sibling-guidance")
 	t.Chdir(cwd)
 
-	got, warnings := loadRepositoryInstructions(nil, nil, nil)
+	got, warnings := engine.LoadRepositoryInstructions(nil, nil, nil)
 	if len(warnings) != 0 {
 		t.Fatal(warnings)
 	}
@@ -100,7 +101,7 @@ func TestRepositoryInstructionsNearestRootAndNonRepository(t *testing.T) {
 				writeRepositoryTestFile(t, filepath.Join(cwd, ".git"), "gitdir: elsewhere")
 			}
 			t.Chdir(cwd)
-			got, warnings := loadRepositoryInstructions(nil, nil, nil)
+			got, warnings := engine.LoadRepositoryInstructions(nil, nil, nil)
 			if len(warnings) != 0 || !strings.Contains(got, "current-guidance") || strings.Contains(got, "parent-guidance") {
 				t.Fatalf("instructions = %q, %v", got, warnings)
 			}
@@ -127,7 +128,7 @@ func TestRepositoryInstructionsEnforceReadPolicy(t *testing.T) {
 				}
 			}
 			t.Chdir(cwd)
-			got, warnings := loadRepositoryInstructions(testRepositoryReadPolicy(t, denied), nil, nil)
+			got, warnings := engine.LoadRepositoryInstructions(testRepositoryReadPolicy(t, denied), nil, nil)
 			if strings.Contains(got, "private-instructions") || len(warnings) != 1 || !strings.Contains(warnings[0], "blocked from reads") {
 				t.Fatalf("denied instructions = %q, %v", got, warnings)
 			}
@@ -147,7 +148,7 @@ func TestRepositoryInstructionsTolerateDeniedPathsWithoutInstructions(t *testing
 	// Denying the repository internals, or the working directory itself,
 	// must neither fail the turn nor hide the root's instructions.
 	for _, denied := range []string{filepath.Join(root, ".git"), cwd} {
-		got, warnings := loadRepositoryInstructions(testRepositoryReadPolicy(t, denied), nil, nil)
+		got, warnings := engine.LoadRepositoryInstructions(testRepositoryReadPolicy(t, denied), nil, nil)
 		if len(warnings) != 0 || !strings.Contains(got, "root-guidance") {
 			t.Fatalf("deny %s: instructions = %q, %v", denied, got, warnings)
 		}
@@ -158,7 +159,7 @@ func TestRepositoryInstructionsSkipInvalidFiles(t *testing.T) {
 	for _, tc := range []struct {
 		name, content, wantWarning string
 	}{
-		{"oversized", strings.Repeat("x", maxRepositoryInstructionBytes+1), "file exceeds"},
+		{"oversized", strings.Repeat("x", engine.MaxRepositoryInstructionBytes+1), "file exceeds"},
 		{"invalid UTF-8", "\xff", "UTF-8"},
 		{"binary", "hello\x00world", "NUL"},
 		{"directory", "", "directory"},
@@ -174,7 +175,7 @@ func TestRepositoryInstructionsSkipInvalidFiles(t *testing.T) {
 				writeRepositoryTestFile(t, path, tc.content)
 			}
 			t.Chdir(cwd)
-			got, warnings := loadRepositoryInstructions(nil, nil, nil)
+			got, warnings := engine.LoadRepositoryInstructions(nil, nil, nil)
 			if strings.Contains(got, "<file ") || len(warnings) != 1 || !strings.Contains(warnings[0], tc.wantWarning) || !strings.Contains(warnings[0], path) {
 				t.Fatalf("invalid instructions = %q, %v", got, warnings)
 			}
@@ -187,10 +188,10 @@ func TestRepositoryInstructionsBoundCombinedSize(t *testing.T) {
 	cwd := filepath.Join(root, "src", "feature")
 	writeRepositoryTestFile(t, filepath.Join(root, ".git"), "gitdir: elsewhere")
 	for _, dir := range []string{root, filepath.Dir(cwd), cwd} {
-		writeRepositoryTestFile(t, filepath.Join(dir, "AGENTS.md"), strings.Repeat("x", maxRepositoryInstructionBytes))
+		writeRepositoryTestFile(t, filepath.Join(dir, "AGENTS.md"), strings.Repeat("x", engine.MaxRepositoryInstructionBytes))
 	}
 	t.Chdir(cwd)
-	got, warnings := loadRepositoryInstructions(nil, nil, nil)
+	got, warnings := engine.LoadRepositoryInstructions(nil, nil, nil)
 	if strings.Count(got, "<file ") != 2 || len(warnings) != 1 || !strings.Contains(warnings[0], "bytes in total") || !strings.Contains(warnings[0], filepath.Join(cwd, "AGENTS.md")) {
 		t.Fatalf("oversized combined instructions: %d files, %v", strings.Count(got, "<file "), warnings)
 	}
@@ -199,7 +200,7 @@ func TestRepositoryInstructionsBoundCombinedSize(t *testing.T) {
 func TestRepositoryInstructionsListExtraReadDirs(t *testing.T) {
 	cwd := t.TempDir()
 	t.Chdir(cwd)
-	got, warnings := loadRepositoryInstructions(nil, []string{"/repos/alpha", "/repos/beta"}, nil)
+	got, warnings := engine.LoadRepositoryInstructions(nil, []string{"/repos/alpha", "/repos/beta"}, nil)
 	if len(warnings) != 0 {
 		t.Fatal(warnings)
 	}
@@ -214,7 +215,7 @@ func TestRepositoryInstructionsListExtraReadDirs(t *testing.T) {
 func TestRepositoryInstructionsListExtraWritablePaths(t *testing.T) {
 	cwd := t.TempDir()
 	t.Chdir(cwd)
-	got, warnings := loadRepositoryInstructions(nil, []string{"/repos/alpha"}, []string{"~/.cache/tool"})
+	got, warnings := engine.LoadRepositoryInstructions(nil, []string{"/repos/alpha"}, []string{"~/.cache/tool"})
 	if len(warnings) != 0 {
 		t.Fatal(warnings)
 	}
@@ -231,7 +232,7 @@ func TestRepositoryInstructionsEmptyExtraDirsUnchanged(t *testing.T) {
 	cwd := t.TempDir()
 	t.Chdir(cwd)
 	for _, dirs := range [][]string{nil, {}} {
-		got, warnings := loadRepositoryInstructions(nil, dirs, nil)
+		got, warnings := engine.LoadRepositoryInstructions(nil, dirs, nil)
 		if len(warnings) != 0 {
 			t.Fatal(warnings)
 		}
@@ -249,7 +250,7 @@ func TestComposeSessionContractsExtraReadDirs(t *testing.T) {
 	t.Chdir(t.TempDir())
 	store := testOpenMemoryStore(t, nil)
 	session := testAcquireSession(t, store, "extra-dirs")
-	state := &conversationState{session: session}
+	state := &engine.ConversationState{Session: session}
 	settings := &appconfig.Settings{}
 	ctx := context.Background()
 	request := func() []messages.ChatMessage {
@@ -258,7 +259,7 @@ func TestComposeSessionContractsExtraReadDirs(t *testing.T) {
 
 	compose := func(t *testing.T) []messages.ChatMessage {
 		t.Helper()
-		msgs, warnings, err := composeSessionContracts(ctx, state, settings, request())
+		msgs, warnings, err := engine.ComposeSessionContracts(ctx, state, settings, request())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -280,7 +281,7 @@ func TestComposeSessionContractsExtraReadDirs(t *testing.T) {
 
 	// A metadata change between two compositions — a mid-session /add-dir —
 	// shows up on the next call: the list is re-read per turn, never cached.
-	if err := updateMetadata(ctx, session, func(md *sessions.Metadata) {
+	if err := engine.UpdateMetadata(ctx, session, func(md *sessions.Metadata) {
 		md.ExtraReadDirs = []string{"/repos/alpha", "/repos/beta"}
 	}); err != nil {
 		t.Fatal(err)

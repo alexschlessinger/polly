@@ -1,6 +1,7 @@
 package main
 
 import (
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/engine"
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,7 +13,7 @@ func TestLoadSchemaFileRejectsInvalidSchema(t *testing.T) {
 	if err := os.WriteFile(path, []byte(`{"type":"made_up"}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	_, err := loadSchemaFile(path)
+	_, err := engine.LoadSchemaFile(path)
 	if err == nil {
 		t.Fatalf("expected error for unknown schema type")
 	}
@@ -26,7 +27,7 @@ func TestLoadSchemaFileAcceptsValidSchema(t *testing.T) {
 	if err := os.WriteFile(path, []byte(`{"type":"object","properties":{"a":{"type":"string"}}}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	s, err := loadSchemaFile(path)
+	s, err := engine.LoadSchemaFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}

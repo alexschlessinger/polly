@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/engine"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/host"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnui"
 	"net/http"
@@ -184,7 +185,7 @@ func TestTurnPersistencePreservesShutdownSignalCause(t *testing.T) {
 	ctx, cancel := context.WithCancelCause(context.Background())
 	cancel(&host.ShutdownSignal{Signal: os.Interrupt})
 
-	code, err := executeTurnWithUserMessage(ctx, &appconfig.Config{}, &conversationState{session: session},
+	code, err := engine.ExecuteTurnWithUserMessage(ctx, &appconfig.Config{}, &engine.ConversationState{Session: session},
 		messages.ChatMessage{Role: messages.MessageRoleUser, Content: "hello"}, nil, nil, nil, false)
 	if code != 1 {
 		t.Fatalf("turn exit code = %d, want hard-error code 1 before process mapping", code)

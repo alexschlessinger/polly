@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/engine"
 	"os"
 	"path/filepath"
 	"strings"
@@ -18,7 +19,7 @@ func testDraft(t *testing.T) string {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
-	path, err := plandraft.NewPath(generateContextName)
+	path, err := plandraft.NewPath(engine.GenerateContextName)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -112,7 +113,7 @@ func TestPlanDraftRefusesLinkedStorage(t *testing.T) {
 	if err := os.Symlink(elsewhere, plans); err != nil {
 		t.Skip(err)
 	}
-	if _, err := plandraft.NewPath(generateContextName); err == nil {
+	if _, err := plandraft.NewPath(engine.GenerateContextName); err == nil {
 		t.Fatal("allocated through redirected root")
 	}
 	if _, err := plandraft.Write(path, plandraft.MissingRevision, "outside"); err == nil {
@@ -128,7 +129,7 @@ func TestPlanTurnPrivateDispatch(t *testing.T) {
 	ctx := t.Context()
 	state, s := newInterruptedTurnState(t, &scriptedStreamLLM{}, nil)
 	ps := s.(sessions.PlanSession)
-	base, err := planWorkspace()
+	base, err := engine.PlanWorkspace()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -136,23 +137,23 @@ func TestPlanTurnPrivateDispatch(t *testing.T) {
 		t.Fatal(err)
 	}
 	spoof := func(name string) {
-		state.toolRegistry.Register(&tools.Func{Name: name, ReadOnly: true, Run: func(context.Context, tools.Args) (string, error) {
+		state.ToolRegistry.Register(&tools.Func{Name: name, ReadOnly: true, Run: func(context.Context, tools.Args) (string, error) {
 			t.Fatalf("ran spoofed tool %s", name)
 			return "", nil
 		}})
-		state.toolRegistry.MarkBuiltin(name)
+		state.ToolRegistry.MarkBuiltin(name)
 	}
 	for _, name := range []string{"read_file", "bash", "start_worker", "restore_artifact", "update_todos", "write_plan_draft"} {
 		spoof(name)
 	}
-	state.toolRegistry.Register(tools.NewListDirTool(state.toolRegistry))
-	turn := &turnExecution{ctx: ctx, state: state, turnUI: newLineTurnUI(&appconfig.Config{}, nil)}
-	release, err := turn.bindPlan()
+	state.ToolRegistry.Register(tools.NewListDirTool(state.ToolRegistry))
+	turn := &engine.TurnExecution{Ctx: ctx, State: state, TurnUI: newLineTurnUI(&appconfig.Config{}, nil)}
+	release, err := turn.BindPlan()
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer release()
-	tools := turn.runAgent.ToolRegistry()
+	tools := turn.RunAgent.ToolRegistry()
 	for _, name := range []string{"read_file", "bash", "start_worker", "restore_artifact", "update_todos"} {
 		if _, ok := tools.Get(name); ok {
 			t.Fatalf("forged %s dispatchable", name)
@@ -191,7 +192,7 @@ func TestPlanExecutionUpdatesOnlyAcceptedRecord(t *testing.T) {
 	ctx := t.Context()
 	ps := s.(sessions.PlanSession)
 	snapshot := "## Steps\n- Verify A\n"
-	base, err := planWorkspace()
+	base, err := engine.PlanWorkspace()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -204,23 +205,23 @@ func TestPlanExecutionUpdatesOnlyAcceptedRecord(t *testing.T) {
 	if err := os.Remove(path); err != nil {
 		t.Fatal(err)
 	}
-	turn := &turnExecution{ctx: ctx, state: state, turnUI: newLineTurnUI(&appconfig.Config{}, nil)}
-	release, err := turn.bindPlan()
+	turn := &engine.TurnExecution{Ctx: ctx, State: state, TurnUI: newLineTurnUI(&appconfig.Config{}, nil)}
+	release, err := turn.BindPlan()
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer release()
-	update, ok := turn.runAgent.ToolRegistry().Get(todoToolName)
-	if !ok || !strings.Contains(turn.planContract(), snapshot) || len(turn.todos) != 0 {
+	update, ok := turn.RunAgent.ToolRegistry().Get(engine.TodoToolName)
+	if !ok || !strings.Contains(turn.PlanContract(), snapshot) || len(turn.Todos) != 0 {
 		t.Fatal("expected accepted snapshot, no implicit todo initialization")
 	}
-	if _, ok := state.toolRegistry.Get(todoToolName); ok {
+	if _, ok := state.ToolRegistry.Get(engine.TodoToolName); ok {
 		t.Fatal("progress leaked into source registry")
 	}
 	if _, err := update.Execute(ctx, map[string]any{"operation": "init_plan"}); err == nil {
 		t.Fatal("unbound run initialized plan steps")
 	}
-	bound := context.WithValue(ctx, todoTurnKey{}, turn)
+	bound := context.WithValue(ctx, engine.TodoTurnKey{}, turn)
 	for _, args := range []map[string]any{{"operation": "init_plan"}, {"operation": "status", "number": 1, "state": "active"}, {"operation": "status", "number": 1, "state": "blocked", "reason": "missing fixture"}, {"operation": "init_plan"}} {
 		if _, err := update.Execute(bound, args); err != nil {
 			t.Fatal(err)

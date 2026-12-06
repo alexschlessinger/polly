@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/engine"
 	"strings"
 	"testing"
 
@@ -10,7 +11,7 @@ import (
 )
 
 func TestAuthorshipGuidanceNamesCurrentModel(t *testing.T) {
-	got := authorshipGuidance(&appconfig.Settings{Model: "anthropic/claude-fable-5.2"})
+	got := engine.AuthorshipGuidance(&appconfig.Settings{Model: "anthropic/claude-fable-5.2"})
 	want := "Co-authored-by: polly/claude-fable-5.2 <polly@pollytool>"
 	if !strings.Contains(got, want) {
 		t.Fatalf("guidance = %q, want %q", got, want)
@@ -26,7 +27,7 @@ func TestAuthorshipGuidanceUsesBareModelID(t *testing.T) {
 		{"openrouter/anthropic/claude-fable-5.2", "polly/claude-fable-5.2"},
 		{"claude-fable-5.2", "polly/claude-fable-5.2"},
 	} {
-		got := authorshipGuidance(&appconfig.Settings{Model: tc.model})
+		got := engine.AuthorshipGuidance(&appconfig.Settings{Model: tc.model})
 		if !strings.Contains(got, "Co-authored-by: "+tc.want+" <polly@pollytool>") {
 			t.Fatalf("model %q: guidance = %q", tc.model, got)
 		}
@@ -35,7 +36,7 @@ func TestAuthorshipGuidanceUsesBareModelID(t *testing.T) {
 
 func TestAuthorshipGuidanceWithoutModel(t *testing.T) {
 	for _, settings := range []*appconfig.Settings{nil, {}, {Model: "   "}} {
-		if got := authorshipGuidance(settings); got != "" {
+		if got := engine.AuthorshipGuidance(settings); got != "" {
 			t.Fatalf("guidance without a model = %q", got)
 		}
 	}
@@ -44,7 +45,7 @@ func TestAuthorshipGuidanceWithoutModel(t *testing.T) {
 // The model id is user-supplied state, so the trailer must stay one line and
 // keep its address brackets intact.
 func TestAuthorshipGuidanceKeepsTheTrailerOneLine(t *testing.T) {
-	got := authorshipGuidance(&appconfig.Settings{Model: "anthropic/claude\nfable<script>"})
+	got := engine.AuthorshipGuidance(&appconfig.Settings{Model: "anthropic/claude\nfable<script>"})
 	for _, line := range strings.Split(got, "\n") {
 		if !strings.HasPrefix(line, "Co-authored-by:") {
 			continue
@@ -61,11 +62,11 @@ func TestComposeSessionContractsCarryCommitAttribution(t *testing.T) {
 	t.Chdir(t.TempDir())
 	store := testOpenMemoryStore(t, nil)
 	session := testAcquireSession(t, store, "attribution")
-	state := &conversationState{session: session}
+	state := &engine.ConversationState{Session: session}
 	ctx := context.Background()
 	compose := func(settings *appconfig.Settings, msgs []messages.ChatMessage) string {
 		t.Helper()
-		got, warnings, err := composeSessionContracts(ctx, state, settings, msgs)
+		got, warnings, err := engine.ComposeSessionContracts(ctx, state, settings, msgs)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -87,14 +88,14 @@ func TestComposeSessionContractsCarryCommitAttribution(t *testing.T) {
 	settings := &appconfig.Settings{Model: "anthropic/claude-fable-5.2"}
 	trailer := "Co-authored-by: polly/claude-fable-5.2 <polly@pollytool>"
 	content := compose(settings, user)
-	if !strings.Contains(content, codingContract) || !strings.Contains(content, trailer) {
+	if !strings.Contains(content, engine.CodingContract) || !strings.Contains(content, trailer) {
 		t.Fatalf("default contract lacks the coding policy or attribution: %q", content)
 	}
 
 	// A custom persona replaces the coding policy but keeps attribution.
 	settings.SystemPrompt = "Translate everything into French."
 	content = compose(settings, persona(settings.SystemPrompt))
-	if strings.Contains(content, codingContract) || !strings.Contains(content, settings.SystemPrompt) || !strings.Contains(content, trailer) {
+	if strings.Contains(content, engine.CodingContract) || !strings.Contains(content, settings.SystemPrompt) || !strings.Contains(content, trailer) {
 		t.Fatalf("custom persona contract: %q", content)
 	}
 

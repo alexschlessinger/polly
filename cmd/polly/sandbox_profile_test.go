@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/engine"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -59,9 +60,9 @@ func writeFile(t *testing.T, path, content string) {
 
 func TestSandboxProfileAppliesAtStart(t *testing.T) {
 	home, ws := profileTestHome(t)
-	originalNewSandbox := newSandbox
-	newSandbox = func(sandbox.Config) (sandbox.Sandbox, error) { return passthroughSandbox{}, nil }
-	t.Cleanup(func() { newSandbox = originalNewSandbox })
+	originalNewSandbox := engine.NewSandbox
+	engine.NewSandbox = func(sandbox.Config) (sandbox.Sandbox, error) { return passthroughSandbox{}, nil }
+	t.Cleanup(func() { engine.NewSandbox = originalNewSandbox })
 	protos := filepath.Join(home, "src", "protos")
 	mkdirs(t, protos)
 	workspace, err := sandboxprofile.ResolveWorkspace(ws)
@@ -79,12 +80,12 @@ func TestSandboxProfileAppliesAtStart(t *testing.T) {
 	}
 	open := func(config *appconfig.Config) (*tools.ToolRegistry, *sandboxprofile.State, []string) {
 		t.Helper()
-		warnings := newBroadWritablePathWarner()
-		opts, probe, profile, err := sandboxRegistryOptionsWithWarnings(config, warnings, nil, nil)
+		warnings := engine.NewBroadWritablePathWarner()
+		opts, probe, profile, err := engine.SandboxRegistryOptionsWithWarnings(config, warnings, nil, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := probe.wait(context.Background()); err != nil {
+		if err := probe.Wait(context.Background()); err != nil {
 			t.Fatal(err)
 		}
 		registry := tools.NewToolRegistry(nil, opts...)
@@ -107,16 +108,16 @@ func TestSandboxProfileAppliesAtStart(t *testing.T) {
 	if len(notices) != 1 || !strings.Contains(notices[0], "sandbox profile item 2 (env PATH=@cache) not applied") {
 		t.Fatalf("notices = %q, want the refused item named", notices)
 	}
-	posture := currentSandboxPosture(config, &conversationState{toolRegistry: registry, sandboxProfile: profile})
-	if posture.profile != "profile: 1 item (2 not applied)" || !strings.Contains(posture.summaryLine(false), posture.profile) {
-		t.Fatalf("posture profile = %q, line %q", posture.profile, posture.summaryLine(false))
+	posture := engine.CurrentSandboxPosture(config, &engine.ConversationState{ToolRegistry: registry, SandboxProfile: profile})
+	if posture.Profile != "profile: 1 item (2 not applied)" || !strings.Contains(posture.SummaryLine(false), posture.Profile) {
+		t.Fatalf("posture profile = %q, line %q", posture.Profile, posture.SummaryLine(false))
 	}
 
 	registry, profile, notices = open(&appconfig.Config{SandboxPreset: "base", NoSandboxProfile: true})
 	if slices.Contains(reads(registry), protos) || len(notices) != 0 || profile.Summary() != "profile off" {
 		t.Fatalf("--nosandboxprofile: reads %v, notices %q, summary %q; want the profile left out quietly", reads(registry), notices, profile.Summary())
 	}
-	if _, _, profile, err := sandboxRegistryOptionsWithWarnings(&appconfig.Config{NoSandbox: true}, nil, nil, nil); err != nil || profile != nil {
+	if _, _, profile, err := engine.SandboxRegistryOptionsWithWarnings(&appconfig.Config{NoSandbox: true}, nil, nil, nil); err != nil || profile != nil {
 		t.Fatalf("--nosandbox: profile %+v, %v; want none", profile, err)
 	}
 }
@@ -149,11 +150,11 @@ func TestSandboxProfileUnderTheRealSandbox(t *testing.T) {
 	command := "mkdir -p '" + filepath.Dir(cacheFile) + "' && echo cached > '" + cacheFile + "' && cat '" + cacheFile + "' ~/src/protos/fixture.txt && echo \"$TOOL_CACHE\""
 	run := func(config *appconfig.Config) (string, error) {
 		t.Helper()
-		opts, probe, _, err := sandboxRegistryOptionsWithWarnings(config, nil, nil, nil)
+		opts, probe, _, err := engine.SandboxRegistryOptionsWithWarnings(config, nil, nil, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := probe.wait(context.Background()); err != nil {
+		if err := probe.Wait(context.Background()); err != nil {
 			t.Fatal(err)
 		}
 		registry := tools.NewToolRegistry(nil, opts...)

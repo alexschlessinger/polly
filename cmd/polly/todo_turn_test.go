@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/engine"
 	"slices"
 	"strings"
 	"testing"
@@ -37,7 +38,7 @@ func TestOrdinaryTodoAgentTurns(t *testing.T) {
 			if err != nil || len(history) != 1 || history[0].Content != "Ship a change" || history[0].Role != messages.MessageRoleUser {
 				return messages.ChatMessage{}, fmt.Errorf("user not persisted at first request: %+v, %w", history, err)
 			}
-			for _, required := range []string{todoToolName, "test_changes", llm.BuiltinReadTranscript} {
+			for _, required := range []string{engine.TodoToolName, "test_changes", llm.BuiltinReadTranscript} {
 				if !slices.ContainsFunc(req.Tools, func(tool tools.Tool) bool { return tool.GetName() == required }) {
 					return messages.ChatMessage{}, fmt.Errorf("missing %s", required)
 				}
@@ -58,15 +59,15 @@ func TestOrdinaryTodoAgentTurns(t *testing.T) {
 			if strings.Contains(contract, "Accepted Markdown:") {
 				return messages.ChatMessage{}, fmt.Errorf("accepted plan guidance on an ordinary turn: %s", contract)
 			}
-			name, args = todoToolName, `{"operation":"add","text":"Test the change"}`
+			name, args = engine.TodoToolName, `{"operation":"add","text":"Test the change"}`
 		case 2:
-			name, args = todoToolName, `{"operation":"rename","number":1,"text":"Verify round trip"}`
+			name, args = engine.TodoToolName, `{"operation":"rename","number":1,"text":"Verify round trip"}`
 		case 3:
-			name, args = todoToolName, `{"operation":"status","number":1,"state":"active"}`
+			name, args = engine.TodoToolName, `{"operation":"status","number":1,"state":"active"}`
 		case 4:
 			name, args = "test_changes", `{}`
 		case 5:
-			name, args = todoToolName, `{"operation":"status","number":1,"state":"done"}`
+			name, args = engine.TodoToolName, `{"operation":"status","number":1,"state":"done"}`
 		case 7:
 			if !strings.Contains(req.Messages[0].Content, `#1 [done] "Verify round trip"`) {
 				return messages.ChatMessage{}, fmt.Errorf("next turn lacks saved todo: %s", req.Messages[0].Content)
@@ -79,7 +80,7 @@ func TestOrdinaryTodoAgentTurns(t *testing.T) {
 	}}
 	checks := 0
 	state, s := newInterruptedTurnState(t, model, &tools.Func{Name: "test_changes", Run: func(callCtx context.Context, _ tools.Args) (string, error) {
-		if callCtx.Value(todoTurnKey{}) != nil {
+		if callCtx.Value(engine.TodoTurnKey{}) != nil {
 			return "", fmt.Errorf("todo authority leaked to another tool")
 		}
 		checks++
@@ -88,7 +89,7 @@ func TestOrdinaryTodoAgentTurns(t *testing.T) {
 	session = s
 	ui := &recordingTodoUI{}
 	for _, prompt := range []string{"Ship a change", "What was verified?"} {
-		code, err := executeTurnWithUserMessage(ctx, &appconfig.Config{}, state, messages.ChatMessage{Role: messages.MessageRoleUser, Content: prompt}, nil, nil, ui, false)
+		code, err := engine.ExecuteTurnWithUserMessage(ctx, &appconfig.Config{}, state, messages.ChatMessage{Role: messages.MessageRoleUser, Content: prompt}, nil, nil, ui, false)
 		if code != 0 || err != nil {
 			t.Fatalf("%q: code=%d err=%v", prompt, code, err)
 		}
@@ -104,8 +105,8 @@ func TestTodoBatchWithIndependentTool(t *testing.T) {
 		requests++
 		if requests == 1 {
 			return messages.ChatMessage{Role: messages.MessageRoleAssistant, StopReason: messages.StopReasonToolUse, ToolCalls: []messages.ChatMessageToolCall{
-				{ID: "a", Name: todoToolName, Arguments: `{"operation":"add","text":"Implement the change"}`},
-				{ID: "b", Name: todoToolName, Arguments: `{"operation":"add","text":"Verify the change"}`},
+				{ID: "a", Name: engine.TodoToolName, Arguments: `{"operation":"add","text":"Implement the change"}`},
+				{ID: "b", Name: engine.TodoToolName, Arguments: `{"operation":"add","text":"Verify the change"}`},
 				{ID: "c", Name: "inspect_config", Arguments: `{}`},
 			}}, nil
 		}
@@ -118,7 +119,7 @@ func TestTodoBatchWithIndependentTool(t *testing.T) {
 	}})
 	ui := &recordingTodoUI{}
 	ctx := t.Context()
-	code, err := executeTurnWithUserMessage(ctx, &appconfig.Config{}, state, messages.ChatMessage{Role: messages.MessageRoleUser, Content: "Add a tier"}, nil, nil, ui, false)
+	code, err := engine.ExecuteTurnWithUserMessage(ctx, &appconfig.Config{}, state, messages.ChatMessage{Role: messages.MessageRoleUser, Content: "Add a tier"}, nil, nil, ui, false)
 	if code != 0 || err != nil {
 		t.Fatalf("mixed batch: code=%d err=%v", code, err)
 	}
@@ -131,33 +132,33 @@ func TestTodoBatchWithIndependentTool(t *testing.T) {
 func TestTodoAuthorityAndValidation(t *testing.T) {
 	ctx := t.Context()
 	state, s := newInterruptedTurnState(t, &scriptedStreamLLM{}, nil)
-	turn := &turnExecution{ctx: ctx, state: state, turnUI: &recordingTodoUI{}}
-	release, err := turn.bindPlan()
+	turn := &engine.TurnExecution{Ctx: ctx, State: state, TurnUI: &recordingTodoUI{}}
+	release, err := turn.BindPlan()
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer release()
-	update, ok := turn.runAgent.ToolRegistry().Get(todoToolName)
+	update, ok := turn.RunAgent.ToolRegistry().Get(engine.TodoToolName)
 	if !ok {
 		t.Fatal("no session todo tool")
 	}
-	if _, ok := state.toolRegistry.Get(todoToolName); ok {
+	if _, ok := state.ToolRegistry.Get(engine.TodoToolName); ok {
 		t.Fatal("worker source contains todo tool")
 	}
 	other, _ := newInterruptedTurnState(t, &scriptedStreamLLM{}, nil)
-	otherTurn := &turnExecution{ctx: ctx, state: other, turnUI: &recordingTodoUI{}}
-	closeOther, err := otherTurn.bindPlan()
+	otherTurn := &engine.TurnExecution{Ctx: ctx, State: other, TurnUI: &recordingTodoUI{}}
+	closeOther, err := otherTurn.BindPlan()
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer closeOther()
 	add := map[string]any{"operation": "add", "text": "Forbidden"}
-	for _, wrong := range []context.Context{ctx, context.WithValue(ctx, todoTurnKey{}, otherTurn)} {
+	for _, wrong := range []context.Context{ctx, context.WithValue(ctx, engine.TodoTurnKey{}, otherTurn)} {
 		if _, err := update.Execute(wrong, add); err == nil {
 			t.Fatal("unbound or cross-session call succeeded")
 		}
 	}
-	bound := context.WithValue(ctx, todoTurnKey{}, turn)
+	bound := context.WithValue(ctx, engine.TodoTurnKey{}, turn)
 	for _, invalid := range []map[string]any{
 		{"operation": "init_plan"}, {"operation": "init_plan", "path": "/tmp/plan"}, {"operation": "add", "text": "Extra field", "number": 42}, {"operation": "add", "text": nil}, {"operation": "rename", "number": 1.5, "text": "Fraction"}, {"operation": "status", "number": 1, "state": "pending"}, {"operation": "status", "number": 1, "state": "blocked", "reason": 123},
 	} {
@@ -179,14 +180,14 @@ func TestTodoAuthorityAndValidation(t *testing.T) {
 
 func TestUnsupportedSessionGetsNoTodoContractOrTool(t *testing.T) {
 	state, s := newInterruptedTurnState(t, &scriptedStreamLLM{}, nil)
-	state.session = struct{ sessions.Session }{s}
-	turn := &turnExecution{ctx: t.Context(), state: state}
-	release, err := turn.bindPlan()
+	state.Session = struct{ sessions.Session }{s}
+	turn := &engine.TurnExecution{Ctx: t.Context(), State: state}
+	release, err := turn.BindPlan()
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer release()
-	if _, ok := turn.runAgent.ToolRegistry().Get(todoToolName); ok || turn.planContract() != "" {
+	if _, ok := turn.RunAgent.ToolRegistry().Get(engine.TodoToolName); ok || turn.PlanContract() != "" {
 		t.Fatal("unsupported session acquired the todo surface")
 	}
 }
@@ -197,7 +198,7 @@ func TestBoundedTodoChecklistPrefersOpenWork(t *testing.T) {
 		all = append(all, sessions.PlanTodo{Number: i, Text: strings.Repeat("終", 500), State: sessions.TodoDone})
 	}
 	all = append(all, sessions.PlanTodo{Number: 101, Text: "Run smoke test", Reason: "missing fixture\nnot policy", State: sessions.TodoBlocked, PlanStep: 2})
-	got := todoChecklist(all)
+	got := engine.TodoChecklist(all)
 	if len(got) > 6000 || !strings.Contains(got, `#101 [blocked] "Run smoke test" (plan step 2) — "missing fixture\nnot policy"`) || !strings.Contains(got, "77 more items") {
 		t.Fatalf("unexpected checklist (%d bytes): %s", len(got), got)
 	}
@@ -207,23 +208,23 @@ func TestListTodosPagesWithoutMutation(t *testing.T) {
 	state, s := newInterruptedTurnState(t, &scriptedStreamLLM{}, nil)
 	ctx := t.Context()
 	session := s.(sessions.TodoSession)
-	for i := 1; i <= todoPageSize+1; i++ {
+	for i := 1; i <= engine.TodoPageSize+1; i++ {
 		if err := session.AddTodo(ctx, fmt.Sprintf("Outcome %d", i)); err != nil {
 			t.Fatal(err)
 		}
 	}
 	ui := &recordingTodoUI{}
-	turn := &turnExecution{ctx: ctx, state: state, turnUI: ui}
-	release, err := turn.bindPlan()
+	turn := &engine.TurnExecution{Ctx: ctx, State: state, TurnUI: ui}
+	release, err := turn.BindPlan()
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer release()
-	if strings.Contains(turn.planContract(), "Outcome 25") {
+	if strings.Contains(turn.PlanContract(), "Outcome 25") {
 		t.Fatal("fixture item not hidden")
 	}
-	bound := context.WithValue(ctx, todoTurnKey{}, turn)
-	tool, _ := turn.runAgent.ToolRegistry().Get(todoToolName)
+	bound := context.WithValue(ctx, engine.TodoTurnKey{}, turn)
+	tool, _ := turn.RunAgent.ToolRegistry().Get(engine.TodoToolName)
 	for _, tc := range []struct {
 		args map[string]any
 		want string
@@ -237,7 +238,7 @@ func TestListTodosPagesWithoutMutation(t *testing.T) {
 		}
 	}
 	all, err := session.GetTodos(ctx)
-	if err != nil || !slices.Equal(all, turn.todos) || ui.todos != nil {
+	if err != nil || !slices.Equal(all, turn.Todos) || ui.todos != nil {
 		t.Fatalf("list mutated progress: %v %v", all, err)
 	}
 	release()
@@ -257,8 +258,8 @@ func TestUninitializedPlanStillChecksWorkspace(t *testing.T) {
 	if started, err := ps.AcceptPlan(ctx, sessions.PlanRevision(draft), draft); !started || err != nil {
 		t.Fatalf("accept=%v, %v", started, err)
 	}
-	turn := &turnExecution{ctx: ctx, state: state}
-	if release, err := turn.bindPlan(); err == nil {
+	turn := &engine.TurnExecution{Ctx: ctx, State: state}
+	if release, err := turn.BindPlan(); err == nil {
 		release()
 		t.Fatal("uninitialized plan ran in another workspace")
 	}

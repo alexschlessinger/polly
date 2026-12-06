@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/engine"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnui"
 	"strings"
 	"testing"
@@ -77,20 +78,20 @@ func TestContextMeterUsesLatestRequestAfterCompaction(t *testing.T) {
 			}}})
 			artifactStore := session.ArtifactStore()
 			model := &compactingContextLLM{omitFinalUsage: omitFinalUsage}
-			state := &conversationState{
-				session: session, artifactStore: artifactStore, toolRegistry: registry,
-				agent: llm.NewAgent(model, registry, llm.AgentConfig{ArtifactStore: artifactStore}),
+			state := &engine.ConversationState{
+				Session: session, ArtifactStore: artifactStore, ToolRegistry: registry,
+				Agent: llm.NewAgent(model, registry, llm.AgentConfig{ArtifactStore: artifactStore}),
 				// A persona keeps the coding defaults and any AGENTS.md out of
 				// the request; their size would otherwise decide when this
 				// fixture compacts.
-				settings: appconfig.Settings{Model: "test/model", MaxTokens: 128, MaxHistoryTokens: 30_000, SystemPrompt: "context meter"},
+				Settings: appconfig.Settings{Model: "test/model", MaxTokens: 128, MaxHistoryTokens: 30_000, SystemPrompt: "context meter"},
 			}
 			config := &appconfig.Config{}
 			var stdout, stderr bytes.Buffer
 			baseUI := newLineTurnUI(config, nil)
-			baseUI.writer, baseUI.errWriter = &stdout, &stderr
+			baseUI.Writer, baseUI.ErrWriter = &stdout, &stderr
 			ui := &contextUsageRecorder{TurnUI: baseUI}
-			code, err := executeTurnWithUserMessage(ctx, config, state, messages.ChatMessage{Role: messages.MessageRoleUser, Content: "continue"}, nil, nil, ui, false)
+			code, err := engine.ExecuteTurnWithUserMessage(ctx, config, state, messages.ChatMessage{Role: messages.MessageRoleUser, Content: "continue"}, nil, nil, ui, false)
 			if code != 0 || err != nil {
 				t.Fatalf("turn failed: code=%d err=%v", code, err)
 			}
@@ -132,13 +133,13 @@ func TestContextMeterShowsTheInputBudgetDuringTurn(t *testing.T) {
 			model := &metadataCompletionLLM{window: tc.window, captureCompletionLLM: captureCompletionLLM{response: messages.ChatMessage{Role: messages.MessageRoleAssistant, Content: "done", StopReason: messages.StopReasonEndTurn}}}
 			agent := llm.NewAgent(model, registry, llm.AgentConfig{})
 			defer agent.Close()
-			state := &conversationState{session: session, toolRegistry: registry, artifactStore: session.ArtifactStore(), agent: agent,
-				settings: appconfig.Settings{Model: "test/model", MaxTokens: 64000, AutoMaxContext: tc.auto, MaxHistoryTokens: tc.configured, SystemPrompt: "test"}}
+			state := &engine.ConversationState{Session: session, ToolRegistry: registry, ArtifactStore: session.ArtifactStore(), Agent: agent,
+				Settings: appconfig.Settings{Model: "test/model", MaxTokens: 64000, AutoMaxContext: tc.auto, MaxHistoryTokens: tc.configured, SystemPrompt: "test"}}
 			var stdout, stderr bytes.Buffer
 			base := newLineTurnUI(&appconfig.Config{}, nil)
-			base.writer, base.errWriter = &stdout, &stderr
+			base.Writer, base.ErrWriter = &stdout, &stderr
 			ui := &contextUsageRecorder{TurnUI: base}
-			code, err := executeTurnWithUserMessage(ctx, &appconfig.Config{}, state, messages.ChatMessage{Role: messages.MessageRoleUser, Content: "hello"}, nil, nil, ui, false)
+			code, err := engine.ExecuteTurnWithUserMessage(ctx, &appconfig.Config{}, state, messages.ChatMessage{Role: messages.MessageRoleUser, Content: "hello"}, nil, nil, ui, false)
 			if code != 0 || err != nil {
 				t.Fatalf("turn: %d %v", code, err)
 			}

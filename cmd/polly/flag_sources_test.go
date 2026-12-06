@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/engine"
 	"os"
 	"path/filepath"
 	"slices"
@@ -144,19 +145,19 @@ func TestEnvironmentDefaultsDoNotOverrideStoredSession(t *testing.T) {
 	if config.Launch.Model != "openai/from-env" || config.Launch.ThinkingEffort != "high" {
 		t.Fatalf("launch settings ignore the environment: %+v", config.Launch)
 	}
-	store, err := setupSessionStore(config, "stored", false)
+	store, err := engine.SetupSessionStore(config, "stored", false)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = store.Close() })
 	session := testAcquireSession(t, store, "stored")
-	if err := updateMetadata(context.Background(), session, func(md *sessions.Metadata) {
+	if err := engine.UpdateMetadata(context.Background(), session, func(md *sessions.Metadata) {
 		md.Model, md.ThinkingEffort = "anthropic/stored", "off"
 	}); err != nil {
 		t.Fatal(err)
 	}
-	opener := &conversationOpener{config: config, sessionStore: store, cmd: cmd}
-	_, settings, err := opener.prepare(context.Background(), "stored", notifyStderr)
+	opener := &engine.ConversationOpener{Config: config, SessionStore: store, Cmd: cmd}
+	_, settings, err := opener.Prepare(context.Background(), "stored", engine.NotifyStderr)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -164,15 +165,15 @@ func TestEnvironmentDefaultsDoNotOverrideStoredSession(t *testing.T) {
 		t.Fatalf("environment default overrode the stored session: %+v", settings)
 	}
 	md := &sessions.Metadata{Model: "anthropic/stored", ThinkingEffort: "off"}
-	applyFlagSettings(md, &settings, cmd)
+	engine.ApplyFlagSettings(md, &settings, cmd)
 	if md.Model != "anthropic/stored" || md.ThinkingEffort != "off" {
 		t.Fatalf("environment default reached metadata: %+v", md)
 	}
 
 	// The same values on the command line still override and persist.
 	config, cmd = parseEnvTestConfig(t, "--model", "openai/from-arg")
-	opener = &conversationOpener{config: config, sessionStore: store, cmd: cmd}
-	_, settings, err = opener.prepare(context.Background(), "stored", notifyStderr)
+	opener = &engine.ConversationOpener{Config: config, SessionStore: store, Cmd: cmd}
+	_, settings, err = opener.Prepare(context.Background(), "stored", engine.NotifyStderr)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -193,7 +194,7 @@ func openExtraReadDirSession(t *testing.T, args []string, stored []string, name 
 		setup(home)
 	}
 	config, cmd := parseEnvTestConfig(t, args...)
-	store, err := setupSessionStore(config, name, false)
+	store, err := engine.SetupSessionStore(config, name, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -205,7 +206,7 @@ func openExtraReadDirSession(t *testing.T, args []string, stored []string, name 
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := updateMetadata(context.Background(), session, func(md *sessions.Metadata) {
+		if err := engine.UpdateMetadata(context.Background(), session, func(md *sessions.Metadata) {
 			md.ExtraReadDirs = stored
 		}); err != nil {
 			_ = session.Close()
@@ -215,8 +216,8 @@ func openExtraReadDirSession(t *testing.T, args []string, stored []string, name 
 			t.Fatal(err)
 		}
 	}
-	opener := &conversationOpener{config: config, sessionStore: store, cmd: cmd}
-	_, err = opener.open(context.Background(), name, appconfig.Settings{}, false)
+	opener := &engine.ConversationOpener{Config: config, SessionStore: store, Cmd: cmd}
+	_, err = opener.Open(context.Background(), name, appconfig.Settings{}, false)
 	return store, err
 }
 

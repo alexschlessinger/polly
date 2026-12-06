@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/engine"
 	"io"
 	"os"
 	"path/filepath"
@@ -30,11 +31,11 @@ Use formatting guidance.
 		t.Fatalf("WriteFile() error = %v", err)
 	}
 
-	result, err := loadSkillCatalog(&appconfig.Config{NoSkills: true}, []string{root}, nil)
+	result, err := engine.LoadSkillCatalog(&appconfig.Config{NoSkills: true}, []string{root}, nil)
 	if err != nil {
 		t.Fatalf("loadSkillCatalog() error = %v", err)
 	}
-	if result.catalog != nil {
+	if result.Catalog != nil {
 		t.Fatal("loadSkillCatalog() should skip discovery when skills are disabled")
 	}
 }
@@ -42,7 +43,7 @@ Use formatting guidance.
 func TestHandleListSkillsReportsDisabled(t *testing.T) {
 	root := t.TempDir()
 	output := captureStdout(t, func() {
-		if err := handleListSkills(&appconfig.Config{
+		if err := engine.HandleListSkills(&appconfig.Config{
 			Launch:   appconfig.Settings{SkillDirs: []string{root}},
 			NoSkills: true,
 		}); err != nil {
@@ -68,7 +69,7 @@ func TestPersistActiveSkillsStoresMetadata(t *testing.T) {
 	session := testAcquireSession(t, store, "test")
 
 	registry := tools.NewToolRegistry(nil, tools.WithNativeTools(), tools.WithUnsafeNoSandbox())
-	skillRuntime, err := newSkillRuntime(catalog, registry)
+	skillRuntime, err := engine.NewSkillRuntime(catalog, registry)
 	if err != nil {
 		t.Fatalf("newSkillRuntime() error = %v", err)
 	}
@@ -77,7 +78,7 @@ func TestPersistActiveSkillsStoresMetadata(t *testing.T) {
 		t.Fatalf("Activate() error = %v", err)
 	}
 
-	if err := persistActiveSkills(context.Background(), session, skillRuntime, nil); err != nil {
+	if err := engine.PersistActiveSkills(context.Background(), session, skillRuntime, nil); err != nil {
 		t.Fatalf("persistActiveSkills() error = %v", err)
 	}
 
@@ -100,7 +101,7 @@ func TestRestoreActiveSkillsReloadsSkillTools(t *testing.T) {
 	}
 
 	registry := tools.NewToolRegistry(nil, tools.WithNativeTools(), tools.WithUnsafeNoSandbox())
-	skillRuntime, err := newSkillRuntime(catalog, registry)
+	skillRuntime, err := engine.NewSkillRuntime(catalog, registry)
 	if err != nil {
 		t.Fatalf("newSkillRuntime() error = %v", err)
 	}
@@ -108,7 +109,7 @@ func TestRestoreActiveSkillsReloadsSkillTools(t *testing.T) {
 	metadata := &sessions.Metadata{
 		ActiveSkills: []string{"formatter"},
 	}
-	if err := restoreActiveSkills(metadata, skillRuntime); err != nil {
+	if err := engine.RestoreActiveSkills(metadata, skillRuntime); err != nil {
 		t.Fatalf("restoreActiveSkills() error = %v", err)
 	}
 
@@ -123,21 +124,21 @@ func TestLoadSkillCatalogWithSkillFlag(t *testing.T) {
 	root := t.TempDir()
 	createSkillWithScript(t, root, "my-skill")
 
-	result, err := loadSkillCatalog(&appconfig.Config{
+	result, err := engine.LoadSkillCatalog(&appconfig.Config{
 		Skills: []string{filepath.Join(root, "my-skill")},
 	}, nil, nil)
 	if err != nil {
 		t.Fatalf("loadSkillCatalog() error = %v", err)
 	}
 
-	if result.catalog == nil {
+	if result.Catalog == nil {
 		t.Fatal("expected catalog to be non-nil")
 	}
-	if _, ok := result.catalog.Get("my-skill"); !ok {
+	if _, ok := result.Catalog.Get("my-skill"); !ok {
 		t.Fatal("expected my-skill in catalog")
 	}
-	if len(result.autoActivate) != 1 || result.autoActivate[0] != "my-skill" {
-		t.Fatalf("autoActivate = %v, want [my-skill]", result.autoActivate)
+	if len(result.AutoActivate) != 1 || result.AutoActivate[0] != "my-skill" {
+		t.Fatalf("autoActivate = %v, want [my-skill]", result.AutoActivate)
 	}
 }
 
@@ -148,24 +149,24 @@ func TestLoadSkillCatalogCombinesSkillDirAndSkill(t *testing.T) {
 	skillRoot := t.TempDir()
 	createSkillWithScript(t, skillRoot, "flag-skill")
 
-	result, err := loadSkillCatalog(&appconfig.Config{
+	result, err := engine.LoadSkillCatalog(&appconfig.Config{
 		Skills: []string{filepath.Join(skillRoot, "flag-skill")},
 	}, []string{dirRoot}, nil)
 	if err != nil {
 		t.Fatalf("loadSkillCatalog() error = %v", err)
 	}
 
-	if result.catalog == nil {
+	if result.Catalog == nil {
 		t.Fatal("expected catalog to be non-nil")
 	}
-	if _, ok := result.catalog.Get("dir-skill"); !ok {
+	if _, ok := result.Catalog.Get("dir-skill"); !ok {
 		t.Fatal("expected dir-skill from --skilldir")
 	}
-	if _, ok := result.catalog.Get("flag-skill"); !ok {
+	if _, ok := result.Catalog.Get("flag-skill"); !ok {
 		t.Fatal("expected flag-skill from --skill")
 	}
-	if len(result.autoActivate) != 1 || result.autoActivate[0] != "flag-skill" {
-		t.Fatalf("only --skill skills should be auto-activated, got %v", result.autoActivate)
+	if len(result.AutoActivate) != 1 || result.AutoActivate[0] != "flag-skill" {
+		t.Fatalf("only --skill skills should be auto-activated, got %v", result.AutoActivate)
 	}
 }
 
@@ -179,12 +180,12 @@ func TestAutoActivateSkills(t *testing.T) {
 	}
 
 	registry := tools.NewToolRegistry(nil, tools.WithNativeTools(), tools.WithUnsafeNoSandbox())
-	runtime, err := newSkillRuntime(catalog, registry)
+	runtime, err := engine.NewSkillRuntime(catalog, registry)
 	if err != nil {
 		t.Fatalf("newSkillRuntime() error = %v", err)
 	}
 
-	if err := autoActivateSkills([]string{"auto-skill"}, runtime); err != nil {
+	if err := engine.AutoActivateSkills([]string{"auto-skill"}, runtime); err != nil {
 		t.Fatalf("autoActivateSkills() error = %v", err)
 	}
 

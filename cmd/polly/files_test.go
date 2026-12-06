@@ -6,6 +6,8 @@ import (
 	"encoding/base64"
 	"fmt"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/engine"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/tui"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnui"
 	"image"
 	"image/color"
@@ -66,7 +68,7 @@ func TestReadFilePortableImagePassthrough(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			part, err := readFile(tc.path)
+			part, err := engine.ReadFile(tc.path)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -94,7 +96,7 @@ func TestReadFileNormalizesGIFAndBMPToPNG(t *testing.T) {
 		{name: "BMP", path: bmpPath, want: color.RGBA{G: 255, A: 255}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			part, err := readFile(tc.path)
+			part, err := engine.ReadFile(tc.path)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -121,7 +123,7 @@ func TestReadFileRejectsSVGImage(t *testing.T) {
 	if err := os.WriteFile(path, []byte(`<svg xmlns="http://www.w3.org/2000/svg" width="2" height="2"></svg>`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	part, err := readFile(path)
+	part, err := engine.ReadFile(path)
 	if err == nil || part != nil {
 		t.Fatalf("SVG read = %+v, %v; want unsupported-format error", part, err)
 	}
@@ -144,7 +146,7 @@ func TestReadFileRejectsOversizeFile(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	part, err := readFile(path)
+	part, err := engine.ReadFile(path)
 	if err == nil || part != nil || !strings.Contains(err.Error(), "file exceeds the 32 MiB limit") {
 		t.Fatalf("oversize local file = %+v, %v", part, err)
 	}
@@ -174,7 +176,7 @@ func TestFetchURLNormalizesRasterAndRejectsSVG(t *testing.T) {
 	}))
 	t.Cleanup(server.Close)
 
-	part, err := fetchURL(server.URL + "/animated.gif")
+	part, err := engine.FetchURL(server.URL + "/animated.gif")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -185,7 +187,7 @@ func TestFetchURLNormalizesRasterAndRejectsSVG(t *testing.T) {
 		t.Fatalf("fetched GIF format = %q, %v; want png", format, err)
 	}
 
-	part, err = fetchURL(server.URL + "/vector.svg")
+	part, err = engine.FetchURL(server.URL + "/vector.svg")
 	if err == nil || part != nil {
 		t.Fatalf("fetched SVG = %+v, %v; want unsupported-format error", part, err)
 	}
@@ -234,7 +236,7 @@ func TestFetchURLSniffsExtensionlessRasterAndRejectsOversize(t *testing.T) {
 		{name: "WebP", path: "/opaque-webp", wantMIME: "image/webp", wantData: webpData},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			part, err := fetchURL(server.URL + tc.path)
+			part, err := engine.FetchURL(server.URL + tc.path)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -245,7 +247,7 @@ func TestFetchURLSniffsExtensionlessRasterAndRejectsOversize(t *testing.T) {
 		})
 	}
 
-	part, err := fetchURL(server.URL + "/too-large")
+	part, err := engine.FetchURL(server.URL + "/too-large")
 	if err == nil || part != nil || !strings.Contains(err.Error(), "response exceeds the 32 MiB download limit") {
 		t.Fatalf("oversize response = %+v, %v", part, err)
 	}
@@ -253,20 +255,20 @@ func TestFetchURLSniffsExtensionlessRasterAndRejectsOversize(t *testing.T) {
 
 func TestOneShotRejectsSeventeenImagesBeforeModelCall(t *testing.T) {
 	dir := t.TempDir()
-	files := make([]string, 0, maxPromptAttachments+1)
-	for i := 0; i <= maxPromptAttachments; i++ {
+	files := make([]string, 0, tui.MaxPromptAttachments+1)
+	for i := 0; i <= tui.MaxPromptAttachments; i++ {
 		path := filepath.Join(dir, fmt.Sprintf("image-%02d.png", i))
 		writeImageFixture(t, path, 2, 2)
 		files = append(files, path)
 	}
-	msg, err := buildMessageWithFiles("inspect", files)
+	msg, err := engine.BuildMessageWithFiles("inspect", files)
 	if err != nil {
 		t.Fatal(err)
 	}
 	store := testOpenMemoryStore(t, nil)
 	session := testAcquireSession(t, store, "seventeen-one-shot")
-	state := &conversationState{session: session, artifactStore: session.ArtifactStore()}
-	_, err = executeTurnWithUserMessage(context.Background(), &appconfig.Config{}, state, msg, nil, nil, nil, false)
+	state := &engine.ConversationState{Session: session, ArtifactStore: session.ArtifactStore()}
+	_, err = engine.ExecuteTurnWithUserMessage(context.Background(), &appconfig.Config{}, state, msg, nil, nil, nil, false)
 	if err == nil || !strings.Contains(err.Error(), "portable maximum is 16") {
 		t.Fatalf("17-image one-shot error = %v", err)
 	}

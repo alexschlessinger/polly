@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/engine"
 	"io"
 	"reflect"
 	"strings"
@@ -44,10 +45,10 @@ func TestTurnValidatesEffectiveContextBeforePersist(t *testing.T) {
 			registry := tools.NewToolRegistry(nil, tools.WithNativeTools())
 			artifactStore := session.ArtifactStore()
 			model := &metadataCompletionLLM{window: tc.window, captureCompletionLLM: captureCompletionLLM{response: messages.ChatMessage{Role: messages.MessageRoleAssistant, Content: "done", StopReason: messages.StopReasonEndTurn}}}
-			state := &conversationState{
-				session: session, artifactStore: artifactStore, toolRegistry: registry,
-				agent:    llm.NewAgent(model, registry, llm.AgentConfig{ArtifactStore: artifactStore}),
-				settings: appconfig.Settings{Model: "test/model", MaxTokens: tc.maxTokens, MaxHistoryTokens: tc.budget, AutoMaxContext: tc.auto},
+			state := &engine.ConversationState{
+				Session: session, ArtifactStore: artifactStore, ToolRegistry: registry,
+				Agent:    llm.NewAgent(model, registry, llm.AgentConfig{ArtifactStore: artifactStore}),
+				Settings: appconfig.Settings{Model: "test/model", MaxTokens: tc.maxTokens, MaxHistoryTokens: tc.budget, AutoMaxContext: tc.auto},
 			}
 			user := messages.ChatMessage{Role: messages.MessageRoleUser, Content: tc.prompt}
 			if tc.image {
@@ -56,8 +57,8 @@ func TestTurnValidatesEffectiveContextBeforePersist(t *testing.T) {
 			config := &appconfig.Config{}
 			var stdout, stderr bytes.Buffer
 			ui := newLineTurnUI(config, nil)
-			ui.writer, ui.errWriter = &stdout, &stderr
-			code, err := executeTurnWithUserMessage(ctx, config, state, user, nil, nil, ui, false)
+			ui.Writer, ui.ErrWriter = &stdout, &stderr
+			code, err := engine.ExecuteTurnWithUserMessage(ctx, config, state, user, nil, nil, ui, false)
 			var limitErr *llm.ContextLimitError
 			if code != 1 || !errors.As(err, &limitErr) {
 				t.Fatalf("expected context rejection: code=%d err=%v", code, err)
@@ -87,10 +88,10 @@ func TestTurnProjectsOnceAndPersistsBeforeTheProviderCall(t *testing.T) {
 	registry := tools.NewToolRegistry(nil, tools.WithNativeTools())
 	reads := &countingArtifactStore{Store: session.ArtifactStore()}
 	model := &persistedInputLLM{session: session}
-	state := &conversationState{
-		session: session, artifactStore: session.ArtifactStore(), toolRegistry: registry,
-		agent:    llm.NewAgent(model, registry, llm.AgentConfig{ArtifactStore: reads}),
-		settings: appconfig.Settings{Model: "test/model", MaxTokens: 128, MaxHistoryTokens: 8_000},
+	state := &engine.ConversationState{
+		Session: session, ArtifactStore: session.ArtifactStore(), ToolRegistry: registry,
+		Agent:    llm.NewAgent(model, registry, llm.AgentConfig{ArtifactStore: reads}),
+		Settings: appconfig.Settings{Model: "test/model", MaxTokens: 128, MaxHistoryTokens: 8_000},
 	}
 	user := messages.ChatMessage{Role: messages.MessageRoleUser, Content: "inspect this", Parts: []messages.ContentPart{
 		{Type: "image_base64", ImageData: portablePNGBase64Size(t, 400), MimeType: "image/png"},
@@ -98,8 +99,8 @@ func TestTurnProjectsOnceAndPersistsBeforeTheProviderCall(t *testing.T) {
 	config := &appconfig.Config{}
 	var stdout, stderr bytes.Buffer
 	ui := newLineTurnUI(config, nil)
-	ui.writer, ui.errWriter = &stdout, &stderr
-	code, err := executeTurnWithUserMessage(ctx, config, state, user, nil, nil, ui, false)
+	ui.Writer, ui.ErrWriter = &stdout, &stderr
+	code, err := engine.ExecuteTurnWithUserMessage(ctx, config, state, user, nil, nil, ui, false)
 	if code != 0 || err != nil {
 		t.Fatalf("turn failed: code=%d err=%v", code, err)
 	}
@@ -109,7 +110,7 @@ func TestTurnProjectsOnceAndPersistsBeforeTheProviderCall(t *testing.T) {
 	if reads.opens != 1 {
 		t.Fatalf("the selected image was read %d times for one provider request", reads.opens)
 	}
-	if history := testSessionHistory(t, session); len(history) != 3 || history[0].Role != messages.MessageRoleUser || history[1].Content != "done" || !isTurnAuditOnly(history[2]) {
+	if history := testSessionHistory(t, session); len(history) != 3 || history[0].Role != messages.MessageRoleUser || history[1].Content != "done" || !engine.IsTurnAuditOnly(history[2]) {
 		t.Fatalf("history = %+v", history)
 	}
 }

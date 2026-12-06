@@ -2,6 +2,7 @@ package main
 
 import (
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/engine"
 	"os"
 	"path/filepath"
 	"slices"
@@ -72,7 +73,7 @@ func TestProjectSkillDiscoveryScopeAndPrecedence(t *testing.T) {
 	t.Chdir(cwd)
 
 	config := &appconfig.Config{}
-	result, err := loadSkillCatalog(config, nil, nil)
+	result, err := engine.LoadSkillCatalog(config, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -81,22 +82,22 @@ func TestProjectSkillDiscoveryScopeAndPrecedence(t *testing.T) {
 		"user-only": user, "root-only": project(root), "middle-only": project(middle), "local-only": project(cwd),
 		"theme-designer": user, "feature-workflow": project(root),
 	} {
-		assertDiscoveredSkill(t, result.catalog, name, dir)
+		assertDiscoveredSkill(t, result.Catalog, name, dir)
 	}
 	for _, name := range []string{"outside", "sibling", "descendant"} {
-		if _, ok := result.catalog.Get(name); ok {
+		if _, ok := result.Catalog.Get(name); ok {
 			t.Fatalf("discovered out-of-scope skill %q", name)
 		}
 	}
-	if _, ok := result.catalog.Get("simplify"); !ok {
+	if _, ok := result.Catalog.Get("simplify"); !ok {
 		t.Fatal("missing builtin fallback")
 	}
-	if len(result.autoActivate) != 0 || len(result.sources) != 0 || len(config.Launch.SkillDirs) != 0 {
+	if len(result.AutoActivate) != 0 || len(result.Sources) != 0 || len(config.Launch.SkillDirs) != 0 {
 		t.Fatalf("automatic discovery activated or persisted sources: %+v, %+v", result, config)
 	}
 	registry := tools.NewToolRegistry(nil, tools.WithNativeTools(), tools.WithUnsafeNoSandbox())
 	t.Cleanup(func() { registry.Close() })
-	runtime, err := newSkillRuntime(result.catalog, registry)
+	runtime, err := engine.NewSkillRuntime(result.Catalog, registry)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -121,12 +122,12 @@ func TestProjectSkillDiscoveryNearestRootAndNonRepository(t *testing.T) {
 				writeRepositoryTestFile(t, filepath.Join(cwd, ".git"), "gitdir: elsewhere")
 			}
 			t.Chdir(cwd)
-			result, err := loadSkillCatalog(&appconfig.Config{}, nil, nil)
+			result, err := engine.LoadSkillCatalog(&appconfig.Config{}, nil, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
-			assertDiscoveredSkill(t, result.catalog, "local-skill", filepath.Join(cwd, ".agents", "skills"))
-			if _, ok := result.catalog.Get("parent-skill"); ok {
+			assertDiscoveredSkill(t, result.Catalog, "local-skill", filepath.Join(cwd, ".agents", "skills"))
+			if _, ok := result.Catalog.Get("parent-skill"); ok {
 				t.Fatal("discovered skills above the project boundary")
 			}
 		})
@@ -165,27 +166,27 @@ func TestProjectSkillDiscoveryExplicitSources(t *testing.T) {
 		{name: "flag replaces persisted source", sources: []string{flagSource}, persisted: []string{"/missing/old-skill"}, wantRoot: source, wantAuto: []string{"shared"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			result, err := loadSkillCatalog(&appconfig.Config{Skills: tc.sources}, tc.dirs, tc.persisted)
+			result, err := engine.LoadSkillCatalog(&appconfig.Config{Skills: tc.sources}, tc.dirs, tc.persisted)
 			if err != nil {
 				t.Fatal(err)
 			}
-			assertDiscoveredSkill(t, result.catalog, "shared", tc.wantRoot)
+			assertDiscoveredSkill(t, result.Catalog, "shared", tc.wantRoot)
 			for _, name := range []string{"user-only", "project-only"} {
-				if _, ok := result.catalog.Get(name); ok != (len(tc.dirs) == 0) {
+				if _, ok := result.Catalog.Get(name); ok != (len(tc.dirs) == 0) {
 					t.Fatalf("default skill %q present = %v, explicit directories = %v", name, ok, tc.dirs)
 				}
 			}
-			if !slices.Equal(result.autoActivate, tc.wantAuto) {
-				t.Fatalf("autoActivate = %v, want %v", result.autoActivate, tc.wantAuto)
+			if !slices.Equal(result.AutoActivate, tc.wantAuto) {
+				t.Fatalf("autoActivate = %v, want %v", result.AutoActivate, tc.wantAuto)
 			}
 		})
 	}
 	other := t.TempDir()
 	createSkillWithScript(t, other, "shared")
-	if _, err := loadSkillCatalog(&appconfig.Config{}, []string{explicit, other}, nil); err == nil || !strings.Contains(err.Error(), "duplicate skill") {
+	if _, err := engine.LoadSkillCatalog(&appconfig.Config{}, []string{explicit, other}, nil); err == nil || !strings.Contains(err.Error(), "duplicate skill") {
 		t.Fatalf("duplicate explicit names error = %v", err)
 	}
-	if _, err := loadSkillCatalog(&appconfig.Config{}, []string{filepath.Join(cwd, "missing")}, nil); err == nil {
+	if _, err := engine.LoadSkillCatalog(&appconfig.Config{}, []string{filepath.Join(cwd, "missing")}, nil); err == nil {
 		t.Fatal("missing explicit directory should remain an error")
 	}
 }
@@ -195,13 +196,13 @@ func TestProjectSkillDiscoveryMissingDisabledAndList(t *testing.T) {
 	cwd := t.TempDir()
 	writeRepositoryTestFile(t, filepath.Join(cwd, ".git"), "gitdir: elsewhere")
 	t.Chdir(cwd)
-	if _, err := loadSkillCatalog(&appconfig.Config{}, nil, nil); err != nil {
+	if _, err := engine.LoadSkillCatalog(&appconfig.Config{}, nil, nil); err != nil {
 		t.Fatalf("absent project/user directories: %v", err)
 	}
 	project := filepath.Join(cwd, ".agents", "skills")
 	createSkillWithScript(t, project, "new-skill")
 	output := captureStdout(t, func() {
-		if err := handleListSkills(&appconfig.Config{}); err != nil {
+		if err := engine.HandleListSkills(&appconfig.Config{}); err != nil {
 			t.Fatal(err)
 		}
 	})
@@ -209,11 +210,11 @@ func TestProjectSkillDiscoveryMissingDisabledAndList(t *testing.T) {
 		t.Fatalf("--listskills did not rediscover project skill: %s", output)
 	}
 	writeRepositoryTestFile(t, filepath.Join(project, "broken", "SKILL.md"), "not a skill")
-	if _, err := loadSkillCatalog(&appconfig.Config{}, nil, nil); err == nil || !strings.Contains(err.Error(), "SKILL.md") {
+	if _, err := engine.LoadSkillCatalog(&appconfig.Config{}, nil, nil); err == nil || !strings.Contains(err.Error(), "SKILL.md") {
 		t.Fatalf("malformed project skill error = %v", err)
 	}
-	result, err := loadSkillCatalog(&appconfig.Config{NoSkills: true, Skills: []string{"/missing/skill"}}, nil, []string{"/missing/persisted"})
-	if err != nil || result.catalog != nil || len(result.autoActivate) != 0 || len(result.sources) != 0 {
+	result, err := engine.LoadSkillCatalog(&appconfig.Config{NoSkills: true, Skills: []string{"/missing/skill"}}, nil, []string{"/missing/persisted"})
+	if err != nil || result.Catalog != nil || len(result.AutoActivate) != 0 || len(result.Sources) != 0 {
 		t.Fatalf("--noskills must skip discovery and sources: %+v, %v", result, err)
 	}
 }
@@ -263,14 +264,14 @@ func TestProjectSkillDiscoveryHonorsMasks(t *testing.T) {
 				writeRepositoryTestFile(t, manifest, "invalid private content must not be parsed")
 			}
 			t.Chdir(cwd)
-			result, err := loadSkillCatalog(config, nil, nil, privatePaths...)
+			result, err := engine.LoadSkillCatalog(config, nil, nil, privatePaths...)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, ok := result.catalog.Get("hidden"); ok {
+			if _, ok := result.Catalog.Get("hidden"); ok {
 				t.Fatal("discovered masked project skill")
 			}
-			if _, ok := result.catalog.Get("visible"); ok != (target != "project" && target != "container") {
+			if _, ok := result.Catalog.Get("visible"); ok != (target != "project" && target != "container") {
 				t.Fatalf("visible sibling present = %v for mask %s", ok, target)
 			}
 		})
@@ -297,11 +298,11 @@ func TestProjectSkillDiscoveryHonorsExplicitGrants(t *testing.T) {
 		{"disabled sandbox", appconfig.Config{NoSandbox: true, DenyPaths: []string{cwd}}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			result, err := loadSkillCatalog(&tc.config, nil, nil)
+			result, err := engine.LoadSkillCatalog(&tc.config, nil, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, ok := result.catalog.Get("granted"); ok != tc.want {
+			if _, ok := result.Catalog.Get("granted"); ok != tc.want {
 				t.Fatalf("explicitly granted skill present = %v, want %v", ok, tc.want)
 			}
 		})
@@ -323,16 +324,16 @@ func TestProjectSkillDiscoveryRejectsExternalSymlink(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Chdir(cwd)
-	result, err := loadSkillCatalog(&appconfig.Config{NoSandbox: true}, nil, nil)
+	result, err := engine.LoadSkillCatalog(&appconfig.Config{NoSandbox: true}, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := result.catalog.Get("external-skill"); ok {
+	if _, ok := result.Catalog.Get("external-skill"); ok {
 		t.Fatal("automatically followed project skill symlink outside the project")
 	}
-	result, err = loadSkillCatalog(&appconfig.Config{NoSandbox: true}, []string{project}, nil)
+	result, err = engine.LoadSkillCatalog(&appconfig.Config{NoSandbox: true}, []string{project}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	assertDiscoveredSkill(t, result.catalog, "external-skill", external)
+	assertDiscoveredSkill(t, result.Catalog, "external-skill", external)
 }

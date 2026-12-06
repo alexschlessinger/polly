@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/engine"
 	"math/rand"
 	"strings"
 	"sync"
@@ -172,16 +173,16 @@ func TestLongSessionOnASmallLocalModel(t *testing.T) {
 			defer registry.Close()
 			agent := llm.NewAgent(model, registry, llm.AgentConfig{ArtifactStore: session.ArtifactStore()})
 			defer agent.Close()
-			state := &conversationState{session: session, artifactStore: session.ArtifactStore(), toolRegistry: registry, agent: agent,
-				settings: appconfig.Settings{Model: "local/coder", MaxTokens: 32_000, AutoMaxContext: true, MaxHistoryTokens: appconfig.DefaultContextBudget}}
+			state := &engine.ConversationState{Session: session, ArtifactStore: session.ArtifactStore(), ToolRegistry: registry, Agent: agent,
+				Settings: appconfig.Settings{Model: "local/coder", MaxTokens: 32_000, AutoMaxContext: true, MaxHistoryTokens: appconfig.DefaultContextBudget}}
 			var stdout, stderr bytes.Buffer
 			base := newLineTurnUI(&appconfig.Config{}, nil)
-			base.writer, base.errWriter = &stdout, &stderr
-			base.interactive = true
+			base.Writer, base.ErrWriter = &stdout, &stderr
+			base.Interactive = true
 			ui := &contextUsageRecorder{TurnUI: base}
 			for turn := 1; turn <= 20; turn++ {
 				prompt := messages.ChatMessage{Role: messages.MessageRoleUser, Content: fmt.Sprintf("Step %d: keep refactoring the parser.", turn)}
-				if code, err := executeTurnWithUserMessage(ctx, &appconfig.Config{}, state, prompt, nil, nil, ui, false); code != 0 || err != nil {
+				if code, err := engine.ExecuteTurnWithUserMessage(ctx, &appconfig.Config{}, state, prompt, nil, nil, ui, false); code != 0 || err != nil {
 					t.Fatalf("turn %d: code %d, %v", turn, code, err)
 				}
 			}

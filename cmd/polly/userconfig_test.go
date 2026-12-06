@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/engine"
 	"os"
 	"path/filepath"
 	"strings"
@@ -154,11 +155,11 @@ func TestSetupRunOpensWithoutAKey(t *testing.T) {
 	client := llm.NewMultiPass(map[string]string{})
 	open := func(setup bool) error {
 		store := testOpenMemoryStore(t, nil)
-		runner := &commandRunner{conversationOpener: conversationOpener{
-			config:       &appconfig.Config{Launch: appconfig.Settings{Model: "anthropic/claude-sonnet-4-6"}, NoSkills: true, NoSandbox: true, Setup: setup},
-			llmClient:    client,
-			sessionStore: store,
-			cmd:          getCommand(),
+		runner := &commandRunner{ConversationOpener: engine.ConversationOpener{
+			Config:       &appconfig.Config{Launch: appconfig.Settings{Model: "anthropic/claude-sonnet-4-6"}, NoSkills: true, NoSandbox: true, Setup: setup},
+			LlmClient:    client,
+			SessionStore: store,
+			Cmd:          getCommand(),
 		}}
 		state, err := runner.openNew(ctx, "", false)
 		if state != nil {

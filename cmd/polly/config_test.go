@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/engine"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnui"
 	"os"
 	"slices"
@@ -471,17 +472,17 @@ func runConfigValidationCommand(args ...string) error {
 }
 
 func TestDisplayContractFor(t *testing.T) {
-	if got := displayContractFor(turnui.OutputCapabilities{Surface: turnui.OutputSurfaceManagedTUI}); got != richTerminalDisplayContract {
+	if got := engine.DisplayContractFor(turnui.OutputCapabilities{Surface: turnui.OutputSurfaceManagedTUI}); got != engine.RichTerminalDisplayContract {
 		t.Fatalf("managed REPL contract = %q, want the TUI contract", got)
 	}
-	if got := displayContractFor(turnui.OutputCapabilities{Surface: turnui.OutputSurfaceLineANSI}); got != richTerminalDisplayContract {
+	if got := engine.DisplayContractFor(turnui.OutputCapabilities{Surface: turnui.OutputSurfaceLineANSI}); got != engine.RichTerminalDisplayContract {
 		t.Fatalf("ANSI line contract = %q, want the rich contract", got)
 	}
-	if got := displayContractFor(turnui.OutputCapabilities{Surface: turnui.OutputSurfaceLineRaw}); got != markdownDisplayContract {
+	if got := engine.DisplayContractFor(turnui.OutputCapabilities{Surface: turnui.OutputSurfaceLineRaw}); got != engine.MarkdownDisplayContract {
 		t.Fatalf("raw line contract = %q, want the Markdown-capable contract", got)
 	}
-	if strings.Contains(strings.ToLower(markdownDisplayContract), "do not use markdown") {
-		t.Fatalf("raw contract still forbids Markdown: %q", markdownDisplayContract)
+	if strings.Contains(strings.ToLower(engine.MarkdownDisplayContract), "do not use markdown") {
+		t.Fatalf("raw contract still forbids Markdown: %q", engine.MarkdownDisplayContract)
 	}
 }
 
@@ -492,31 +493,31 @@ func TestApplyDisplayContract(t *testing.T) {
 	user := messages.ChatMessage{Role: messages.MessageRoleUser, Content: "hi"}
 
 	// Persona present: the contract is appended to the same system message.
-	got := applyDisplayContract([]messages.ChatMessage{system("be a pirate"), user}, richTerminalDisplayContract)
-	if len(got) != 2 || got[0].Content != "be a pirate\n\n"+richTerminalDisplayContract {
+	got := engine.ApplyDisplayContract([]messages.ChatMessage{system("be a pirate"), user}, engine.RichTerminalDisplayContract)
+	if len(got) != 2 || got[0].Content != "be a pirate\n\n"+engine.RichTerminalDisplayContract {
 		t.Fatalf("persona merge = %+v", got)
 	}
 
 	// No system message: one is prepended holding only the contract.
-	got = applyDisplayContract([]messages.ChatMessage{user}, markdownDisplayContract)
-	if len(got) != 2 || got[0].Role != messages.MessageRoleSystem || got[0].Content != markdownDisplayContract || got[1].Content != "hi" {
+	got = engine.ApplyDisplayContract([]messages.ChatMessage{user}, engine.MarkdownDisplayContract)
+	if len(got) != 2 || got[0].Role != messages.MessageRoleSystem || got[0].Content != engine.MarkdownDisplayContract || got[1].Content != "hi" {
 		t.Fatalf("prepend = %+v", got)
 	}
 
 	// Empty contract: untouched.
 	in := []messages.ChatMessage{system("be a pirate"), user}
-	got = applyDisplayContract(in, "")
+	got = engine.ApplyDisplayContract(in, "")
 	if len(got) != 2 || got[0].Content != "be a pirate" {
 		t.Fatalf("empty contract mutated messages: %+v", got)
 	}
 }
 
 func TestSendTimeContractsAppendContextMechanics(t *testing.T) {
-	joined := sendTimeContracts(richTerminalDisplayContract)
-	if joined != richTerminalDisplayContract+"\n\n"+contextMechanicsContract {
+	joined := engine.SendTimeContracts(engine.RichTerminalDisplayContract)
+	if joined != engine.RichTerminalDisplayContract+"\n\n"+engine.ContextMechanicsContract {
 		t.Fatalf("joined contracts = %q", joined)
 	}
-	if got := sendTimeContracts(""); got != contextMechanicsContract {
+	if got := engine.SendTimeContracts(""); got != engine.ContextMechanicsContract {
 		t.Fatalf("empty display contract composition = %q", got)
 	}
 }

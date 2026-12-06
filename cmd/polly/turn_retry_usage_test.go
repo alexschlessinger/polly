@@ -2,6 +2,7 @@ package main
 
 import (
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/engine"
 	"testing"
 	"time"
 
@@ -190,13 +191,13 @@ func TestReconcileMembersAddsOnlyWhatLiveEventsMissed(t *testing.T) {
 func TestTurnCallbacksThroughputTracksModelCallWallTime(t *testing.T) {
 	now := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
 	agg := &turnfmt.Aggregate{Now: func() time.Time { return now }}
-	exec := &turnExecution{
-		config: &appconfig.Config{},
-		state:  &conversationState{},
-		turnUI: turnui.Noop{},
-		agg:    agg,
+	exec := &engine.TurnExecution{
+		Config: &appconfig.Config{},
+		State:  &engine.ConversationState{},
+		TurnUI: turnui.Noop{},
+		Agg:    agg,
 	}
-	cb := exec.callbacks()
+	cb := exec.Callbacks()
 
 	// Iteration 0: tool-call-only call (no text/reasoning chunks) with a 10s HTTP retry backoff.
 	cb.OnModelRequest(0, 0)
