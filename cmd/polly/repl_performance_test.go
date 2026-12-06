@@ -517,3 +517,33 @@ func BenchmarkModalHelpRepaint(b *testing.B) {
 		_ = m.text(24, 60)
 	}
 }
+
+func BenchmarkStreamingLongReplyFrame(b *testing.B) {
+	para := "Review **results** for `worker.go`: the task finished normally with verified invariants across all subsystems and edge cases.\n\n"
+	for _, sizeKB := range []int{10, 40, 80} {
+		b.Run(fmt.Sprintf("%dKiB", sizeKB), func(b *testing.B) {
+			repeats := (sizeKB * 1024) / len(para)
+			prefix := strings.Repeat(para, repeats)
+			m := newReplModel()
+			m.busy = true
+			m.state = turnfmt.StateStreaming
+			now := time.Now()
+			m.turnStarted = now
+			m.appendAssistant(prefix)
+			m.renderPendingMarkdownAt(now)
+			m.paintTranscriptViewport(120, 40, now)
+
+			b.ReportAllocs()
+			b.ResetTimer()
+			for i := 0; b.Loop(); i++ {
+				now = now.Add(50 * time.Millisecond)
+				m.appendAssistant(fmt.Sprintf("Chunk %d arrived. ", i))
+				if i%16 == 15 {
+					m.appendAssistant("\n\nNext section heading.\n\n")
+				}
+				m.renderPendingMarkdownAt(now)
+				m.paintTranscriptViewport(120, 40, now)
+			}
+		})
+	}
+}

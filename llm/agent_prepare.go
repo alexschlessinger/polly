@@ -221,7 +221,7 @@ func (r *agentRun) build(ctx context.Context, admitted []messages.ChatMessage) (
 	}
 	baseReq := r.loopReq
 	baseReq.Tools = list
-	msgs := contextViewWithExtra(r.msgs, r.projectionTools(viewTools), len(admitted)+1)
+	msgs := contextViewWithCache(r.msgs, r.projectionTools(viewTools), len(admitted)+1, &r.state.compaction)
 	if a.shouldFlattenDisabledTools(caps) {
 		msgs = FlattenToolHistory(msgs)
 	}

@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/alexschlessinger/pollytool/llm/internal/contract"
 	"github.com/alexschlessinger/pollytool/llm/internal/httpx"
 )
 
@@ -98,16 +99,35 @@ func (e *APIError) Retryable() bool {
 	return e.Code == 408 || e.Code == 409 || e.Code == 429 || e.Code >= 500 && e.Code < 600
 }
 
+func encodeGenerateRequest(req *GenerateContentRequest) (*bytes.Buffer, error) {
+	buf := httpx.GetWireBuffer(0)
+	if req.hasRawContents {
+		if err := contract.EncodeWithRawArray(buf, req.outerForWire(), "contents", req.rawContents, contract.RawArrayOmit); err != nil {
+			httpx.PutWireBuffer(buf)
+			return nil, err
+		}
+		return buf, nil
+	}
+	payload, err := req.MarshalJSON()
+	if err != nil {
+		httpx.PutWireBuffer(buf)
+		return nil, err
+	}
+	buf.Write(payload)
+	return buf, nil
+}
+
 // GenerateContent performs a non-streaming completion.
 func (c *Client) GenerateContent(ctx context.Context, model string, req *GenerateContentRequest) (*GenerateContentResponse, error) {
-	payload, err := req.MarshalJSON()
+	buf, err := encodeGenerateRequest(req)
 	if err != nil {
 		return nil, fmt.Errorf("gemini: encoding request: %w", err)
 	}
-	resp, err := c.post(ctx, modelPath(model)+":generateContent", payload)
+	resp, release, err := c.postPooled(ctx, modelPath(model)+":generateContent", buf)
 	if err != nil {
 		return nil, err
 	}
+	defer release()
 	defer resp.Body.Close()
 
 	out := &GenerateContentResponse{}
@@ -123,16 +143,17 @@ func (c *Client) GenerateContent(ctx context.Context, model string, req *Generat
 // error yield reports a transport, protocol, or mid-stream API failure.
 func (c *Client) GenerateContentStream(ctx context.Context, model string, req *GenerateContentRequest) iter.Seq2[*GenerateContentResponse, error] {
 	return func(yield func(*GenerateContentResponse, error) bool) {
-		payload, err := req.MarshalJSON()
+		buf, err := encodeGenerateRequest(req)
 		if err != nil {
 			yield(nil, fmt.Errorf("gemini: encoding request: %w", err))
 			return
 		}
-		resp, err := c.post(ctx, modelPath(model)+":streamGenerateContent?alt=sse", payload)
+		resp, release, err := c.postPooled(ctx, modelPath(model)+":streamGenerateContent?alt=sse", buf)
 		if err != nil {
 			yield(nil, err)
 			return
 		}
+		defer release()
 		defer resp.Body.Close()
 
 		// The API signals mid-stream failures as a bare JSON error envelope
@@ -185,6 +206,33 @@ func (c *Client) BatchEmbedContents(ctx context.Context, model string, requests 
 	}
 	httpx.DrainTail(resp.Body)
 	return out, nil
+}
+
+// postPooled sends a pooled JSON buffer with retries and returns the response
+// with its body still open along with a release hook for the pooled buffer.
+func (c *Client) postPooled(ctx context.Context, path string, buf *bytes.Buffer) (*http.Response, func(), error) {
+	payload := httpx.NewPooledPayload(buf)
+	contentLen := int64(len(payload.Bytes()))
+	retrier := httpx.Retrier{Client: c.httpClient, MaxRetries: c.maxRetries, Prefix: "gemini", ErrorFromResponse: errorFromResponse}
+	resp, err := retrier.Do(ctx, func() (*http.Request, error) {
+		bodyReader := payload.NewBody()
+		req, err := c.newRequest(ctx, http.MethodPost, path, bodyReader)
+		if err != nil {
+			_ = bodyReader.Close()
+			return nil, err
+		}
+		req.ContentLength = contentLen
+		req.GetBody = func() (io.ReadCloser, error) {
+			return payload.NewBody(), nil
+		}
+		req.Header.Set("Content-Type", "application/json")
+		return req, nil
+	})
+	if err != nil {
+		payload.Release()
+		return nil, nil, err
+	}
+	return resp, payload.Release, nil
 }
 
 // post sends an encoded JSON body with retries and returns the response with

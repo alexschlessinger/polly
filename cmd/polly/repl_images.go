@@ -1,9 +1,11 @@
 package main
 
 import (
+	"cmp"
 	"fmt"
 	"image"
 	"slices"
+	"time"
 
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/markdown"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/style"
@@ -19,17 +21,21 @@ import (
 // adjacent activity entries merge into one block, so both lists may hold
 // several IDs.
 type transcriptDisplayBlock struct {
-	key               string
-	text              string
-	cells             []ui.Cell // optional formatted streaming prefix
-	images            []style.Image
-	reasoningIDs      []int64
-	toolDisclosureIDs []int64
-	turnTrailerID     int64
-	activityTurn      uint64
-	chunks            []activityChunk
-	marks             []chunkMark // precomputed chunkMarks when hydrated from activityCache
-	currentActivity   bool        // the running turn's newest activity line
+	key                string
+	firstEntry         int // index in m.transcript, or -1 for masthead
+	lastEntry          int // exclusive end index in m.transcript, or -1 for masthead
+	text               string
+	cells              []ui.Cell // optional formatted streaming prefix
+	streamFrozenPrefix string    // tag-balanced, newline-terminated frozen prefix for incremental wrap
+	images             []style.Image
+	baseImages         []style.Image
+	reasoningIDs       []int64
+	toolDisclosureIDs  []int64
+	turnTrailerID      int64
+	activityTurn       uint64
+	chunks             []activityChunk
+	marks              []chunkMark // precomputed chunkMarks when hydrated from activityCache
+	currentActivity    bool        // the running turn's newest activity line
 	// activityFields are the chunk headers and activityLabels the words on
 	// them. Both count logical lines of text until the wrap pass turns them
 	// into display rows.
@@ -61,10 +67,50 @@ type transcriptImageSpan struct {
 	fitByRows  bool
 }
 
+const imageSourceRefreshInterval = 250 * time.Millisecond
+
+func (m *replModel) setTranscriptImageTracked(index int, hasImages bool) {
+	if hasImages {
+		if m.imageTranscriptEntries == nil {
+			m.imageTranscriptEntries = make(map[int]struct{})
+		}
+		m.imageTranscriptEntries[index] = struct{}{}
+	} else if m.imageTranscriptEntries != nil {
+		delete(m.imageTranscriptEntries, index)
+	}
+}
+
+func (m *replModel) trackToolDisclosureImages(id int64) {
+	if id == 0 {
+		return
+	}
+	if m.imageToolDisclosureIDs == nil {
+		m.imageToolDisclosureIDs = make(map[int64]struct{})
+	}
+	m.imageToolDisclosureIDs[id] = struct{}{}
+}
+
+// refreshTranscriptImageSourcesAt throttles filesystem stat checks during
+// high-frequency viewport paints while still reflecting regenerated files
+// promptly.
+func (m *replModel) refreshTranscriptImageSourcesAt(width int, now time.Time) bool {
+	if len(m.imageTranscriptEntries) == 0 && len(m.imageToolDisclosureIDs) == 0 {
+		return false
+	}
+	if !now.IsZero() && !m.lastImageRefresh.IsZero() && now.Sub(m.lastImageRefresh) < imageSourceRefreshInterval {
+		return false
+	}
+	m.lastImageRefresh = now
+	return m.refreshTranscriptImageSources(width)
+}
+
 // refreshTranscriptImageSources updates dimensions when a referenced file is
 // regenerated in place. This lets the transcript reflow its reserved slot
 // before the terminal protocol sees the new aspect ratio.
 func (m *replModel) refreshTranscriptImageSources(width int) bool {
+	if len(m.imageTranscriptEntries) == 0 && len(m.imageToolDisclosureIDs) == 0 {
+		return false
+	}
 	changed := false
 	refresh := func(list []style.Image) ([]style.Image, bool) {
 		updated := list
@@ -86,37 +132,61 @@ func (m *replModel) refreshTranscriptImageSources(width int) bool {
 		}
 		return updated, copied
 	}
-	// This runs inside transcriptRows, so it cannot measure display blocks
-	// (that would re-enter the layout); it re-anchors in per-entry space,
-	// which is exact only while no earlier activity entries have merged.
-	for transcriptIndex := range m.transcript {
-		updated, copied := refresh(m.transcript[transcriptIndex].images)
-		if copied {
-			oldCount, start := 0, 0
-			if !m.followBottom {
-				oldCount = m.entryVisualLineCount(transcriptIndex, width)
-				start = m.entryVisualStart(transcriptIndex, width)
+	// Visit only transcript entries known to hold images, in ascending order
+	// so re-anchoring behaves identically to a linear pass.
+	if len(m.imageTranscriptEntries) > 0 {
+		indices := make([]int, 0, len(m.imageTranscriptEntries))
+		for idx := range m.imageTranscriptEntries {
+			if idx < 0 || idx >= len(m.transcript) || len(m.transcript[idx].images) == 0 {
+				delete(m.imageTranscriptEntries, idx)
+				continue
 			}
-			// The one raw lane write: this runs inside transcriptRows, which
-			// invalidates on the returned flag, so the owner's invalidation
-			// would be redundant here.
-			m.transcript[transcriptIndex].images = updated
-			if !m.followBottom {
-				m.anchorForResizedEntry(start, oldCount, m.entryVisualLineCount(transcriptIndex, width))
+			indices = append(indices, idx)
+		}
+		if len(indices) > 1 {
+			slices.SortFunc(indices, cmp.Compare)
+		}
+		for _, transcriptIndex := range indices {
+			updated, copied := refresh(m.transcript[transcriptIndex].images)
+			if copied {
+				oldCount, start := 0, 0
+				if !m.followBottom {
+					oldCount = m.entryVisualLineCount(transcriptIndex, width)
+					start = m.entryVisualStart(transcriptIndex, width)
+				}
+				// The one raw lane write: this runs inside transcriptRows, which
+				// invalidates on the returned flag, so the owner's invalidation
+				// would be redundant here.
+				m.transcript[transcriptIndex].images = updated
+				if !m.followBottom {
+					m.anchorForResizedEntry(start, oldCount, m.entryVisualLineCount(transcriptIndex, width))
+				}
+				changed = true
 			}
-			changed = true
 		}
 	}
 	// Tool and Images disclosures project canonical sidecars into transient
-	// activity blocks. Keep those copies fresh so reopening either disclosure
-	// cannot resurrect stale dimensions or file versions.
-	for _, record := range m.toolDisclosures.all() {
+	// activity blocks. Keep only disclosures that carry inspection images fresh.
+	for id := range m.imageToolDisclosureIDs {
+		record := m.toolDisclosures.get(id)
+		if record == nil {
+			delete(m.imageToolDisclosureIDs, id)
+			continue
+		}
+		hasAny := false
 		for rowIndex := range record.rows {
+			if len(record.rows[rowIndex].inspectionImages) == 0 {
+				continue
+			}
+			hasAny = true
 			updated, copied := refresh(record.rows[rowIndex].inspectionImages)
 			if copied {
 				record.rows[rowIndex].inspectionImages = updated
 				changed = true
 			}
+		}
+		if !hasAny {
+			delete(m.imageToolDisclosureIDs, id)
 		}
 	}
 	return changed
@@ -234,9 +304,14 @@ func (m *replModel) visibleImagePlacements(v transcriptViewport) []termimg.Place
 	if !m.nativeImages || v.width < style.MinimumThumbnailCols {
 		return nil
 	}
+	startIdx, endIdx := m.visual.visibleBlockRange(v)
+	if startIdx >= endIdx {
+		return nil
+	}
 	var placements []termimg.Placement
-	rowOffset := 0
-	for _, block := range m.visual.blocks {
+	rowOffset := m.visual.blocks[startIdx].startRow
+	for i := startIdx; i < endIdx; i++ {
+		block := &m.visual.blocks[i]
 		for _, span := range block.imageSpans {
 			if span.imageIndex < 0 || span.imageIndex >= len(block.images) || span.rows <= 0 {
 				continue

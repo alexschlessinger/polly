@@ -62,3 +62,26 @@ func TestInvalidToolArgumentsReplayAsAnObject(t *testing.T) {
 		}
 	}
 }
+
+func TestReplayCacheTwoGenerationPromotion(t *testing.T) {
+	cache := &ReplayCache{}
+	// Fill curr near halfLimit, then rotate to prev and confirm hot entries promote instead of cliff-evicting.
+	hot := `{"hot":"` + strings.Repeat("h", 128) + `"}`
+	if got := string(cache.AnthropicInput(hot)); got != hot {
+		t.Fatalf("hot input = %s", got)
+	}
+	big := `{"pad":"` + strings.Repeat("x", replayCacheLimit/5) + `"}`
+	for i := range 3 {
+		_ = cache.AnthropicInput(big + strconv.Itoa(i))
+	}
+	if cache.bytes > replayCacheLimit {
+		t.Fatalf("cache.bytes = %d > %d", cache.bytes, replayCacheLimit)
+	}
+	// Access hot while it is in prev -> must promote to curr and survive the next rotation.
+	if got := string(cache.AnthropicInput(hot)); got != hot {
+		t.Fatalf("hot lookup after rotation = %s", got)
+	}
+	if _, ok := cache.curr[replayKey{kind: 'a', source: hot}]; !ok {
+		t.Fatal("expected hot entry to promote from prev into curr")
+	}
+}

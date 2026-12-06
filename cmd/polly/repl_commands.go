@@ -882,7 +882,7 @@ func contextDetails(ctx *replCommandContext) []string {
 	} else {
 		lines = append(lines, "input budget: unlimited", "")
 	}
-	history, err := s.GetHistory(opCtx)
+	history, err := sessions.HistorySnapshot(opCtx, s)
 	if err != nil {
 		return []string{fmt.Sprintf("context unavailable: %v", err)}
 	}

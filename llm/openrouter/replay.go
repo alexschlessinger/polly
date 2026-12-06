@@ -99,3 +99,62 @@ func Replay(msg messages.ChatMessage, endpoint, model string) (string, json.RawM
 	}
 	return ChatReplay(msg, endpoint, model)
 }
+
+// ReplayByteLen returns the byte length of the reasoning payload Replay would
+// emit for msg, avoiding string copies and JSON marshaling when a compact
+// json.RawMessage array is stored directly in metadata.
+func ReplayByteLen(msg messages.ChatMessage, endpoint, model string) int {
+	m := attributed(msg, endpoint, model)
+	if m == nil {
+		return 0
+	}
+	if n, ok := recordedArrayByteLen(m, "reasoning_items"); ok {
+		return n
+	}
+	if _, present := m["reasoning_details"]; present {
+		n, _ := recordedArrayByteLen(m, "reasoning_details")
+		return n
+	}
+	if _, present := m["reasoning_items"]; present {
+		return 0
+	}
+	return len(msg.Reasoning)
+}
+
+func recordedArrayByteLen(m map[string]any, key string) (int, bool) {
+	value, present := m[key]
+	if !present {
+		return 0, false
+	}
+	if raw, ok := value.(json.RawMessage); ok && len(raw) > 0 && raw[0] == '[' && !hasJSONWhitespace(raw) && json.Valid(raw) {
+		return len(raw), true
+	}
+	raw, err := json.Marshal(value)
+	if err != nil || len(raw) == 0 || raw[0] != '[' {
+		return 0, false
+	}
+	return len(raw), true
+}
+
+func hasJSONWhitespace(raw []byte) bool {
+	inStr, escaped := false, false
+	for _, b := range raw {
+		if inStr {
+			if escaped {
+				escaped = false
+			} else if b == '\\' {
+				escaped = true
+			} else if b == '"' {
+				inStr = false
+			}
+			continue
+		}
+		switch b {
+		case '"':
+			inStr = true
+		case ' ', '\t', '\r', '\n':
+			return true
+		}
+	}
+	return false
+}

@@ -2,7 +2,6 @@ package llm
 
 import (
 	"context"
-	"encoding/base64"
 	"fmt"
 	"net/http"
 	"os"
@@ -405,19 +404,9 @@ func splitHuggingFaceModel(model string) (string, string) {
 }
 
 // responsesReasoningTokens sizes the items the provider's replay helper
-// selected, without encoding their potentially large encrypted payloads. The
-// small fixed charges approximate JSON framing, as jsonLength does for metadata.
-func responsesReasoningTokens(items []openai.ResponseInputItem) int {
-	n := 0
-	for _, item := range items {
-		n += len(item.ID) + len(item.EncryptedContent) + 64
-		if item.Summary != nil {
-			for _, part := range *item.Summary {
-				n += len(part.Type) + len(part.Text) + 24
-			}
-		}
-	}
-	return estimatedJSONBytesTokens(n)
+// selected from their wire byte count.
+func responsesReasoningTokens(bytes int) int {
+	return estimatedJSONBytesTokens(bytes)
 }
 
 // codexLoginStore adapts *codex.Store to the provider-agnostic LoginStore contract.
@@ -482,7 +471,7 @@ func defaultProviderEntries(deps providerDeps) []providerEntry {
 					if strings.TrimSpace(target.BaseURL) != "" {
 						return 0
 					}
-					return responsesReasoningTokens(openai.ReplayReasoningItems(msg, target.Model))
+					return responsesReasoningTokens(openai.ReplayReasoningBytes(msg, target.Model))
 				},
 				embed: func(ctx context.Context, req *EmbeddingRequest, model, key string) (*EmbeddingResponse, error) {
 					return openai.Embed(ctx, req, model, key, openai.WithHTTPClient(httpClient))
@@ -502,11 +491,7 @@ func defaultProviderEntries(deps providerDeps) []providerEntry {
 				},
 				reasoningReplayKeys: []string{anthropic.ThinkingBlocksKey},
 				reasoningTokens: func(msg messages.ChatMessage, _ ModelTarget) int {
-					n := 0
-					for _, block := range anthropic.ReplayThinkingBlocks(msg) {
-						n += len(block.ThinkingText()) + len(block.Signature) + len(block.Data) + 48
-					}
-					return estimatedJSONBytesTokens(n)
+					return estimatedJSONBytesTokens(anthropic.ReplayThinkingBytes(msg))
 				},
 				new: func(apiKey, baseURL string) (LLM, error) {
 					return anthropic.NewProvider(apiKey, baseURL, anthropic.WithHTTPClient(httpClient)), nil
@@ -525,13 +510,7 @@ func defaultProviderEntries(deps providerDeps) []providerEntry {
 				},
 				reasoningReplayKeys: []string{gemini.ThoughtSignaturesKey},
 				reasoningTokens: func(msg messages.ChatMessage, _ ModelTarget) int {
-					n := 0
-					for _, call := range msg.ToolCalls {
-						if signature := gemini.ReplayThoughtSignature(msg, call.ID); len(signature) > 0 {
-							n += base64.StdEncoding.EncodedLen(len(signature)) + 24
-						}
-					}
-					return estimatedJSONBytesTokens(n)
+					return estimatedJSONBytesTokens(gemini.ReplayThoughtSignatureBytes(msg))
 				},
 				new: func(apiKey, baseURL string) (LLM, error) {
 					return gemini.NewProvider(apiKey, baseURL, gemini.WithHTTPClient(httpClient))
@@ -620,11 +599,11 @@ func defaultProviderEntries(deps providerDeps) []providerEntry {
 				reasoningTokens: func(msg messages.ChatMessage, target ModelTarget) int {
 					// OpenRouter replays exactly what openrouter.Replay returns, in place
 					// of the reasoning the message holds.
-					plain, details := openrouter.Replay(msg, openrouter.Endpoint(target.BaseURL), target.Model)
-					if details != nil {
-						return estimatedStringTokens(string(details))
+					n := openrouter.ReplayByteLen(msg, openrouter.Endpoint(target.BaseURL), target.Model)
+					if n <= 0 {
+						return 0
 					}
-					return estimatedStringTokens(plain)
+					return (n + 3) / 4
 				},
 			},
 		},
@@ -658,7 +637,7 @@ func defaultProviderEntries(deps providerDeps) []providerEntry {
 				openLoginStore:      func(path string) LoginStore { return codexLoginStore{codex.NewStore(path)} },
 				reasoningReplayKeys: []string{openai.ResponsesReasoningItemsKey},
 				reasoningTokens: func(msg messages.ChatMessage, target ModelTarget) int {
-					return responsesReasoningTokens(codex.ReplayReasoningItems(msg, target.Model))
+					return responsesReasoningTokens(codex.ReplayReasoningBytes(msg, target.Model))
 				},
 			},
 		},

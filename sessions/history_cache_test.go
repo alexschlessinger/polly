@@ -144,6 +144,90 @@ func TestHistoryCacheConcurrentAppendAndRead(t *testing.T) {
 	}
 }
 
+func TestHistorySnapshotZeroCloneAndClipSafety(t *testing.T) {
+	ctx := context.Background()
+	store, _ := openTestStore(t, ModeMemory, nil, 0)
+	session := acquireNamed(t, store, "snapshot-cache")
+
+	if err := session.AddMessages(ctx, []messages.ChatMessage{
+		{Role: messages.MessageRoleUser, Content: "first", Metadata: map[string]any{"n": 1}},
+		{Role: messages.MessageRoleAssistant, Content: "second"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	snap1, err := HistorySnapshot(ctx, session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(snap1) != 2 || snap1[0].Content != "first" || snap1[1].Content != "second" {
+		t.Fatalf("snap1 = %+v", snap1)
+	}
+	if cap(snap1) != len(snap1) {
+		t.Fatalf("HistorySnapshot returned unclipped slice: len=%d cap=%d", len(snap1), cap(snap1))
+	}
+
+	// Warm hit returns the shared immutable backing slice without deep-cloning.
+	snap2, err := HistorySnapshot(ctx, session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if &snap2[0] != &snap1[0] {
+		t.Fatal("warm HistorySnapshot re-allocated instead of sharing cached slice")
+	}
+
+	// Appending to the clipped snapshot must allocate a new backing array and
+	// never corrupt the session cache or subsequent appends.
+	extended := append(snap2, messages.ChatMessage{Role: messages.MessageRoleUser, Content: "local-only"})
+	if err := session.AddMessage(ctx, messages.ChatMessage{Role: messages.MessageRoleUser, Content: "persisted-third"}); err != nil {
+		t.Fatal(err)
+	}
+	if extended[2].Content != "local-only" {
+		t.Fatalf("session append clobbered extended snapshot: %+v", extended[2])
+	}
+	snap3, err := HistorySnapshot(ctx, session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(snap3) != 3 || snap3[2].Content != "persisted-third" {
+		t.Fatalf("snap3 = %+v", snap3)
+	}
+
+	// Concurrent snapshot reads and appends must remain race-free.
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		for i := range 30 {
+			if err := session.AddMessage(ctx, messages.ChatMessage{
+				Role:     messages.MessageRoleUser,
+				Content:  "concurrent",
+				Metadata: map[string]any{"i": i},
+			}); err != nil {
+				t.Errorf("AddMessage: %v", err)
+				return
+			}
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		prev := len(snap3)
+		for range 60 {
+			h, err := HistorySnapshot(ctx, session)
+			if err != nil {
+				t.Errorf("HistorySnapshot: %v", err)
+				return
+			}
+			if len(h) < prev || cap(h) != len(h) {
+				t.Errorf("invalid snapshot: len=%d cap=%d prev=%d", len(h), cap(h), prev)
+				return
+			}
+			prev = len(h)
+		}
+	}()
+	wg.Wait()
+}
+
 func BenchmarkGetHistoryAfterWrites(b *testing.B) {
 	ctx := context.Background()
 	store, err := OpenStore(StoreConfig{Mode: ModeMemory})

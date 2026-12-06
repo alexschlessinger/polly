@@ -56,15 +56,15 @@ func TestInlineSweepTracksChunksAtWork(t *testing.T) {
 		t.Fatal("the view did not expand")
 	}
 	check(true, true, 1)
-	rows := make([][]ui.Cell, len(m.visual.rows))
+	rows := make([][]ui.Cell, len(m.visual.viewportRows))
 	for i := range rows {
-		rows[i] = slices.Clone(m.visual.rows[i])
+		rows[i] = slices.Clone(m.visual.viewportRows[i])
 	}
 	placements := append([]disclosurePlacement(nil), m.disclosurePlacements[turnfmt.ActivityAll]...)
 	at := m.affordances.sweepAt
 	r.affordanceW.tick(screen, at.Add(time.Second))
 	r.affordanceW.tick(screen, at.Add(1200*time.Millisecond))
-	if !reflect.DeepEqual(rows, m.visual.rows) || !reflect.DeepEqual(placements, m.disclosurePlacements[turnfmt.ActivityAll]) {
+	if !reflect.DeepEqual(rows, m.visual.viewportRows) || !reflect.DeepEqual(placements, m.disclosurePlacements[turnfmt.ActivityAll]) {
 		t.Fatal("sweep changed cached layout")
 	}
 	// The run sweeps until its last call settles.

@@ -2,6 +2,7 @@ package main
 
 import (
 	"strings"
+	"time"
 
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/style"
 )
@@ -21,15 +22,19 @@ type displaySpan struct {
 // drift from anchor space and cannot re-anchor a held viewport. Forces the
 // layout for width. Caller must hold m.mu.
 func (m *replModel) displayRecordSpans(width int, match func(*transcriptVisualBlock) bool) []displaySpan {
-	m.transcriptRows(width)
+	if width < 1 {
+		width = 1
+	}
+	now := time.Now()
+	m.syncVisualState(width, now)
+	c := &m.visual
 	var spans []displaySpan
-	start := 0
-	for i := range m.visual.blocks {
-		block := &m.visual.blocks[i]
-		if match(block) {
-			spans = append(spans, displaySpan{key: block.key, start: start, count: len(block.rows)})
+	for i := range c.blocks {
+		if match(&c.blocks[i]) {
+			m.materializeBlockRange(i, i+1, width, now, false)
+			b := &c.blocks[i]
+			spans = append(spans, displaySpan{key: b.key, start: b.startRow, count: b.rowHeight()})
 		}
-		start += len(block.rows)
 	}
 	return spans
 }

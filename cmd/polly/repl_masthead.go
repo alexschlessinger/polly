@@ -169,7 +169,7 @@ func (m *replModel) mastheadBlock(width int) (transcriptDisplayBlock, bool) {
 	} else {
 		lines = m.mastheadTextRows(width)
 	}
-	return transcriptDisplayBlock{key: "masthead", text: strings.Join(lines, "\n") + "\n"}, true
+	return transcriptDisplayBlock{key: "masthead", firstEntry: -1, lastEntry: -1, text: strings.Join(lines, "\n") + "\n"}, true
 }
 
 // mastheadImageBlock reserves marker rows for the embedded logo image at the
@@ -200,9 +200,11 @@ func (m *replModel) mastheadImageBlock(width int) (transcriptDisplayBlock, bool)
 		lines[i] = line
 	}
 	return transcriptDisplayBlock{
-		key:    "masthead",
-		text:   strings.Join(lines, "\n") + "\n",
-		images: []style.Image{logo},
+		key:        "masthead",
+		firstEntry: -1,
+		lastEntry:  -1,
+		text:       strings.Join(lines, "\n") + "\n",
+		images:     []style.Image{logo},
 	}, true
 }
 

@@ -2,12 +2,14 @@ package gemini
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
 
 	"github.com/alexschlessinger/pollytool/llm/internal/contract"
+	"github.com/alexschlessinger/pollytool/llm/internal/httpx"
 	"github.com/alexschlessinger/pollytool/llm/streaming"
 	"github.com/alexschlessinger/pollytool/messages"
 	"github.com/alexschlessinger/pollytool/schema"
@@ -120,8 +122,23 @@ func clampBudget(budget int32, model string) int32 {
 // ChatCompletionStream implements the event-based streaming interface
 func (g *Provider) ChatCompletionStream(ctx context.Context, req *contract.CompletionRequest, processor contract.EventStreamProcessor) <-chan *messages.StreamEvent {
 	return contract.RunStream(ctx, req.Timeout, req.Deadline, processor, NewAdapter(), func(ctx context.Context, streamCore *streaming.StreamingCore) {
-		// Convert session history to Gemini chat history
-		contents, systemInstruction := messagesToContent(req.Messages, req.Replay)
+		var contents []*Content
+		var rawContents [][]byte
+		var hasRawContents bool
+		var systemInstruction string
+		if req.Replay != nil {
+			fragsPtr, frags := httpx.GetFragmentSlice(len(req.Messages))
+			defer httpx.PutFragmentSlice(fragsPtr, frags)
+			var err error
+			rawContents, systemInstruction, err = encodeGeminiContents(req.Messages, req.Replay, frags)
+			if err != nil {
+				streamCore.EmitError(err)
+				return
+			}
+			hasRawContents = true
+		} else {
+			contents, systemInstruction = messagesToContent(req.Messages, nil)
+		}
 
 		// Configure model parameters
 		config := &GenerationConfig{
@@ -156,6 +173,8 @@ func (g *Provider) ChatCompletionStream(ctx context.Context, req *contract.Compl
 		genReq := &GenerateContentRequest{
 			Contents:         contents,
 			GenerationConfig: config,
+			rawContents:      rawContents,
+			hasRawContents:   hasRawContents,
 		}
 
 		// System instruction
@@ -370,106 +389,173 @@ func convertTool(toolSchema *schema.ToolSchema) *FunctionDeclaration {
 	}
 }
 
+func joinSystemInstruction(msgs []messages.ChatMessage) string {
+	var first string
+	var b strings.Builder
+	count := 0
+	for i := range msgs {
+		if msgs[i].Role != messages.MessageRoleSystem {
+			continue
+		}
+		content := strings.TrimSpace(msgs[i].GetContent())
+		if content == "" {
+			continue
+		}
+		if count == 0 {
+			first = content
+		} else {
+			if count == 1 {
+				b.WriteString(first)
+			}
+			b.WriteString("\n\n")
+			b.WriteString(content)
+		}
+		count++
+	}
+	if count <= 1 {
+		return first
+	}
+	return b.String()
+}
+
+func encodeGeminiContents(msgs []messages.ChatMessage, replay *contract.ReplayCache, dst [][]byte) ([][]byte, string, error) {
+	var callIDToName map[string]string
+	keyFn := func(_ int, msg *messages.ChatMessage) (string, uint64) {
+		switch msg.Role {
+		case messages.MessageRoleAssistant:
+			for _, tc := range msg.ToolCalls {
+				if tc.ID != "" {
+					if callIDToName == nil {
+						callIDToName = make(map[string]string, 8)
+					}
+					callIDToName[tc.ID] = tc.Name
+				}
+			}
+		case messages.MessageRoleTool:
+			if msg.ToolName == "" && msg.ToolCallID != "" {
+				return callIDToName[msg.ToolCallID], 0
+			}
+		}
+		return "", 0
+	}
+
+	frags, _, err := replay.EncodeWireMessages(
+		contract.WireGemini,
+		msgs,
+		dst,
+		keyFn,
+		func(_ int, msg messages.ChatMessage) ([]byte, uint8, error) {
+			funcName := msg.ToolName
+			if msg.Role == messages.MessageRoleTool && funcName == "" && msg.ToolCallID != "" {
+				funcName = callIDToName[msg.ToolCallID]
+			}
+			content := messageToContent(msg, funcName, replay)
+			if content == nil {
+				return nil, 0, nil
+			}
+			raw, err := json.Marshal(contentForWire(content))
+			return raw, 0, err
+		},
+	)
+	if err != nil {
+		return nil, "", err
+	}
+	return frags, joinSystemInstruction(msgs), nil
+}
+
 // messagesToContent converts session history to Gemini contents, returning
 // the system instruction separately since the API carries it outside the
 // content list.
 func messagesToContent(msgs []messages.ChatMessage, replay *contract.ReplayCache) ([]*Content, string) {
 	var history []*Content
-	var systemParts []string
 	callIDToName := make(map[string]string)
 
 	for _, msg := range msgs {
-		msg.FlattenAssistantText()
-		switch msg.Role {
-		case messages.MessageRoleSystem:
-			if content := strings.TrimSpace(msg.GetContent()); content != "" {
-				systemParts = append(systemParts, content)
-			}
-
-		case messages.MessageRoleUser:
-			// Handle multimodal content
-			if len(msg.Parts) > 0 {
-				var parts []*Part
-				hasTextPart := false
-				for _, part := range msg.Parts {
-					switch part.Type {
-					case "text":
-						hasTextPart = true
-						parts = append(parts, &Part{Text: part.Text})
-					case "image_base64":
-						if replay.ValidGeminiImage(part.ImageData) {
-							parts = append(parts, &Part{InlineData: NewBase64Blob(part.MimeType, part.ImageData)})
-						}
-					case "image_url":
-						// Gemini doesn't directly support URLs, would need to download
-						// For now, skip URL images for Gemini
-					}
-				}
-				if !hasTextPart && msg.Content != "" {
-					parts = append([]*Part{{Text: msg.Content}}, parts...)
-				}
-				if len(parts) > 0 {
-					history = append(history, &Content{
-						Role:  "user",
-						Parts: parts,
-					})
-				}
-			} else if msg.Content != "" {
-				// Backward compatibility: simple text content
-				history = append(history, &Content{
-					Role:  "user",
-					Parts: []*Part{{Text: msg.Content}},
-				})
-			}
-
-		case messages.MessageRoleAssistant:
-			var parts []*Part
-			hasTextPart := false
-			for _, part := range msg.Parts {
-				if part.Type == "text" {
-					hasTextPart = true
-					if part.Text != "" {
-						parts = append(parts, &Part{Text: part.Text})
-					}
-				}
-			}
-			if !hasTextPart && msg.Content != "" {
-				parts = append(parts, &Part{Text: msg.Content})
-			}
+		if msg.Role == messages.MessageRoleAssistant {
 			for _, tc := range msg.ToolCalls {
 				if tc.ID != "" {
 					callIDToName[tc.ID] = tc.Name
 				}
-				raw := replay.GeminiArguments(tc.Arguments)
-				part := &Part{FunctionCall: NewRawFunctionCall(streaming.NativeCallID(tc.ID), tc.Name, raw)}
-
-				part.ThoughtSignature = ReplayThoughtSignature(msg, tc.ID)
-
-				parts = append(parts, part)
 			}
-			if len(parts) > 0 {
-				history = append(history, &Content{
-					Role:  "model",
-					Parts: parts,
-				})
-			}
-
-		case messages.MessageRoleTool:
-			funcName := msg.ToolName
-			if funcName == "" && msg.ToolCallID != "" {
-				// Fallback to map if ToolName not set (shouldn't happen)
-				funcName = callIDToName[msg.ToolCallID]
-			}
-
-			result := NewRawFunctionResponse(streaming.NativeCallID(msg.ToolCallID), funcName, replay.GeminiResult(msg.GetContent()))
-			history = append(history, &Content{
-				Role: "user",
-				Parts: []*Part{{
-					FunctionResponse: result,
-				}},
-			})
+		}
+		funcName := msg.ToolName
+		if msg.Role == messages.MessageRoleTool && funcName == "" && msg.ToolCallID != "" {
+			// Fallback to map if ToolName not set (shouldn't happen)
+			funcName = callIDToName[msg.ToolCallID]
+		}
+		if content := messageToContent(msg, funcName, replay); content != nil {
+			history = append(history, content)
 		}
 	}
 
-	return history, strings.Join(systemParts, "\n\n")
+	return history, joinSystemInstruction(msgs)
+}
+
+func messageToContent(msg messages.ChatMessage, toolFallbackName string, replay *contract.ReplayCache) *Content {
+	msg.FlattenAssistantText()
+	switch msg.Role {
+	case messages.MessageRoleUser:
+		// Handle multimodal content
+		if len(msg.Parts) > 0 {
+			var parts []*Part
+			hasTextPart := false
+			for _, part := range msg.Parts {
+				switch part.Type {
+				case "text":
+					hasTextPart = true
+					parts = append(parts, &Part{Text: part.Text})
+				case "image_base64":
+					if replay.ValidGeminiImage(part.ImageData) {
+						parts = append(parts, &Part{InlineData: NewBase64Blob(part.MimeType, part.ImageData)})
+					}
+				case "image_url":
+					// Gemini doesn't directly support URLs, would need to download
+					// For now, skip URL images for Gemini
+				}
+			}
+			if !hasTextPart && msg.Content != "" {
+				parts = append([]*Part{{Text: msg.Content}}, parts...)
+			}
+			if len(parts) > 0 {
+				return &Content{Role: "user", Parts: parts}
+			}
+		} else if msg.Content != "" {
+			// Backward compatibility: simple text content
+			return &Content{Role: "user", Parts: []*Part{{Text: msg.Content}}}
+		}
+
+	case messages.MessageRoleAssistant:
+		var parts []*Part
+		hasTextPart := false
+		for _, part := range msg.Parts {
+			if part.Type == "text" {
+				hasTextPart = true
+				if part.Text != "" {
+					parts = append(parts, &Part{Text: part.Text})
+				}
+			}
+		}
+		if !hasTextPart && msg.Content != "" {
+			parts = append(parts, &Part{Text: msg.Content})
+		}
+		for _, tc := range msg.ToolCalls {
+			raw := replay.GeminiArguments(tc.Arguments)
+			part := &Part{FunctionCall: NewRawFunctionCall(streaming.NativeCallID(tc.ID), tc.Name, raw)}
+			part.ThoughtSignature = ReplayThoughtSignature(msg, tc.ID)
+			parts = append(parts, part)
+		}
+		if len(parts) > 0 {
+			return &Content{Role: "model", Parts: parts}
+		}
+
+	case messages.MessageRoleTool:
+		result := NewRawFunctionResponse(streaming.NativeCallID(msg.ToolCallID), toolFallbackName, replay.GeminiResult(msg.GetContent()))
+		return &Content{
+			Role: "user",
+			Parts: []*Part{{
+				FunctionResponse: result,
+			}},
+		}
+	}
+	return nil
 }

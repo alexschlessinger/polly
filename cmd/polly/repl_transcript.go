@@ -22,7 +22,7 @@ import (
 // always marked stale by the write itself rather than by each caller.
 func (m *replModel) setTranscriptText(index int, text string) {
 	m.transcript[index].text = text
-	m.visual.invalidateEntries()
+	m.visual.invalidateEntriesFrom(index)
 }
 
 // setTranscriptEntry replaces entry index's text and image list together.
@@ -35,10 +35,12 @@ func (m *replModel) setTranscriptEntry(index int, text string, images []style.Im
 func (m *replModel) setTranscriptImages(index int, images []style.Image) {
 	if len(images) == 0 {
 		m.transcript[index].images = nil
+		m.setTranscriptImageTracked(index, false)
 	} else {
 		m.transcript[index].images = append([]style.Image(nil), images...)
+		m.setTranscriptImageTracked(index, true)
 	}
-	m.visual.invalidateEntries()
+	m.visual.invalidateEntriesFrom(index)
 }
 
 func (m *replModel) deleteTranscriptEntry(index int) {
@@ -47,14 +49,32 @@ func (m *replModel) deleteTranscriptEntry(index int) {
 		if i := slices.Index(m.reasoningOrder, record.id); i >= 0 {
 			m.reasoningOrder = slices.Delete(m.reasoningOrder, i, i+1)
 		}
+		delete(m.dirtyReasoningIDs, record.id)
 		if m.turnReasoningID == record.id {
 			m.resetCurrentThinking()
 		}
 	}
-	if record, ok := m.toolDisclosures.deleteLine(index); ok && m.turnToolDisclosureID == record.id {
-		m.turnToolDisclosureID = 0
+	if record, ok := m.toolDisclosures.deleteLine(index); ok {
+		delete(m.imageToolDisclosureIDs, record.id)
+		if m.turnToolDisclosureID == record.id {
+			m.turnToolDisclosureID = 0
+		}
 	}
 	m.transcript = slices.Delete(m.transcript, index, index+1)
+	if len(m.imageTranscriptEntries) > 0 {
+		shifted := make(map[int]struct{}, len(m.imageTranscriptEntries))
+		for i := range m.imageTranscriptEntries {
+			if i < index {
+				shifted[i] = struct{}{}
+			} else if i > index {
+				shifted[i-1] = struct{}{}
+			}
+		}
+		m.imageTranscriptEntries = shifted
+	}
+	if m.markdownPending && index < m.markdownPendingFrom {
+		m.markdownPendingFrom--
+	}
 	if len(m.affordances.queued) > 0 {
 		queued := make(map[int]queuedAffordance, len(m.affordances.queued))
 		for i, q := range m.affordances.queued {
@@ -96,8 +116,9 @@ func (m *replModel) appendLine(s string) {
 // index; every transcript append goes through here.
 func (m *replModel) appendTranscriptEntry(text string) int {
 	m.transcript = append(m.transcript, transcriptEntry{text: text, activityTurn: m.activityTurn})
-	m.visual.invalidateEntries()
-	return len(m.transcript) - 1
+	idx := len(m.transcript) - 1
+	m.visual.invalidateEntriesFrom(idx)
+	return idx
 }
 
 func (m *replModel) typewriterVisible() bool {
@@ -107,6 +128,8 @@ func (m *replModel) typewriterVisible() bool {
 func (m *replModel) resetAssistantStream() {
 	m.streamRaw.Reset()
 	m.streamShown = 0
+	m.streamMD.Reset()
+	m.streamFrozenRenderedLen = 0
 	m.streamTypewriter = typewriter.Assistant{}
 	m.streamCodeCache = nil
 }
@@ -137,9 +160,20 @@ func (m *replModel) renderPendingMarkdown() {
 	m.renderPendingMarkdownAt(time.Now())
 }
 
+func (m *replModel) markMarkdownPending(index int) {
+	if index < 0 {
+		index = 0
+	}
+	if !m.markdownPending || index < m.markdownPendingFrom {
+		m.markdownPendingFrom = index
+	}
+	m.markdownPending = true
+}
+
 func (m *replModel) renderPendingMarkdownAt(now time.Time) {
 	if m.markdownPending {
-		for i := range m.transcript {
+		start := max(0, m.markdownPendingFrom)
+		for i := start; i < len(m.transcript); i++ {
 			entry := &m.transcript[i]
 			if entry.markdown == "" {
 				continue
@@ -160,6 +194,7 @@ func (m *replModel) renderPendingMarkdownAt(now time.Time) {
 			m.setTranscriptEntry(i, rendered, images)
 		}
 		m.markdownPending = false
+		m.markdownPendingFrom = 0
 	}
 	m.renderAssistantStream(now)
 }
@@ -179,14 +214,17 @@ func (m *replModel) renderAssistantStream(now time.Time) {
 		if m.streamCodeCache == nil {
 			m.streamCodeCache = &markdown.CodeCache{Background: true}
 		}
-		rendered, images, _, _ := markdown.RenderWithWidth(visible, m.imageBaseDir, true, m.streamCodeCache, m.markdownWidth)
+		rendered, images, frozenLen := m.streamMD.Render(visible, m.imageBaseDir, m.streamCodeCache, m.markdownWidth)
+		m.streamFrozenRenderedLen = frozenLen
 		entry := &m.transcript[m.currentAssistant]
 		entry.markdownWidth = m.markdownWidth
 		entry.text = rendered
 		if len(images) == 0 {
 			entry.images = nil
+			m.setTranscriptImageTracked(m.currentAssistant, false)
 		} else {
 			entry.images = append([]style.Image(nil), images...)
+			m.setTranscriptImageTracked(m.currentAssistant, true)
 		}
 		m.visual.invalidateStream(m.currentAssistant)
 	}
@@ -226,8 +264,8 @@ func (m *replModel) finishAssistantBlock(label string) bool {
 	} else {
 		m.transcript[idx].markdown = content
 		m.transcript[idx].codeCache = m.streamCodeCache
-		m.markdownPending = true
-		m.visual.invalidateEntries()
+		m.markMarkdownPending(idx)
+		m.visual.invalidateEntriesFrom(idx)
 	}
 	m.currentAssistant = -1
 	m.resetAssistantStream()
@@ -417,6 +455,7 @@ func (m *replModel) clearDisplay() {
 	m.assignment = ""
 	m.displayCleared = true
 	m.markdownPending = false
+	m.markdownPendingFrom = 0
 	m.currentAssistant = -1
 	m.activeTools = nil
 	m.activeToolsPhase = -1
@@ -429,6 +468,9 @@ func (m *replModel) clearDisplay() {
 	m.toolOutputLinks = nil
 	m.referenceFilePlacements = nil
 	m.imagePlacements = nil
+	m.imageTranscriptEntries = nil
+	m.imageToolDisclosureIDs = nil
+	m.lastImageRefresh = time.Time{}
 	m.settledAgentsShown = nil
 	clear(m.disclosurePlacements[:]) // stale header hits must not address a newly hydrated registry
 	for i := range m.queue {
@@ -474,6 +516,7 @@ type cachedActivityBlock struct {
 	// transcriptVisualCache geometry/epoch. Cleared whenever activityCache is
 	// dropped on resize, theme change, or dirtyAll/dirtyLayout.
 	wrappedText       string
+	wrappedEpoch      uint64
 	wrappedFollowed   bool
 	wrappedShift      int
 	wrappedRows       [][]ui.Cell
@@ -490,6 +533,7 @@ func (c cachedActivityBlock) toDisplayBlock() transcriptDisplayBlock {
 		key:               c.key,
 		text:              c.text,
 		images:            c.images,
+		baseImages:        c.baseImages,
 		reasoningIDs:      c.reasoningIDs,
 		toolDisclosureIDs: c.toolDisclosureIDs,
 		activityTurn:      c.activityTurn,
@@ -542,23 +586,38 @@ type cachedChunksEntry struct {
 // second. Every transcript mutation invalidates it; a geometry change
 // rebuilds it on the next frame.
 type transcriptVisualCache struct {
-	revision uint64
-	rows     [][]ui.Cell
-	blocks   []transcriptVisualBlock
-	valid    bool
+	revision     uint64
+	rows         [][]ui.Cell
+	viewportRows [][]ui.Cell
+	blocks       []transcriptVisualBlock
+	valid        bool
 
 	// streamOnly is set when every invalidation since the last valid build
 	// touched only the live currentAssistant entry (typewriter tick, streaming
 	// Markdown prefix, or caret pulse). When fits && streamOnly, transcriptRowsAt
 	// re-wraps only that single block in O(1) without touching historical blocks.
 	streamOnly        bool
+	streamDirty       bool
 	streamBlockValid  bool
 	streamBlockIdx    int
 	streamBlockEntry  int
 	streamBlockOffset int
 
-	recordOnly        bool
-	lastTranscriptLen int
+	recordOnly         bool
+	lastTranscriptLen  int
+	lastQuiet          bool
+	lastDepth          disclosureDepth
+	dirtyFromEntry     int
+	hasDirtyEntries    bool
+	totalRows          int
+	rowsValid          bool
+	structureValid     bool
+	layoutGen          uint64
+	materializedCount  int
+	matLo              int
+	matHi              int
+	hasCurrentActivity bool
+	currentActivityIdx int
 
 	// dirtyAll marks a full invalidation (structural change, theme switch,
 	// or direct m.visual.invalidate() from tests). dirtyLayout marks a bulk
@@ -588,8 +647,30 @@ type transcriptVisualCache struct {
 
 func (c *transcriptVisualCache) invalidate() {
 	c.valid = false
+	c.rowsValid = false
+	c.structureValid = false
 	c.dirtyAll = true
 	c.dirtyLayout = false
+	c.hasDirtyEntries = false
+	c.dirtyFromEntry = 0
+	c.streamOnly = false
+	c.streamDirty = false
+	c.recordOnly = false
+	c.revision++
+}
+
+// bumpRevision advances the visual cache revision without invalidating laid-out
+// transcript blocks, for non-transcript metadata changes (session title,
+// workspace file stats) that projections observe via revision.
+func (c *transcriptVisualCache) bumpRevision() {
+	c.revision++
+}
+
+// invalidateTheme marks resolved cells stale after a theme change while
+// preserving role-named activity and chunk layout caches.
+func (c *transcriptVisualCache) invalidateTheme() {
+	c.valid = false
+	c.rowsValid = false
 	c.streamOnly = false
 	c.recordOnly = false
 	c.revision++
@@ -601,6 +682,19 @@ func (c *transcriptVisualCache) invalidate() {
 // line is still right. Deleting an entry or resetting the display moves
 // indices and reuses IDs, and takes the full invalidate.
 func (c *transcriptVisualCache) invalidateEntries() {
+	c.invalidateEntriesFrom(0)
+}
+
+// invalidateEntriesFrom marks transcript entries from index onward as changed,
+// allowing the cache to reuse all blocks strictly before index.
+func (c *transcriptVisualCache) invalidateEntriesFrom(index int) {
+	if index < 0 {
+		index = 0
+	}
+	if !c.hasDirtyEntries || index < c.dirtyFromEntry {
+		c.dirtyFromEntry = index
+	}
+	c.hasDirtyEntries = true
 	c.streamOnly = false
 	c.recordOnly = false
 	c.valid = false
@@ -636,9 +730,15 @@ func (c *transcriptVisualCache) invalidateDepthToggle(clearedFolds map[string]bo
 				}
 			}
 		}
+		for i := range c.blocks {
+			if c.blocks[i].isActivity() && marksContainAny(c.blocks[i].chunks, clearedFolds) {
+				c.blocks[i].dirty = true
+			}
+		}
 	}
 	c.streamOnly = false
 	c.recordOnly = false
+	c.rowsValid = false
 	c.valid = false
 	c.revision++
 }
@@ -657,10 +757,19 @@ func marksContainAny(marks []chunkMark, keys map[string]bool) bool {
 // rows are rebuilt, but no settled activity line reads the stream, so the
 // activity and chunk caches stay.
 func (c *transcriptVisualCache) invalidateStream(entryIdx int) {
-	if c.valid {
-		c.streamOnly = entryIdx >= 0 && c.streamBlockValid && c.streamBlockEntry == entryIdx && c.streamBlockIdx >= 0 && c.streamBlockIdx < len(c.blocks)
-	} else if c.streamOnly && (!c.streamBlockValid || c.streamBlockEntry != entryIdx) {
+	hasBlock := entryIdx >= 0 && c.streamBlockValid && c.streamBlockEntry == entryIdx && c.streamBlockIdx >= 0 && c.streamBlockIdx < len(c.blocks)
+	if c.valid && c.rowsValid {
+		c.streamOnly = hasBlock
+	} else if c.streamOnly && !hasBlock {
 		c.streamOnly = false
+	}
+	if hasBlock {
+		c.streamDirty = true
+	} else if entryIdx >= 0 && c.structureValid {
+		if !c.hasDirtyEntries || entryIdx < c.dirtyFromEntry {
+			c.dirtyFromEntry = entryIdx
+		}
+		c.hasDirtyEntries = true
 	}
 	c.recordOnly = false
 	c.valid = false
@@ -765,6 +874,34 @@ func (c *transcriptVisualCache) resetSubcaches() {
 	c.dirtyTools = nil
 	c.dirtyFolds = nil
 	c.streamBlockValid = false
+	c.streamDirty = false
+	c.structureValid = false
+	c.rowsValid = false
+	c.materializedCount = 0
+	c.matLo = 0
+	c.matHi = 0
+	c.hasCurrentActivity = false
+	c.currentActivityIdx = -1
+}
+
+func (c *transcriptVisualCache) blockIndexForEntry(entryIdx int) int {
+	return sort.Search(len(c.blocks), func(i int) bool {
+		return c.blocks[i].firstEntry >= 0 && c.blocks[i].lastEntry > entryIdx
+	})
+}
+
+func (c *transcriptVisualCache) currentActivityBlock() *transcriptVisualBlock {
+	if c.hasCurrentActivity && c.currentActivityIdx >= 0 && c.currentActivityIdx < len(c.blocks) {
+		if b := &c.blocks[c.currentActivityIdx]; b.currentActivity {
+			return b
+		}
+	}
+	return nil
+}
+
+func (c *transcriptVisualCache) geometryFits(width int, nativeImages bool, cellWidth, cellHeight int) bool {
+	return c.width == width && c.nativeImages == nativeImages &&
+		c.cellWidth == cellWidth && c.cellHeight == cellHeight
 }
 
 // fits reports whether the cache was built for this geometry and this style
@@ -774,31 +911,34 @@ func (c *transcriptVisualCache) resetSubcaches() {
 // previous theme's colors back on screen. See applyStyleEpoch in
 // repl_theme.go.
 func (c *transcriptVisualCache) fits(width int, nativeImages bool, cellWidth, cellHeight int) bool {
-	return c.epoch == style.Epoch() && c.width == width && c.nativeImages == nativeImages &&
-		c.cellWidth == cellWidth && c.cellHeight == cellHeight
+	return c.epoch == style.Epoch() && c.geometryFits(width, nativeImages, cellWidth, cellHeight)
+}
+
+func (c *transcriptVisualCache) blockRangeForRows(startRow, endRow int) (start, end int) {
+	n := len(c.blocks)
+	if n == 0 || endRow <= startRow {
+		return 0, 0
+	}
+	if n > 1 && c.blocks[n-1].startRow == 0 && c.blocks[0].rowHeight() > 0 {
+		return 0, n
+	}
+	start = sort.Search(n, func(i int) bool {
+		return c.blocks[i].startRow+c.blocks[i].rowHeight() > startRow
+	})
+	if start >= n {
+		return n, n
+	}
+	end = start + sort.Search(n-start, func(i int) bool {
+		return c.blocks[start+i].startRow >= endRow
+	})
+	return start, end
 }
 
 // visibleBlockRange returns the half-open [start, end) range of blocks that
 // intersect v. Falls back to the full slice if synthetic test blocks omitted
 // startRow.
 func (c *transcriptVisualCache) visibleBlockRange(v transcriptViewport) (start, end int) {
-	n := len(c.blocks)
-	if n == 0 || v.end <= v.start {
-		return 0, 0
-	}
-	if n > 1 && c.blocks[n-1].startRow == 0 && len(c.blocks[0].rows) > 0 {
-		return 0, n
-	}
-	start = sort.Search(n, func(i int) bool {
-		return c.blocks[i].startRow+len(c.blocks[i].rows) > v.start
-	})
-	if start >= n {
-		return n, n
-	}
-	end = start + sort.Search(n-start, func(i int) bool {
-		return c.blocks[start+i].startRow >= v.end
-	})
-	return start, end
+	return c.blockRangeForRows(v.start, v.end)
 }
 
 // renderMarkdownAtWidth materializes retained sources only when the pane
@@ -840,7 +980,8 @@ func (m *replModel) transcriptRowsAt(width int, now time.Time) [][]ui.Cell {
 		m.visual.invalidate()
 	}
 	c := &m.visual
-	fits := c.fits(width, m.nativeImages, m.imageCellWidth, m.imageCellHeight)
+	geometryFits := c.geometryFits(width, m.nativeImages, m.imageCellWidth, m.imageCellHeight)
+	fits := c.epoch == style.Epoch() && geometryFits
 	hold := &m.activityHold
 	if hold.pending && (!m.busy || hold.turn != m.activityTurn || !now.Before(hold.until)) {
 		c.invalidateEntries()
@@ -855,14 +996,14 @@ func (m *replModel) transcriptRowsAt(width int, now time.Time) [][]ui.Cell {
 	if !m.busy || hold.turn != m.activityTurn {
 		*hold = collapsedActivityHold{}
 	}
-	if c.valid && fits {
+	if c.valid && c.rowsValid && fits {
 		return c.rows
 	}
 
 	// O(1) streaming fast path: when only the live streaming assistant entry
 	// changed (typewriter tick, stream markdown prefix, or caret blink) and
 	// geometry/epoch still fit, re-wrap just that block and patch c.rows.
-	if fits && c.streamOnly && !c.dirtyAll && !c.dirtyLayout && c.streamBlockValid &&
+	if fits && c.rowsValid && c.streamOnly && !c.dirtyAll && !c.dirtyLayout && !c.hasDirtyEntries && c.streamBlockValid &&
 		m.currentAssistant >= 0 && m.currentAssistant == c.streamBlockEntry &&
 		c.streamBlockIdx >= 0 && c.streamBlockIdx < len(c.blocks) {
 		if rows, ok := m.patchStreamingBlock(width); ok {
@@ -870,30 +1011,44 @@ func (m *replModel) transcriptRowsAt(width int, now time.Time) [][]ui.Cell {
 		}
 	}
 
-	// O(1) tail-activity fast path: when only records on the final activity
-	// block changed (tool start/end, reasoning chunk, spinner tick), rebuild
-	// only that single block instead of scanning all historical blocks.
-	if fits && c.recordOnly && !c.dirtyAll && !c.dirtyLayout && len(c.dirtyFolds) == 0 &&
-		len(c.blocks) > 0 && c.lastTranscriptLen == len(m.transcript) {
-		if rows, ok := m.patchTailActivityBlock(width, now); ok {
+	// O(1) dirty-activity fast path: when only activity records or folds
+	// changed (tool start/end, reasoning chunk, spinner tick, fold click,
+	// tool output expand), rebuild only the affected block(s) instead of
+	// scanning all historical blocks.
+	if fits && c.rowsValid && !c.dirtyAll && !c.dirtyLayout && !c.hasDirtyEntries &&
+		(len(c.dirtyReasoning) > 0 || len(c.dirtyTools) > 0 || len(c.dirtyFolds) > 0) &&
+		len(c.blocks) > 0 && c.lastTranscriptLen == len(m.transcript) &&
+		c.lastQuiet == m.quiet && c.lastDepth == m.depth {
+		if rows, ok := m.patchDirtyActivityBlocks(width, now); ok {
+			return rows
+		}
+	}
+
+	// O(1) tail-entry fast path: when entries were appended or mutated near
+	// the end of the transcript (appendLine, attachDockToPrompt, settled
+	// assistant reply), keep all prefix blocks intact and rebuild only the tail.
+	if fits && c.rowsValid && !c.dirtyAll && !c.dirtyLayout && len(c.dirtyFolds) == 0 &&
+		c.hasDirtyEntries && c.dirtyFromEntry > 0 &&
+		len(c.blocks) > 0 && c.lastQuiet == m.quiet && c.lastDepth == m.depth {
+		if rows, ok := m.patchTailEntries(width, now); ok {
 			return rows
 		}
 	}
 
 	hold.pending = false
-	useActivityCache := fits && !c.dirtyAll && !c.dirtyLayout
+	useActivityCache := geometryFits && !c.dirtyAll && !c.dirtyLayout
 	useChunksCache := !c.dirtyAll
 	if c.dirtyAll {
 		c.activityCache = [2]map[string]cachedActivityBlock{}
 		c.chunksCache = nil
-	} else if !fits || c.dirtyLayout {
+	} else if !geometryFits || c.dirtyLayout {
 		c.activityCache = [2]map[string]cachedActivityBlock{}
 	}
 	sourcesPtr, sources := m.transcriptDisplayEntriesPooled(width, now, true, useActivityCache, useChunksCache)
 	defer returnDisplayBlocks(sourcesPtr, sources)
 	spaceActivityBlocksWithCache(sources, c.activityCache[m.depth])
 	oldBlocks := c.blocks
-	canPatch := fits && len(oldBlocks) == len(sources)
+	canPatch := fits && c.rowsValid && len(oldBlocks) == len(sources)
 	if len(oldBlocks) != len(sources) {
 		c.blocks = make([]transcriptVisualBlock, len(sources))
 	}
@@ -903,6 +1058,8 @@ func (m *replModel) transcriptRowsAt(width int, now time.Time) [][]ui.Cell {
 		streamKey = m.entryBlockKey(m.currentAssistant)
 	}
 	c.streamBlockValid = false
+	c.hasCurrentActivity = false
+	c.currentActivityIdx = -1
 
 	depthCache := c.activityCache[m.depth]
 	offset := 0
@@ -936,6 +1093,7 @@ func (m *replModel) transcriptRowsAt(width int, now time.Time) [][]ui.Cell {
 		if changed && fits && source.cells == nil && source.isActivity() {
 			if cached, ok := depthCache[source.key]; ok &&
 				cached.wrappedRows != nil &&
+				cached.wrappedEpoch == style.Epoch() &&
 				cached.wrappedText == source.text &&
 				cached.wrappedFollowed == followed &&
 				cached.wrappedShift == source.activityShift &&
@@ -954,17 +1112,17 @@ func (m *replModel) transcriptRowsAt(width int, now time.Time) [][]ui.Cell {
 				reusedWrapped = true
 			}
 		}
+		streamFrozenPrefix := old.streamFrozenPrefix
+		streamFrozenRows := old.streamFrozenRows
+		streamFrozenLines := old.streamFrozenLines
 		if changed && !reusedWrapped {
 			nativeSlots := m.nativeImages && width >= style.MinimumThumbnailCols
-			cells := source.cells
-			if cells == nil {
-				cells = style.ParseCells(source.text, ui.StyleClear)
-			}
-			rows, lineStarts = style.WrapCellRows(cells, width)
-			rows, imageSpans = transcriptRowImages(
-				rows, lineStarts, followed && (len(cells) == 0 || cells[len(cells)-1].Rune == '\n'), width, source.images, nativeSlots,
-				m.imageCellWidth, m.imageCellHeight,
-			)
+			rows, lineStarts, imageSpans, streamFrozenPrefix, streamFrozenRows, streamFrozenLines =
+				m.wrapDisplayBlock(&old, &source, width, style.Epoch(), followed, nativeSlots)
+		} else if reusedWrapped {
+			streamFrozenPrefix = ""
+			streamFrozenRows = 0
+			streamFrozenLines = 0
 		}
 		if i >= len(oldBlocks) || changed || len(rows) != len(old.rows) {
 			if i < firstChanged {
@@ -994,6 +1152,7 @@ func (m *replModel) transcriptRowsAt(width int, now time.Time) [][]ui.Cell {
 			if source.cells == nil && source.isActivity() {
 				if cached, ok := depthCache[source.key]; ok {
 					cached.wrappedText = source.text
+					cached.wrappedEpoch = style.Epoch()
 					cached.wrappedFollowed = followed
 					cached.wrappedShift = source.activityShift
 					cached.wrappedRows = rows
@@ -1007,26 +1166,46 @@ func (m *replModel) transcriptRowsAt(width int, now time.Time) [][]ui.Cell {
 				}
 			}
 		}
+		epoch := style.Epoch()
 		c.blocks[i] = transcriptVisualBlock{
-			key:               source.key,
-			text:              source.text,
-			cells:             source.cells,
-			followed:          followed,
-			startRow:          newOffset,
-			rows:              rows,
-			lineStarts:        lineStarts,
-			images:            imagesCopy,
-			imageSpans:        imageSpans,
-			reasoningIDs:      reasoningCopy,
-			toolDisclosureIDs: toolsCopy,
-			turnTrailerID:     source.turnTrailerID,
-			chunks:            marks,
-			currentActivity:   source.currentActivity,
-			activityShift:     source.activityShift,
-			activityFields:    fields,
-			activityLabels:    labels,
-			agentLinks:        aLinks,
-			toolOutputLinks:   tLinks,
+			key:                source.key,
+			firstEntry:         source.firstEntry,
+			lastEntry:          source.lastEntry,
+			text:               source.text,
+			cells:              source.cells,
+			followed:           followed,
+			startRow:           newOffset,
+			rowCount:           len(rows),
+			rows:               rows,
+			lineStarts:         lineStarts,
+			images:             imagesCopy,
+			baseImages:         source.baseImages,
+			imageSpans:         imageSpans,
+			reasoningIDs:       reasoningCopy,
+			toolDisclosureIDs:  toolsCopy,
+			turnTrailerID:      source.turnTrailerID,
+			activityTurn:       source.activityTurn,
+			chunks:             marks,
+			currentActivity:    source.currentActivity,
+			activityShift:      source.activityShift,
+			activityFields:     fields,
+			activityLabels:     labels,
+			agentLinks:         aLinks,
+			toolOutputLinks:    tLinks,
+			renderedWidth:      width,
+			renderedEpoch:      epoch,
+			renderedDepth:      m.depth,
+			renderedNative:     m.nativeImages,
+			renderedCellW:      m.imageCellWidth,
+			renderedCellH:      m.imageCellHeight,
+			renderedLayoutGen:  c.layoutGen,
+			streamFrozenPrefix: streamFrozenPrefix,
+			streamFrozenRows:   streamFrozenRows,
+			streamFrozenLines:  streamFrozenLines,
+		}
+		if source.currentActivity {
+			c.hasCurrentActivity = true
+			c.currentActivityIdx = i
 		}
 		if streamKey != "" && source.key == streamKey {
 			c.streamBlockValid = true
@@ -1039,7 +1218,7 @@ func (m *replModel) transcriptRowsAt(width int, now time.Time) [][]ui.Cell {
 	}
 
 	if !canPatch {
-		if fits && firstChanged > 0 && firstChanged <= len(oldBlocks) && c.blocks[firstChanged-1].startRow+len(c.blocks[firstChanged-1].rows) <= len(c.rows) {
+		if fits && c.rowsValid && firstChanged > 0 && firstChanged <= len(oldBlocks) && c.blocks[firstChanged-1].startRow+len(c.blocks[firstChanged-1].rows) <= len(c.rows) {
 			prefixRows := c.blocks[firstChanged-1].startRow + len(c.blocks[firstChanged-1].rows)
 			rows := c.rows[:prefixRows]
 			for _, block := range c.blocks[firstChanged:] {
@@ -1064,9 +1243,20 @@ func (m *replModel) transcriptRowsAt(width int, now time.Time) [][]ui.Cell {
 	c.cellHeight = m.imageCellHeight
 	c.epoch = style.Epoch()
 	c.lastTranscriptLen = len(m.transcript)
+	c.lastQuiet = m.quiet
+	c.lastDepth = m.depth
+	c.totalRows = newOffset
+	c.rowsValid = true
+	c.structureValid = true
+	c.materializedCount = len(c.blocks)
+	c.matLo = 0
+	c.matHi = len(c.blocks)
 	c.dirtyAll = false
 	c.dirtyLayout = false
+	c.hasDirtyEntries = false
+	c.dirtyFromEntry = 0
 	c.streamOnly = false
+	c.streamDirty = false
 	c.recordOnly = false
 	clear(c.dirtyReasoning)
 	clear(c.dirtyTools)
@@ -1106,26 +1296,42 @@ func (m *replModel) patchStreamingBlock(width int) ([][]ui.Cell, bool) {
 		!style.ImagesEqual(old.images, source.images)
 	if changed {
 		nativeSlots := m.nativeImages && width >= style.MinimumThumbnailCols
-		cells := source.cells
-		if cells == nil {
-			cells = style.ParseCells(source.text, ui.StyleClear)
-		}
-		rows, lineStarts := style.WrapCellRows(cells, width)
-		rows, imageSpans := transcriptRowImages(
-			rows, lineStarts, followed && (len(cells) == 0 || cells[len(cells)-1].Rune == '\n'), width, source.images, nativeSlots,
-			m.imageCellWidth, m.imageCellHeight,
-		)
 		oldLen := len(old.rows)
+		epoch := style.Epoch()
+		rows, lineStarts, imageSpans, frozenPrefix, frozenRows, frozenLines :=
+			m.wrapDisplayBlock(&old, &source, width, epoch, followed, nativeSlots)
 		c.blocks[bi] = transcriptVisualBlock{
-			key:        source.key,
-			text:       source.text,
-			cells:      source.cells,
-			followed:   followed,
-			startRow:   c.streamBlockOffset,
-			rows:       rows,
-			lineStarts: lineStarts,
-			images:     append([]style.Image(nil), source.images...),
-			imageSpans: imageSpans,
+			key:                source.key,
+			firstEntry:         source.firstEntry,
+			lastEntry:          source.lastEntry,
+			text:               source.text,
+			cells:              source.cells,
+			followed:           followed,
+			startRow:           c.streamBlockOffset,
+			rowCount:           len(rows),
+			rows:               rows,
+			lineStarts:         lineStarts,
+			images:             append([]style.Image(nil), source.images...),
+			baseImages:         source.baseImages,
+			imageSpans:         imageSpans,
+			activityTurn:       source.activityTurn,
+			renderedWidth:      width,
+			renderedEpoch:      epoch,
+			renderedDepth:      m.depth,
+			renderedNative:     m.nativeImages,
+			renderedCellW:      m.imageCellWidth,
+			renderedCellH:      m.imageCellHeight,
+			renderedLayoutGen:  c.layoutGen,
+			streamFrozenPrefix: frozenPrefix,
+			streamFrozenRows:   frozenRows,
+			streamFrozenLines:  frozenLines,
+		}
+		delta := len(rows) - oldLen
+		if delta != 0 {
+			for j := bi + 1; j < len(c.blocks); j++ {
+				c.blocks[j].startRow += delta
+			}
+			c.totalRows += delta
 		}
 		offset := c.streamBlockOffset
 		switch {
@@ -1146,96 +1352,565 @@ func (m *replModel) patchStreamingBlock(width int) ([][]ui.Cell, bool) {
 		}
 	}
 	c.streamOnly = false
+	c.streamDirty = false
 	c.recordOnly = false
 	c.valid = true
 	return c.rows, true
 }
 
-func (m *replModel) patchTailActivityBlock(width int, now time.Time) ([][]ui.Cell, bool) {
+// patchDirtyActivityBlocks rebuilds only the activity block(s) affected by
+// dirtyReasoning, dirtyTools, or dirtyFolds, updating trailing startRows and
+// c.rows from the first modified block onward.
+func (m *replModel) patchDirtyActivityBlocks(width int, now time.Time) ([][]ui.Cell, bool) {
 	c := &m.visual
-	lastIdx := len(c.blocks) - 1
-	old := c.blocks[lastIdx]
-	if !old.isActivity() || old.followed {
-		return nil, false
-	}
+	var targetBuf [8]int
+	targets := targetBuf[:0]
 	for id := range c.dirtyReasoning {
-		if !slices.Contains(old.reasoningIDs, id) {
+		r := m.reasoningRecords.get(id)
+		if r == nil {
 			return nil, false
 		}
+		bi := c.blockIndexForEntry(r.transcriptIndex)
+		if bi >= len(c.blocks) || !c.blocks[bi].isActivity() || !slices.Contains(c.blocks[bi].reasoningIDs, id) {
+			return nil, false
+		}
+		targets = append(targets, bi)
 	}
 	for id := range c.dirtyTools {
-		if !slices.Contains(old.toolDisclosureIDs, id) {
+		r := m.toolDisclosures.get(id)
+		if r == nil {
 			return nil, false
 		}
+		bi := c.blockIndexForEntry(r.transcriptIndex)
+		if bi >= len(c.blocks) || !c.blocks[bi].isActivity() || !slices.Contains(c.blocks[bi].toolDisclosureIDs, id) {
+			return nil, false
+		}
+		targets = append(targets, bi)
 	}
-	source := transcriptDisplayBlock{
-		key:               old.key,
-		reasoningIDs:      append([]int64(nil), old.reasoningIDs...),
-		toolDisclosureIDs: append([]int64(nil), old.toolDisclosureIDs...),
-	}
-	for i := range m.transcript {
-		rid := m.reasoningRecords.idAt(i)
-		tid := m.toolDisclosures.idAt(i)
-		if (rid != 0 && slices.Contains(old.reasoningIDs, rid)) || (tid != 0 && slices.Contains(old.toolDisclosureIDs, tid)) {
-			source.activityTurn = m.transcript[i].activityTurn
-			if len(m.transcript[i].images) > 0 {
-				source.images = append(source.images, m.transcript[i].images...)
+	if len(c.dirtyFolds) > 0 {
+		for i := range c.blocks {
+			if c.blocks[i].isActivity() && c.hasDirtyFold(c.blocks[i].chunks) {
+				targets = append(targets, i)
 			}
 		}
 	}
-	isCurrent := m.isCurrentActivityBlock(&source)
-	m.layoutInlineActivityBlockWithChunks(&source, width, now, isCurrent, nil)
-	if lastIdx > 0 && c.blocks[lastIdx-1].isActivity() {
-		oldFirst, _, _ := strings.Cut(old.text, "\n")
-		newFirst, _, _ := strings.Cut(source.text, "\n")
-		if style.HasVisibleNonSpace(oldFirst) != style.HasVisibleNonSpace(newFirst) {
-			return nil, false
-		}
-	}
-	if lastIdx > 0 && source.text != "" && activityNeedsLeadingSpace(c.blocks[lastIdx-1].text) {
-		source.text = "\n" + source.text
-		source.activityShift++
-	}
-	rows := old.rows
-	lineStarts := old.lineStarts
-	imageSpans := old.imageSpans
-	changed := old.text != source.text || !style.ImagesEqual(old.images, source.images)
-	if changed {
-		nativeSlots := m.nativeImages && width >= style.MinimumThumbnailCols
-		cells := style.ParseCells(source.text, ui.StyleClear)
-		rows, lineStarts = style.WrapCellRows(cells, width)
-		rows, imageSpans = transcriptRowImages(
-			rows, lineStarts, false, width, source.images, nativeSlots,
-			m.imageCellWidth, m.imageCellHeight,
-		)
-	}
-	marks := chunkMarks(source.chunks)
-	c.blocks[lastIdx] = transcriptVisualBlock{
-		key:               source.key,
-		text:              source.text,
-		followed:          false,
-		startRow:          old.startRow,
-		rows:              rows,
-		lineStarts:        lineStarts,
-		images:            append([]style.Image(nil), source.images...),
-		imageSpans:        imageSpans,
-		reasoningIDs:      source.reasoningIDs,
-		toolDisclosureIDs: source.toolDisclosureIDs,
-		chunks:            marks,
-		currentActivity:   source.currentActivity,
-		activityShift:     source.activityShift,
-		activityFields:    activityDisplayRows(lineStarts, source.activityShift, source.activityFields),
-		activityLabels:    activityDisplayRows(lineStarts, source.activityShift, source.activityLabels),
-		agentLinks:        layoutAgentLinks(lineStarts, source.activityShift, source.agentSections),
-		toolOutputLinks:   layoutToolOutputLinks(lineStarts, source.activityShift, source.activityShift+source.activityLines, source.activityTargets, width),
-	}
-	if old.startRow <= len(c.rows) {
-		c.rows = append(c.rows[:old.startRow], rows...)
-	} else {
+	if len(targets) == 0 {
 		return nil, false
 	}
-	delete(c.activityCache[0], old.key)
-	delete(c.activityCache[1], old.key)
+	slices.Sort(targets)
+	targets = slices.Compact(targets)
+	if c.hasCurrentActivity && c.currentActivityIdx >= 0 && c.currentActivityIdx < len(c.blocks) {
+		ci := c.currentActivityIdx
+		b := &c.blocks[ci]
+		if !slices.Contains(targets, ci) && m.isCurrentActivityIDs(b.reasoningIDs, b.toolDisclosureIDs) != b.currentActivity {
+			targets = append(targets, ci)
+			slices.Sort(targets)
+			targets = slices.Compact(targets)
+		}
+	}
+
+	depth := m.depth
+	otherDepth := depth.other()
+	if c.activityCache[depth] == nil {
+		c.activityCache[depth] = make(map[string]cachedActivityBlock, 4)
+	}
+	if c.chunksCache == nil {
+		c.chunksCache = make(map[string]cachedChunksEntry, 4)
+	}
+	depthCache := c.activityCache[depth]
+	otherCache := c.activityCache[otherDepth]
+	epoch := style.Epoch()
+	nativeSlots := m.nativeImages && width >= style.MinimumThumbnailCols
+
+	// First pass: lay out each targeted block; if any neighbor spacing invariant
+	// flips, abort before mutating c.blocks so the caller falls back cleanly.
+	type patchedBlock struct {
+		idx         int
+		block       transcriptVisualBlock
+		oldLen      int
+		changed     bool
+		isCurrent   bool
+		recordDirty bool
+		hasLive     bool
+		hasFold     bool
+		source      transcriptDisplayBlock
+		baseImages  []style.Image
+		reusedChunk *cachedChunksEntry
+	}
+	patched := make([]patchedBlock, len(targets))
+	for ti, bi := range targets {
+		old := c.blocks[bi]
+		baseImages := old.baseImages
+		if len(baseImages) > 0 {
+			baseImages = append([]style.Image(nil), baseImages...)
+		}
+		source := transcriptDisplayBlock{
+			key:               old.key,
+			firstEntry:        old.firstEntry,
+			lastEntry:         old.lastEntry,
+			images:            append([]style.Image(nil), baseImages...),
+			baseImages:        baseImages,
+			reasoningIDs:      append([]int64(nil), old.reasoningIDs...),
+			toolDisclosureIDs: append([]int64(nil), old.toolDisclosureIDs...),
+			activityTurn:      old.activityTurn,
+		}
+		isCurrent := m.isCurrentActivityBlock(&source)
+		recordDirty := c.hasDirtyRecord(source.reasoningIDs, source.toolDisclosureIDs)
+		var precomputed []activityChunk
+		var reusedChunksEntry *cachedChunksEntry
+		if !isCurrent && !recordDirty {
+			if ch, ok := c.chunksCache[source.key]; ok &&
+				slices.Equal(ch.reasoningIDs, source.reasoningIDs) &&
+				slices.Equal(ch.toolDisclosureIDs, source.toolDisclosureIDs) {
+				if hydrated, ok := m.hydrateCachedChunks(ch.chunks); ok {
+					precomputed = hydrated
+					chCopy := ch
+					reusedChunksEntry = &chCopy
+				}
+			}
+		}
+		m.layoutInlineActivityBlockWithChunks(&source, width, now, isCurrent, precomputed)
+		rawText := source.text
+		hasLive := false
+		hasFoldOverride := false
+		for j := range source.chunks {
+			if source.chunks[j].live {
+				hasLive = true
+			}
+			if len(m.chunkFolds) > 0 {
+				if _, ok := m.chunkFolds[source.chunks[j].key]; ok {
+					hasFoldOverride = true
+				}
+			}
+		}
+		// Spacing: check predecessor activity neighbor before applying spacing.
+		if bi > 0 && c.blocks[bi-1].isActivity() {
+			oldFirst, _, _ := strings.Cut(old.text, "\n")
+			newFirst, _, _ := strings.Cut(source.text, "\n")
+			if style.HasVisibleNonSpace(oldFirst) != style.HasVisibleNonSpace(newFirst) {
+				return nil, false
+			}
+		}
+		if bi+1 < len(c.blocks) && c.blocks[bi+1].isActivity() {
+			if activityNeedsLeadingSpace(old.text) != activityNeedsLeadingSpace(source.text) {
+				return nil, false
+			}
+		}
+		before, after := "", ""
+		if bi > 0 && source.text != "" && activityNeedsLeadingSpace(c.blocks[bi-1].text) {
+			before = "\n"
+			source.activityShift++
+		}
+		if bi+1 < len(c.blocks) && source.text != "" {
+			next, _, _ := strings.Cut(c.blocks[bi+1].text, "\n")
+			if style.HasVisibleNonSpace(next) && !strings.HasSuffix(source.text, "\n") {
+				after = "\n"
+			}
+		}
+		if before != "" || after != "" {
+			source.text = before + source.text + after
+		}
+		followed := bi < len(c.blocks)-1
+		rows := old.rows
+		lineStarts := old.lineStarts
+		imageSpans := old.imageSpans
+		changed := old.text != source.text || old.followed != followed || !style.ImagesEqual(old.images, source.images)
+		if changed {
+			cells := style.ParseCells(source.text, ui.StyleClear)
+			rows, lineStarts = style.WrapCellRows(cells, width)
+			rows, imageSpans = transcriptRowImages(
+				rows, lineStarts, followed && (len(cells) == 0 || cells[len(cells)-1].Rune == '\n'), width, source.images, nativeSlots,
+				m.imageCellWidth, m.imageCellHeight,
+			)
+		}
+		marks := chunkMarks(source.chunks)
+		source.marks = marks
+		fields := activityDisplayRows(lineStarts, source.activityShift, source.activityFields)
+		labels := activityDisplayRows(lineStarts, source.activityShift, source.activityLabels)
+		aLinks := layoutAgentLinks(lineStarts, source.activityShift, source.agentSections)
+		tLinks := layoutToolOutputLinks(lineStarts, source.activityShift, source.activityShift+source.activityLines, source.activityTargets, width)
+		nextBlock := transcriptVisualBlock{
+			key:               source.key,
+			firstEntry:        source.firstEntry,
+			lastEntry:         source.lastEntry,
+			text:              source.text,
+			followed:          followed,
+			startRow:          old.startRow,
+			rowCount:          len(rows),
+			rows:              rows,
+			lineStarts:        lineStarts,
+			images:            append([]style.Image(nil), source.images...),
+			baseImages:        baseImages,
+			imageSpans:        imageSpans,
+			reasoningIDs:      source.reasoningIDs,
+			toolDisclosureIDs: source.toolDisclosureIDs,
+			activityTurn:      source.activityTurn,
+			chunks:            marks,
+			currentActivity:   source.currentActivity,
+			activityShift:     source.activityShift,
+			activityFields:    fields,
+			activityLabels:    labels,
+			agentLinks:        aLinks,
+			toolOutputLinks:   tLinks,
+			renderedWidth:     width,
+			renderedEpoch:     epoch,
+			renderedDepth:     depth,
+			renderedNative:    m.nativeImages,
+			renderedCellW:     m.imageCellWidth,
+			renderedCellH:     m.imageCellHeight,
+		}
+		source.text = rawText
+		patched[ti] = patchedBlock{
+			idx:         bi,
+			block:       nextBlock,
+			oldLen:      len(old.rows),
+			changed:     changed,
+			isCurrent:   isCurrent,
+			recordDirty: recordDirty,
+			hasLive:     hasLive,
+			hasFold:     hasFoldOverride,
+			source:      source,
+			baseImages:  baseImages,
+			reusedChunk: reusedChunksEntry,
+		}
+	}
+
+	// Commit phase: update c.blocks, subcaches, startRows, and c.rows.
+	firstIdx := patched[0].idx
+	if c.blocks[firstIdx].startRow > len(c.rows) {
+		return nil, false
+	}
+	sameLen := true
+	for _, p := range patched {
+		if len(p.block.rows) != p.oldLen {
+			sameLen = false
+		}
+		c.blocks[p.idx] = p.block
+		if p.block.currentActivity {
+			c.hasCurrentActivity = true
+			c.currentActivityIdx = p.idx
+		} else if c.hasCurrentActivity && c.currentActivityIdx == p.idx {
+			c.hasCurrentActivity = false
+			c.currentActivityIdx = -1
+		}
+		if p.recordDirty || p.isCurrent {
+			delete(depthCache, p.block.key)
+			delete(otherCache, p.block.key)
+			if p.recordDirty {
+				delete(c.chunksCache, p.block.key)
+			}
+		} else {
+			if len(c.dirtyFolds) > 0 {
+				if cached, ok := otherCache[p.block.key]; ok && c.hasDirtyFold(cached.marks) {
+					delete(otherCache, p.block.key)
+				}
+			}
+			if !p.hasLive {
+				depthCache[p.block.key] = cachedActivityBlock{
+					key:               p.block.key,
+					text:              p.source.text,
+					images:            p.source.images,
+					baseImages:        p.baseImages,
+					reasoningIDs:      append([]int64(nil), p.source.reasoningIDs...),
+					toolDisclosureIDs: append([]int64(nil), p.source.toolDisclosureIDs...),
+					activityTurn:      p.source.activityTurn,
+					marks:             p.block.chunks,
+					activityFields:    p.source.activityFields,
+					activityLabels:    p.source.activityLabels,
+					activityTargets:   p.source.activityTargets,
+					activityLines:     p.source.activityLines,
+					agentSections:     p.source.agentSections,
+					hasFoldOverride:   p.hasFold,
+					spacedBefore:      p.block.activityShift > 0,
+					spacedAfter:       strings.HasSuffix(p.block.text, "\n") && !strings.HasSuffix(p.source.text, "\n"),
+					spacedText:        p.block.text,
+					wrappedText:       p.block.text,
+					wrappedEpoch:      epoch,
+					wrappedFollowed:   p.block.followed,
+					wrappedShift:      p.block.activityShift,
+					wrappedRows:       p.block.rows,
+					wrappedLineStarts: p.block.lineStarts,
+					wrappedImageSpans: p.block.imageSpans,
+					wrappedFields:     p.block.activityFields,
+					wrappedLabels:     p.block.activityLabels,
+					wrappedAgentLinks: p.block.agentLinks,
+					wrappedToolLinks:  p.block.toolOutputLinks,
+				}
+				if p.reusedChunk != nil {
+					c.chunksCache[p.block.key] = *p.reusedChunk
+				}
+			}
+		}
+	}
+	if sameLen {
+		for _, p := range patched {
+			if p.changed {
+				copy(c.rows[p.block.startRow:p.block.startRow+len(p.block.rows)], p.block.rows)
+			}
+		}
+	} else {
+		rowOff := c.blocks[firstIdx].startRow
+		for j := firstIdx; j < len(c.blocks); j++ {
+			c.blocks[j].startRow = rowOff
+			rowOff += len(c.blocks[j].rows)
+		}
+		c.totalRows = rowOff
+		if c.streamBlockValid && c.streamBlockIdx >= firstIdx && c.streamBlockIdx < len(c.blocks) {
+			c.streamBlockOffset = c.blocks[c.streamBlockIdx].startRow
+		}
+		prefixRows := c.blocks[firstIdx].startRow
+		rows := c.rows[:prefixRows]
+		for j := firstIdx; j < len(c.blocks); j++ {
+			rows = append(rows, c.blocks[j].rows...)
+		}
+		c.rows = rows
+	}
+	c.recordOnly = false
+	clear(c.dirtyReasoning)
+	clear(c.dirtyTools)
+	clear(c.dirtyFolds)
+	c.valid = true
+	return c.rows, true
+}
+
+// patchTailEntries keeps all prefix blocks before dirtyFromEntry untouched and
+// rebuilds only the tail of m.transcript, avoiding O(N) scans on appends,
+// settled assistant replies, and prompt trailer attachments.
+func (m *replModel) patchTailEntries(width int, now time.Time) ([][]ui.Cell, bool) {
+	c := &m.visual
+	cutEntry := max(0, c.dirtyFromEntry-1)
+	for id := range c.dirtyReasoning {
+		r := m.reasoningRecords.get(id)
+		if r == nil {
+			return nil, false
+		}
+		if r.transcriptIndex < cutEntry {
+			cutEntry = r.transcriptIndex
+		}
+	}
+	for id := range c.dirtyTools {
+		r := m.toolDisclosures.get(id)
+		if r == nil {
+			return nil, false
+		}
+		if r.transcriptIndex < cutEntry {
+			cutEntry = r.transcriptIndex
+		}
+	}
+	keepBlocks := c.blockIndexForEntry(cutEntry)
+	if keepBlocks >= len(c.blocks) {
+		keepBlocks = len(c.blocks) - 1
+	}
+	if c.hasCurrentActivity && c.currentActivityIdx >= 0 && c.currentActivityIdx < keepBlocks {
+		b := &c.blocks[c.currentActivityIdx]
+		if m.isCurrentActivityIDs(b.reasoningIDs, b.toolDisclosureIDs) != b.currentActivity {
+			keepBlocks = c.currentActivityIdx
+		}
+	}
+	if keepBlocks > 0 && c.blocks[keepBlocks-1].isActivity() {
+		keepBlocks--
+	}
+	if keepBlocks <= 0 {
+		return nil, false
+	}
+	prev := &c.blocks[keepBlocks-1]
+	if !prev.followed {
+		return nil, false
+	}
+	prefixEntry := 0
+	if prev.firstEntry >= 0 {
+		prefixEntry = prev.lastEntry
+	}
+	prefixRows := prev.startRow + len(prev.rows)
+	if prefixRows > len(c.rows) {
+		return nil, false
+	}
+
+	tailPtr, tailSources := m.transcriptDisplayEntriesRangePooled(prefixEntry, false, width, now, true, true, true, false)
+	defer returnDisplayBlocks(tailPtr, tailSources)
+	if len(tailSources) == 0 {
+		return nil, false
+	}
+	depthCache := c.activityCache[m.depth]
+	spaceActivityBlocksWithPrev(tailSources, prev.text, true, depthCache)
+
+	streamKey := ""
+	if m.currentAssistant >= prefixEntry && m.currentAssistant < len(m.transcript) {
+		streamKey = m.entryBlockKey(m.currentAssistant)
+	}
+	if c.streamBlockValid && (c.streamBlockIdx >= keepBlocks || m.currentAssistant < 0 || m.currentAssistant >= prefixEntry) {
+		c.streamBlockValid = false
+	}
+	if c.hasCurrentActivity && c.currentActivityIdx >= keepBlocks {
+		c.hasCurrentActivity = false
+		c.currentActivityIdx = -1
+	}
+
+	oldTail := c.blocks[keepBlocks:]
+	newTotalBlocks := keepBlocks + len(tailSources)
+	if cap(c.blocks) < newTotalBlocks {
+		grown := make([]transcriptVisualBlock, newTotalBlocks, max(newTotalBlocks, cap(c.blocks)*2))
+		copy(grown, c.blocks[:keepBlocks])
+		c.blocks = grown
+	} else {
+		if newTotalBlocks < len(c.blocks) {
+			clear(c.blocks[newTotalBlocks:])
+		}
+		c.blocks = c.blocks[:newTotalBlocks]
+	}
+
+	epoch := style.Epoch()
+	nativeSlots := m.nativeImages && width >= style.MinimumThumbnailCols
+	newOffset := prefixRows
+	rows := c.rows[:prefixRows]
+	for j, source := range tailSources {
+		i := keepBlocks + j
+		followed := j < len(tailSources)-1
+		var old transcriptVisualBlock
+		if j < len(oldTail) {
+			old = oldTail[j]
+		}
+		bRows := old.rows
+		lineStarts := old.lineStarts
+		imageSpans := old.imageSpans
+		changed := j >= len(oldTail) ||
+			(len(source.activityTargets)+len(source.activityFields) > 0 && len(lineStarts) == 0) ||
+			old.key != source.key || old.text != source.text || old.followed != followed ||
+			!slices.Equal(old.cells, source.cells) ||
+			!slices.Equal(old.reasoningIDs, source.reasoningIDs) ||
+			!slices.Equal(old.toolDisclosureIDs, source.toolDisclosureIDs) ||
+			old.turnTrailerID != source.turnTrailerID ||
+			!style.ImagesEqual(old.images, source.images)
+		imagesCopy := old.images
+		reasoningCopy := old.reasoningIDs
+		toolsCopy := old.toolDisclosureIDs
+		marks := old.chunks
+		fields := old.activityFields
+		labels := old.activityLabels
+		aLinks := old.agentLinks
+		tLinks := old.toolOutputLinks
+		reusedWrapped := false
+		if changed && source.cells == nil && source.isActivity() {
+			if cached, ok := depthCache[source.key]; ok &&
+				cached.wrappedRows != nil &&
+				cached.wrappedEpoch == style.Epoch() &&
+				cached.wrappedText == source.text &&
+				cached.wrappedFollowed == followed &&
+				cached.wrappedShift == source.activityShift &&
+				style.ImagesEqual(cached.images, source.images) {
+				bRows = cached.wrappedRows
+				lineStarts = cached.wrappedLineStarts
+				imageSpans = cached.wrappedImageSpans
+				imagesCopy = cached.images
+				reasoningCopy = cached.reasoningIDs
+				toolsCopy = cached.toolDisclosureIDs
+				marks = cached.marks
+				fields = cached.wrappedFields
+				labels = cached.wrappedLabels
+				aLinks = cached.wrappedAgentLinks
+				tLinks = cached.wrappedToolLinks
+				reusedWrapped = true
+			}
+		}
+		streamFrozenPrefix := old.streamFrozenPrefix
+		streamFrozenRows := old.streamFrozenRows
+		streamFrozenLines := old.streamFrozenLines
+		if changed && !reusedWrapped {
+			bRows, lineStarts, imageSpans, streamFrozenPrefix, streamFrozenRows, streamFrozenLines =
+				m.wrapDisplayBlock(&old, &source, width, epoch, followed, nativeSlots)
+		} else if reusedWrapped {
+			streamFrozenPrefix = ""
+			streamFrozenRows = 0
+			streamFrozenLines = 0
+		}
+		if !reusedWrapped && (changed || old.activityShift != source.activityShift || j >= len(oldTail)) {
+			if changed {
+				imagesCopy = append([]style.Image(nil), source.images...)
+				reasoningCopy = append([]int64(nil), source.reasoningIDs...)
+				toolsCopy = append([]int64(nil), source.toolDisclosureIDs...)
+			}
+			marks = source.marks
+			if marks == nil {
+				marks = chunkMarks(source.chunks)
+			}
+			fields = activityDisplayRows(lineStarts, source.activityShift, source.activityFields)
+			labels = activityDisplayRows(lineStarts, source.activityShift, source.activityLabels)
+			aLinks = layoutAgentLinks(lineStarts, source.activityShift, source.agentSections)
+			tLinks = layoutToolOutputLinks(lineStarts, source.activityShift, source.activityShift+source.activityLines, source.activityTargets, width)
+			if source.cells == nil && source.isActivity() {
+				if cached, ok := depthCache[source.key]; ok {
+					cached.wrappedText = source.text
+					cached.wrappedEpoch = style.Epoch()
+					cached.wrappedFollowed = followed
+					cached.wrappedShift = source.activityShift
+					cached.wrappedRows = bRows
+					cached.wrappedLineStarts = lineStarts
+					cached.wrappedImageSpans = imageSpans
+					cached.wrappedFields = fields
+					cached.wrappedLabels = labels
+					cached.wrappedAgentLinks = aLinks
+					cached.wrappedToolLinks = tLinks
+					depthCache[source.key] = cached
+				}
+			}
+		}
+		c.blocks[i] = transcriptVisualBlock{
+			key:                source.key,
+			firstEntry:         source.firstEntry,
+			lastEntry:          source.lastEntry,
+			text:               source.text,
+			cells:              source.cells,
+			followed:           followed,
+			startRow:           newOffset,
+			rowCount:           len(bRows),
+			rows:               bRows,
+			lineStarts:         lineStarts,
+			images:             imagesCopy,
+			baseImages:         source.baseImages,
+			imageSpans:         imageSpans,
+			reasoningIDs:       reasoningCopy,
+			toolDisclosureIDs:  toolsCopy,
+			turnTrailerID:      source.turnTrailerID,
+			activityTurn:       source.activityTurn,
+			chunks:             marks,
+			currentActivity:    source.currentActivity,
+			activityShift:      source.activityShift,
+			activityFields:     fields,
+			activityLabels:     labels,
+			agentLinks:         aLinks,
+			toolOutputLinks:    tLinks,
+			renderedWidth:      width,
+			renderedEpoch:      epoch,
+			renderedDepth:      m.depth,
+			renderedNative:     m.nativeImages,
+			renderedCellW:      m.imageCellWidth,
+			renderedCellH:      m.imageCellHeight,
+			renderedLayoutGen:  c.layoutGen,
+			streamFrozenPrefix: streamFrozenPrefix,
+			streamFrozenRows:   streamFrozenRows,
+			streamFrozenLines:  streamFrozenLines,
+		}
+		if source.currentActivity {
+			c.hasCurrentActivity = true
+			c.currentActivityIdx = i
+		}
+		if streamKey != "" && source.key == streamKey {
+			c.streamBlockValid = true
+			c.streamBlockIdx = i
+			c.streamBlockEntry = m.currentAssistant
+			c.streamBlockOffset = newOffset
+		}
+		rows = append(rows, bRows...)
+		newOffset += len(bRows)
+	}
+	c.rows = rows
+	c.totalRows = newOffset
+	c.materializedCount = len(c.blocks)
+	c.matLo = 0
+	c.matHi = len(c.blocks)
+	c.lastTranscriptLen = len(m.transcript)
+	c.hasDirtyEntries = false
+	c.dirtyFromEntry = 0
 	c.recordOnly = false
 	clear(c.dirtyReasoning)
 	clear(c.dirtyTools)
@@ -1252,10 +1927,13 @@ func (m *replModel) streamingAssistantBlock(i int) (transcriptDisplayBlock, bool
 		return transcriptDisplayBlock{}, false
 	}
 	var cells []ui.Cell
+	var frozenPrefix string
 	images := m.transcript[i].images
 	if prefix := m.streamTypewriter.Prefix(); prefix != nil {
 		cells = append([]ui.Cell{}, prefix...)
 		entry = ui.CellsToString(prefix)
+	} else if len(images) == 0 && m.streamFrozenRenderedLen > 0 && m.streamFrozenRenderedLen <= len(entry) && strings.HasSuffix(entry[:m.streamFrozenRenderedLen], "\n") {
+		frozenPrefix = entry[:m.streamFrozenRenderedLen]
 	}
 	caret := m.streamCursorFrame
 	if len(images) > 0 && strings.HasSuffix(entry, string(style.ImageMarker(len(images)-1))) {
@@ -1269,11 +1947,15 @@ func (m *replModel) streamingAssistantBlock(i int) (transcriptDisplayBlock, bool
 		cells = append(cells, style.ParseCells(caret, ui.StyleClear)...)
 	}
 	return transcriptDisplayBlock{
-		key:          m.entryBlockKey(i),
-		text:         entry,
-		cells:        cells,
-		images:       images,
-		activityTurn: m.transcript[i].activityTurn,
+		key:                m.entryBlockKey(i),
+		firstEntry:         i,
+		lastEntry:          i + 1,
+		text:               entry,
+		cells:              cells,
+		streamFrozenPrefix: frozenPrefix,
+		images:             images,
+		baseImages:         images,
+		activityTurn:       m.transcript[i].activityTurn,
 	}, true
 }
 
@@ -1342,11 +2024,17 @@ func (m *replModel) transcriptDisplayEntriesAtWithCache(width int, now time.Time
 }
 
 func (m *replModel) transcriptDisplayEntriesPooled(width int, now time.Time, populateCache, useActivityCache, useChunksCache bool) (*[]transcriptDisplayBlock, []transcriptDisplayBlock) {
-	blocksPtr, blocks := borrowDisplayBlocks(len(m.transcript) + 2)
-	if masthead, ok := m.mastheadBlock(width); ok {
-		blocks = append(blocks, masthead)
+	return m.transcriptDisplayEntriesRangePooled(0, true, width, now, populateCache, useActivityCache, useChunksCache, true)
+}
+
+func (m *replModel) transcriptDisplayEntriesRangePooled(startEntry int, includeMasthead bool, width int, now time.Time, populateCache, useActivityCache, useChunksCache, pruneCache bool) (*[]transcriptDisplayBlock, []transcriptDisplayBlock) {
+	blocksPtr, blocks := borrowDisplayBlocks(max(len(m.transcript)-startEntry, 0) + 2)
+	if includeMasthead {
+		if masthead, ok := m.mastheadBlock(width); ok {
+			blocks = append(blocks, masthead)
+		}
 	}
-	for i := range m.transcript {
+	for i := startEntry; i < len(m.transcript); i++ {
 		entry := m.transcript[i].text
 		if q, ok := m.affordances.queued[i]; ok && !q.fading.IsZero() {
 			entry = q.text
@@ -1370,8 +2058,11 @@ func (m *replModel) transcriptDisplayEntriesPooled(width int, now time.Time, pop
 		}
 		block := transcriptDisplayBlock{
 			key:           m.entryBlockKey(i),
+			firstEntry:    i,
+			lastEntry:     i + 1,
 			text:          entry,
 			images:        m.transcript[i].images,
+			baseImages:    m.transcript[i].images,
 			turnTrailerID: turnTrailerID,
 			activityTurn:  m.transcript[i].activityTurn,
 		}
@@ -1391,7 +2082,7 @@ func (m *replModel) transcriptDisplayEntriesPooled(width int, now time.Time, pop
 		}
 		blocks = append(blocks, block)
 	}
-	laidOutPtr, laidOut := m.layoutInlineActivityBlocksPooled(blocks, width, now, populateCache, useActivityCache, useChunksCache)
+	laidOutPtr, laidOut := m.layoutInlineActivityBlocksPooled(blocks, width, now, populateCache, useActivityCache, useChunksCache, pruneCache)
 	returnDisplayBlocks(blocksPtr, blocks)
 	return laidOutPtr, laidOut
 }
@@ -1420,7 +2111,7 @@ func transcriptRowImages(rows [][]ui.Cell, lineStarts []int, trailingBlank bool,
 // at the given layout width. Caller must hold m.mu. Disengages followBottom
 // on first upward scroll; re-engages when the user scrolls back to the bottom.
 func (m *replModel) scrollByWidth(delta, viewportHeight, width int) {
-	total := len(m.transcriptRows(width))
+	_, total, _, _ := m.paintTranscriptViewport(width, max(1, viewportHeight), time.Now())
 	if total <= viewportHeight {
 		m.followBottom = true
 		m.scrollAnchor = 0

@@ -392,7 +392,7 @@ func discardUnusedAutoContext(ctx context.Context, state *conversationState) err
 	if state.session == nil {
 		return nil
 	}
-	history, err := state.session.GetHistory(ctx)
+	history, err := sessions.HistorySnapshot(ctx, state.session)
 	if err != nil {
 		return fmt.Errorf("read generated context history: %w", err)
 	}

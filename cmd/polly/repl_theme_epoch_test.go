@@ -385,22 +385,24 @@ func managedREPLForModel(t *testing.T, m *replModel) *managedREPL {
 	return r
 }
 
-// applyStyleEpoch drops the visible model's resolved caches: the parsed rows
-// (including the revision a retired projection is matched against) and the
-// markdown code caches.
+// applyStyleEpoch invalidates the visible model's resolved row cache
+// (advancing the revision a retired projection matches against) while keeping
+// role-named code highlight caches warm across theme previews.
 func TestStyleEpochDropsResolvedCachesForTheVisibleModel(t *testing.T) {
 	restoreStyleEpochTestTheme(t)
 	r, _ := affordanceTestREPL(t)
 	m := r.model
 	m.appendLine(style.Styled("code-ish line", "code", ""))
-	m.transcript[0].codeCache = &markdown.CodeCache{}
-	m.streamCodeCache = &markdown.CodeCache{}
+	codeCache := &markdown.CodeCache{}
+	streamCodeCache := &markdown.CodeCache{}
+	m.transcript[0].codeCache = codeCache
+	m.streamCodeCache = streamCodeCache
 	before := m.visual.revision
 	m.mu.Lock()
 	r.applyStyleEpoch(style.Epoch())
 	m.mu.Unlock()
-	if m.transcript[0].codeCache != nil || m.streamCodeCache != nil {
-		t.Fatal("applyStyleEpoch left a code cache behind")
+	if m.transcript[0].codeCache != codeCache || m.streamCodeCache != streamCodeCache {
+		t.Fatal("applyStyleEpoch needlessly dropped role-named code caches")
 	}
 	if m.visual.valid || m.visual.revision <= before {
 		t.Fatalf("applyStyleEpoch left the row cache usable: valid=%v revision=%d", m.visual.valid, m.visual.revision)

@@ -180,6 +180,11 @@ type GenerateContentRequest struct {
 	SystemInstruction *Content          `json:"systemInstruction,omitempty"`
 	Tools             []*Tool           `json:"tools,omitempty"`
 	GenerationConfig  *GenerationConfig `json:"generationConfig,omitempty"`
+
+	// rawContents carries cached per-message JSON fragments when prepared via
+	// contract.ReplayCache so Client.post splices them directly into the body.
+	rawContents    [][]byte
+	hasRawContents bool
 }
 
 // FinishReason reports why a candidate stopped.

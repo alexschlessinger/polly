@@ -506,6 +506,44 @@ func needsLabel(n int, noun string) string {
 // finished, its latest run ended however it ended. It also totals the
 // decisions the workspace's swarm needs from the parent (over the cached
 // snapshot, never a truncated page).
+type swarmCountsCache struct {
+	snap      *swarm.State
+	viewID    string
+	running   int
+	finished  int
+	decisions int
+}
+
+// setSwarmSnapshot installs an immutable runtime snapshot on tab and
+// precomputes its base member counts once so per-frame agentsStatus avoids
+// walking every settled member.
+func (tab *replTab) setSwarmSnapshot(s *swarm.State) {
+	tab.swarmSnapshot = s
+	if s == nil {
+		tab.swarmCounts = swarmCountsCache{}
+		return
+	}
+	var running, finished int
+	for _, member := range s.Members {
+		if member == nil {
+			continue
+		}
+		if swarm.MemberState(s, member).Busy {
+			running++
+		} else {
+			finished++
+		}
+	}
+	viewID := tab.viewID()
+	tab.swarmCounts = swarmCountsCache{
+		snap:      s,
+		viewID:    viewID,
+		running:   running,
+		finished:  finished,
+		decisions: swarm.StatusCounts(s, viewID).NeedsDecision,
+	}
+}
+
 func (r *managedREPL) agentCountsFor(root *replTab) (running, approvals, decisions, finished int) {
 	return r.agentCounts(root, true)
 }
@@ -520,6 +558,54 @@ func (r *managedREPL) agentCounts(root *replTab, needDecisions bool) (running, a
 			hasChildTabs = true
 			break
 		}
+	}
+	if !hasChildTabs && root.swarmSnapshot != nil &&
+		root.swarmCounts.snap == root.swarmSnapshot && root.swarmCounts.viewID == root.viewID() {
+		running = root.swarmCounts.running
+		finished = root.swarmCounts.finished
+		if needDecisions {
+			decisions = root.swarmCounts.decisions
+		}
+		if root.model != nil {
+			m := root.model
+			locked := m == r.model
+			if !locked {
+				locked = m.mu.TryLock()
+				if locked {
+					defer m.mu.Unlock()
+				}
+			}
+			if locked && (m.approval != nil || len(m.approvalQueue) > 0) {
+				var counted map[string]struct{}
+				applyApproval := func(a *approvalState) {
+					if a == nil || a.requester == "" {
+						return
+					}
+					member := root.swarmSnapshot.Members[a.requester]
+					if member == nil {
+						return
+					}
+					if counted == nil {
+						counted = make(map[string]struct{}, 1+len(m.approvalQueue))
+					}
+					if _, dup := counted[a.requester]; dup {
+						return
+					}
+					counted[a.requester] = struct{}{}
+					approvals++
+					if swarm.MemberState(root.swarmSnapshot, member).Busy {
+						running--
+					} else {
+						finished--
+					}
+				}
+				applyApproval(m.approval)
+				for _, a := range m.approvalQueue {
+					applyApproval(a)
+				}
+			}
+		}
+		return running, approvals, decisions, finished
 	}
 	var seen map[string]bool
 	if root.swarmSnapshot != nil {

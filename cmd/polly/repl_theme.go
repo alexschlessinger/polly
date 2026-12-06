@@ -498,16 +498,10 @@ func (r *managedREPL) applyStyleEpoch(epoch uint64) {
 		return
 	}
 	m := r.model
-	// invalidate() also advances the revision, so a retired main projection
-	// cannot be restored onto this tab as an unchanged revision.
-	m.visual.invalidate()
-	// Code caches hold highlighted lines, which are role-named markup and
-	// therefore epoch-safe; dropping them is cheap and keeps every derived
-	// artifact in step with the table.
-	for i := range m.transcript {
-		m.transcript[i].codeCache = nil
-	}
-	m.streamCodeCache = nil
+	// invalidateTheme() also advances the revision, so a retired main
+	// projection cannot be restored onto this tab as an unchanged revision,
+	// while preserving role-named activity, chunk, and code-highlight caches.
+	m.visual.invalidateTheme()
 	// Terminal images are drawn over cells the manager locks for as long as
 	// they stay put, so an unchanged frame never repaints the background a
 	// transparent image shows through: the masthead logo would keep the

@@ -98,9 +98,14 @@ type CompletionRequest struct {
 	// currently used only by providers that support session affinity.
 	CacheSessionID string
 	Messages       []messages.ChatMessage // Message history
-	Tools          []tools.Tool           // Available tools
-	ResponseSchema *schema.Schema         // Optional schema for structured output
-	ThinkingEffort ThinkingEffort         // Reasoning effort: Off, a named Level, a raw token Budget, or Dynamic
+	// ImmutableHistory promises the caller will not mutate Messages or any
+	// nested slices, maps, or pointers inside its elements while Agent.Run is
+	// in flight. Agent keeps its own transforms copy-on-write and clips the
+	// slice before appending, avoiding an upfront deep clone of durable history.
+	ImmutableHistory bool
+	Tools            []tools.Tool   // Available tools
+	ResponseSchema   *schema.Schema // Optional schema for structured output
+	ThinkingEffort   ThinkingEffort // Reasoning effort: Off, a named Level, a raw token Budget, or Dynamic
 	// ServiceTier requests priority or ultrafast processing where supported.
 	// Empty leaves the tier unset unless Fast is true. Preparation omits an
 	// unavailable tier with a note; it never substitutes a different tier.
@@ -261,6 +266,23 @@ func MetadataMapList(value any) []map[string]any {
 		return out
 	}
 	return nil
+}
+
+// ForEachMetadataMap visits each object in a metadata list ([]map[string]any
+// in-process or []any after JSON session reload) without allocating a slice.
+func ForEachMetadataMap(value any, fn func(map[string]any)) {
+	switch v := value.(type) {
+	case []map[string]any:
+		for _, m := range v {
+			fn(m)
+		}
+	case []any:
+		for _, item := range v {
+			if m, ok := item.(map[string]any); ok {
+				fn(m)
+			}
+		}
+	}
 }
 
 // EmbeddingRequest contains parameters for creating embeddings.

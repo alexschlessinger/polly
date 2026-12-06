@@ -137,12 +137,9 @@ func (r *managedREPL) refreshSwarmActivities() {
 				if err != nil || !slices.Contains(r.tabs, tab) || tab.viewID() != id || tab.state != state || tab.state.swarm != runtime {
 					return
 				}
-				tab.swarmSnapshot = s
+				tab.setSwarmSnapshot(s)
 				tab.swarmActivities = activities
-				tab.swarmActive = false
-				for _, member := range s.Members {
-					tab.swarmActive = tab.swarmActive || swarm.MemberState(s, member).Busy
-				}
+				tab.swarmActive = tab.swarmCounts.running > 0
 				tab.model.mu.Lock()
 				tab.model.swarmParent = tab.viewID()
 				tab.model.swarmActivities = activities

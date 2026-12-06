@@ -24,6 +24,7 @@ type transcriptParagraph struct {
 	TextStyle ui.Style
 	PinBottom bool
 	TopRow    int
+	TotalRows int // when > 0, Rows is already sliced to the visible viewport
 	Rows      [][]ui.Cell
 	UseRows   bool
 	// OverlayBottom, when non-empty, replaces the pane's bottom rows with the
@@ -59,15 +60,17 @@ func (p *transcriptParagraph) drawRows(buf *ui.Buffer, rows [][]ui.Cell) {
 	}
 
 	start := 0
-	if p.PinBottom && len(rows) > height {
-		start = len(rows) - height
-	} else if !p.PinBottom {
-		start = p.TopRow
-		if start < 0 {
-			start = 0
-		}
-		if start > len(rows)-1 {
-			start = len(rows) - 1
+	if p.TotalRows == 0 {
+		if p.PinBottom && len(rows) > height {
+			start = len(rows) - height
+		} else if !p.PinBottom {
+			start = p.TopRow
+			if start < 0 {
+				start = 0
+			}
+			if start > len(rows)-1 {
+				start = len(rows) - 1
+			}
 		}
 	}
 	rows = rows[start:]
@@ -376,7 +379,7 @@ func (r *managedREPL) render() {
 	mainWidth := l.mainWidth()
 	r.model.refreshActiveTools()
 	r.model.refreshStreamCursor()
-	r.model.refreshReasoningRecords(mainWidth)
+	r.model.refreshDirtyReasoningRecords(mainWidth)
 	// The pointer hovers what the last paint showed; its hint rides the
 	// status row of this one.
 	r.hover = r.hoverTargetAt(r.mousePosition)
@@ -386,19 +389,18 @@ func (r *managedREPL) render() {
 		input, curRow, curCol, editable = r.bench.hudRow(w), 0, 0, false
 	}
 	var transcriptRows, overlay [][]ui.Cell
-	var topRow int
+	var totalTranscriptRows, topRow int
 	var pinTranscriptBottom bool
 	var viewport transcriptViewport
 	layoutTranscript := func() {
-		transcriptRows = r.model.paintTranscriptRows(mainWidth)
-		topRow, pinTranscriptBottom = r.model.settleScroll(len(transcriptRows), l.transcriptHeight)
+		transcriptRows, totalTranscriptRows, topRow, pinTranscriptBottom = r.model.paintTranscriptViewport(mainWidth, l.transcriptHeight, now)
 		overlay = nil
-		if ticker := r.model.activityTicker(len(transcriptRows), topRow, l.transcriptHeight); ticker != "" {
+		if ticker := r.model.activityTicker(totalTranscriptRows, topRow, l.transcriptHeight); ticker != "" {
 			overlay = append(overlay, style.ParseCells(ticker, ui.NewStyle(ui.ColorClear)))
 		}
 		paneLayout := l
 		paneLayout.width = mainWidth
-		viewport = paneLayout.transcriptViewport(len(transcriptRows), topRow, pinTranscriptBottom, len(overlay))
+		viewport = paneLayout.transcriptViewport(totalTranscriptRows, topRow, pinTranscriptBottom, len(overlay))
 	}
 	layoutTranscript()
 	if !l.chrome.main.Empty() && r.ensureInlineToolOutputs(r.model, nil, viewport) {
@@ -544,6 +546,7 @@ func (r *managedREPL) render() {
 	r.transcriptW.UseRows = true
 	r.transcriptW.PinBottom = pinTranscriptBottom
 	r.transcriptW.TopRow = topRow
+	r.transcriptW.TotalRows = totalTranscriptRows
 	r.transcriptW.OverlayBottom = overlay
 	r.inputW.Text = input
 	r.statusW.Text = status
@@ -635,7 +638,7 @@ func (r *managedREPL) render() {
 	// command, which the composer has already left and its notice has not.
 	r.finishPendingScreenshot()
 	if r.bench != nil && !renderStart.IsZero() {
-		if r.bench.recordRenderedFrame(renderStart, time.Since(renderStart), transcriptEntries, len(r.transcriptW.Rows), w, h) {
+		if r.bench.recordRenderedFrame(renderStart, time.Since(renderStart), transcriptEntries, totalTranscriptRows, w, h) {
 			r.bench.stop()
 			r.requestQuit()
 		}

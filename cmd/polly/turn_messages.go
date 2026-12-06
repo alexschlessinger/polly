@@ -276,7 +276,7 @@ func terminalToolBatchAllDenied(generated []messages.ChatMessage) bool {
 // retry already persisted it.
 func persistUserMessageForTurn(ctx context.Context, session sessions.Session, userMsg messages.ChatMessage, reuseUser bool) error {
 	if reuseUser {
-		history, err := session.GetHistory(ctx)
+		history, err := sessions.HistorySnapshot(ctx, session)
 		if err != nil {
 			return err
 		}
@@ -359,7 +359,10 @@ func prepareSessionImageRequest(history []messages.ChatMessage, userMsg messages
 	}
 	reusingTerminalUser := reuseUser && historyEndsWithEquivalentUserMessage(history, userMsg)
 	if !reusingTerminalUser {
-		history = append(history[:len(history):len(history)], userMsg)
+		out := make([]messages.ChatMessage, len(history)+1)
+		copy(out, history)
+		out[len(history)] = userMsg
+		history = out
 	}
 	return messages.NormalizeImages(history), nil
 }

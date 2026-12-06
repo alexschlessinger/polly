@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 	"sort"
 	"time"
@@ -23,6 +24,7 @@ type displayCatalog struct {
 	statsAdds    int
 	statsDels    int
 	statsFiles   int
+	statsSeen    map[string]struct{}
 }
 
 type displayTool struct {
@@ -52,6 +54,10 @@ func (s *displayCatalog) startTool(call messages.ChatMessageToolCall) string {
 	key := displayToolKey(call, len(s.tools)+1)
 	s.tools = append(s.tools, displayTool{key: key, call: call, pres: toolPresentation{outcome: toolOutcomeRunning}, started: time.Now(), version: 1})
 	s.version++
+	if s.statsValid {
+		s.statsVersion = s.version
+		s.statsLen = len(s.tools)
+	}
 	return key
 }
 
@@ -79,16 +85,50 @@ func (s *displayCatalog) ensureTool(call messages.ChatMessageToolCall) *displayT
 	return &s.tools[len(s.tools)-1]
 }
 
+func (s *displayCatalog) noteToolChanges(prev, next *fileChanges) {
+	if !s.statsValid {
+		return
+	}
+	if prev == next {
+		s.statsVersion = s.version
+		s.statsLen = len(s.tools)
+		return
+	}
+	if prev != nil && prev.tracked {
+		s.statsValid = false
+		s.statsSeen = nil
+		return
+	}
+	if next != nil && next.tracked {
+		for _, ch := range next.changes {
+			s.statsAdds += ch.additions
+			s.statsDels += ch.deletions
+			if s.statsSeen == nil {
+				s.statsSeen = make(map[string]struct{}, 8)
+			}
+			if _, ok := s.statsSeen[ch.path]; !ok {
+				s.statsSeen[ch.path] = struct{}{}
+				s.statsFiles++
+			}
+		}
+	}
+	s.statsVersion = s.version
+	s.statsLen = len(s.tools)
+}
+
 func (s *displayCatalog) finishTool(call messages.ChatMessageToolCall, result string, duration time.Duration, err error) {
 	t := s.ensureTool(call)
+	prev := t.pres.changes
 	t.complete, t.available, t.duration = true, true, duration
 	t.pres = newToolPresentation(toolPresentationInput{call: call, result: liveToolResult(call, result, err), err: err, duration: duration, complete: true})
 	t.version++
 	s.version++
+	s.noteToolChanges(prev, t.pres.changes)
 }
 
 func (s *displayCatalog) setResult(call messages.ChatMessageToolCall, result messages.ChatMessage) {
 	t := s.ensureTool(call)
+	prev := t.pres.changes
 	t.available, t.complete = true, true
 	// The durable result settles a call finishTool never saw; a call that
 	// finished keeps its outcome and gains what the result reports changed.
@@ -101,6 +141,7 @@ func (s *displayCatalog) setResult(call messages.ChatMessageToolCall, result mes
 	}
 	t.version++
 	s.version++
+	s.noteToolChanges(prev, t.pres.changes)
 }
 
 func (s *displayCatalog) thoughtKey(key *string) {
@@ -122,6 +163,7 @@ func (s *displayCatalog) messageThoughtKey(key *string, displayID string) {
 func (s displayCatalog) clone() displayCatalog {
 	s.tools = slices.Clone(s.tools)
 	s.thoughts = slices.Clone(s.thoughts)
+	s.statsSeen = maps.Clone(s.statsSeen)
 	return s
 }
 
@@ -208,6 +250,8 @@ func (m *replModel) projectDisplayCatalog(history []messages.ChatMessage, source
 	for i := range source.tools {
 		source.tools[i].key = displayToolKey(source.tools[i].call, i+1)
 	}
+	source.statsValid = false
+	source.statsSeen = nil
 	m.displayCatalog = source
 	// Match from the end: visible history is a suffix, and call IDs can recur
 	// in different turns. Never identify a call by tool name alone.

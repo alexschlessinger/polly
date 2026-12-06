@@ -14,7 +14,7 @@ func (m *replModel) setSessionTitle(md *sessions.Metadata) {
 		return
 	}
 	m.status.title, m.status.titleSource = md.Title, md.TitleSource
-	m.visual.invalidateEntries()
+	m.visual.bumpRevision()
 }
 
 // SessionTitleChanged runs on a tool goroutine. The event reads current

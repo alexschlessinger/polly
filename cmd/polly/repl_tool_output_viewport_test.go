@@ -119,6 +119,9 @@ func (f viewportOutputFixture) layout() (frameLayout, transcriptViewport) {
 }
 
 func viewportOutputLinks(m *replModel) []toolOutputLink {
+	if !m.visual.rowsValid && m.visual.width > 0 {
+		m.transcriptRows(m.visual.width)
+	}
 	var links []toolOutputLink
 	offset := 0
 	for _, block := range m.visual.blocks {
@@ -126,7 +129,7 @@ func viewportOutputLinks(m *replModel) []toolOutputLink {
 			link.Y += offset
 			links = append(links, link)
 		}
-		offset += len(block.rows)
+		offset += block.rowHeight()
 	}
 	return links
 }

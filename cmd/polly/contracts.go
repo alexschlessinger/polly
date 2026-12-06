@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/alexschlessinger/pollytool/llm"
@@ -123,10 +124,17 @@ func displayContractFor(capabilities outputCapabilities) string {
 // schema v2 migration.)
 // msgs must be a request-local copy: the first element is edited in place.
 func applyDisplayContract(msgs []messages.ChatMessage, contract string) []messages.ChatMessage {
+	return applyDisplayContractOwned(msgs, contract, false)
+}
+
+func applyDisplayContractOwned(msgs []messages.ChatMessage, contract string, owned bool) []messages.ChatMessage {
 	if contract == "" {
 		return msgs
 	}
 	if len(msgs) > 0 && msgs[0].Role == messages.MessageRoleSystem {
+		if !owned {
+			msgs = slices.Clone(msgs)
+		}
 		if persona := msgs[0].Content; persona != "" {
 			msgs[0].Content = persona + "\n\n" + contract
 		} else {
@@ -134,8 +142,11 @@ func applyDisplayContract(msgs []messages.ChatMessage, contract string) []messag
 		}
 		return msgs
 	}
-	return append([]messages.ChatMessage{{
+	out := make([]messages.ChatMessage, len(msgs)+1)
+	out[0] = messages.ChatMessage{
 		Role:    messages.MessageRoleSystem,
 		Content: contract,
-	}}, msgs...)
+	}
+	copy(out[1:], msgs)
+	return out
 }

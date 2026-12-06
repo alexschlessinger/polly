@@ -34,7 +34,7 @@ func (m *replModel) newReasoningRecord(complete bool) *reasoningRecord {
 	m.appendLine(m.reasoningRecordText(record, 80))
 	m.reasoningRecords.add(record, len(m.transcript)-1)
 	m.reasoningOrder = append(m.reasoningOrder, record.id)
-	record.dirty = true
+	m.noteReasoningDirty(record)
 	return record
 }
 
@@ -68,6 +68,7 @@ func (m *replModel) appendThinking(chunk string) {
 		m.thinkingSegmentOpen = true
 		m.thinkingSegmentStart = time.Now()
 		record.active = true
+		m.noteReasoningDirty(record)
 	}
 	m.appendReasoningTail(record, chunk, m.thinkingSegmentBreak)
 	m.thinkingSegmentBreak = false
@@ -85,6 +86,7 @@ func (m *replModel) appendReasoningTail(record *reasoningRecord, text string, se
 	record.beginSegment(m.turnStep, m.turnStepAt, m.turnStepKnown, segmentBreak, m.followThoughts && m.busy && !m.hydrating)
 	record.trimSegments(appendReasoningTail(record, text, segmentBreak))
 	if record.tailVersion != version {
+		m.noteReasoningDirty(record)
 		m.visual.invalidateRecords([]int64{record.id}, nil)
 	}
 }
@@ -219,15 +221,28 @@ func (m *replModel) resetCurrentThinking() {
 func (m *replModel) clearReasoningRecords() {
 	m.reasoningRecords.reset()
 	m.reasoningOrder = nil
+	clear(m.dirtyReasoningIDs)
+	m.reasoningSweepAll = false
 	m.disclosurePlacements[turnfmt.ActivityThought] = nil
 	m.resetCurrentThinking()
+}
+
+func (m *replModel) noteReasoningDirty(record *reasoningRecord) {
+	if record == nil {
+		return
+	}
+	record.dirty = true
+	if m.dirtyReasoningIDs == nil {
+		m.dirtyReasoningIDs = make(map[int64]struct{}, 4)
+	}
+	m.dirtyReasoningIDs[record.id] = struct{}{}
 }
 
 // markReasoningDirty schedules a paint and advances the source revision without
 // parsing Markdown. Background-tab inspector snapshots must observe settlement
 // and retry changes even when that tab has never painted its preview.
 func (m *replModel) markReasoningDirty(record *reasoningRecord) {
-	record.dirty = true
+	m.noteReasoningDirty(record)
 	m.visual.invalidateRecords([]int64{record.id}, nil)
 }
 
@@ -240,20 +255,24 @@ func (m *replModel) refreshReasoningRecords(width int) {
 	if width > 0 {
 		m.reasoningWidth = width
 	}
+	sweepAll := widthChanged || m.reasoningSweepAll
+	if !sweepAll && len(m.dirtyReasoningIDs) == 0 && m.turnReasoningID == 0 {
+		return
+	}
+	m.reasoningSweepAll = false
 	// A settled record can still be dirty, including an older disclosure a
 	// projection re-expanded or an aborted attempt restored to its prefix.
 	layoutWidth := m.disclosureLayoutWidth(width)
 	contentWidth := layoutWidth - rw.StringWidth(reasoningBlockIndent) - toolBodyCols
-	for _, id := range m.reasoningOrder {
-		record := m.reasoningRecords.get(id)
+	refreshOne := func(record *reasoningRecord) {
 		if record == nil || !(widthChanged || record.active || record.dirty) {
-			continue
+			return
 		}
 		needsPreview := record.anyOpen() && contentWidth >= 2 && (record.previewWidth != contentWidth || record.previewVersion != record.tailVersion || record.previewActive != record.active)
 		textChanged := record.transcriptIndex >= 0 && record.transcriptIndex < len(m.transcript) && m.transcript[record.transcriptIndex].text != m.reasoningRecordText(record, layoutWidth)
 		if !needsPreview && !textChanged {
 			record.dirty = false
-			continue
+			return
 		}
 		// The activity line lays the preview rows out straight from the
 		// record, so a held viewport is measured before they re-render.
@@ -262,6 +281,94 @@ func (m *replModel) refreshReasoningRecords(width int) {
 			m.refreshReasoningRecordWithAnchor(record, width, false)
 		})
 		record.dirty = false
+		delete(m.dirtyReasoningIDs, record.id)
+	}
+	if sweepAll {
+		clear(m.dirtyReasoningIDs)
+		for _, id := range m.reasoningOrder {
+			refreshOne(m.reasoningRecords.get(id))
+		}
+		return
+	}
+	if len(m.dirtyReasoningIDs) > 0 {
+		for id := range m.dirtyReasoningIDs {
+			delete(m.dirtyReasoningIDs, id)
+			refreshOne(m.reasoningRecords.get(id))
+		}
+	}
+	if m.turnReasoningID != 0 {
+		if record := m.reasoningRecords.get(m.turnReasoningID); record != nil && record.active {
+			refreshOne(record)
+		}
+	}
+}
+
+// refreshDirtyReasoningRecords refreshes only active and explicitly dirty
+// reasoning records during a live viewport paint. Historical open records
+// whose width changed refresh lazily when their block enters the viewport.
+func (m *replModel) refreshDirtyReasoningRecords(width int) {
+	if width > 0 {
+		m.reasoningWidth = width
+	}
+	if m.reasoningSweepAll {
+		m.refreshReasoningRecords(width)
+		return
+	}
+	if len(m.dirtyReasoningIDs) == 0 && m.turnReasoningID == 0 {
+		return
+	}
+	layoutWidth := m.disclosureLayoutWidth(width)
+	contentWidth := layoutWidth - rw.StringWidth(reasoningBlockIndent) - toolBodyCols
+	refreshOne := func(record *reasoningRecord) {
+		if record == nil || !(record.active || record.dirty) {
+			return
+		}
+		needsPreview := record.anyOpen() && contentWidth >= 2 && (record.previewWidth != contentWidth || record.previewVersion != record.tailVersion || record.previewActive != record.active)
+		textChanged := record.transcriptIndex >= 0 && record.transcriptIndex < len(m.transcript) && m.transcript[record.transcriptIndex].text != m.reasoningRecordText(record, layoutWidth)
+		if !needsPreview && !textChanged {
+			record.dirty = false
+			return
+		}
+		m.mutateAnchored(layoutWidth, matchReasoningGroup([]int64{record.id}), func(bool) {
+			m.renderReasoningPreview(record, width)
+			m.refreshReasoningRecordWithAnchor(record, width, false)
+		})
+		record.dirty = false
+		delete(m.dirtyReasoningIDs, record.id)
+	}
+	if len(m.dirtyReasoningIDs) > 0 {
+		for id := range m.dirtyReasoningIDs {
+			delete(m.dirtyReasoningIDs, id)
+			refreshOne(m.reasoningRecords.get(id))
+		}
+	}
+	if m.turnReasoningID != 0 {
+		if record := m.reasoningRecords.get(m.turnReasoningID); record != nil && record.active {
+			refreshOne(record)
+		}
+	}
+}
+
+// ensureReasoningRecordPreview lazily re-renders a settled open reasoning
+// record whose cached preview was built for a different width. Dirty or
+// version-changed records are refreshed by refreshReasoningRecords /
+// refreshDirtyReasoningRecords inside mutateAnchored so growth re-anchors
+// held viewports cleanly.
+func (m *replModel) ensureReasoningRecordPreview(record *reasoningRecord, width int) {
+	if record == nil || record.dirty || record.active || record.previewVersion != record.tailVersion {
+		return
+	}
+	layoutWidth := m.disclosureLayoutWidth(width)
+	contentWidth := layoutWidth - rw.StringWidth(reasoningBlockIndent) - toolBodyCols
+	if !record.anyOpen() || contentWidth < 2 || record.previewWidth == contentWidth {
+		return
+	}
+	m.renderReasoningPreview(record, width)
+	if record.transcriptIndex >= 0 && record.transcriptIndex < len(m.transcript) {
+		next := m.reasoningRecordText(record, layoutWidth)
+		if m.transcript[record.transcriptIndex].text != next {
+			m.transcript[record.transcriptIndex].text = next
+		}
 	}
 }
 
@@ -278,7 +385,7 @@ func (m *replModel) refreshReasoningRecordWithAnchor(record *reasoningRecord, wi
 	}
 	width = m.disclosureLayoutWidth(width)
 	next := m.reasoningRecordText(record, width)
-	record.dirty = true
+	m.noteReasoningDirty(record)
 	if m.transcript[record.transcriptIndex].text == next {
 		return
 	}

@@ -61,6 +61,7 @@ type replTab struct {
 	swarmRefreshAt time.Time
 	// Event-loop-owned display snapshot; the runtime remains the execution owner.
 	swarmSnapshot   *swarm.State
+	swarmCounts     swarmCountsCache
 	swarmActivities map[string]swarm.LiveActivity
 	swarmView       swarm.StateCache
 	// remoteAgents is a backend root's children, as their rows last said

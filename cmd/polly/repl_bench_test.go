@@ -27,6 +27,9 @@ func TestBenchFlagValidation(t *testing.T) {
 	if err := cmd.Run(context.Background(), []string{"bench", "--size", "bad"}); err == nil {
 		t.Fatal("expected error for --size bad")
 	}
+	if err := cmd.Run(context.Background(), []string{"bench", "--context-tokens", "-1"}); err == nil {
+		t.Fatal("expected error for --context-tokens -1")
+	}
 
 	opts := benchOptions{Headless: true, Speed: 1, Size: "100x32"}
 	if err := opts.validate(); err != nil {

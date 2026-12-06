@@ -80,7 +80,7 @@ func newTabModelContextWithConfig(ctx context.Context, cfg *Config, state *conve
 	if err != nil {
 		return "", nil, fmt.Errorf("read session name: %w", err)
 	}
-	history, err := state.session.GetHistory(ctx)
+	history, err := sessions.HistorySnapshot(ctx, state.session)
 	if err != nil {
 		return "", nil, fmt.Errorf("read session history: %w", err)
 	}

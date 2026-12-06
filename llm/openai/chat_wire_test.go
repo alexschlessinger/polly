@@ -9,6 +9,7 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"runtime"
 	"strings"
 	"sync"
@@ -55,6 +56,30 @@ func encodeToBytes(t testing.TB, body any) []byte {
 	return out
 }
 
+func assertJSONEqual(t *testing.T, label string, got, want []byte) {
+	t.Helper()
+	var gotVal, wantVal any
+	decGot := json.NewDecoder(bytes.NewReader(got))
+	decGot.UseNumber()
+	if err := decGot.Decode(&gotVal); err != nil {
+		t.Fatalf("%s: invalid got JSON: %v\nraw: %s", label, err, got)
+	}
+	decWant := json.NewDecoder(bytes.NewReader(want))
+	decWant.UseNumber()
+	if err := decWant.Decode(&wantVal); err != nil {
+		t.Fatalf("%s: invalid want JSON: %v\nraw: %s", label, err, want)
+	}
+	if !reflect.DeepEqual(gotVal, wantVal) {
+		t.Fatalf("%s:\ngot:  %s\nwant: %s", label, got, want)
+	}
+	// Verify HTML-safe escaping matches encoding/json defaults.
+	for _, forbidden := range [][]byte{[]byte("<"), []byte(">"), []byte("&"), []byte("\u2028"), []byte("\u2029")} {
+		if bytes.Contains(got, forbidden) {
+			t.Fatalf("%s: unescaped %q in wire JSON: %s", label, forbidden, got)
+		}
+	}
+}
+
 func assertChatWireParity(t *testing.T, req *contract.CompletionRequest, streamingOn bool) {
 	t.Helper()
 	built := BuildChatCompletionRequest(req)
@@ -64,14 +89,10 @@ func assertChatWireParity(t *testing.T, req *contract.CompletionRequest, streami
 	}
 
 	gotPrepared := encodeToBytes(t, prepareChatCompletionRequest(req).Streaming(streamingOn))
-	if !bytes.Equal(gotPrepared, want) {
-		t.Fatalf("prepared wire mismatch (stream=%v):\ngot:  %s\nwant: %s", streamingOn, gotPrepared, want)
-	}
+	assertJSONEqual(t, fmt.Sprintf("prepared wire mismatch (stream=%v)", streamingOn), gotPrepared, want)
 
 	gotChatReq := encodeToBytes(t, built.Streaming(streamingOn))
-	if !bytes.Equal(gotChatReq, want) {
-		t.Fatalf("ChatCompletionRequest wire mismatch (stream=%v):\ngot:  %s\nwant: %s", streamingOn, gotChatReq, want)
-	}
+	assertJSONEqual(t, fmt.Sprintf("ChatCompletionRequest wire mismatch (stream=%v)", streamingOn), gotChatReq, want)
 }
 
 func TestChatWireEncodingParity(t *testing.T) {
@@ -202,9 +223,7 @@ func TestChatWireEncodingParity(t *testing.T) {
 			}
 			for range 2 {
 				got := encodeToBytes(t, r)
-				if !bytes.Equal(got, want) {
-					t.Fatalf("direct ChatCompletionRequest mismatch:\ngot:  %s\nwant: %s", got, want)
-				}
+				assertJSONEqual(t, "direct ChatCompletionRequest mismatch", got, want)
 			}
 		}
 	})
@@ -346,11 +365,8 @@ func TestChatWireCacheInvalidation(t *testing.T) {
 	}
 
 	// Verify compaction reclaimed cached tail slots.
-	cache := replayCacheFor(replay)
-	cache.mu.Lock()
-	rawLen := len(cache.rawMsgs)
-	wireLen := len(cache.wireMsgs)
-	cache.mu.Unlock()
+	rawLen := contract.WireSlotsFor[messages.ChatMessage](replay, contract.WireOpenAIChat).Len()
+	wireLen := contract.WireSlotsFor[ChatMessage](replay, contract.WireOpenAIChatParam).Len()
 	if rawLen != len(req.Messages) || wireLen != len(req.Messages) {
 		t.Fatalf("cache slots not trimmed after compaction: raw=%d wire=%d want=%d", rawLen, wireLen, len(req.Messages))
 	}
@@ -420,9 +436,7 @@ func TestChatCompletionRequestInPlaceMutationsInvalidate(t *testing.T) {
 			t.Fatalf("%s json.Marshal: %v", label, err)
 		}
 		got := encodeToBytes(t, req)
-		if !bytes.Equal(got, want) {
-			t.Fatalf("%s mismatch:\ngot:  %s\nwant: %s", label, got, want)
-		}
+		assertJSONEqual(t, label+" mismatch", got, want)
 	}
 
 	check("initial")
@@ -649,10 +663,12 @@ func TestPooledPayloadAsyncBodyCloseAndRetry(t *testing.T) {
 			{Role: messages.MessageRoleUser, Content: strings.Repeat("payload ", 2048)},
 		},
 	}
-	wantPayload, err := json.Marshal(BuildChatCompletionRequest(req).Streaming(false))
+	baseline, err := json.Marshal(BuildChatCompletionRequest(req).Streaming(false))
 	if err != nil {
 		t.Fatal(err)
 	}
+	wantPayload := encodeToBytes(t, prepareChatCompletionRequest(req).Streaming(false))
+	assertJSONEqual(t, "pooled payload baseline", wantPayload, baseline)
 
 	t.Run("retry with async body close", func(t *testing.T) {
 		rt := &asyncCloseTransport{failFirst: true, wantPayload: wantPayload}
@@ -773,13 +789,79 @@ func TestChatReplayCacheCleanupAndBounds(t *testing.T) {
 	}
 	putWireBuffer(buf)
 
-	cache := replayCacheFor(r)
-	cache.mu.Lock()
-	retained := cache.rawBytes
-	cache.mu.Unlock()
-	if retained > maxChatReplayCacheBytes {
-		t.Fatalf("retained cache bytes = %d, exceeds limit %d", retained, maxChatReplayCacheBytes)
+	retained := contract.WireSlotsFor[messages.ChatMessage](r, contract.WireOpenAIChat).Bytes()
+	if retained > contract.MaxWireCacheBytes {
+		t.Fatalf("retained cache bytes = %d, exceeds limit %d", retained, contract.MaxWireCacheBytes)
 	}
+}
+
+func TestResponsesWireParityAndInvalidation(t *testing.T) {
+	replay := &contract.ReplayCache{}
+	temp := float32(0.4)
+	req := &contract.CompletionRequest{
+		Model:          "gpt-5.4",
+		MaxTokens:      512,
+		Temperature:    &temp,
+		PromptCacheKey: "sess-1",
+		ServiceTier:    ServiceTierPriority,
+		Capabilities:   &contract.ModelCapabilities{ServiceTiers: []string{ServiceTierPriority}},
+		Replay:         replay,
+		Tools: []tools.Tool{
+			testTool{
+				name:   "read_file",
+				schema: schema.Tool("read_file", "Read a file", schema.Params{"path": schema.S("p")}, "path"),
+			},
+		},
+		Messages: []messages.ChatMessage{
+			{Role: messages.MessageRoleSystem, Content: "System <rules> & guidance"},
+			{Role: messages.MessageRoleUser, Content: "Check file"},
+			{
+				Role:       messages.MessageRoleAssistant,
+				StopReason: messages.StopReasonToolUse,
+				TextBlocks: []messages.AssistantText{{ID: "b0", Phase: messages.PhaseCommentary, Text: "Checking"}},
+				ToolCalls:  []messages.ChatMessageToolCall{{ID: "call_1", Name: "read_file", Arguments: `{"path":"a.go"}`}},
+				Metadata: map[string]any{
+					ResponsesReasoningModelKey: "gpt-5.4",
+					ResponsesReasoningItemsKey: []map[string]any{{
+						"id":                "rs_1",
+						"type":              "reasoning",
+						"encrypted_content": "ENC_BLOB_1",
+						"summary":           []map[string]any{{"type": "summary_text", "text": "thinking"}},
+					}},
+				},
+			},
+			{Role: messages.MessageRoleTool, ToolCallID: "call_1", Content: "package main"},
+			{Role: messages.MessageRoleTool, ToolCallID: "orphan_call", Content: "ignored"},
+		},
+	}
+
+	assertParity := func(label string) {
+		t.Helper()
+		for _, stream := range []bool{false, true} {
+			want, err := json.Marshal(BuildResponsesRequest(req).Streaming(stream))
+			if err != nil {
+				t.Fatalf("%s json.Marshal: %v", label, err)
+			}
+			got := encodeToBytes(t, prepareResponsesRequest(req).Streaming(stream))
+			assertJSONEqual(t, fmt.Sprintf("%s (stream=%v)", label, stream), got, want)
+		}
+	}
+
+	assertParity("cold")
+	assertParity("warm")
+
+	// Model switch must drop model-locked encrypted reasoning items.
+	req.Model = "gpt-5.4-mini"
+	assertParity("model switch")
+
+	// Mutating encrypted reasoning metadata in place must invalidate.
+	req.Model = "gpt-5.4"
+	req.Messages[2].Metadata[ResponsesReasoningItemsKey].([]map[string]any)[0]["encrypted_content"] = "ENC_BLOB_2"
+	assertParity("in-place reasoning mutation")
+
+	// Removing assistant tool call must invalidate following tool output (emitted flips false).
+	req.Messages[2].ToolCalls = nil
+	assertParity("tool call removed")
 }
 
 func makeBenchmarkTools() []tools.Tool {

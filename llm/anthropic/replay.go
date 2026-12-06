@@ -43,6 +43,31 @@ func ReplayThinkingBlocks(msg messages.ChatMessage) []*ContentBlock {
 	return blocks
 }
 
+// ReplayThinkingBytes sizes the thinking blocks ReplayThinkingBlocks would
+// rebuild without allocating ContentBlock structs.
+func ReplayThinkingBytes(msg messages.ChatMessage) int {
+	if msg.Role != messages.MessageRoleAssistant || msg.Metadata == nil {
+		return 0
+	}
+	n := 0
+	contract.ForEachMetadataMap(msg.Metadata[ThinkingBlocksKey], func(block map[string]any) {
+		blockType, _ := block["type"].(string)
+		switch blockType {
+		case "thinking":
+			signature, _ := block["signature"].(string)
+			if signature != "" {
+				thinking, _ := block["thinking"].(string)
+				n += len(thinking) + len(signature) + 48
+			}
+		case "redacted_thinking":
+			if data, _ := block["data"].(string); data != "" {
+				n += len(data) + 48
+			}
+		}
+	})
+	return n
+}
+
 // thinkingBlockID names a signed or redacted thinking block by a digest of
 // the opaque payload the API issued it with. Unlike the block's place in a
 // request, it is the same in every view of the transcript.

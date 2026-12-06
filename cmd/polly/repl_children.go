@@ -145,7 +145,7 @@ func (r *managedREPL) applySpawnRequests() bool {
 					}
 					parent.swarmAnnounced[res.Session] = ""
 					if snapshot != nil {
-						parent.swarmSnapshot = snapshot
+						parent.setSwarmSnapshot(snapshot)
 						parent.model.swarmParent = parent.viewID()
 						parent.model.hydrateSwarmAgents(snapshot)
 					}

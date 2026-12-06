@@ -184,7 +184,7 @@ func (r *managedREPL) replaceChildDisplay(tab *replTab, next *replModel) {
 	m := tab.model
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.transcript, m.markdownPending, m.visual = next.transcript, next.markdownPending, next.visual
+	m.transcript, m.markdownPending, m.markdownPendingFrom, m.visual = next.transcript, next.markdownPending, next.markdownPendingFrom, next.visual
 	m.activityTurn = next.activityTurn
 	m.toolBaseDir = next.toolBaseDir
 	m.workspaceChanges = next.workspaceChanges
@@ -197,6 +197,7 @@ func (r *managedREPL) replaceChildDisplay(tab *replTab, next *replModel) {
 	m.toolDisclosures = next.toolDisclosures
 	m.turnToolDisclosureID, m.turnToolDisclosureIDs = next.turnToolDisclosureID, next.turnToolDisclosureIDs
 	m.reasoningRecords, m.reasoningOrder, m.reasoningWidth = next.reasoningRecords, next.reasoningOrder, next.reasoningWidth
+	m.dirtyReasoningIDs, m.reasoningSweepAll = next.dirtyReasoningIDs, next.reasoningSweepAll
 	m.turnReasoningID, m.turnReasoningIDs = next.turnReasoningID, next.turnReasoningIDs
 	m.turnTrailers = next.turnTrailers
 	m.turnDock = next.turnDock

@@ -28,6 +28,9 @@ type renderState struct {
 	// streaming marks the source as a truncated in-flight prefix: a table at
 	// the stream edge renders unaligned, since its column widths are not final.
 	streaming bool
+	// streamPrefix marks a completed chunk before the live stream edge so
+	// tables inside it render aligned while Background code highlighting stays active.
+	streamPrefix bool
 	// deferredTable reports that a table rendered in the unaligned streaming
 	// form; the stream owner must re-render once the message settles even if
 	// no text was held back.

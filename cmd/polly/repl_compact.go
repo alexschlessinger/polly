@@ -9,6 +9,7 @@ import (
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnfmt"
 	"github.com/alexschlessinger/pollytool/llm"
 	"github.com/alexschlessinger/pollytool/messages"
+	"github.com/alexschlessinger/pollytool/sessions"
 )
 
 func replCompactCommand(ctx *replCommandContext, args []string) replCommandResult {
@@ -53,13 +54,23 @@ func executeCompaction(ctx context.Context, config *Config, state *conversationS
 		state.spend.FinishTurn(t.usage.Cost(), in+out > 0)
 		ui.CompleteTurn(turnfmt.Completion{Err: finalErr, Elapsed: time.Since(started), ProgressSaved: finalErr == nil})
 	}()
-	history, err := state.session.GetHistory(ctx)
+	history, err := sessions.HistorySnapshot(ctx, state.session)
 	if err != nil {
 		return fmt.Errorf("read session history: %w", err)
 	}
-	history, warnings, err := t.applyContracts(history)
+	beforePtr := (*messages.ChatMessage)(nil)
+	if len(history) > 0 {
+		beforePtr = &history[0]
+	}
+	history, warnings, err := composeSessionContracts(ctx, state, &state.settings, history)
 	if err != nil {
 		return err
+	}
+	if state.settings.SystemPrompt == "" {
+		warnings = state.changedInstructionWarnings(warnings)
+	}
+	if len(history) > 0 && &history[0] != beforePtr {
+		t.requestMessagesOwned = true
 	}
 	for _, warning := range warnings {
 		ui.AppendWarning(warning)

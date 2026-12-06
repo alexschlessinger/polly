@@ -110,7 +110,18 @@ func (s *sqliteSession) advanceCoordHistory(seq, next int64, appended [][]byte) 
 const maxResetAttempts = 4
 
 func (s *sqliteSession) GetHistory(ctx context.Context) ([]messages.ChatMessage, error) {
-	if history, ok, err := s.cachedHistory(ctx); ok || err != nil {
+	return s.readHistory(ctx, true)
+}
+
+// HistorySnapshot returns a full-slice-clipped, read-only view of the session's
+// decoded history without deep-cloning immutable messages. Callers must not
+// mutate the returned slice or any nested containers inside its elements.
+func (s *sqliteSession) HistorySnapshot(ctx context.Context) ([]messages.ChatMessage, error) {
+	return s.readHistory(ctx, false)
+}
+
+func (s *sqliteSession) readHistory(ctx context.Context, clone bool) ([]messages.ChatMessage, error) {
+	if history, ok, err := s.cachedHistory(ctx, clone); ok || err != nil {
 		return history, err
 	}
 	var payloads [][]byte
@@ -163,19 +174,26 @@ func (s *sqliteSession) GetHistory(ctx context.Context) ([]messages.ChatMessage,
 		return nil, err
 	}
 	if !resetChanged && s.canCacheHistory() {
+		cached := history
+		if clone {
+			cached = cloneHistory(history)
+		}
 		s.coordMu.Lock()
 		if s.coord.writers == 0 && s.coord.gen == coordGen && (!s.coord.known || s.coord.sequence == int64(len(history))) {
-			s.coord.hist = historyCache{valid: true, seq: int64(len(history)), msgs: cloneHistory(history)}
+			s.coord.hist = historyCache{valid: true, seq: int64(len(history)), msgs: cached}
 		}
 		s.coordMu.Unlock()
+	}
+	if !clone {
+		return history[:len(history):len(history)], nil
 	}
 	return history, nil
 }
 
-// cachedHistory answers GetHistory from the session's in-memory decoded cache
-// while this handle holds a fresh exclusive lease, decoding only newly
-// appended payloads since the previous GetHistory call.
-func (s *sqliteSession) cachedHistory(ctx context.Context) ([]messages.ChatMessage, bool, error) {
+// cachedHistory answers GetHistory or HistorySnapshot from the session's
+// in-memory decoded cache while this handle holds a fresh exclusive lease,
+// decoding only newly appended payloads since the previous read.
+func (s *sqliteSession) cachedHistory(ctx context.Context, clone bool) ([]messages.ChatMessage, bool, error) {
 	if !s.canCacheHistory() {
 		return nil, false, nil
 	}
@@ -192,6 +210,9 @@ func (s *sqliteSession) cachedHistory(ctx context.Context) ([]messages.ChatMessa
 	if len(s.coord.hist.pending) == 0 {
 		snap := s.coord.hist.msgs[:baseLen:baseLen]
 		s.coordMu.Unlock()
+		if !clone {
+			return snap, true, nil
+		}
 		return cloneHistory(snap), true, nil
 	}
 	pending := slices.Clone(s.coord.hist.pending)
@@ -218,6 +239,9 @@ func (s *sqliteSession) cachedHistory(ctx context.Context) ([]messages.ChatMessa
 	if len(s.coord.hist.pending) == 0 && (!s.coord.known || s.coord.hist.seq == s.coord.sequence) {
 		snap := s.coord.hist.msgs[:len(s.coord.hist.msgs):len(s.coord.hist.msgs)]
 		s.coordMu.Unlock()
+		if !clone {
+			return snap, true, nil
+		}
 		return cloneHistory(snap), true, nil
 	}
 	s.coordMu.Unlock()

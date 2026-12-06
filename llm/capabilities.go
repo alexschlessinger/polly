@@ -86,14 +86,35 @@ func PrepareCapabilities(req *CompletionRequest, c ModelCapabilities, requireToo
 	toolExchanges := 0
 	noImages := omitsImages(c)
 	if noImages || unsupportedTools {
-		out.Messages = cloneMessages(req.Messages)
 		images := 0
+		clonedSlice := false
 		for i := range out.Messages {
 			m := &out.Messages[i]
-			for j, p := range m.Parts {
-				if noImages && imgproj.IsImagePart(p) {
-					m.Parts[j] = messages.ContentPart{Type: "text", Text: omittedImageText(p)}
-					images++
+			needsImageRewrite := false
+			if noImages && len(m.Parts) > 0 {
+				for _, p := range m.Parts {
+					if imgproj.IsImagePart(p) {
+						needsImageRewrite = true
+						break
+					}
+				}
+			}
+			needsToolFlatten := unsupportedTools && (m.Role == messages.MessageRoleTool || len(m.ToolCalls) > 0 || len(m.TextBlocks) > 0 || (len(m.Parts) > 0 && m.Content != ""))
+			if !needsImageRewrite && !needsToolFlatten {
+				continue
+			}
+			if !clonedSlice {
+				out.Messages = slices.Clone(out.Messages)
+				clonedSlice = true
+			}
+			out.Messages[i] = out.Messages[i].Clone()
+			m = &out.Messages[i]
+			if needsImageRewrite {
+				for j, p := range m.Parts {
+					if imgproj.IsImagePart(p) {
+						m.Parts[j] = messages.ContentPart{Type: "text", Text: omittedImageText(p)}
+						images++
+					}
 				}
 			}
 			if unsupportedTools {

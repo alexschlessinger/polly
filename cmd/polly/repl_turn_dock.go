@@ -220,7 +220,7 @@ func (m *replModel) attachDockToPrompt(dock turnDockState) bool {
 	for i := len(m.transcript) - 1; i >= 0; i-- {
 		if entry := &m.transcript[i]; entry.promptTurn == m.activityTurn {
 			entry.trailer = &dock
-			m.visual.invalidateEntries()
+			m.visual.invalidateEntriesFrom(i)
 			return true
 		}
 	}

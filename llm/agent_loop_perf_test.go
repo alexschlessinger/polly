@@ -2,6 +2,8 @@ package llm
 
 import (
 	"context"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"reflect"
@@ -9,6 +11,11 @@ import (
 	"testing"
 
 	"github.com/alexschlessinger/pollytool/artifacts"
+	"github.com/alexschlessinger/pollytool/llm/anthropic"
+	"github.com/alexschlessinger/pollytool/llm/codex"
+	"github.com/alexschlessinger/pollytool/llm/gemini"
+	"github.com/alexschlessinger/pollytool/llm/openai"
+	"github.com/alexschlessinger/pollytool/llm/openrouter"
 	"github.com/alexschlessinger/pollytool/messages"
 	"github.com/alexschlessinger/pollytool/tools"
 	"github.com/alexschlessinger/pollytool/tools/sandbox"
@@ -566,5 +573,350 @@ func BenchmarkAgentRunBuild(b *testing.B) {
 				}
 			}
 		})
+	}
+}
+
+func TestContextViewCompactedBoundsAndPrefixCache(t *testing.T) {
+	p := builtinProjectionTools(true)
+	history := make([]messages.ChatMessage, 0, 1200)
+	history = append(history, messages.ChatMessage{Role: messages.MessageRoleSystem, Content: "rules"})
+	for i := range 500 {
+		id := fmt.Sprintf("old-%d", i)
+		history = append(history,
+			messages.ChatMessage{Role: messages.MessageRoleUser, Content: fmt.Sprintf("old user %d", i)},
+			messages.ChatMessage{
+				Role:       messages.MessageRoleAssistant,
+				StopReason: messages.StopReasonToolUse,
+				ToolCalls:  []messages.ChatMessageToolCall{{ID: id, Name: "read_file", Arguments: `{}`}},
+			},
+			messages.ChatMessage{Role: messages.MessageRoleTool, ToolCallID: id, ToolName: "read_file", Content: "old body"},
+			messages.ChatMessage{Role: messages.MessageRoleInternal, Metadata: map[string]any{messages.MetadataKeyUsageOnly: true}},
+		)
+	}
+	history = append(history,
+		(messages.Compaction{ClearThrough: "old-400"}).Message(),
+		(messages.Compaction{Summary: "compacted summary"}).Message(),
+		messages.ChatMessage{Role: messages.MessageRoleUser, Content: "new question"},
+		messages.ChatMessage{
+			Role:       messages.MessageRoleAssistant,
+			StopReason: messages.StopReasonToolUse,
+			ToolCalls:  []messages.ChatMessageToolCall{{ID: "new-1", Name: "read_file", Arguments: `{}`}},
+		},
+		messages.ChatMessage{Role: messages.MessageRoleTool, ToolCallID: "new-1", ToolName: "read_file", Content: "new body"},
+		(messages.Compaction{ClearThrough: "new-1"}).Message(),
+		messages.ChatMessage{Role: messages.MessageRoleAssistant, Content: "new answer"},
+	)
+
+	var cache summaryPrefixCache
+	first := contextViewWithCache(history, p, 2, &cache)
+	if !cache.valid {
+		t.Fatal("expected summaryPrefixCache to populate after compacted view")
+	}
+	if cap(first) > 32 {
+		t.Fatalf("compacted contextView over-allocated capacity: cap=%d len=%d (history=%d)", cap(first), len(first), len(history))
+	}
+	uncached := contextViewWithExtra(history, p, 2)
+	if !reflect.DeepEqual(first, uncached) {
+		t.Fatalf("cached view diverged from uncached view:\ngot:  %+v\nwant: %+v", first, uncached)
+	}
+	second := contextViewWithCache(history, p, 2, &cache)
+	if !reflect.DeepEqual(second, uncached) {
+		t.Fatalf("warm cached view diverged from uncached view:\ngot:  %+v\nwant: %+v", second, uncached)
+	}
+}
+
+func TestAgentImmutableHistoryPreservesCallerAndMatchesDefault(t *testing.T) {
+	makeHistory := func() []messages.ChatMessage {
+		return []messages.ChatMessage{
+			{Role: messages.MessageRoleSystem, Content: "rules", Metadata: map[string]any{"k": "v"}},
+			{Role: messages.MessageRoleUser, Content: "earlier"},
+			(messages.Compaction{Summary: "prior summary"}).Message(),
+			{Role: messages.MessageRoleUser, Content: "latest", Metadata: map[string]any{"nested": map[string]any{"x": 1}}},
+		}
+	}
+	runWith := func(immutable bool) ([]messages.ChatMessage, []messages.ChatMessage) {
+		model := &promptCacheRecordingLLM{responses: []messages.ChatMessage{
+			{
+				Role:       messages.MessageRoleAssistant,
+				StopReason: messages.StopReasonToolUse,
+				ToolCalls:  []messages.ChatMessageToolCall{{ID: "c1", Name: "work", Arguments: `{}`}},
+			},
+			{Role: messages.MessageRoleAssistant, Content: "done", StopReason: messages.StopReasonEndTurn},
+		}}
+		registry := tools.NewToolRegistry([]tools.Tool{&tools.Func{
+			Name: "work",
+			Run:  func(context.Context, tools.Args) (string, error) { return "ok", nil },
+		}})
+		defer registry.Close()
+		agent := NewAgent(model, registry, AgentConfig{MaxIterations: 4})
+		defer agent.Close()
+
+		history := makeHistory()
+		original := cloneMessages(history)
+		_, err := agent.Run(context.Background(), &CompletionRequest{
+			Model:            "openai/gpt-5",
+			Messages:         history,
+			ImmutableHistory: immutable,
+		}, nil)
+		if err != nil {
+			t.Fatalf("immutable=%v Run: %v", immutable, err)
+		}
+		if !reflect.DeepEqual(history, original) {
+			t.Fatalf("immutable=%v mutated caller history:\ngot:  %+v\nwant: %+v", immutable, history, original)
+		}
+		if len(model.requests) != 2 {
+			t.Fatalf("immutable=%v requests = %d, want 2", immutable, len(model.requests))
+		}
+		return model.requests[0].Messages, model.requests[1].Messages
+	}
+
+	stripRunIDs := func(msgs []messages.ChatMessage) []messages.ChatMessage {
+		out := cloneMessages(msgs)
+		for i := range out {
+			delete(out[i].Metadata, messages.MetadataKeyDisplayID)
+			delete(out[i].Metadata, "tool_ms")
+			for j := range out[i].ToolCalls {
+				out[i].ToolCalls[j].DisplayID = ""
+			}
+		}
+		return out
+	}
+
+	def0, def1 := runWith(false)
+	imm0, imm1 := runWith(true)
+	if !reflect.DeepEqual(stripRunIDs(imm0), stripRunIDs(def0)) || !reflect.DeepEqual(stripRunIDs(imm1), stripRunIDs(def1)) {
+		t.Fatalf("ImmutableHistory requests diverged from default:\nreq0 got=%+v want=%+v\nreq1 got=%+v want=%+v", imm0, def0, imm1, def1)
+	}
+}
+
+func TestPrepareCapabilitiesCopyOnWriteTextOnly(t *testing.T) {
+	yes := true
+	caps := ModelCapabilities{
+		Chat:            &yes,
+		Tools:           &yes,
+		InputModalities: []string{"text"},
+	}
+	history := make([]messages.ChatMessage, 64)
+	for i := range history {
+		history[i] = messages.ChatMessage{
+			Role:     messages.MessageRoleUser,
+			Content:  fmt.Sprintf("msg %d", i),
+			Metadata: map[string]any{"k": i},
+		}
+	}
+	req := &CompletionRequest{Model: "deepseek/deepseek-chat", Messages: history}
+	prepared, notes, err := PrepareCapabilities(req, caps, false)
+	if err != nil {
+		t.Fatalf("PrepareCapabilities: %v", err)
+	}
+	if len(notes) != 0 {
+		t.Fatalf("unexpected notes: %+v", notes)
+	}
+	if &prepared.Messages[0] != &history[0] {
+		t.Fatalf("text-only model with zero images cloned req.Messages unnecessarily")
+	}
+
+	// With an image present, only the slice and rewritten message are cloned; caller is untouched.
+	withImg := cloneMessages(history)
+	withImg[10].Parts = []messages.ContentPart{{Type: "image_base64", ImageData: "AAAA", MimeType: "image/png", FileName: "pic.png"}}
+	orig := cloneMessages(withImg)
+	reqImg := &CompletionRequest{Model: "deepseek/deepseek-chat", Messages: withImg}
+	preparedImg, notesImg, err := PrepareCapabilities(reqImg, caps, false)
+	if err != nil {
+		t.Fatalf("PrepareCapabilities(image): %v", err)
+	}
+	if len(notesImg) != 1 || notesImg[0].Feature != "images" {
+		t.Fatalf("notes = %+v, want 1 image omission note", notesImg)
+	}
+	if !reflect.DeepEqual(withImg, orig) {
+		t.Fatal("PrepareCapabilities mutated caller history")
+	}
+	if preparedImg.Messages[10].Parts[0].Type != "text" {
+		t.Fatalf("rewritten part = %+v, want text omission", preparedImg.Messages[10].Parts[0])
+	}
+}
+
+func TestReasoningByteEstimatorsMatchReplayZeroAlloc(t *testing.T) {
+	// OpenAI Responses (both in-process []map[string]any and JSON-reloaded []any)
+	rawItems := []map[string]any{
+		{
+			"id":                "rs_1",
+			"type":              "reasoning",
+			"encrypted_content": strings.Repeat("E", 256),
+			"summary": []map[string]any{
+				{"type": "summary_text", "text": "step one"},
+				{"text": "default type"},
+				{"type": "summary_text", "text": ""},
+			},
+		},
+		{"id": "rs_empty", "type": "reasoning"}, // skipped: no encrypted_content
+	}
+	oaiMsg := messages.ChatMessage{
+		Role: messages.MessageRoleAssistant,
+		Metadata: map[string]any{
+			openai.ResponsesReasoningModelKey: "gpt-5.4",
+			openai.ResponsesReasoningItemsKey: rawItems,
+		},
+	}
+	// JSON round-trip to exercise []any shape too.
+	encoded, _ := json.Marshal(oaiMsg)
+	var oaiReloaded messages.ChatMessage
+	if err := json.Unmarshal(encoded, &oaiReloaded); err != nil {
+		t.Fatal(err)
+	}
+	wantOpenAI := func(msg messages.ChatMessage, model string) int {
+		n := 0
+		for _, item := range openai.ReplayReasoningItems(msg, model) {
+			n += len(item.ID) + len(item.EncryptedContent) + 64
+			if item.Summary != nil {
+				for _, part := range *item.Summary {
+					n += len(part.Type) + len(part.Text) + 24
+				}
+			}
+		}
+		return n
+	}
+	for name, msg := range map[string]messages.ChatMessage{"live": oaiMsg, "reloaded": oaiReloaded} {
+		got, want := openai.ReplayReasoningBytes(msg, "gpt-5.4"), wantOpenAI(msg, "gpt-5.4")
+		if got != want || got == 0 {
+			t.Fatalf("openai %s ReplayReasoningBytes = %d, want %d", name, got, want)
+		}
+		if mismatch := openai.ReplayReasoningBytes(msg, "gpt-5.3"); mismatch != 0 {
+			t.Fatalf("openai %s model mismatch = %d, want 0", name, mismatch)
+		}
+		if allocs := testing.AllocsPerRun(20, func() { _ = openai.ReplayReasoningBytes(msg, "gpt-5.4") }); allocs != 0 {
+			t.Fatalf("openai %s ReplayReasoningBytes allocs = %v, want 0", name, allocs)
+		}
+	}
+
+	// Codex scoped replay
+	codexMsg := messages.ChatMessage{
+		Role: messages.MessageRoleAssistant,
+		Metadata: map[string]any{
+			openai.ResponsesReasoningModelKey: "codex/gpt-5.4",
+			openai.ResponsesReasoningItemsKey: rawItems,
+		},
+	}
+	if got, want := codex.ReplayReasoningBytes(codexMsg, "gpt-5.4"), wantOpenAI(codexMsg, "codex/gpt-5.4"); got != want || got == 0 {
+		t.Fatalf("codex ReplayReasoningBytes = %d, want %d", got, want)
+	}
+
+	// Anthropic thinking blocks
+	anthMsg := messages.ChatMessage{
+		Role: messages.MessageRoleAssistant,
+		Metadata: map[string]any{
+			anthropic.ThinkingBlocksKey: []map[string]any{
+				{"type": "thinking", "thinking": "deep thought", "signature": "sig_abc123"},
+				{"type": "redacted_thinking", "data": "opaque_blob"},
+				{"type": "thinking", "thinking": "unsigned"},
+			},
+		},
+	}
+	wantAnth := 0
+	for _, b := range anthropic.ReplayThinkingBlocks(anthMsg) {
+		wantAnth += len(b.ThinkingText()) + len(b.Signature) + len(b.Data) + 48
+	}
+	if got := anthropic.ReplayThinkingBytes(anthMsg); got != wantAnth || got == 0 {
+		t.Fatalf("anthropic ReplayThinkingBytes = %d, want %d", got, wantAnth)
+	}
+	if allocs := testing.AllocsPerRun(20, func() { _ = anthropic.ReplayThinkingBytes(anthMsg) }); allocs != 0 {
+		t.Fatalf("anthropic ReplayThinkingBytes allocs = %v, want 0", allocs)
+	}
+
+	// Gemini thought signatures (canonical, non-canonical pad bits, invalid, CRLF)
+	sig := base64.StdEncoding.EncodeToString([]byte("thought-signature-payload"))
+	gemMsg := messages.ChatMessage{
+		Role: messages.MessageRoleAssistant,
+		ToolCalls: []messages.ChatMessageToolCall{
+			{ID: "c1", Name: "work"},
+			{ID: "c2", Name: "work"},
+			{ID: "c3", Name: "work"},
+		},
+		Metadata: map[string]any{
+			gemini.ThoughtSignaturesKey: map[string]string{
+				"c1": sig,
+				"c2": "not!!!base64",
+				"c3": "AB==", // valid StdEncoding with non-zero pad bits -> canonicalizes to AA==
+			},
+		},
+	}
+	wantGem := 0
+	for _, call := range gemMsg.ToolCalls {
+		if raw := gemini.ReplayThoughtSignature(gemMsg, call.ID); len(raw) > 0 {
+			wantGem += base64.StdEncoding.EncodedLen(len(raw)) + 24
+		}
+	}
+	if got := gemini.ReplayThoughtSignatureBytes(gemMsg); got != wantGem || got == 0 {
+		t.Fatalf("gemini ReplayThoughtSignatureBytes = %d, want %d", got, wantGem)
+	}
+	gemClean := messages.ChatMessage{
+		Role:      messages.MessageRoleAssistant,
+		ToolCalls: []messages.ChatMessageToolCall{{ID: "c1", Name: "work"}},
+		Metadata:  map[string]any{gemini.ThoughtSignaturesKey: map[string]string{"c1": sig}},
+	}
+	if allocs := testing.AllocsPerRun(20, func() { _ = gemini.ReplayThoughtSignatureBytes(gemClean) }); allocs != 0 {
+		t.Fatalf("gemini ReplayThoughtSignatureBytes allocs = %v, want 0", allocs)
+	}
+
+	// OpenRouter compact json.RawMessage
+	orDetails := json.RawMessage(`[{"type":"reasoning.encrypted","data":"abc123"}]`)
+	orMsg := messages.ChatMessage{
+		Role:       messages.MessageRoleAssistant,
+		StopReason: messages.StopReasonToolUse,
+		Metadata: map[string]any{
+			openrouter.MetadataKey: map[string]any{
+				"endpoint":          "https://openrouter.ai/api/v1",
+				"requested_model":   "m",
+				"reasoning_details": orDetails,
+			},
+		},
+	}
+	if got := openrouter.ReplayByteLen(orMsg, "https://openrouter.ai/api/v1", "m"); got != len(orDetails) {
+		t.Fatalf("openrouter ReplayByteLen = %d, want %d", got, len(orDetails))
+	}
+	if allocs := testing.AllocsPerRun(20, func() { _ = openrouter.ReplayByteLen(orMsg, "https://openrouter.ai/api/v1", "m") }); allocs != 0 {
+		t.Fatalf("openrouter ReplayByteLen allocs = %v, want 0", allocs)
+	}
+}
+
+func TestAgentCrossTurnReplayCacheReuse(t *testing.T) {
+	model := &promptCacheRecordingLLM{responses: []messages.ChatMessage{
+		{Role: messages.MessageRoleAssistant, StopReason: messages.StopReasonToolUse, Content: "step 1", ToolCalls: []messages.ChatMessageToolCall{{ID: "c1", Name: "work", Arguments: `{"a":1}`}}},
+		{Role: messages.MessageRoleAssistant, Content: "done 1", StopReason: messages.StopReasonEndTurn},
+		{Role: messages.MessageRoleAssistant, Content: "done 2", StopReason: messages.StopReasonEndTurn},
+	}}
+	registry := tools.NewToolRegistry([]tools.Tool{&tools.Func{
+		Name: "work",
+		Run:  func(context.Context, tools.Args) (string, error) { return "result", nil },
+	}})
+	defer registry.Close()
+	agent := NewAgent(model, registry, AgentConfig{MaxIterations: 6})
+	defer agent.Close()
+
+	base := []messages.ChatMessage{
+		{Role: messages.MessageRoleSystem, Content: "system rules"},
+		{Role: messages.MessageRoleUser, Content: "start"},
+	}
+	resp1, err := agent.Run(context.Background(), &CompletionRequest{
+		Model: "openai/gpt-5.4", Messages: base, ImmutableHistory: true,
+	}, nil)
+	if err != nil {
+		t.Fatalf("turn 1 Run: %v", err)
+	}
+	if len(model.requests) != 2 {
+		t.Fatalf("turn 1 requests = %d, want 2", len(model.requests))
+	}
+	turn2Hist := append(append([]messages.ChatMessage(nil), base...), resp1.AllMessages...)
+	turn2Hist = append(turn2Hist, messages.ChatMessage{Role: messages.MessageRoleUser, Content: "next"})
+	if _, err := agent.Run(context.Background(), &CompletionRequest{
+		Model: "openai/gpt-5.4", Messages: turn2Hist, ImmutableHistory: true,
+	}, nil); err != nil {
+		t.Fatalf("turn 2 Run: %v", err)
+	}
+	if len(model.requests) != 3 {
+		t.Fatalf("total requests = %d, want 3", len(model.requests))
+	}
+	if model.requests[0].Replay == nil || model.requests[0].Replay != model.requests[2].Replay {
+		t.Fatalf("expected cross-turn ReplayCache reuse: turn1=%p turn2=%p", model.requests[0].Replay, model.requests[2].Replay)
 	}
 }

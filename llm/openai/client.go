@@ -352,11 +352,11 @@ func (c *Client) post(ctx context.Context, path string, body any) (*http.Respons
 	if err != nil {
 		return nil, nil, fmt.Errorf("openai: encoding request: %w", err)
 	}
-	payload := newPooledPayload(buf)
-	contentLen := int64(len(payload.data))
+	payload := httpx.NewPooledPayload(buf)
+	contentLen := int64(len(payload.Bytes()))
 	retrier := httpx.Retrier{Client: c.httpClient, MaxRetries: c.maxRetries, Prefix: "openai", ErrorFromResponse: errorFromResponse, Terminal: c.terminal}
 	resp, err := retrier.Do(ctx, func() (*http.Request, error) {
-		bodyReader := payload.newBody()
+		bodyReader := payload.NewBody()
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+path, bodyReader)
 		if err != nil {
 			_ = bodyReader.Close()
@@ -364,7 +364,7 @@ func (c *Client) post(ctx context.Context, path string, body any) (*http.Respons
 		}
 		req.ContentLength = contentLen
 		req.GetBody = func() (io.ReadCloser, error) {
-			return payload.newBody(), nil
+			return payload.NewBody(), nil
 		}
 		req.Header.Set("Content-Type", "application/json")
 		if c.apiKey != "" {
@@ -373,10 +373,10 @@ func (c *Client) post(ctx context.Context, path string, body any) (*http.Respons
 		return req, nil
 	})
 	if err != nil {
-		payload.release()
+		payload.Release()
 		return nil, nil, err
 	}
-	return resp, payload.release, nil
+	return resp, payload.Release, nil
 }
 
 // errorFromResponse converts a non-2xx response into an *APIError, falling

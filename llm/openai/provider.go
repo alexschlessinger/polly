@@ -94,7 +94,7 @@ func (o Provider) streamChatCompletions(ctx context.Context, req *contract.Compl
 }
 
 func (o Provider) streamResponses(ctx context.Context, req *contract.CompletionRequest, streamCore *streaming.StreamingCore) error {
-	params := BuildResponsesRequest(req)
+	params := prepareResponsesRequest(req)
 	isStreaming := req.IsStreaming()
 	slog.Debug("openai_responses_started", "stream", isStreaming, "base_url", o.baseURL)
 
@@ -108,10 +108,15 @@ func (o Provider) streamResponses(ctx context.Context, req *contract.CompletionR
 // Completions wire shape shared by OpenAI-compatible providers. Messages map
 // 1:1 and in order to req.Messages, so callers can annotate them by index.
 func BuildChatCompletionRequest(req *contract.CompletionRequest) *ChatCompletionRequest {
+	params := buildChatCompletionShell(req)
+	params.Messages = messagesToChatCompletionParams(req.Messages)
+	return params
+}
+
+func buildChatCompletionShell(req *contract.CompletionRequest) *ChatCompletionRequest {
 	params := &ChatCompletionRequest{
-		Messages: messagesToChatCompletionParams(req.Messages),
-		Model:    req.Model,
-		replay:   req.Replay,
+		Model:  req.Model,
+		replay: req.Replay,
 	}
 	if req.Temperature != nil {
 		temp := float64(*req.Temperature)
@@ -192,6 +197,13 @@ func BuildResponsesRequestWith(req *contract.CompletionRequest, replay Reasoning
 	return buildResponsesRequest(req, replay, wireServiceTier(req, false))
 }
 
+// BuildResponsesRequestShellWith builds the outer ResponsesRequest fields
+// (including instructions and tools) without materializing Input items, for
+// gateway extensions that encode Input through EncodeResponsesWire.
+func BuildResponsesRequestShellWith(req *contract.CompletionRequest) *ResponsesRequest {
+	return buildResponsesRequestShell(req, wireServiceTier(req, false))
+}
+
 // SupportsUltrafast reports whether the exact model slug is documented for
 // ultrafast processing on the native OpenAI Responses API.
 func SupportsUltrafast(model string) bool {
@@ -220,17 +232,20 @@ func SupportsServiceTier(model, tier string, caps contract.ModelCapabilities) bo
 }
 
 func buildResponsesRequest(req *contract.CompletionRequest, replay ReasoningReplay, tier string) *ResponsesRequest {
-	inputItems, instructions := messagesToResponsesInput(req.Messages, req.Model, replay)
+	params := buildResponsesRequestShell(req, tier)
+	params.Input, _ = messagesToResponsesInput(req.Messages, req.Model, replay)
+	return params
+}
 
+func buildResponsesRequestShell(req *contract.CompletionRequest, tier string) *ResponsesRequest {
 	// Reasoning models emit reasoning items whether or not an effort was
 	// requested, so ask for the encrypted state unconditionally. Every host
 	// served in Responses mode — api.openai.com and the gateways built on
 	// this builder — accepts the stateless form.
 	stateless := false
 	params := &ResponsesRequest{
-		Input:          inputItems,
 		Model:          req.Model,
-		Instructions:   instructions,
+		Instructions:   joinSystemInstructions(req.Messages),
 		PromptCacheKey: req.PromptCacheKey,
 		Include:        []string{IncludeReasoningEncryptedContent},
 		Store:          &stateless,
@@ -260,6 +275,35 @@ func buildResponsesRequest(req *contract.CompletionRequest, replay ReasoningRepl
 	}
 
 	return params
+}
+
+func joinSystemInstructions(msgs []messages.ChatMessage) string {
+	var first string
+	var b strings.Builder
+	count := 0
+	for i := range msgs {
+		if msgs[i].Role != messages.MessageRoleSystem {
+			continue
+		}
+		content := strings.TrimSpace(msgs[i].GetContent())
+		if content == "" {
+			continue
+		}
+		if count == 0 {
+			first = content
+		} else {
+			if count == 1 {
+				b.WriteString(first)
+			}
+			b.WriteString("\n\n")
+			b.WriteString(content)
+		}
+		count++
+	}
+	if count <= 1 {
+		return first
+	}
+	return b.String()
 }
 
 func chatResponseFormatFromSchema(s *schema.Schema) *ResponseFormat {
@@ -757,6 +801,38 @@ func ReplayReasoningItems(msg messages.ChatMessage, model string) []ResponseInpu
 		})
 	}
 	return items
+}
+
+// ReplayReasoningBytes estimates the wire JSON byte size of the reasoning items
+// ReplayReasoningItems would rebuild for model, without allocating structs.
+func ReplayReasoningBytes(msg messages.ChatMessage, model string) int {
+	if msg.Metadata == nil {
+		return 0
+	}
+	if recorded, _ := msg.Metadata[ResponsesReasoningModelKey].(string); recorded != model {
+		return 0
+	}
+	n := 0
+	contract.ForEachMetadataMap(msg.Metadata[ResponsesReasoningItemsKey], func(entry map[string]any) {
+		id, _ := entry["id"].(string)
+		encrypted, _ := entry["encrypted_content"].(string)
+		if id == "" || encrypted == "" {
+			return
+		}
+		n += len(id) + len(encrypted) + 64
+		contract.ForEachMetadataMap(entry["summary"], func(m map[string]any) {
+			text, _ := m["text"].(string)
+			if text == "" {
+				return
+			}
+			partType, _ := m["type"].(string)
+			if partType == "" {
+				partType = "summary_text"
+			}
+			n += len(partType) + len(text) + 24
+		})
+	})
+	return n
 }
 
 // responsesReasoningSummary rebuilds the summary parts of a reasoning item.

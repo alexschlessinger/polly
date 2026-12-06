@@ -114,6 +114,12 @@ func childDisplayCopy(src *replModel) *replModel {
 	m.toolBaseDir = src.toolBaseDir
 	m.workspaceChanges = src.workspaceChanges
 	m.nativeImages, m.imageCellWidth, m.imageCellHeight = src.nativeImages, src.imageCellWidth, src.imageCellHeight
+	if len(src.imageToolDisclosureIDs) > 0 {
+		m.imageToolDisclosureIDs = make(map[int64]struct{}, len(src.imageToolDisclosureIDs))
+		for id := range src.imageToolDisclosureIDs {
+			m.imageToolDisclosureIDs[id] = struct{}{}
+		}
+	}
 	m.transcript = slices.Clone(src.transcript)
 	m.activityTurn = src.activityTurn
 	m.turnSteps = src.turnSteps
@@ -121,6 +127,9 @@ func childDisplayCopy(src *replModel) *replModel {
 	m.assignment, m.showCommentary = src.assignment, src.showCommentary
 	for i := range m.transcript {
 		m.transcript[i].images = slices.Clone(m.transcript[i].images)
+		if len(m.transcript[i].images) > 0 {
+			m.setTranscriptImageTracked(i, true)
+		}
 		m.transcript[i].contextFiles = slices.Clone(m.transcript[i].contextFiles)
 		m.transcript[i].codeCache = nil
 		m.transcript[i].trailerCache = nil
@@ -130,8 +139,10 @@ func childDisplayCopy(src *replModel) *replModel {
 		}
 	}
 	m.markdownPending = src.markdownPending
+	m.markdownPendingFrom = src.markdownPendingFrom
 	m.visual = src.visual
 	m.visual.rows = slices.Clone(src.visual.rows)
+	m.visual.viewportRows = nil
 	m.visual.blocks = slices.Clone(src.visual.blocks)
 	m.visual.dirtyReasoning = nil
 	m.visual.dirtyTools = nil
@@ -139,8 +150,15 @@ func childDisplayCopy(src *replModel) *replModel {
 	m.visual.chunksCache = nil
 	m.visual.dirtyAll = true
 	m.visual.dirtyLayout = false
+	m.visual.hasDirtyEntries = false
+	m.visual.dirtyFromEntry = 0
 	m.visual.streamOnly = false
+	m.visual.streamDirty = false
 	m.visual.streamBlockValid = false
+	m.visual.structureValid = false
+	m.visual.materializedCount = 0
+	m.visual.matLo, m.visual.matHi = 0, 0
+	m.visual.rowsValid = m.visual.valid && len(m.visual.rows) > 0
 	if src.masthead.enabled {
 		// The snapshot has no masthead; its cached rows were laid out with one.
 		m.visual.invalidate()
@@ -184,6 +202,7 @@ func childDisplayCopy(src *replModel) *replModel {
 	m.reasoningRecords = src.reasoningRecords.clone(cloneReasoningRecord)
 	m.reasoningOrder = slices.Clone(src.reasoningOrder)
 	m.reasoningWidth = src.reasoningWidth
+	m.reasoningSweepAll = src.reasoningSweepAll || len(src.dirtyReasoningIDs) > 0
 	m.turnReasoningIDs = slices.Clone(src.turnReasoningIDs)
 	m.turnDock = cloneViewDock(src.turnDock)
 	m.turnTrailers = src.turnTrailers.clone(cloneTurnTrailer)
