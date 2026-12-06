@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/alexschlessinger/pollytool/artifacts"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/sandboxprofile"
@@ -91,7 +92,7 @@ type conversationState struct {
 	spend turnfmt.SessionSpend
 	// remote is set for a session of a control backend: its turns run there
 	// (backend_turn.go), and agent, swarm and the sandbox are left unset.
-	remote *remoteSession
+	remote remoteSessionHandle
 }
 
 // sessionContext also supports display-only states that do not own a session.
@@ -100,6 +101,56 @@ func (s *conversationState) sessionContext() context.Context {
 		return context.Background()
 	}
 	return s.session.Context()
+}
+
+func terminalSessionError(err error) bool {
+	return errors.Is(err, sessions.ErrSessionLeaseLost) || errors.Is(err, sessions.ErrStoreClosed)
+}
+
+var _ settingSession = (*conversationState)(nil)
+
+func (s *conversationState) settingSession() settingSession {
+	if s == nil {
+		return nil
+	}
+	return s
+}
+
+func (s *conversationState) isRemoteSession() bool {
+	return s != nil && s.remote != nil
+}
+
+func (s *conversationState) cachedModelInfo(target llm.ModelTarget) *llm.ModelInfo {
+	if s == nil || s.agent == nil {
+		return nil
+	}
+	return s.agent.CachedModelInfo(target)
+}
+
+func (s *conversationState) missingAPIKey(model, baseURL string) (string, bool) {
+	if s == nil || s.agent == nil {
+		return "", false
+	}
+	return s.agent.MissingAPIKey(model, baseURL)
+}
+
+func (s *conversationState) loginRequired(model string) bool {
+	if s == nil || s.agent == nil {
+		return false
+	}
+	return s.agent.LoginRequired(model)
+}
+
+func (s *conversationState) setCompactionModel(model string) {
+	if s != nil && s.agent != nil {
+		s.agent.SetCompactionModel(model)
+	}
+}
+
+func (s *conversationState) setToolTimeout(d time.Duration) {
+	if s != nil && s.agent != nil {
+		s.agent.SetToolTimeout(d)
+	}
 }
 
 func (s *conversationState) setMemberUI(ui TurnUI) {
@@ -185,7 +236,7 @@ func (s *conversationState) Close() error {
 		errs = append(errs, err)
 	}
 	if s.remote != nil {
-		if err := s.remote.closeAttach(); err != nil {
+		if err := s.remote.Close(); err != nil {
 			errs = append(errs, err)
 		}
 	}
@@ -261,7 +312,7 @@ type conversationOpener struct {
 	displayContract    string
 	outputCapabilities outputCapabilities
 	// backend, when set, opens every session on a control backend.
-	backend *remoteBackend
+	backend conversationBackend
 	// followRunning has a backend session whose turn runs elsewhere opened
 	// to follow that turn live (the managed REPL); without it such a
 	// session's prompt is refused as busy.
@@ -291,7 +342,22 @@ func notifyStderr(line string) {
 // session keeps serving input.
 func (o *conversationOpener) open(ctx context.Context, contextID string, settings Settings, autoContext bool) (_ *conversationState, retErr error) {
 	if o.backend != nil {
-		return o.backend.openRemoteState(ctx, o, contextID, settings, autoContext)
+		sess, remote, err := o.backend.Open(ctx, contextID, settings, autoContext, o.followRunning)
+		if err != nil {
+			return nil, err
+		}
+		return &conversationState{
+			sessionStore:       o.backend.Store(),
+			session:            sess,
+			settings:           settings,
+			metadataBaseURL:    o.config.BaseURL,
+			artifactStore:      sess.ArtifactStore(),
+			sandboxWarnings:    newBroadWritablePathWarner(),
+			displayContract:    o.displayContract,
+			outputCapabilities: o.outputCapabilities,
+			toolRegistry:       tools.NewToolRegistry(nil),
+			remote:             remote,
+		}, nil
 	}
 	config, llmClient, sessionStore := o.config, o.llmClient, o.sessionStore
 	if settings.ModelHost != "" && !strings.HasPrefix(settings.Model, "openrouter/") {
@@ -420,7 +486,7 @@ func (o *conversationOpener) prepare(ctx context.Context, contextID string, noti
 		return contextID, settings, nil
 	}
 	if o.backend != nil {
-		return o.backend.prepareRemote(ctx, contextID, settings, cmd)
+		return o.backend.Prepare(ctx, contextID, settings, cmd)
 	}
 
 	contextInfo, err := sessionStore.GetMetadata(ctx, contextID)

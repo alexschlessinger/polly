@@ -343,7 +343,7 @@ func (ui *lineTurnUI) statusColumnsLocked() int {
 	return columns
 }
 
-func (ui *lineTurnUI) pauseActivity() {
+func (ui *lineTurnUI) PauseActivity() {
 	ui.toolMu.Lock()
 	defer ui.toolMu.Unlock()
 	ui.clearActivityLocked()
@@ -641,20 +641,32 @@ type lineChildActivity struct {
 	direct               bool
 }
 
-type lineChildActivityHost interface {
-	childActivity(messages.ChatMessageToolCall) *lineChildActivity
+var (
+	_ childActivityHost  = (*lineTurnUI)(nil)
+	_ memberActivityHost = (*lineTurnUI)(nil)
+	_ childActivity      = (*lineChildActivity)(nil)
+)
+
+func (ui *lineTurnUI) childActivity(call messages.ChatMessageToolCall) childActivity {
+	c := ui.newChildActivity("", call)
+	if c == nil {
+		return nil
+	}
+	return c
 }
 
-type lineMemberActivityHost interface {
-	memberActivity(call messages.ChatMessageToolCall, memberID, label string) *lineChildActivity
-	finishMember(memberID, status string)
+func (c *lineChildActivity) childActivity(call messages.ChatMessageToolCall) childActivity {
+	if c == nil || c.ui == nil {
+		return nil
+	}
+	child := c.ui.newChildActivity(c.scope, call)
+	if child == nil {
+		return nil
+	}
+	return child
 }
 
-func (ui *lineTurnUI) childActivity(call messages.ChatMessageToolCall) *lineChildActivity {
-	return ui.newChildActivity("", call)
-}
-
-func (ui *lineTurnUI) memberActivity(call messages.ChatMessageToolCall, memberID, label string) *lineChildActivity {
+func (ui *lineTurnUI) memberActivity(call messages.ChatMessageToolCall, memberID, label string) childActivity {
 	ui.toolMu.Lock()
 	defer ui.toolMu.Unlock()
 	a := ui.activity

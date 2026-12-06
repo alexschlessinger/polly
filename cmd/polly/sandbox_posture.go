@@ -140,13 +140,6 @@ func sshAgentSocketLive() bool {
 	return err == nil && info.Mode()&os.ModeSocket != 0
 }
 
-func sandboxPostureForContext(ctx *replCommandContext) sandboxPosture {
-	if ctx == nil {
-		return currentSandboxPosture(nil, nil)
-	}
-	return currentSandboxPosture(ctx.configOrDefault(), ctx.state)
-}
-
 func (p sandboxPosture) settingString() string {
 	switch p.state {
 	case sandboxPostureDisabled:

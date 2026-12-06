@@ -109,7 +109,7 @@ func loginConfigFlags() []cli.Flag {
 }
 
 // handleLoginFlag is --login: the text sign-in on this terminal.
-func handleLoginFlag(r *commandRunner, name string) error {
+func handleLoginFlag(ctx context.Context, name string, device bool) error {
 	provider, err := loginProvider(name)
 	if err != nil {
 		return err
@@ -127,7 +127,7 @@ func handleLoginFlag(r *commandRunner, name string) error {
 		}
 	}
 	say := func(line string) { fmt.Fprintln(os.Stderr, line) }
-	acct, err := runTextLogin(r.ctx, flow, r.cmd.Bool("device"), readInput, say, browserOpener)
+	acct, err := runTextLogin(ctx, flow, device, readInput, say, browserOpener)
 	if err != nil {
 		return err
 	}
@@ -136,7 +136,7 @@ func handleLoginFlag(r *commandRunner, name string) error {
 }
 
 // handleLogoutFlag is --logout.
-func handleLogoutFlag(r *commandRunner, name string) error {
+func handleLogoutFlag(name string) error {
 	provider, err := loginProvider(name)
 	if err != nil {
 		return err

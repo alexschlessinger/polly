@@ -16,6 +16,15 @@ import (
 	"github.com/urfave/cli/v3"
 )
 
+func getCommand() *cli.Command {
+	return newRootCommand(
+		runCommand,
+		benchCommand(),
+		embedCommand(),
+		paneCommand(),
+	)
+}
+
 func main() {
 	if len(os.Args) > 1 && os.Args[1] == "pane" {
 		var err error
@@ -64,8 +73,9 @@ func normalizeCommandArgs(args []string) []string {
 
 type commandRunner struct {
 	conversationOpener
-	ctx       context.Context
-	contextID string
+	controlBackend *remoteBackend
+	ctx            context.Context
+	contextID      string
 	// autoContext marks a generated REPL context name (no -c given): its
 	// creation is silent and it is discarded on exit if no turn ever ran.
 	autoContext bool
@@ -116,6 +126,7 @@ func newCommandRunner(ctx context.Context, cmd *cli.Command) (*commandRunner, er
 	autoContext := contextID == "" && wantsAutoREPLContext(config)
 
 	var backend *remoteBackend
+	var convBackend conversationBackend
 	var sessionStore sessions.SessionStore
 	var err error
 	if config.Backend.enabled() {
@@ -123,7 +134,8 @@ func newCommandRunner(ctx context.Context, cmd *cli.Command) (*commandRunner, er
 		if backend, err = newRemoteBackend(config); err != nil {
 			return nil, err
 		}
-		sessionStore = backend.store
+		convBackend = backend
+		sessionStore = backend.Store()
 	} else if sessionStore, err = setupSessionStore(config, contextID, autoContext); err != nil {
 		return nil, fmt.Errorf("failed to create context store: %w", err)
 	}
@@ -158,7 +170,8 @@ func newCommandRunner(ctx context.Context, cmd *cli.Command) (*commandRunner, er
 	}
 
 	return &commandRunner{
-		conversationOpener: conversationOpener{config: config, llmClient: newLLMRouter(), sessionStore: sessionStore, cmd: cmd, backend: backend},
+		conversationOpener: conversationOpener{config: config, llmClient: newLLMRouter(), sessionStore: sessionStore, cmd: cmd, backend: convBackend},
+		controlBackend:     backend,
 		ctx:                ctx,
 		contextID:          contextID,
 		autoContext:        autoContext,
@@ -212,7 +225,7 @@ func (r *commandRunner) Run() (retErr error) {
 		}
 	}()
 	if op := r.config.Management; op != nil {
-		return op.run(r, r.config.ManagementArg)
+		return r.runManagement(op, r.config.ManagementArg)
 	}
 	if b := r.config.Backend; b.Attach || b.Stop {
 		return r.runAttachOrStop()
@@ -236,6 +249,68 @@ func (r *commandRunner) Run() (retErr error) {
 	}
 
 	return r.runConversation()
+}
+
+func (r *commandRunner) runManagement(op *managementFlag, name string) error {
+	switch op.name {
+	case "reset":
+		return handleResetContext(r.ctx, r.sessionStore, r.config, r.cmd, name)
+	case "list":
+		return handleListContexts(r.ctx, r.sessionStore, r.cmd.Bool("flat"))
+	case "listskills":
+		return handleListSkills(r.config)
+	case "delete":
+		return handleDeleteContext(r.ctx, r.sessionStore, name)
+	case "add":
+		return handleAddToContext(r.ctx, r.sessionStore, r.config, r.contextID)
+	case "purge":
+		return handlePurgeAll(r.ctx, r.sessionStore)
+	case "create":
+		return handleCreateContext(r.ctx, r.sessionStore, r.config, name)
+	case "show":
+		return handleShowContext(r.ctx, r.sessionStore, name)
+	case "export":
+		return handleExportContext(r.ctx, r.sessionStore, name, r.cmd.Bool("artifacts"))
+	case "login":
+		return handleLoginFlag(r.ctx, name, r.cmd.Bool("device"))
+	case "logout":
+		return handleLogoutFlag(name)
+	default:
+		return fmt.Errorf("unknown management command: %s", op.name)
+	}
+}
+
+// runAttachOrStop serves --attach and --stop on a control backend: it finds
+// the worker that runs the session's turn, whatever its setup, and follows
+// that turn here, or stops it, as Ctrl-C in its own launch would.
+func (r *commandRunner) runAttachOrStop() error {
+	b := r.config.Backend
+	name := b.AttachName
+	if b.Stop {
+		name = b.StopOf
+	}
+	if name == "" && r.contextID != "" {
+		name = r.contextID
+	}
+	ctx := r.ctx
+	if name == "" {
+		last, err := r.controlBackend.Store().GetLast(ctx)
+		if err != nil {
+			return err
+		}
+		if last == "" {
+			return errors.New("no session to follow: name one")
+		}
+		name = last
+	}
+	signalCtx, cancel := setupSignalHandling(ctx)
+	defer cancel()
+	if b.Stop {
+		return r.controlBackend.stopSession(ctx, name, os.Stdout)
+	}
+	line := newLineTurnUIWithCapabilities(r.config, nil, r.outputCapabilities)
+	line.interactive = true
+	return r.controlBackend.attachSession(signalCtx, r.config, name, line)
 }
 
 func runCommand(ctx context.Context, cmd *cli.Command) error {
@@ -273,9 +348,9 @@ func (r *commandRunner) runConversation() (retErr error) {
 		// A command line naming every default is setup without a form:
 		// --setup saves it and exits, and a first run saves it and goes on.
 		if config.Setup {
-			return r.saveSetupFromFlags(os.Stdout)
+			return saveSetupFromFlags(config, r.llmClient, os.Stdout)
 		}
-		if err := r.saveSetupFromFlags(os.Stderr); err != nil {
+		if err := saveSetupFromFlags(config, r.llmClient, os.Stderr); err != nil {
 			return err
 		}
 	} else if (config.Setup || firstRun) && !managedREPL {
@@ -285,7 +360,7 @@ func (r *commandRunner) runConversation() (retErr error) {
 		if !terminalFD(int(os.Stdin.Fd())) || !terminalFD(int(os.Stdout.Fd())) {
 			return fmt.Errorf("setup asks questions in the terminal: run polly --setup in one, or pass --model, --effort, --theme and --sandbox or --nosandbox to save without them")
 		}
-		if err := r.runTextSetup(os.Stdin, os.Stdout); err != nil {
+		if err := runTextSetup(ctx, config, r.llmClient, os.Stdin, os.Stdout); err != nil {
 			return err
 		}
 	} else {
@@ -303,7 +378,7 @@ func (r *commandRunner) runConversation() (retErr error) {
 	// The theme is applied here, once: it rewrites the process-global color
 	// table every surface resolves through, and both frontends read it. A bad
 	// theme is a notice, never a startup failure.
-	r.applyStartupTheme(os.Stderr)
+	applyStartupTheme(config, os.Stderr)
 
 	// Set up signal handling
 	signalCtx, cancelSignal := setupSignalHandling(ctx)
@@ -359,7 +434,8 @@ func (r *commandRunner) runConversation() (retErr error) {
 		if err != nil {
 			return fmt.Errorf("error processing files: %w", err)
 		}
-		code, err := executeTurnWithUserMessage(ctx, config, state, userMsg, schema, bufio.NewReader(os.Stdin), nil, false)
+		turnUI := newLineTurnUIWithCapabilities(config, bufio.NewReader(os.Stdin), state.outputCapabilities)
+		code, err := executeTurnWithUserMessage(ctx, config, state, userMsg, schema, nil, turnUI, false)
 		if err != nil {
 			return &exitError{code: code, err: err}
 		}

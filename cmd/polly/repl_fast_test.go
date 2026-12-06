@@ -142,14 +142,15 @@ func TestSpeedEditChecksColdCodexCatalogButReadsDoNot(t *testing.T) {
 	fixture := &codexTierFixture{}
 	agent := llm.NewAgent(fixture, nil, llm.AgentConfig{})
 	defer agent.Close()
-	ctx := &replCommandContext{settings: &Settings{Model: "codex/plan-model", ServiceTier: llm.ServiceTierUltrafast}, state: &conversationState{agent: agent}}
-	if got := speedWordsFor(ctx); slices.Contains(got, "ultrafast") || fixture.reads != 0 {
+	settings := &Settings{Model: "codex/plan-model", ServiceTier: llm.ServiceTierUltrafast}
+	env := settingContext{session: (&conversationState{agent: agent}).settingSession()}
+	if got := speedWordsFor(env, settings); slices.Contains(got, "ultrafast") || fixture.reads != 0 {
 		t.Fatalf("cold completions = %q; catalog reads = %d", got, fixture.reads)
 	}
-	if got := speedDisplay(ctx, ctx.settings); got != "Ultrafast saved · availability not yet confirmed for this account" || fixture.reads != 0 {
+	if got := speedDisplay(env, settings); got != "Ultrafast saved · availability not yet confirmed for this account" || fixture.reads != 0 {
 		t.Fatalf("cold display = %q; catalog reads = %d", got, fixture.reads)
 	}
-	if err := validateSpeed(ctx, "ultrafast"); err != nil || fixture.reads != 1 {
+	if err := validateSpeed(env, settings, "ultrafast"); err != nil || fixture.reads != 1 {
 		t.Fatalf("cold catalog edit: reads=%d, err=%v", fixture.reads, err)
 	}
 }

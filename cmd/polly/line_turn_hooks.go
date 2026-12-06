@@ -59,13 +59,6 @@ func (ui *lineTurnUI) outputErrorLocked() error {
 	return nil
 }
 
-func flushTurnOutputError(turnUI TurnUI) error {
-	if output, ok := turnUI.(interface{ FlushOutputError() error }); ok {
-		return output.FlushOutputError()
-	}
-	return nil
-}
-
 // The first prompt on resume projects stored todos even without a plan. Later
 // prompts need only the mode; live progress uses the stderr activity channel.
 func linePlanPrompt(ctx context.Context, c *replCommandContext, first bool) (string, error) {

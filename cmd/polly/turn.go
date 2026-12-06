@@ -520,9 +520,7 @@ func (t *turnExecution) finishOutput(resp *llm.AgentResponse) error {
 		t.turnUI.AppendWarning("response truncated " + truncationCause(resp.Projection.MaxTokens, t.settings.MaxTokens))
 	}
 	if t.config.SchemaPath != "" {
-		if ui, ok := t.turnUI.(*lineTurnUI); ok {
-			ui.pauseActivity()
-		}
+		pauseTurnActivity(t.turnUI)
 		var content string
 		if resp.Message != nil {
 			content = resp.Message.Content
@@ -561,7 +559,7 @@ func executeTurn(ctx context.Context, config *Config, state *conversationState, 
 // lifecycle.
 func executeTurnWithUserMessage(ctx context.Context, config *Config, state *conversationState, userMsg messages.ChatMessage, schema *llm.Schema, inputReader *bufio.Reader, turnUI TurnUI, reuseUser bool) (exitCode int, finalErr error) {
 	if state.remote != nil {
-		return runRemoteTurn(ctx, config, state, userMsg, schema, inputReader, turnUI)
+		return runRemoteTurn(ctx, config, state, userMsg, schema, turnUI)
 	}
 	if err := state.waitWorkspaceChanges(ctx); err != nil {
 		return 1, err
@@ -589,11 +587,11 @@ func executeTurnWithUserMessage(ctx context.Context, config *Config, state *conv
 	}
 
 	if turnUI == nil {
-		turnUI = newLineTurnUIWithCapabilities(config, inputReader, state.outputCapabilities)
+		turnUI = noopTurnUI{}
 	}
 	t.agg = turnfmt.NewAggregate()
 	t.turnUI = turnUI
-	setTurnModel(turnUI, t.settings.Model, turnModelSpeed(config, state, t.settings))
+	setTurnModel(turnUI, t.settings.Model, turnModelSpeed(config, state.settingSession(), t.settings))
 	setTurnAggregate(turnUI, t.agg)
 	turnUI.Start()
 	defer turnUI.Stop()
@@ -637,11 +635,7 @@ func executeTurnWithUserMessage(ctx context.Context, config *Config, state *conv
 	}
 
 	turnStart := time.Now()
-	line, lineOutput := turnUI.(*lineTurnUI)
-	t.settledOutput = lineOutput && !config.Stream && !line.interactive
-	if lineOutput {
-		line.settledOutput = t.settledOutput
-	}
+	t.settledOutput = configureSettledOutput(turnUI, config.Stream)
 	callbacks := t.callbacks()
 	defer func() {
 		in, out, _ := t.usage.Tokens()

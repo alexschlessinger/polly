@@ -351,13 +351,13 @@ func themeLegacyNotice(selection themeSelection) string {
 // apply both frontends see. --quiet keeps the notices off stderr; after the TUI
 // owns the screen a raw stderr write would be wiped by the alternate screen
 // anyway, so later failures go through the transcript notice line instead.
-func (r *commandRunner) applyStartupTheme(w io.Writer) {
+func applyStartupTheme(config *Config, w io.Writer) {
 	// Before the resolve, so a shipped theme selected by name is followed as
 	// the editable file from the first launch on.
 	materializeShippedThemes()
-	selection, notices := resolveStartupTheme(r.config.Theme)
-	r.config.activeTheme = selection
-	if r.config.Quiet {
+	selection, notices := resolveStartupTheme(config.Theme)
+	config.activeTheme = selection
+	if config.Quiet {
 		return
 	}
 	for _, notice := range notices {

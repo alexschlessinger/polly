@@ -100,6 +100,17 @@ func (c *replCommandContext) operationContext() context.Context {
 	return context.Background()
 }
 
+func (c *replCommandContext) settingContext() settingContext {
+	if c == nil {
+		return settingContext{}
+	}
+	return settingContext{
+		ctx:     c.operationContext(),
+		config:  c.config,
+		session: c.state.settingSession(),
+	}
+}
+
 var defaultReplCommands = newDefaultReplCommandRegistry()
 
 func newDefaultReplCommandRegistry() *replCommandRegistry {
@@ -940,7 +951,7 @@ func completeSetCommand(ctx *replCommandContext, fields []string, prefix string)
 			return nil
 		}
 		if spec.setWordsFor != nil && ctx != nil {
-			return matchingWords(spec.setWordsFor(ctx), prefix)
+			return matchingWords(spec.setWordsFor(ctx.settingContext(), ctx.settingsOrDefault()), prefix)
 		}
 		if spec.setWords != nil {
 			return matchingWords(spec.setWords, prefix)
@@ -1009,7 +1020,7 @@ func applyAndPersistSetting(ctx *replCommandContext, key, value string) (string,
 		return "", err
 	}
 	spec, _ := settingSpecFor(key)
-	return spec.key + ": " + spec.show(ctx, ctx.settings) + " (" + replSettingsScope(ctx) + ")", nil
+	return spec.key + ": " + spec.show(ctx.settingContext(), ctx.settings) + " (" + replSettingsScope(ctx) + ")", nil
 }
 
 // parseReplSetting validates against the draft, so a form changing several
@@ -1023,9 +1034,7 @@ func parseReplSetting(ctx *replCommandContext, candidate *Settings, key, value s
 		return fmt.Errorf("%s is launch-only; use --%s at launch", spec.key, spec.key)
 	}
 	if spec.validate != nil {
-		draft := *ctx
-		draft.settings = candidate
-		if err := spec.validate(&draft, value); err != nil {
+		if err := spec.validate(ctx.settingContext(), candidate, value); err != nil {
 			return err
 		}
 	}
@@ -1045,7 +1054,7 @@ func applyReplSettings(ctx *replCommandContext, candidate Settings, keys ...stri
 	for _, key := range keys {
 		spec, _ := settingSpecFor(key)
 		if spec.postReplSet != nil {
-			spec.postReplSet(ctx)
+			spec.postReplSet(ctx.settingContext(), ctx.settings)
 		}
 		resized = resized || resizesRequests(spec.key)
 	}
@@ -1086,7 +1095,7 @@ func replSettingValue(ctx *replCommandContext, key string) (string, bool) {
 	if !ok || spec.show == nil {
 		return "", false
 	}
-	return spec.show(ctx, ctx.settingsOrDefault()), true
+	return spec.show(ctx.settingContext(), ctx.settingsOrDefault()), true
 }
 
 func completeHelpCommand(ctx *replCommandContext, fields []string, prefix string) []string {

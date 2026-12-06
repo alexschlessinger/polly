@@ -12,37 +12,6 @@ import (
 	"github.com/alexschlessinger/pollytool/sessions"
 )
 
-// runAttachOrStop serves --attach and --stop on a control backend: it finds
-// the worker that runs the session's turn, whatever its setup, and follows
-// that turn here, or stops it, as Ctrl-C in its own launch would.
-func (r *commandRunner) runAttachOrStop() error {
-	b := r.config.Backend
-	name := b.AttachName
-	if b.Stop {
-		name = b.StopOf
-	}
-	if name == "" && r.contextID != "" {
-		name = r.contextID
-	}
-	ctx := r.ctx
-	if name == "" {
-		last, err := r.backend.store.GetLast(ctx)
-		if err != nil {
-			return err
-		}
-		if last == "" {
-			return errors.New("no session to follow: name one")
-		}
-		name = last
-	}
-	signalCtx, cancel := setupSignalHandling(ctx)
-	defer cancel()
-	if b.Stop {
-		return r.backend.stopSession(ctx, name, os.Stdout)
-	}
-	return r.backend.attachSession(signalCtx, r.config, &r.conversationOpener, name, nil)
-}
-
 // sessionBoot is a bootstrap that reaches the backend's daemon, whatever
 // setup holds a session there.
 func (b *remoteBackend) sessionBoot(ctx context.Context) (control.Bootstrap, error) {
@@ -124,15 +93,18 @@ func (b *remoteBackend) stopSession(ctx context.Context, name string, out *os.Fi
 // attachSession follows the running turn of the session named name here:
 // its own lines from where the turn began, then what it tells, to its end.
 // Ctrl-C detaches and leaves the turn running. A session at rest says how
-// its last turn ended. A nil turnUI tells the turn in lines on the terminal.
-func (b *remoteBackend) attachSession(ctx context.Context, config *Config, o *conversationOpener, name string, turnUI TurnUI) error {
+// its last turn ended.
+func (b *remoteBackend) attachSession(ctx context.Context, config *Config, name string, turnUI TurnUI) error {
 	settings := config.Launch.clone()
-	state, err := b.openRemoteState(ctx, o, name, settings, false)
+	sess, remote, err := b.Open(ctx, name, settings, false, false)
 	if err != nil {
 		return err
 	}
-	defer state.Close()
-	id := state.remote.session.ID()
+	defer func() {
+		_ = remote.Close()
+		_ = sess.Close()
+	}()
+	id := remote.SessionID()
 	c, err := b.joinRunning(ctx, id)
 	if err != nil {
 		return err
@@ -147,12 +119,16 @@ func (b *remoteBackend) attachSession(ctx context.Context, config *Config, o *co
 	}
 	ui := turnUI
 	if ui == nil {
-		line := newLineTurnUIWithCapabilities(config, nil, state.outputCapabilities)
-		line.interactive = true
-		ui = line
+		ui = noopTurnUI{}
 	}
-	setTurnModel(ui, state.settings.Model, turnModelSpeed(config, state, &state.settings))
-	view := newRemoteTurnView(state, ui, false, false)
+	setTurnModel(ui, settings.Model, turnModelSpeed(config, nil, &settings))
+	view := newRemoteTurnView(remoteTurnViewConfig{
+		root:          id,
+		settings:      settings,
+		session:       sess,
+		artifactStore: sess.ArtifactStore(),
+		ui:            ui,
+	})
 	follow := &remoteFollow{
 		client:     c,
 		ownsClient: true,
@@ -260,10 +236,9 @@ func (b *remoteBackend) runningTurn(ctx context.Context, sess *control.RPCSessio
 	return a, nil
 }
 
-// followRemoteTurn follows the session's turn that runs elsewhere to its end
-// in turnUI. ctx's end stops the turn.
-func followRemoteTurn(ctx context.Context, config *Config, state *conversationState, turnUI TurnUI) (err error) {
-	r := state.remote
+// FollowTurn follows the session's turn that runs elsewhere to its end
+// in req.TurnUI. ctx's end stops the turn.
+func (r *remoteSession) FollowTurn(ctx context.Context, req remoteFollowRequest) (err error) {
 	r.mu.Lock()
 	a := r.attach
 	r.attach = nil
@@ -272,13 +247,22 @@ func followRemoteTurn(ctx context.Context, config *Config, state *conversationSt
 		return errors.New("no turn to follow")
 	}
 	defer r.session.ShowAll()
+	turnUI := req.TurnUI
+	if turnUI == nil {
+		turnUI = noopTurnUI{}
+	}
 	turnUI.Start()
 	defer turnUI.Stop()
-	state.setTurnUI(turnUI)
-	defer state.setTurnUI(nil)
 	started := time.Now()
 	id := r.session.ID()
-	view := newRemoteTurnView(state, turnUI, false, false)
+	view := newRemoteTurnView(remoteTurnViewConfig{
+		root:          id,
+		settings:      req.Settings,
+		session:       r.session,
+		artifactStore: req.ArtifactStore,
+		budget:        req.Budget,
+		ui:            turnUI,
+	})
 	complete, finishOnError := newRemoteTurnCompleter(turnUI, view, started)
 	defer func() { finishOnError(err) }()
 	from := a.from
@@ -304,7 +288,7 @@ func followRemoteTurn(ctx context.Context, config *Config, state *conversationSt
 	if err != nil {
 		return err
 	}
-	_, err = view.finish(ctx, config, nil, reply, complete, state.settings.Model, started)
+	_, err = view.finish(ctx, req.Config, nil, reply, complete, req.Settings.Model, started)
 	if errors.Is(err, errStoppedElsewhere) && view.interrupted {
 		err = context.Cause(ctx)
 	}

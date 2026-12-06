@@ -58,8 +58,8 @@ func TestContextReportsTheBudgetTheLastRequestUsed(t *testing.T) {
 	state := &conversationState{settings: Settings{Model: "test/model", AutoMaxContext: true, MaxTokens: 32_000}}
 	state.recordBudget(&state.settings, turnfmt.BudgetDetails{Window: 200_000, Input: 150_000, Response: 32_000, Learned: true})
 	spec, _ := settingSpecFor("maxcontext")
-	ctx := &replCommandContext{state: state, settings: &state.settings}
-	if got := spec.show(ctx, &state.settings); got != "auto (window 200000 → budget 150000)" {
+	env := settingContext{session: state.settingSession()}
+	if got := spec.show(env, &state.settings); got != "auto (window 200000 → budget 150000)" {
 		t.Fatalf("maxcontext = %q", got)
 	}
 	if budget := state.currentBudget(&state.settings); budget == nil || !budget.Learned || !strings.Contains(strings.Join(budget.Details(""), "\n"), "input budget: 150k (provider limit)") {
@@ -71,7 +71,7 @@ func TestContextReportsTheBudgetTheLastRequestUsed(t *testing.T) {
 	}
 	state.settings.AutoMaxContext, state.settings.MaxHistoryTokens = false, 0
 	state.recordBudget(&state.settings, turnfmt.BudgetDetails{Window: 200_000})
-	if got := spec.show(ctx, &state.settings); got != "0 (window 200000 → unlimited)" {
+	if got := spec.show(env, &state.settings); got != "0 (window 200000 → unlimited)" {
 		t.Fatalf("unlimited maxcontext = %q", got)
 	}
 }

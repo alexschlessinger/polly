@@ -333,30 +333,30 @@ func TestApplyStartupThemeStoresSelectionAndHonorsQuiet(t *testing.T) {
 	home := themeTestHome(t)
 	themeTestWriteFixture(t, home, "solar.json", `{"colors":{"accent":"#0b5cad"}}`)
 
-	runner := &commandRunner{conversationOpener: conversationOpener{config: &Config{Theme: "solar"}}}
+	cfg := &Config{Theme: "solar"}
 	var out bytes.Buffer
-	runner.applyStartupTheme(&out)
+	applyStartupTheme(cfg, &out)
 	if out.Len() != 0 {
 		t.Fatalf("stderr = %q, want no notice for a valid theme", out.String())
 	}
 	wantPath := filepath.Join(home, userConfigDirName, "themes", "solar.json")
-	if runner.config.activeTheme.builtin || runner.config.activeTheme.path != wantPath {
-		t.Fatalf("runner theme = %+v, want the solar file", runner.config.activeTheme)
+	if cfg.activeTheme.builtin || cfg.activeTheme.path != wantPath {
+		t.Fatalf("runner theme = %+v, want the solar file", cfg.activeTheme)
 	}
 
-	quiet := &commandRunner{conversationOpener: conversationOpener{config: &Config{Theme: "nope", Quiet: true}}}
+	quiet := &Config{Theme: "nope", Quiet: true}
 	out.Reset()
-	quiet.applyStartupTheme(&out)
+	applyStartupTheme(quiet, &out)
 	if out.Len() != 0 {
 		t.Fatalf("stderr with --quiet = %q, want nothing", out.String())
 	}
-	if !quiet.config.activeTheme.builtin || quiet.config.activeTheme.theme.Name != themeNameDefault {
-		t.Fatalf("quiet runner theme = %+v, want the default fallback", quiet.config.activeTheme)
+	if !quiet.activeTheme.builtin || quiet.activeTheme.theme.Name != themeNameDefault {
+		t.Fatalf("quiet runner theme = %+v, want the default fallback", quiet.activeTheme)
 	}
 
-	loud := &commandRunner{conversationOpener: conversationOpener{config: &Config{Theme: "nope"}}}
+	loud := &Config{Theme: "nope"}
 	out.Reset()
-	loud.applyStartupTheme(&out)
+	applyStartupTheme(loud, &out)
 	if !strings.HasPrefix(out.String(), "polly: ~/.pollytool/themes/nope.json: ") {
 		t.Fatalf("stderr = %q, want the startup notice", out.String())
 	}

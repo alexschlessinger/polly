@@ -688,8 +688,8 @@ func (m *replModel) takeNotices() []string {
 func (r *managedREPL) refreshStatusSpeed() {
 	// Metadata can arrive after the session's first frame. Resolve at paint
 	// time so the label follows the current route and cached catalog.
-	ctx := replCommandContext{config: r.config, state: r.state}
-	name, usable, _ := paidSpeed(&ctx, r.sessionSettings())
+	env := settingContext{config: r.config, session: r.state.settingSession()}
+	name, usable, _ := paidSpeed(env, r.sessionSettings())
 	r.model.status.modelSpeed = ""
 	if usable {
 		r.model.status.modelSpeed = name

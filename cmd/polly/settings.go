@@ -1,15 +1,54 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnfmt"
 	"github.com/alexschlessinger/pollytool/llm"
 	"github.com/alexschlessinger/pollytool/sessions"
 	"github.com/urfave/cli/v3"
 )
+
+// settingSession is the live session surface that setting display, completion,
+// validation, and post-change hooks inspect. A nil value means no live session
+// is attached.
+type settingSession interface {
+	isRemoteSession() bool
+	currentBudget(settings *Settings) *turnfmt.BudgetDetails
+	cachedModelInfo(target llm.ModelTarget) *llm.ModelInfo
+	modelInfoFor(ctx context.Context, model, modelHost string) (llm.ModelInfo, string, bool)
+	missingAPIKey(model, baseURL string) (string, bool)
+	loginRequired(model string) bool
+	setCompactionModel(model string)
+	setToolTimeout(d time.Duration)
+}
+
+// settingContext carries the launch config and optional live session surface
+// for setting rendering, completion, validation, and post-change hooks. Its
+// zero value is safe to use when no config or session is attached.
+type settingContext struct {
+	ctx     context.Context
+	config  *Config
+	session settingSession
+}
+
+func (e settingContext) baseURL() string {
+	if e.config == nil {
+		return ""
+	}
+	return e.config.BaseURL
+}
+
+func (e settingContext) operationContext() context.Context {
+	if e.ctx != nil {
+		return e.ctx
+	}
+	return context.Background()
+}
 
 // settingSpec declares one session setting. The table drives the /set key
 // lists, rendering, parsing, and the metadata copy gates.
@@ -42,21 +81,21 @@ type settingSpec struct {
 
 	// show renders the value for /set; nil hides the key from the REPL
 	// entirely (maxiterations). Formats are test-pinned; keep stable.
-	show func(ctx *replCommandContext, s *Settings) string
+	show func(env settingContext, s *Settings) string
 
 	// setWords are value completions offered after "/set <key> "; nil for
 	// free-form values. setWordsFor narrows them to the session when a
 	// context is at hand, so completion never names a key.
 	setWords    []string
-	setWordsFor func(ctx *replCommandContext) []string
+	setWordsFor func(env settingContext, s *Settings) []string
 
 	// validate rejects a value the session's model would refuse, before
 	// parse stores it. It sees the context parse cannot.
-	validate func(ctx *replCommandContext, value string) error
+	validate func(env settingContext, s *Settings, value string) error
 
 	// postReplSet runs after a successful /set of this key, for settings a
 	// live component captures at construction.
-	postReplSet func(ctx *replCommandContext)
+	postReplSet func(env settingContext, s *Settings)
 
 	// fromCmd reads the flag's parsed value onto s in parseConfig.
 	fromCmd func(s *Settings, cmd *cli.Command)
@@ -101,7 +140,7 @@ var settingSpecs = []settingSpec{
 			}
 			return nil
 		},
-		show:     func(_ *replCommandContext, s *Settings) string { return s.Model },
+		show:     func(_ settingContext, s *Settings) string { return s.Model },
 		fromCmd:  func(s *Settings, cmd *cli.Command) { s.Model = cmd.String("model") },
 		fromMeta: func(s *Settings, md *sessions.Metadata) { s.Model = md.Model },
 		toMeta:   func(s *Settings, md *sessions.Metadata) { md.Model = s.Model },
@@ -121,7 +160,7 @@ var settingSpecs = []settingSpec{
 			s.ModelHost = value
 			return nil
 		},
-		show: func(_ *replCommandContext, s *Settings) string {
+		show: func(_ settingContext, s *Settings) string {
 			if s.ModelHost == "" {
 				return "automatic"
 			}
@@ -150,7 +189,7 @@ var settingSpecs = []settingSpec{
 			s.Temperature = f
 			return nil
 		},
-		show: func(_ *replCommandContext, s *Settings) string {
+		show: func(_ settingContext, s *Settings) string {
 			return fmt.Sprintf("%.2f", s.Temperature)
 		},
 		fromCmd:  func(s *Settings, cmd *cli.Command) { s.Temperature = cmd.Float64("temp") },
@@ -178,7 +217,7 @@ var settingSpecs = []settingSpec{
 			s.MaxTokens = n
 			return nil
 		},
-		show: func(_ *replCommandContext, s *Settings) string {
+		show: func(_ settingContext, s *Settings) string {
 			return fmt.Sprintf("%d", s.MaxTokens)
 		},
 		fromCmd:  func(s *Settings, cmd *cli.Command) { s.MaxTokens = cmd.Int("maxtokens") },
@@ -204,13 +243,13 @@ var settingSpecs = []settingSpec{
 			s.AutoMaxContext = false
 			return nil
 		},
-		show: func(ctx *replCommandContext, s *Settings) string {
+		show: func(env settingContext, s *Settings) string {
 			value := fmt.Sprint(s.MaxHistoryTokens)
 			if s.AutoMaxContext {
 				value = "auto"
 			}
-			if ctx != nil {
-				if budget := ctx.state.currentBudget(s); budget != nil && budget.Window > 0 {
+			if env.session != nil {
+				if budget := env.session.currentBudget(s); budget != nil && budget.Window > 0 {
 					if budget.Input <= 0 {
 						return fmt.Sprintf("%s (window %d → unlimited)", value, budget.Window)
 					}
@@ -244,7 +283,7 @@ var settingSpecs = []settingSpec{
 			s.CompactModel = compactModelValue(value)
 			return nil
 		},
-		show: func(_ *replCommandContext, s *Settings) string {
+		show: func(_ settingContext, s *Settings) string {
 			if s.CompactModel == "" {
 				return "auto (the session model)"
 			}
@@ -253,9 +292,9 @@ var settingSpecs = []settingSpec{
 		validate: validateCompactModelAccess,
 		// The agent captures the compaction model at construction; push the
 		// change through so the next turn compacts with it.
-		postReplSet: func(ctx *replCommandContext) {
-			if ctx.state != nil && ctx.state.agent != nil && ctx.settings != nil {
-				ctx.state.agent.SetCompactionModel(ctx.settings.CompactModel)
+		postReplSet: func(env settingContext, s *Settings) {
+			if env.session != nil && s != nil {
+				env.session.setCompactionModel(s.CompactModel)
 			}
 		},
 		fromCmd:  func(s *Settings, cmd *cli.Command) { s.CompactModel = compactModelValue(cmd.String("compactmodel")) },
@@ -272,8 +311,8 @@ var settingSpecs = []settingSpec{
 			s.ThinkingEffort = value
 			return nil
 		},
-		show: func(ctx *replCommandContext, s *Settings) string {
-			display, err := thinkingEffortDisplay(ctx, s)
+		show: func(env settingContext, s *Settings) string {
+			display, err := thinkingEffortDisplay(env, s)
 			switch {
 			case err != nil:
 				return s.ThinkingEffort + " (" + metadataDisplayText(err.Error(), false) + ")"
@@ -287,9 +326,11 @@ var settingSpecs = []settingSpec{
 		// offered. The completion narrows to the words the session's model
 		// accepts.
 		setWords: llm.ThinkingEffortWords(),
-		setWordsFor: func(ctx *replCommandContext) []string {
-			s := ctx.settingsOrDefault()
-			return llm.ThinkingEffortWordsFor(s.Model, cachedCapabilities(ctx, s))
+		setWordsFor: func(env settingContext, s *Settings) []string {
+			if s == nil {
+				s = &Settings{}
+			}
+			return llm.ThinkingEffortWordsFor(s.Model, cachedCapabilities(env, s))
 		},
 		fromCmd:  func(s *Settings, cmd *cli.Command) { s.ThinkingEffort = cmd.String("effort") },
 		fromMeta: func(s *Settings, md *sessions.Metadata) { s.ThinkingEffort = md.ThinkingEffort },
@@ -345,12 +386,12 @@ var settingSpecs = []settingSpec{
 			s.ToolTimeout = d
 			return nil
 		},
-		show: func(_ *replCommandContext, s *Settings) string { return s.ToolTimeout.String() },
+		show: func(_ settingContext, s *Settings) string { return s.ToolTimeout.String() },
 		// The agent captures the tool timeout at construction; push the change
 		// through so it applies to the next turn, not the next launch.
-		postReplSet: func(ctx *replCommandContext) {
-			if ctx.state != nil && ctx.state.agent != nil && ctx.settings != nil {
-				ctx.state.agent.SetToolTimeout(ctx.settings.ToolTimeout)
+		postReplSet: func(env settingContext, s *Settings) {
+			if env.session != nil && s != nil {
+				env.session.setToolTimeout(s.ToolTimeout)
 			}
 		},
 		fromCmd:  func(s *Settings, cmd *cli.Command) { s.ToolTimeout = cmd.Duration("tooltimeout") },
@@ -359,7 +400,7 @@ var settingSpecs = []settingSpec{
 	},
 	{
 		key: "system",
-		show: func(_ *replCommandContext, s *Settings) string {
+		show: func(_ settingContext, s *Settings) string {
 			if s.SystemPrompt == "" {
 				return "(none)"
 			}
@@ -373,7 +414,7 @@ var settingSpecs = []settingSpec{
 	},
 	{
 		key: "skilldir",
-		show: func(_ *replCommandContext, s *Settings) string {
+		show: func(_ settingContext, s *Settings) string {
 			if len(s.SkillDirs) == 0 {
 				return "[]"
 			}
@@ -405,8 +446,8 @@ func samplingSetting[T float64 | int](key string, validate func(float64) error,
 		key: key,
 		// A backend's turns cannot carry the control, so only clearing one
 		// is accepted there: a value that is saved must be a value in use.
-		validate: func(ctx *replCommandContext, value string) error {
-			if ctx == nil || ctx.state == nil || ctx.state.remote == nil {
+		validate: func(env settingContext, _ *Settings, value string) error {
+			if env.session == nil || !env.session.isRemoteSession() {
 				return nil
 			}
 			if f, err := strconv.ParseFloat(value, 64); strings.EqualFold(value, "default") || (err == nil && f == 0) {
@@ -428,7 +469,7 @@ func samplingSetting[T float64 | int](key string, validate func(float64) error,
 			*field(&s.Sampling) = T(f)
 			return nil
 		},
-		show: func(_ *replCommandContext, s *Settings) string {
+		show: func(_ settingContext, s *Settings) string {
 			if v := *field(&s.Sampling); v != 0 {
 				return strconv.FormatFloat(float64(v), 'g', -1, 64)
 			}

@@ -19,11 +19,11 @@ func savedDefaults(t *testing.T, home string) map[string]string {
 	return values
 }
 
-// flagSetupRunner parses args and builds a runner with the given keys.
-func flagSetupRunner(t *testing.T, keys map[string]string, args ...string) *commandRunner {
+// flagSetupConfig parses args and builds a config + client with the given keys.
+func flagSetupConfig(t *testing.T, keys map[string]string, args ...string) (*Config, *llm.MultiPass) {
 	t.Helper()
-	config, cmd := parseEnvTestConfig(t, args...)
-	return &commandRunner{conversationOpener: conversationOpener{config: config, cmd: cmd, llmClient: llm.NewMultiPass(keys)}}
+	config, _ := parseEnvTestConfig(t, args...)
+	return config, llm.NewMultiPass(keys)
 }
 
 func expectDefaults(t *testing.T, got, want map[string]string) {
@@ -59,9 +59,9 @@ func TestSetupFromFlagsSavesDefaults(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	openai := map[string]string{"openai": "sk-1"}
-	runner := flagSetupRunner(t, openai, "--setup", "--model", "openai/gpt-5.4", "--effort", "low", "--theme", "default", "--sandbox", "workspace", "--baseurl", "http://localhost:8080/v1")
+	cfg, client := flagSetupConfig(t, openai, "--setup", "--model", "openai/gpt-5.4", "--effort", "low", "--theme", "default", "--sandbox", "workspace", "--baseurl", "http://localhost:8080/v1")
 	var out strings.Builder
-	if err := runner.saveSetupFromFlags(&out); err != nil {
+	if err := saveSetupFromFlags(cfg, client, &out); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(out.String(), "defaults saved") {
@@ -71,8 +71,8 @@ func TestSetupFromFlagsSavesDefaults(t *testing.T) {
 		envVarModel: "openai/gpt-5.4", envVarEffort: "low", envVarTheme: "default", envVarSandbox: "workspace", envVarBaseURL: "http://localhost:8080/v1",
 	})
 	// No sandbox saves no policy line.
-	runner = flagSetupRunner(t, openai, "--setup", "--model", "openai/gpt-5.4", "--effort", "low", "--theme", "default", "--nosandbox")
-	if err := runner.saveSetupFromFlags(&strings.Builder{}); err != nil {
+	cfg, client = flagSetupConfig(t, openai, "--setup", "--model", "openai/gpt-5.4", "--effort", "low", "--theme", "default", "--nosandbox")
+	if err := saveSetupFromFlags(cfg, client, &strings.Builder{}); err != nil {
 		t.Fatal(err)
 	}
 	got := savedDefaults(t, home)
@@ -87,8 +87,8 @@ func TestSetupFromFlagsSavesDefaults(t *testing.T) {
 func TestSetupFromFlagsRefusesAKeylessProvider(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
-	runner := flagSetupRunner(t, map[string]string{}, "--setup", "--model", "anthropic/claude-sonnet-4-6", "--effort", "low", "--theme", "default", "--nosandbox")
-	err := runner.saveSetupFromFlags(&strings.Builder{})
+	cfg, client := flagSetupConfig(t, map[string]string{}, "--setup", "--model", "anthropic/claude-sonnet-4-6", "--effort", "low", "--theme", "default", "--nosandbox")
+	err := saveSetupFromFlags(cfg, client, &strings.Builder{})
 	if err == nil || !strings.Contains(err.Error(), "POLLYTOOL_ANTHROPICKEY") {
 		t.Fatalf("err = %v, want the missing-key refusal", err)
 	}
@@ -102,11 +102,10 @@ func TestTextSetupSavesAnswersAndAppliesThem(t *testing.T) {
 	t.Setenv("HOME", home)
 	client := llm.NewMultiPass(map[string]string{"openai": "sk-1"})
 	config := &Config{Launch: Settings{Model: "openai/gpt-5.4", ModelHost: "", ThinkingEffort: "high"}, NoSandbox: true}
-	runner := &commandRunner{conversationOpener: conversationOpener{config: config, llmClient: client}}
 	// provider, model, endpoint kept, key, effort, theme kept, sandbox.
 	in := strings.NewReader("anthropic\nclaude-sonnet-4-6\n\nsk-typed\nnope\nlow\n\nworkspace\n")
 	var out strings.Builder
-	if err := runner.runTextSetup(in, &out); err != nil {
+	if err := runTextSetup(t.Context(), config, client, in, &out); err != nil {
 		t.Fatalf("%v\n%s", err, out.String())
 	}
 	text := out.String()
@@ -135,9 +134,9 @@ func TestTextSetupEndOfInputRecordsTheSkip(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	config := &Config{Launch: Settings{Model: "openai/gpt-5.4"}, NoSandbox: true}
-	runner := &commandRunner{conversationOpener: conversationOpener{config: config, llmClient: llm.NewMultiPass(map[string]string{"openai": "sk-1"})}}
+	client := llm.NewMultiPass(map[string]string{"openai": "sk-1"})
 	var out strings.Builder
-	if err := runner.runTextSetup(strings.NewReader("anthropic\n"), &out); err != nil {
+	if err := runTextSetup(t.Context(), config, client, strings.NewReader("anthropic\n"), &out); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(out.String(), "Setup skipped") {
@@ -166,12 +165,11 @@ func TestTextSetupSignsInForACodexProvider(t *testing.T) {
 	browserOpener = func(u string) error { opened = append(opened, u); return nil }
 	t.Cleanup(func() { browserOpener = old })
 	config := &Config{Launch: Settings{Model: "openai/gpt-5.4", ThinkingEffort: "high"}, NoSandbox: true}
-	runner := &commandRunner{conversationOpener: conversationOpener{config: config, llmClient: client}}
 	// provider, model, endpoint kept, Enter once the browser came back,
 	// effort kept, theme kept, sandbox.
 	in := strings.NewReader("codex\ngpt-5.5\n\n\n\n\nnone\n")
 	var out strings.Builder
-	if err := runner.runTextSetup(in, &out); err != nil {
+	if err := runTextSetup(t.Context(), config, client, in, &out); err != nil {
 		t.Fatalf("%v\n%s", err, out.String())
 	}
 	text := out.String()
@@ -195,8 +193,8 @@ func TestTextSetupSignsInForACodexProvider(t *testing.T) {
 func TestSetupFromFlagsRefusesASignedOutProvider(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
-	runner := flagSetupRunner(t, map[string]string{}, "--setup", "--model", "codex/gpt-5.5", "--effort", "low", "--theme", "default", "--nosandbox")
-	err := runner.saveSetupFromFlags(&strings.Builder{})
+	cfg, client := flagSetupConfig(t, map[string]string{}, "--setup", "--model", "codex/gpt-5.5", "--effort", "low", "--theme", "default", "--nosandbox")
+	err := saveSetupFromFlags(cfg, client, &strings.Builder{})
 	if err == nil || !strings.Contains(err.Error(), "polly --login codex") {
 		t.Fatalf("err = %v, want the missing sign-in refusal", err)
 	}

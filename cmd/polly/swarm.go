@@ -64,7 +64,7 @@ func buildConversationSwarm(state *conversationState, config *Config, client llm
 				}
 			}
 			agg.MemberPauseGen(e.Member)
-			if host, ok := ui.(lineMemberActivityHost); ok {
+			if host, ok := ui.(memberActivityHost); ok {
 				status := "done"
 				switch e.Kind {
 				case "paused":
@@ -354,9 +354,9 @@ func memberUICallbacksWithAggregate(ctx context.Context, config *Config, state *
 	}
 	child := &childTurnUI{parent: ui}
 	if isSwarmMemberInvocation(m) {
-		if host, ok := ui.(lineMemberActivityHost); ok {
+		if host, ok := ui.(memberActivityHost); ok {
 			child.activity = host.memberActivity(toolCallFrom(ctx), m.ID, memberDisplayLabel(m))
-		} else if host, ok := ui.(lineChildActivityHost); ok {
+		} else if host, ok := ui.(childActivityHost); ok {
 			child.activity = host.childActivity(toolCallFrom(ctx))
 		}
 	}

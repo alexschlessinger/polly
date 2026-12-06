@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -12,7 +11,6 @@ import (
 	"github.com/alexschlessinger/pollytool/artifacts"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnfmt"
 	"github.com/alexschlessinger/pollytool/control"
-	"github.com/alexschlessinger/pollytool/llm"
 	"github.com/alexschlessinger/pollytool/messages"
 )
 
@@ -26,10 +24,9 @@ import (
 // errStoppedElsewhere is a turn another terminal stopped.
 var errStoppedElsewhere = errors.New("the turn was stopped from elsewhere")
 
-// runRemoteTurn runs one turn of state's session in its backend and returns
+// RunTurn runs one turn of r's session in its backend and returns
 // the exit code its outcome maps to.
-func runRemoteTurn(ctx context.Context, config *Config, state *conversationState, userMsg messages.ChatMessage, schema *llm.Schema, inputReader *bufio.Reader, turnUI TurnUI) (exitCode int, finalErr error) {
-	r := state.remote
+func (r *remoteSession) RunTurn(ctx context.Context, req remoteTurnRequest) (exitCode int, finalErr error) {
 	r.mu.Lock()
 	if r.running {
 		r.mu.Unlock()
@@ -43,7 +40,8 @@ func runRemoteTurn(ctx context.Context, config *Config, state *conversationState
 		r.mu.Unlock()
 	}()
 
-	settings := state.settings.clone()
+	config := req.Config
+	settings := req.Settings.clone()
 	worker, err := r.backend.workerFor(ctx, settings.Model)
 	if err != nil {
 		return 1, err
@@ -52,28 +50,31 @@ func runRemoteTurn(ctx context.Context, config *Config, state *conversationState
 	if err != nil {
 		return 1, err
 	}
-	content, err := control.PromptLine(userMsg, func(ref *artifacts.Ref) ([]byte, error) {
-		return readImageArtifact(ctx, state.artifactStore, ref)
+	content, err := control.PromptLine(req.UserMsg, func(ref *artifacts.Ref) ([]byte, error) {
+		return readImageArtifact(ctx, req.ArtifactStore, ref)
 	})
 	if err != nil {
 		return 1, fmt.Errorf("prompt was not added to the conversation: %w", err)
 	}
 
+	turnUI := req.TurnUI
 	if turnUI == nil {
-		turnUI = newLineTurnUIWithCapabilities(config, inputReader, state.outputCapabilities)
+		turnUI = noopTurnUI{}
 	}
-	settled := false
-	if line, ok := turnUI.(*lineTurnUI); ok {
-		settled = !config.Stream && !line.interactive
-		line.settledOutput = settled
-	}
-	setTurnModel(turnUI, settings.Model, turnModelSpeed(config, state, &settings))
-	view := newRemoteTurnView(state, turnUI, settled, config.SchemaPath != "")
-	view.settings = settings
+	settled := configureSettledOutput(turnUI, config.Stream)
+	setTurnModel(turnUI, settings.Model, turnModelSpeed(config, req.SessionInfo, &settings))
+	view := newRemoteTurnView(remoteTurnViewConfig{
+		root:          r.session.ID(),
+		settings:      settings,
+		session:       r.session,
+		artifactStore: req.ArtifactStore,
+		budget:        req.Budget,
+		ui:            turnUI,
+		settled:       settled,
+		schema:        config.SchemaPath != "",
+	})
 	turnUI.Start()
 	defer turnUI.Stop()
-	state.setTurnUI(turnUI)
-	defer state.setTurnUI(nil)
 
 	started := time.Now()
 	complete, finishOnError := newRemoteTurnCompleter(turnUI, view, started)
@@ -111,7 +112,7 @@ func runRemoteTurn(ctx context.Context, config *Config, state *conversationState
 	if _, _, allow := backendToolSelection(config.Tools); len(allow) > 0 {
 		promptReq.Allow = allow
 	}
-	if schema != nil {
+	if req.Schema != nil {
 		raw, err := os.ReadFile(config.SchemaPath)
 		if err != nil {
 			return 1, fmt.Errorf("failed to read schema: %w", err)
@@ -172,7 +173,7 @@ func runRemoteTurn(ctx context.Context, config *Config, state *conversationState
 	if reply.Unkept != "" {
 		turnUI.AppendWarning("the session could not be kept: " + reply.Unkept)
 	}
-	return view.finish(ctx, config, schema, reply, complete, settings.Model, started)
+	return view.finish(ctx, config, req.Schema, reply, complete, settings.Model, started)
 }
 
 // learnMade asks the store, on c, whether the backend made a session that is

@@ -26,7 +26,7 @@ func replSandboxCommand(ctx *replCommandContext, args []string) replCommandResul
 	var lines []string
 	switch {
 	case len(args) == 1 || len(args) == 2 && args[1] == "show":
-		lines = append([]string{"sandbox (this launch): " + sandboxPostureForContext(ctx).settingString()}, sandboxProfileShow(ctx)...)
+		lines = append([]string{"sandbox (this launch): " + currentSandboxPosture(ctx.configOrDefault(), ctx.state).settingString()}, sandboxProfileShow(ctx)...)
 	case args[1] == "try":
 		lines = sandboxTryCommand(ctx)
 	case args[1] == "allow":

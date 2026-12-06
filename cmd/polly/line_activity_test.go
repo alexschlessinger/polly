@@ -162,7 +162,7 @@ func TestLineActivityQuietAndSchema(t *testing.T) {
 			ui, out, status := activityTestUI(t, true, &Config{Quiet: quiet, SchemaPath: "schema.json"})
 			ui.ShowThinking("hidden")
 			ui.AppendAssistantText("hidden")
-			ui.pauseActivity()
+			ui.PauseActivity()
 			ui.SetTurnOutcome(messages.StopReasonEndTurn, nil)
 			ui.Stop()
 			if out.Len() != 0 {
@@ -320,15 +320,15 @@ func TestLineActivitySuccessfulFanoutLeavesOnlySummary(t *testing.T) {
 				spawn := messages.ChatMessageToolCall{ID: fmt.Sprint(i), Name: "spawn_agent", Arguments: `{"task":"Read the file /Users/alex/workspace/polly/README.md in full"}`}
 				ui.AppendToolStart([]messages.ChatMessageToolCall{spawn})
 				child := &childTurnUI{parent: ui, activity: ui.childActivity(spawn)}
-				if child.activity.label != fmt.Sprintf("agent %d", i+1) {
-					t.Fatalf("verbose unnamed agent: %q", child.activity.label)
+				if got := child.activity.(*lineChildActivity).label; got != fmt.Sprintf("agent %d", i+1) {
+					t.Fatalf("verbose unnamed agent: %q", got)
 				}
 				// A nested spawn takes a scope of its own without renumbering
 				// the parent's later agents away from their launch rows.
 				if i == 0 {
 					nested := messages.ChatMessageToolCall{ID: "nested", Name: "spawn_agent", Arguments: `{"task":"look deeper"}`}
 					grandchild := child.childActivity(nested)
-					if grandchild == nil || !strings.HasPrefix(grandchild.label, "agent 1: agent ") {
+					if grandchild == nil || !strings.HasPrefix(grandchild.(*lineChildActivity).label, "agent 1: agent ") {
 						t.Fatalf("nested agent label: %#v", grandchild)
 					}
 				}
@@ -585,7 +585,7 @@ func TestLineActivityNarrowStatusAndPause(t *testing.T) {
 	if got := status.String(); got != "" {
 		t.Fatalf("status would wrap narrow terminal: %q", got)
 	}
-	ui.pauseActivity()
+	ui.PauseActivity()
 	before := status.String()
 	ui.ShowThinking("thinking while output is paused")
 	if status.String() != before {

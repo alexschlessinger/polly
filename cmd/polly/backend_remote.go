@@ -12,8 +12,8 @@ import (
 	"time"
 
 	"github.com/alexschlessinger/pollytool/control"
+	"github.com/alexschlessinger/pollytool/messages"
 	"github.com/alexschlessinger/pollytool/sessions"
-	"github.com/alexschlessinger/pollytool/tools"
 	"github.com/urfave/cli/v3"
 )
 
@@ -253,6 +253,11 @@ func (b *remoteBackend) storeClient(ctx context.Context) (*control.Client, error
 	return w.conn(ctx)
 }
 
+// Store returns the backend's RPC-backed session store.
+func (b *remoteBackend) Store() sessions.SessionStore {
+	return b.store
+}
+
 // Close lets every connection go. Turns that run go on in the backend.
 func (b *remoteBackend) Close() error {
 	b.mu.Lock()
@@ -285,9 +290,14 @@ type remoteSession struct {
 	asked bool
 }
 
-// closeAttach releases an unclaimed attach client if the session closes before
-// followRemoteTurn takes ownership of it.
-func (r *remoteSession) closeAttach() error {
+var (
+	_ conversationBackend = (*remoteBackend)(nil)
+	_ remoteSessionHandle = (*remoteSession)(nil)
+)
+
+// Close releases an unclaimed attach client if the session closes before
+// FollowTurn takes ownership of it.
+func (r *remoteSession) Close() error {
 	if r == nil {
 		return nil
 	}
@@ -307,18 +317,61 @@ func (r *remoteSession) closeAttach() error {
 	return nil
 }
 
-// openRemoteState opens contextID on the backend: a conversation state with
-// no agent of its own, whose turns run in the backend.
-func (b *remoteBackend) openRemoteState(ctx context.Context, o *conversationOpener, contextID string, settings Settings, auto bool) (_ *conversationState, retErr error) {
+func (r *remoteSession) SessionID() control.ID {
+	if r == nil || r.session == nil {
+		return ""
+	}
+	return r.session.ID()
+}
+
+func (r *remoteSession) Pending() bool {
+	return r != nil && r.session != nil && r.session.Pending()
+}
+
+func (r *remoteSession) MastheadLine() string {
+	if r == nil || r.backend == nil {
+		return ""
+	}
+	return r.backend.mastheadLine()
+}
+
+func (r *remoteSession) PendingAttachPrompt() (messages.ChatMessage, bool) {
+	if r == nil {
+		return messages.ChatMessage{}, false
+	}
+	r.mu.Lock()
+	a := r.attach
+	r.mu.Unlock()
+	if a == nil {
+		return messages.ChatMessage{}, false
+	}
+	return a.prompt, true
+}
+
+func (r *remoteSession) ChildRows(ctx context.Context, since uint64, ended []control.ID) (control.Rows, []control.Row, error) {
+	return r.backend.childRows(ctx, r.SessionID(), since, ended)
+}
+
+func (r *remoteSession) StopChild(ctx context.Context, childID control.ID) error {
+	c, err := r.backend.storeClient(ctx)
+	if err != nil {
+		return err
+	}
+	_, err = c.Stop(ctx, control.StopReq{Agent: childID})
+	return err
+}
+
+// Open opens contextID on the backend and returns its session plus remote handle.
+func (b *remoteBackend) Open(ctx context.Context, contextID string, settings Settings, auto, followRunning bool) (_ sessions.Session, _ remoteSessionHandle, retErr error) {
 	if err := validateBackendModel(settings.Model); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	sess, err := b.store.Acquire(ctx, contextID, sessions.AcquireOptions{Auto: auto})
 	if errors.Is(err, sessions.ErrSessionExists) && auto {
 		sess, err = b.store.Acquire(ctx, contextID, sessions.AcquireOptions{})
 	}
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer func() {
 		if retErr != nil {
@@ -327,44 +380,32 @@ func (b *remoteBackend) openRemoteState(ctx context.Context, o *conversationOpen
 	}()
 	rpc, ok := sess.(*control.RPCSession)
 	if !ok {
-		return nil, errors.New("the control backend opened a session it does not serve")
+		return nil, nil, errors.New("the control backend opened a session it does not serve")
 	}
 	md, err := sess.GetMetadata(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("read session metadata: %w", err)
+		return nil, nil, fmt.Errorf("read session metadata: %w", err)
 	}
 	if md.Parent != "" {
-		return nil, fmt.Errorf("session %s is an agent of %s: it is inspected from its parent's tab and runs from its parent's turns", md.Name, md.Parent)
+		return nil, nil, fmt.Errorf("session %s is an agent of %s: it is inspected from its parent's tab and runs from its parent's turns", md.Name, md.Parent)
 	}
 	// What this process runs the session with lives here, over the record.
 	applySettingsToMetadata(md, &settings)
 	_ = sess.SetMetadata(ctx, md)
 	var attach *remoteAttach
-	if o.followRunning && !rpc.Pending() {
+	if followRunning && !rpc.Pending() {
 		if attach, err = b.runningTurn(ctx, rpc); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
-	state := &conversationState{
-		sessionStore:       b.store,
-		session:            sess,
-		settings:           settings,
-		metadataBaseURL:    o.config.BaseURL,
-		artifactStore:      sess.ArtifactStore(),
-		sandboxWarnings:    newBroadWritablePathWarner(),
-		displayContract:    o.displayContract,
-		outputCapabilities: o.outputCapabilities,
-		toolRegistry:       tools.NewToolRegistry(nil),
-		remote:             &remoteSession{backend: b, session: rpc, attach: attach},
-	}
-	return state, nil
+	return sess, &remoteSession{backend: b, session: rpc, attach: attach}, nil
 }
 
-// prepareRemote resolves the settings an existing session of the backend
+// Prepare resolves the settings an existing session of the backend
 // runs with: the launch's, with what this process set on it before (/set,
 // /model), and the model its record names where no flag names one. The
 // backend's record holds no settings of polly's: a prompt carries them.
-func (b *remoteBackend) prepareRemote(ctx context.Context, contextID string, settings Settings, cmd *cli.Command) (string, Settings, error) {
+func (b *remoteBackend) Prepare(ctx context.Context, contextID string, settings Settings, cmd *cli.Command) (string, Settings, error) {
 	md, err := b.store.GetMetadata(ctx, contextID)
 	if errors.Is(err, sessions.ErrSessionNotFound) {
 		return contextID, settings, nil
@@ -418,13 +459,4 @@ func (b *remoteBackend) mastheadLine() string {
 		line += " · tools on " + ws
 	}
 	return line + " · its tools run outside polly's sandbox"
-}
-
-// mastheadPosture is the line the masthead says where tools run: the
-// sandbox's posture, or, for a backend's session, the backend.
-func mastheadPosture(config *Config, state *conversationState) string {
-	if state != nil && state.remote != nil {
-		return state.remote.backend.mastheadLine()
-	}
-	return currentSandboxPosture(config, state).summaryLine(false)
 }

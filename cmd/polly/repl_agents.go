@@ -526,7 +526,7 @@ func (r *managedREPL) refreshRemoteAgents() {
 			roster = &remoteAgentRoster{rows: map[control.ID]control.Row{}, finals: map[control.ID]bool{}}
 			tab.remoteAgents = roster
 		}
-		if roster.loading || time.Now().Before(roster.refreshAt) || tab.state.remote.session.Pending() {
+		if roster.loading || time.Now().Before(roster.refreshAt) || tab.state.remote.Pending() {
 			continue
 		}
 		tab.model.mu.Lock()
@@ -542,7 +542,7 @@ func (r *managedREPL) refreshRemoteAgents() {
 		}
 		roster.loading = true
 		roster.refreshAt = time.Now().Add(every)
-		state, id, since := tab.state, tab.state.remote.session.ID(), roster.since
+		state, since := tab.state, roster.since
 		var finals []control.ID
 		for _, childID := range roster.order {
 			if row, ok := roster.rows[childID]; (!ok || row.Running()) && !roster.finals[childID] {
@@ -550,7 +550,7 @@ func (r *managedREPL) refreshRemoteAgents() {
 			}
 		}
 		if !r.background(func() {
-			rows, over, err := state.remote.backend.childRows(r.work.ctx, id, since, finals)
+			rows, over, err := state.remote.ChildRows(r.work.ctx, since, finals)
 			r.postUI(r.work.ctx, func() {
 				roster.loading = false
 				if err != nil || !slices.Contains(r.tabs, tab) || tab.state != state {
@@ -585,12 +585,9 @@ func (r *managedREPL) stopRemoteAgent(target viewTarget) bool {
 	if _, ok := root.remoteAgents.rows[id]; !ok || id == "" {
 		return false
 	}
-	backend, model := root.state.remote.backend, r.model
+	remote, model := root.state.remote, r.model
 	r.background(func() {
-		c, err := backend.storeClient(r.work.ctx)
-		if err == nil {
-			_, err = c.Stop(r.work.ctx, control.StopReq{Agent: id})
-		}
+		err := remote.StopChild(r.work.ctx, id)
 		if err != nil {
 			model.mu.Lock()
 			model.appendNoticeLine("stop agent: " + err.Error())

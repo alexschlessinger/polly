@@ -73,7 +73,7 @@ func toolCallFrom(ctx context.Context) messages.ChatMessageToolCall {
 type childTurnUI struct {
 	turnUIBase
 	parent   TurnUI
-	activity *lineChildActivity
+	activity childActivity
 }
 
 // Child text is private: these callbacks display activity phases, not model
@@ -111,11 +111,11 @@ func (u *childTurnUI) AppendToolMedia(_ messages.ChatMessageToolCall, images []s
 	}
 }
 
-func (u *childTurnUI) childActivity(call messages.ChatMessageToolCall) *lineChildActivity {
+func (u *childTurnUI) childActivity(call messages.ChatMessageToolCall) childActivity {
 	if u.activity == nil {
 		return nil
 	}
-	return u.activity.ui.newChildActivity(u.activity.scope, call)
+	return u.activity.childActivity(call)
 }
 
 func (u *childTurnUI) AppendAssistantText(content string) {

@@ -35,7 +35,47 @@ var (
 	purgeCompanionFlags = [][]string{{"quiet"}, {"debug", "d"}}
 )
 
-func getCommand() *cli.Command {
+// managementFlag is one of the mutually exclusive context-management flags.
+// Given instead of a prompt, it runs and the process exits.
+type managementFlag struct {
+	name string
+	// takesName marks a string flag naming a context; the rest are booleans.
+	takesName bool
+	// store marks a flag that opens the on-disk session store.
+	store bool
+}
+
+// managementFlags lists the flags in dispatch order.
+var managementFlags = []*managementFlag{
+	{name: "reset", takesName: true, store: true},
+	{name: "list", store: true},
+	{name: "listskills"},
+	{name: "delete", takesName: true, store: true},
+	{name: "add", store: true},
+	{name: "purge", store: true},
+	{name: "create", takesName: true, store: true},
+	{name: "show", takesName: true, store: true},
+	{name: "export", takesName: true, store: true},
+	{name: "login", takesName: true},
+	{name: "logout", takesName: true},
+}
+
+// parseManagementFlag returns the management flag the command line gives,
+// with the context it names, or nil for a conversation.
+func parseManagementFlag(cmd *cli.Command) (*managementFlag, string) {
+	for _, flag := range managementFlags {
+		if flag.takesName {
+			if name := cmd.String(flag.name); name != "" {
+				return flag, name
+			}
+		} else if cmd.Bool(flag.name) {
+			return flag, ""
+		}
+	}
+	return nil, ""
+}
+
+func newRootCommand(action cli.ActionFunc, subcommands ...*cli.Command) *cli.Command {
 	tracker := newFlagTracker()
 	flags, mutuallyExclusiveGroups := defineFlagsWithGroups(tracker)
 	return &cli.Command{
@@ -45,12 +85,8 @@ func getCommand() *cli.Command {
 		Flags:                  flags,
 		MutuallyExclusiveFlags: mutuallyExclusiveGroups,
 		Metadata:               tracker.metadata(),
-		Action:                 runCommand,
-		Commands: []*cli.Command{
-			benchCommand(),
-			embedCommand(),
-			paneCommand(),
-		},
+		Action:                 action,
+		Commands:               subcommands,
 		OnUsageError: func(ctx context.Context, cmd *cli.Command, err error, isSubcommand bool) error {
 			// Just return the error without showing usage
 			return err
@@ -744,19 +780,15 @@ func validateCompactModel(model string) error {
 // reach: its provider needs a key or a sign-in it does not have. A summary
 // that cannot be made only costs headroom, but it would fail on every turn
 // that compacts.
-func validateCompactModelAccess(ctx *replCommandContext, value string) error {
+func validateCompactModelAccess(env settingContext, _ *Settings, value string) error {
 	model := compactModelValue(value)
-	if model == "" || ctx == nil || ctx.state == nil || ctx.state.agent == nil {
+	if model == "" || env.session == nil {
 		return nil
 	}
-	baseURL := ""
-	if ctx.config != nil {
-		baseURL = ctx.config.BaseURL
-	}
-	if envVar, missing := ctx.state.agent.MissingAPIKey(model, baseURL); missing {
+	if envVar, missing := env.session.missingAPIKey(model, env.baseURL()); missing {
 		return errors.New(missingKeyNotice(model, envVar))
 	}
-	if ctx.state.agent.LoginRequired(model) {
+	if env.session.loginRequired(model) {
 		return errors.New(missingLoginNotice(model))
 	}
 	return nil

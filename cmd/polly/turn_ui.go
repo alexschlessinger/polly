@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"strings"
 	"time"
 
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/style"
@@ -112,6 +113,23 @@ func (turnUIBase) UserMessagePersistenceStarted()                               
 func (turnUIBase) UserMessagePersistenceFinished(bool)                                 {}
 func (turnUIBase) TurnPersistenceAllowed() bool                                        { return true }
 
+// noopTurnUI discards every turn event. It is used as a safe fallback when a
+// caller (typically a test) passes a nil TurnUI.
+type noopTurnUI struct{ turnUIBase }
+
+func (noopTurnUI) ShowThinking(string)        {}
+func (noopTurnUI) AppendAssistantText(string) {}
+func (noopTurnUI) AppendToolStart([]messages.ChatMessageToolCall) {
+}
+func (noopTurnUI) ApproveToolCalls(_ context.Context, _ string, calls []messages.ChatMessageToolCall) []bool {
+	return approveAllToolCalls(calls)
+}
+func (noopTurnUI) AppendToolEnd(messages.ChatMessageToolCall, string, time.Duration, error) {}
+func (noopTurnUI) AppendToolMedia(messages.ChatMessageToolCall, []style.Image)              {}
+func (noopTurnUI) AppendWarning(string)                                                     {}
+func (noopTurnUI) RecordTurnTokens(int, int, bool)                                          {}
+func (noopTurnUI) CompleteTurn(turnfmt.Completion)                                          {}
+
 type aggregateTurnUI interface {
 	SetTurnAggregate(*turnfmt.Aggregate)
 }
@@ -122,6 +140,41 @@ type modelLabelTurnUI interface {
 
 type writingTurnUI interface {
 	ShowWriting()
+}
+
+type settledOutputTurnUI interface {
+	ConfigureSettledOutput(stream bool) bool
+}
+
+type pausableTurnUI interface {
+	PauseActivity()
+}
+
+type outputErrorTurnUI interface {
+	FlushOutputError() error
+}
+
+// childActivity reports a child or swarm member's activity phases to a parent
+// TurnUI while keeping the child's text private.
+type childActivity interface {
+	childActivityHost
+	phase(state turnfmt.State)
+	retry(event llm.RetryEvent)
+	warning(text string)
+	usage(in, out int)
+	complete(completion turnfmt.Completion)
+	tools(calls []messages.ChatMessageToolCall)
+	toolEnd(call messages.ChatMessageToolCall, result string, duration time.Duration, err error)
+	media(images []style.Image)
+}
+
+type childActivityHost interface {
+	childActivity(messages.ChatMessageToolCall) childActivity
+}
+
+type memberActivityHost interface {
+	memberActivity(call messages.ChatMessageToolCall, memberID, label string) childActivity
+	finishMember(memberID, status string)
 }
 
 func setTurnAggregate(ui TurnUI, agg *turnfmt.Aggregate) {
@@ -142,9 +195,32 @@ func notifyAssistantWriting(ui TurnUI) {
 	}
 }
 
-func turnModelSpeed(config *Config, state *conversationState, settings *Settings) string {
-	ctx := replCommandContext{config: config, state: state}
-	name, usable, _ := paidSpeed(&ctx, settings)
+func configureSettledOutput(ui TurnUI, stream bool) bool {
+	if target, ok := ui.(settledOutputTurnUI); ok {
+		return target.ConfigureSettledOutput(stream)
+	}
+	return false
+}
+
+func pauseTurnActivity(ui TurnUI) {
+	if target, ok := ui.(pausableTurnUI); ok {
+		target.PauseActivity()
+	}
+}
+
+func flushTurnOutputError(ui TurnUI) error {
+	if target, ok := ui.(outputErrorTurnUI); ok {
+		return target.FlushOutputError()
+	}
+	return nil
+}
+
+func trimLeadingResponseNewlines(content string) string {
+	return strings.TrimLeft(content, "\r\n")
+}
+
+func turnModelSpeed(config *Config, session settingSession, settings *Settings) string {
+	name, usable, _ := paidSpeed(settingContext{config: config, session: session}, settings)
 	if usable {
 		return name
 	}

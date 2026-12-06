@@ -425,7 +425,7 @@ func TestOneShotAsyncSpawnAgentDedupAndCleanSettlement(t *testing.T) {
 			spawnResult := `{"task_name":"/root/audit_logs","member":"m-1"}`
 			ui.AppendToolStart([]messages.ChatMessageToolCall{spawn})
 
-			var child *lineChildActivity
+			var child childActivity
 			if tc.memberStartsBefore {
 				child = ui.memberActivity(messages.ChatMessageToolCall{}, "m-1", "audit logs")
 				ui.AppendToolEnd(spawn, spawnResult, 2*time.Millisecond, nil)

@@ -119,12 +119,11 @@ func setupFlagsComplete(cmd *cli.Command) bool {
 // saveSetupFromFlags is setup without a form: the launch's resolved settings
 // are saved as the defaults, judged the way Apply judges a draft. The
 // provider needs its key, and the theme has to load.
-func (r *commandRunner) saveSetupFromFlags(w io.Writer) error {
-	config := r.config
-	if err := missingKeyError(r.llmClient, config.Launch.Model, config.BaseURL); err != nil {
+func saveSetupFromFlags(config *Config, client *llm.MultiPass, w io.Writer) error {
+	if err := missingKeyError(client, config.Launch.Model, config.BaseURL); err != nil {
 		return err
 	}
-	if err := loginRequiredError(r.llmClient, config.Launch.Model); err != nil {
+	if err := loginRequiredError(client, config.Launch.Model); err != nil {
 		return err
 	}
 	if _, err := resolveThemeSelection(config.Theme); err != nil {
@@ -158,8 +157,8 @@ var errSetupDismissed = errors.New("setup dismissed")
 // questions, one line each, with the launch's resolved value as the answer
 // Enter keeps. The answers are saved as the defaults and applied to this
 // launch; end of input skips setup and records the skip.
-func (r *commandRunner) runTextSetup(in io.Reader, out io.Writer) error {
-	q := &setupQuestions{runner: r, reader: bufio.NewReader(in), in: in, out: out}
+func runTextSetup(ctx context.Context, config *Config, client *llm.MultiPass, in io.Reader, out io.Writer) error {
+	q := &setupQuestions{ctx: ctx, config: config, client: client, reader: bufio.NewReader(in), in: in, out: out}
 	err := q.run()
 	if errors.Is(err, errSetupDismissed) {
 		if notice := recordSetupSkip(); notice != "" {
@@ -172,7 +171,9 @@ func (r *commandRunner) runTextSetup(in io.Reader, out io.Writer) error {
 
 // setupQuestions asks the questionnaire on one reader and writer.
 type setupQuestions struct {
-	runner *commandRunner
+	ctx    context.Context
+	config *Config
+	client *llm.MultiPass
 	reader *bufio.Reader
 	in     io.Reader
 	out    io.Writer
@@ -214,7 +215,7 @@ func (q *setupQuestions) askValid(label, current string, check func(string) erro
 }
 
 func (q *setupQuestions) run() error {
-	config, client := q.runner.config, q.runner.llmClient
+	config, client := q.config, q.client
 	provider, modelName, _ := strings.Cut(config.Launch.Model, "/")
 	provider, err := q.askValid("Provider ("+strings.Join(validModelProviders, ", ")+")", provider, func(v string) error {
 		return validateModel(v + "/model")
@@ -313,9 +314,9 @@ func (q *setupQuestions) signIn(provider string) error {
 	if err != nil {
 		return err
 	}
-	ctx := context.Background()
-	if q.runner != nil && q.runner.ctx != nil {
-		ctx = q.runner.ctx
+	ctx := q.ctx
+	if ctx == nil {
+		ctx = context.Background()
 	}
 	acct, err := runTextLogin(ctx, flow, false, q.readInput, func(line string) { fmt.Fprintln(q.out, line) }, browserOpener)
 	if err != nil {

@@ -162,8 +162,8 @@ func TestCompactModelSetting(t *testing.T) {
 	if err := spec.parse(s, "openai/gpt-5.5-mini"); err != nil || s.CompactModel != "openai/gpt-5.5-mini" || s.agentConfig().CompactionModel != "openai/gpt-5.5-mini" {
 		t.Fatalf("parse = %v, setting %q", err, s.CompactModel)
 	}
-	if err := spec.parse(s, "auto"); err != nil || s.CompactModel != "" || spec.show(nil, s) != "auto (the session model)" {
-		t.Fatalf("auto = %v, setting %q shown as %q", err, s.CompactModel, spec.show(nil, s))
+	if err := spec.parse(s, "auto"); err != nil || s.CompactModel != "" || spec.show(settingContext{}, s) != "auto (the session model)" {
+		t.Fatalf("auto = %v, setting %q shown as %q", err, s.CompactModel, spec.show(settingContext{}, s))
 	}
 	if err := spec.parse(s, "no-provider"); err == nil {
 		t.Fatal("a model without a provider was accepted")
@@ -173,11 +173,11 @@ func TestCompactModelSetting(t *testing.T) {
 func TestCompactModelSettingRefusesAModelWithoutAccess(t *testing.T) {
 	agent := llm.NewAgent(llm.NewMultiPass(map[string]string{}), nil, llm.AgentConfig{})
 	defer agent.Close()
-	ctx := &replCommandContext{config: &Config{}, state: &conversationState{agent: agent}}
-	if err := validateCompactModelAccess(ctx, "openai/gpt-5.5-mini"); err == nil || !strings.Contains(err.Error(), "no API key") {
+	env := settingContext{config: &Config{}, session: (&conversationState{agent: agent}).settingSession()}
+	if err := validateCompactModelAccess(env, nil, "openai/gpt-5.5-mini"); err == nil || !strings.Contains(err.Error(), "no API key") {
 		t.Fatalf("validate = %v, want a missing-key refusal", err)
 	}
-	if err := validateCompactModelAccess(ctx, "auto"); err != nil {
+	if err := validateCompactModelAccess(env, nil, "auto"); err != nil {
 		t.Fatalf("auto = %v", err)
 	}
 }
@@ -197,7 +197,7 @@ func TestSamplingSettingParse(t *testing.T) {
 		if err := spec(key).parse(s, value); err != nil {
 			t.Fatalf("/set %s %s: %v", key, value, err)
 		}
-		if got := spec(key).show(nil, s); got != value {
+		if got := spec(key).show(settingContext{}, s); got != value {
 			t.Fatalf("%s shows %q, want %q", key, got, value)
 		}
 	}
@@ -209,7 +209,7 @@ func TestSamplingSettingParse(t *testing.T) {
 			t.Fatalf("/set %s %s accepted", key, value)
 		}
 	}
-	if err := spec("topk").parse(s, "default"); err != nil || s.Sampling.TopK != 0 || spec("topk").show(nil, s) != "default" {
+	if err := spec("topk").parse(s, "default"); err != nil || s.Sampling.TopK != 0 || spec("topk").show(settingContext{}, s) != "default" {
 		t.Fatalf("/set topk default: err %v, topk %d", err, s.Sampling.TopK)
 	}
 }

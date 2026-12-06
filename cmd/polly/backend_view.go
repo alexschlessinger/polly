@@ -9,18 +9,33 @@ import (
 	"strings"
 	"time"
 
+	"github.com/alexschlessinger/pollytool/artifacts"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnfmt"
 	"github.com/alexschlessinger/pollytool/control"
 	"github.com/alexschlessinger/pollytool/llm"
 	"github.com/alexschlessinger/pollytool/messages"
+	"github.com/alexschlessinger/pollytool/sessions"
 )
+
+type remoteTurnViewConfig struct {
+	root          control.ID
+	settings      Settings
+	session       sessions.Session
+	artifactStore artifacts.Store
+	budget        remoteTurnBudget
+	ui            TurnUI
+	settled       bool
+	schema        bool
+}
 
 // remoteTurnView tells a turn's UI what a backend's events say of the root
 // it watches, as the agent's callbacks tell it of a turn run here. It runs on
 // the one goroutine that follows the turn.
 type remoteTurnView struct {
-	state            *conversationState
 	settings         Settings
+	session          sessions.Session
+	artifactStore    artifacts.Store
+	budget           remoteTurnBudget
 	ui               TurnUI
 	agg              *turnfmt.Aggregate
 	settled, schema  bool
@@ -57,17 +72,25 @@ type remoteToolEnd struct {
 	failed bool
 }
 
-func newRemoteTurnView(state *conversationState, ui TurnUI, settled, schema bool) *remoteTurnView {
+func newRemoteTurnView(cfg remoteTurnViewConfig) *remoteTurnView {
 	agg := turnfmt.NewAggregate()
-	setTurnAggregate(ui, agg)
-	v := &remoteTurnView{state: state, ui: ui, agg: agg, settled: settled, schema: schema, seen: map[string]uint64{}, calls: map[string]messages.ChatMessageToolCall{}, ends: map[string]remoteToolEnd{}, started: map[string]bool{}, children: newRemoteChildren()}
-	if state != nil {
-		v.settings = state.settings.clone()
-		if state.remote != nil {
-			v.root = state.remote.session.ID()
-		}
+	setTurnAggregate(cfg.ui, agg)
+	return &remoteTurnView{
+		root:          cfg.root,
+		settings:      cfg.settings.clone(),
+		session:       cfg.session,
+		artifactStore: cfg.artifactStore,
+		budget:        cfg.budget,
+		ui:            cfg.ui,
+		agg:           agg,
+		settled:       cfg.settled,
+		schema:        cfg.schema,
+		seen:          map[string]uint64{},
+		calls:         map[string]messages.ChatMessageToolCall{},
+		ends:          map[string]remoteToolEnd{},
+		started:       map[string]bool{},
+		children:      newRemoteChildren(),
 	}
-	return v
 }
 
 func (v *remoteTurnView) syncParentAggregate(outEst bool) {
@@ -97,7 +120,7 @@ func (v *remoteTurnView) over(reply *control.Reply, refused *control.Refusal) {
 }
 
 func (v *remoteTurnView) refs() control.OutputRefs {
-	if refs, ok := v.state.artifactStore.(control.OutputRefs); ok {
+	if refs, ok := v.artifactStore.(control.OutputRefs); ok {
 		return refs
 	}
 	return nil
@@ -224,7 +247,7 @@ func (v *remoteTurnView) applyMessage(msg messages.ChatMessage, usage *control.L
 			v.syncParentAggregate(false)
 			v.ui.RecordTurnTokens(v.peakIn, v.totalOut+v.summaryOut, false)
 			if usage.InputTokens > 0 {
-				v.ui.RecordContextUsage(int(usage.InputTokens), false, v.budget())
+				v.ui.RecordContextUsage(int(usage.InputTokens), false, v.budgetDetails())
 			}
 		}
 		if usage != nil && usage.CacheReported {
@@ -239,9 +262,11 @@ func (v *remoteTurnView) applyMessage(msg messages.ChatMessage, usage *control.L
 	}
 }
 
-func (v *remoteTurnView) budget() turnfmt.BudgetDetails {
-	if b := v.state.currentBudget(&v.settings); b != nil {
-		return *b
+func (v *remoteTurnView) budgetDetails() turnfmt.BudgetDetails {
+	if v.budget != nil {
+		if b := v.budget.currentBudget(&v.settings); b != nil {
+			return *b
+		}
 	}
 	return turnfmt.BudgetDetails{Input: v.settings.MaxHistoryTokens}
 }
@@ -298,7 +323,7 @@ func (v *remoteTurnView) toolResult(msg messages.ChatMessage) {
 	v.ui.AppendToolEnd(call, content, end.took, err)
 	v.ui.AppendToolResult(call, msg)
 	v.children.result(v.ui, call, content)
-	if images := inspectionTranscriptImages(msg, v.state.artifactStore); len(images) > 0 {
+	if images := inspectionTranscriptImages(msg, v.artifactStore); len(images) > 0 {
 		v.ui.AppendToolMedia(call, images)
 	}
 }
@@ -433,11 +458,13 @@ func (v *remoteTurnView) finish(ctx context.Context, config *Config, schema *llm
 	v.agg.Finish()
 	v.ui.RecordTurnTokens(in, out, false)
 	if reply.Context.Used > 0 {
-		budget := v.budget()
+		budget := v.budgetDetails()
 		if reply.Context.Size > 0 {
 			budget.Input = int(reply.Context.Size)
 		}
-		v.state.recordBudget(&v.settings, budget)
+		if v.budget != nil {
+			v.budget.recordBudget(&v.settings, budget)
+		}
 		v.ui.RecordContextUsage(int(reply.Context.Used), false, budget)
 	}
 	reason := messages.StopReasonEndTurn
@@ -465,9 +492,7 @@ func (v *remoteTurnView) finish(ctx context.Context, config *Config, schema *llm
 		err = errors.New(firstLine(reply.Failure, "the turn failed in the backend"))
 	}
 	if err == nil && config.SchemaPath != "" {
-		if line, ok := v.ui.(*lineTurnUI); ok {
-			line.pauseActivity()
-		}
+		pauseTurnActivity(v.ui)
 		output := ""
 		if reply.Output != nil {
 			output = *reply.Output
@@ -480,7 +505,10 @@ func (v *remoteTurnView) finish(ctx context.Context, config *Config, schema *llm
 		if err == nil && v.lastAnswer != "" {
 			v.ui.AppendAssistantText(v.lastAnswer)
 		} else if err != nil {
-			name, _ := v.state.session.GetName(context.WithoutCancel(ctx))
+			var name string
+			if v.session != nil {
+				name, _ = v.session.GetName(context.WithoutCancel(ctx))
+			}
 			text := v.lastAnswer
 			if text == "" {
 				text = "Blocked: " + err.Error() + "\n\nSession: " + name + "\n"

@@ -372,7 +372,7 @@ func openBenchConversation(ctx context.Context, config *Config, ctrl *bench.Cont
 				}
 			}
 			agg.MemberPauseGen(e.Member)
-			if host, ok := ui.(lineMemberActivityHost); ok {
+			if host, ok := ui.(memberActivityHost); ok {
 				status := "done"
 				switch e.Kind {
 				case "paused":

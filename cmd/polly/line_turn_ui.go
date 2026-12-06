@@ -455,6 +455,11 @@ func (ui *lineTurnUI) RecordTurnCost(usd float64, estimated bool) {
 	}
 }
 
+func (ui *lineTurnUI) ConfigureSettledOutput(stream bool) bool {
+	ui.settledOutput = !stream && !ui.interactive
+	return ui.settledOutput
+}
+
 func (ui *lineTurnUI) FinishTextTurn() {
 	ui.toolMu.Lock()
 	defer ui.toolMu.Unlock()
@@ -466,8 +471,4 @@ func (ui *lineTurnUI) FinishTextTurn() {
 		ui.endsWithNewline = true
 	}
 	ui.finished = true
-}
-
-func trimLeadingResponseNewlines(content string) string {
-	return strings.TrimLeft(content, "\r\n")
 }

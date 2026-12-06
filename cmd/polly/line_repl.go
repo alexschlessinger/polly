@@ -11,7 +11,6 @@ import (
 	"sync"
 
 	"github.com/alexschlessinger/pollytool/messages"
-	"github.com/alexschlessinger/pollytool/sessions"
 )
 
 type syncLineWriter struct {
@@ -211,10 +210,6 @@ func (r *fallbackLineReader) read(ctx context.Context) (string, error) {
 // racing a background stdin consumer against confirmation reads during turns.
 func readFallbackLine(ctx context.Context, reader *bufio.Reader) (string, error) {
 	return newFallbackLineReader(reader).read(ctx)
-}
-
-func terminalSessionError(err error) bool {
-	return errors.Is(err, sessions.ErrSessionLeaseLost) || errors.Is(err, sessions.ErrStoreClosed)
 }
 
 func runREPLLoopWithCommands(ctx context.Context, reader *bufio.Reader, promptWriter io.Writer, commandCtx *replCommandContext, runTurn func(string) error) error {

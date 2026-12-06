@@ -739,19 +739,17 @@ func (r *managedREPL) followRemoteTurnOn(tab *replTab) {
 	if tab.state == nil || tab.state.remote == nil || tab.model != r.model {
 		return
 	}
-	tab.state.remote.mu.Lock()
-	a := tab.state.remote.attach
-	tab.state.remote.mu.Unlock()
-	if a == nil {
+	prompt, ok := tab.state.remote.PendingAttachPrompt()
+	if !ok {
 		return
 	}
-	display := a.prompt.GetContent()
+	display := prompt.GetContent()
 	if display == "" {
 		display = "(a turn running elsewhere)"
 	}
 	r.model.mu.Lock()
 	defer r.model.mu.Unlock()
-	if err := r.submitManagedTurnLocked(managedTurnInput{displayText: display, userMessage: a.prompt, attach: true}); err != nil {
+	if err := r.submitManagedTurnLocked(managedTurnInput{displayText: display, userMessage: prompt, attach: true}); err != nil {
 		r.model.appendNoticeLine("could not follow the running turn: " + err.Error())
 	}
 }
