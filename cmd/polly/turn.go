@@ -244,7 +244,16 @@ func (t *turnExecution) callbacks() *llm.AgentCallbacks {
 	// (e.g. code-block indentation) are preserved.
 	trimLeadingNL := false
 	callbacks := &llm.AgentCallbacks{
-		OnModelAttempt: t.audit.modelAttempt,
+		OnModelAttempt: func(event llm.ModelAttemptEvent) {
+			t.audit.modelAttempt(event)
+			if event.Purpose == "conversation" {
+				if event.Finished {
+					t.agg.ParentEndAttempt()
+				} else {
+					t.agg.ParentBeginAttempt()
+				}
+			}
+		},
 		OnModelRequest: func(iteration, attempt int) {
 			trimLeadingNL = false
 			t.usage.BeginAttempt()
@@ -258,6 +267,8 @@ func (t *turnExecution) callbacks() *llm.AgentCallbacks {
 			t.audit.retry(event)
 			if event.Waiting {
 				t.agg.ParentGeneratingPause()
+			} else if !event.Canceled && event.WaitError == nil {
+				t.agg.ParentResumeAttempt()
 			}
 			// HTTP retry notifications may arrive on a provider goroutine.
 			// They touch only the UI's locked status, never usage bookkeeping.
@@ -317,7 +328,7 @@ func (t *turnExecution) callbacks() *llm.AgentCallbacks {
 			turnUI.AppendAssistantText(content)
 		},
 		OnToolStart: func(calls []messages.ChatMessageToolCall) {
-			t.agg.ParentGeneratingPause()
+			t.agg.ParentEndAttempt()
 			turnUI.AppendToolStart(calls)
 		},
 		// A spawned child's approvals come back through this turn's UI.
@@ -347,7 +358,7 @@ func (t *turnExecution) callbacks() *llm.AgentCallbacks {
 				turnUI.AppendToolMedia(tc, images)
 			}
 		},
-		OnError:            func(err error) {},
+		OnError:            func(err error) { t.agg.ParentEndAttempt() },
 		BeforeFirstRequest: t.persistUser,
 		OnRequestProjection: func(_ int, stats llm.ProjectionStats) {
 			t.usage.Project(stats)
@@ -365,7 +376,7 @@ func (t *turnExecution) callbacks() *llm.AgentCallbacks {
 		},
 		OnIterationUsage: func(_ int, in, out int) {
 			turnUI.ThinkingEnded()
-			t.agg.ParentGeneratingPause()
+			t.agg.ParentEndAttempt()
 			t.usage.Record(in, out)
 			t.pushUsage()
 			// Without a reported input, the request's own size stands.
@@ -376,7 +387,7 @@ func (t *turnExecution) callbacks() *llm.AgentCallbacks {
 	}
 	if ui, ok := turnUI.(attemptTurnUI); ok && ui.SupportsAttemptRecovery() {
 		callbacks.OnAttemptAborted = func(iteration, attempt int, err error) {
-			t.agg.ParentGeneratingPause()
+			t.agg.ParentEndAttempt()
 			t.usage.AbortAttempt()
 			trimLeadingNL = false
 			ui.ModelAttemptAborted(iteration, attempt, err)
