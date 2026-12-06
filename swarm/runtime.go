@@ -257,7 +257,7 @@ type Runtime struct {
 	worktrees                                      *worktree.Manager
 	worktreesReady                                 atomic.Pointer[worktree.Manager]
 	runtimeDir                                     atomic.Pointer[string]
-	scratchNext                                    atomic.Int64  // where the search for a free live scratch slot starts
+	liveScratchMu                                  sync.Mutex    // serializes liveScratch capacity checks when MaxWorktrees > 0
 	snapshotGen                                    atomic.Uint64 // bumped on Forget and Apply to invalidate pre-captures
 	captures                                       swarmcapture.Coalescer
 	roCheckouts                                    swarmcapture.ROCheckoutCoordinator

@@ -145,8 +145,9 @@ func TestPreviewReleasesParentBeforeAdministration(t *testing.T) {
 	defer unlockAdmin()
 	done := make(chan error, 1)
 	go func() { _, err := m.Preview(ctx, base, base); done <- err }()
-	// Preview reaches slot creation only after the live-attribute command.
-	sourceWaiters(t, m, filepath.Join(m.Slots[0], "tree"), 1)
+	// Preview reaches administration only after merge-tree, so a queued
+	// create proves the parent is no longer reserved.
+	adminWaiters(t, m, 1)
 	if _, err := m.Capture(ctx, root); err != nil {
 		t.Fatal("preview held the parent while waiting for administration:", err)
 	}

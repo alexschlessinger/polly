@@ -49,11 +49,24 @@ func initSharedGitRepo(t *testing.T, root string, files map[string]string) {
 
 func occupiedWorktreeSlots(t *testing.T, dir string) []string {
 	t.Helper()
-	matches, err := filepath.Glob(filepath.Join(dir, "slot-*", "owner"))
+	entries, err := os.ReadDir(dir)
 	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
 		t.Fatal(err)
 	}
-	return matches
+	var dirs []string
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		tree := filepath.Join(dir, entry.Name(), "tree")
+		if _, err := os.Lstat(tree); err == nil {
+			dirs = append(dirs, tree)
+		}
+	}
+	return dirs
 }
 
 func TestSharedReadOnlyCheckoutAndPrivateScratchIsolation(t *testing.T) {
@@ -909,14 +922,14 @@ func TestPreparePrunesOrphanReadOnlyScratchAndPreservesLive(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	orphan, err := scratch.Reserve(readOnlyScratchSlot(dir, ids.New()))
+	orphan, err := scratch.Reserve(readOnlyScratchOwner(dir, ids.New()))
 	if err != nil {
 		t.Fatal(err)
 	}
 	seedReadOnlyScratchCache(t, orphan)
 
 	foreignDir := canonicalPath(t, t.TempDir())
-	foreign, err := scratch.Reserve(readOnlyScratchSlot(foreignDir, ids.New()))
+	foreign, err := scratch.Reserve(readOnlyScratchOwner(foreignDir, ids.New()))
 	if err != nil {
 		t.Fatal(err)
 	}

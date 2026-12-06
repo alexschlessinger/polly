@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/alexschlessinger/pollytool/internal/ids"
 	"github.com/alexschlessinger/pollytool/internal/scratch"
 )
 
@@ -31,15 +32,17 @@ func TestLiveScratchCleanupAfterCapacityReduction(t *testing.T) {
 			}
 			var first, second *ExecutionContext
 			for _, c := range s.Contexts {
-				switch {
-				case strings.HasPrefix(filepath.Base(c.Scratch), "live-0000-"):
+				if !strings.HasPrefix(filepath.Base(c.Scratch), "live-"+c.ID[:8]+"-") {
+					t.Fatalf("unexpected live scratch name %s for context %s", c.Scratch, c.ID)
+				}
+				if first == nil {
 					first = c
-				case strings.HasPrefix(filepath.Base(c.Scratch), "live-0001-"):
+				} else {
 					second = c
 				}
 			}
 			if first == nil || second == nil {
-				t.Fatalf("missing expected live slots: %+v", s.Contexts)
+				t.Fatalf("missing expected live contexts: %+v", s.Contexts)
 			}
 			seedReadOnlyScratchCache(t, second.Scratch)
 			config := r.config
@@ -81,6 +84,7 @@ func TestLiveScratchCleanupAfterCapacityReduction(t *testing.T) {
 }
 
 func TestLiveScratchCleanupRequiresCanonicalRuntimeSlot(t *testing.T) {
+	const id = "0123456789abcdef0123456789abcdef"
 	for _, tc := range []struct {
 		name    string
 		slot    string
@@ -88,6 +92,11 @@ func TestLiveScratchCleanupRequiresCanonicalRuntimeSlot(t *testing.T) {
 		rename  bool
 		valid   bool
 	}{
+		{name: "id_prefix", slot: "live-" + id[:8], valid: true},
+		{name: "longer_id_prefix", slot: "live-" + id[:16], valid: true},
+		{name: "full_id", slot: "live-" + id, valid: true},
+		{name: "sibling_id_prefix", slot: "live-" + ids.New()[:8]},
+		{name: "uncanonical_prefix", slot: "live-" + id[:12]},
 		{name: "above_capacity", slot: "live-0001", valid: true},
 		{name: "five_digits", slot: "live-10000", valid: true},
 		{name: "short_index", slot: "live-1"},
@@ -131,7 +140,7 @@ func TestLiveScratchCleanupRequiresCanonicalRuntimeSlot(t *testing.T) {
 			if err := os.WriteFile(marker, []byte("retained"), 0600); err != nil {
 				t.Fatal(err)
 			}
-			err = r.removeContextFiles(context.Background(), &ExecutionContext{Scratch: owned}, "")
+			err = r.removeContextFiles(context.Background(), &ExecutionContext{ID: id, Scratch: owned}, "")
 			if tc.valid {
 				if err != nil {
 					t.Fatalf("valid canonical slot refused: %v", err)
@@ -153,5 +162,102 @@ func TestLiveScratchCleanupRequiresCanonicalRuntimeSlot(t *testing.T) {
 				t.Fatalf("untrusted ownership record removed: %v", err)
 			}
 		})
+	}
+}
+
+// A release searches every private root, so the cap counts them all: live
+// scratches kept in a former root still hold capacity after a relocation.
+func TestLiveScratchCapCountsFormerRoots(t *testing.T) {
+	temp := t.TempDir()
+	t.Setenv("TMPDIR", temp)
+	t.Setenv(scratch.RootEnv, scratch.RootUnder(temp)) // one of the private roots
+	r := &Runtime{config: Config{Directory: t.TempDir(), MaxWorktrees: 1}}
+	if _, err := r.liveScratch(t.TempDir(), ids.New(), nil); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(scratch.RootEnv, filepath.Join(t.TempDir(), "relocated"))
+	if _, err := r.liveScratch(t.TempDir(), ids.New(), nil); err == nil || !strings.Contains(err.Error(), "capacity") {
+		t.Fatalf("relocated root ignored the former root's scratch: %v", err)
+	}
+}
+
+// A context whose shortest ID prefix is held gets a longer one, and only the
+// context the name was cut from may release it.
+func TestLiveScratchTakesALongerPrefixWhenOneIsHeld(t *testing.T) {
+	t.Setenv(scratch.RootEnv, filepath.Join(t.TempDir(), "root"))
+	r := &Runtime{config: Config{Directory: t.TempDir()}}
+	first := ids.New()
+	second := first[:8] + ids.New()[8:]
+	if _, err := r.liveScratch(t.TempDir(), first, nil); err != nil {
+		t.Fatal(err)
+	}
+	held, err := r.liveScratch(t.TempDir(), second, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(filepath.Base(held), "live-"+second[:16]+"-") {
+		t.Fatalf("second scratch = %s, want the 16-hex prefix of %s", held, second)
+	}
+	if err := r.removeContextFiles(context.Background(), &ExecutionContext{ID: first, Scratch: held}, ""); err == nil {
+		t.Fatal("a sibling released another context's scratch")
+	}
+	if err := r.removeContextFiles(context.Background(), &ExecutionContext{ID: second, Scratch: held}, ""); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A released scratch's name stays with its record: a later context whose ID
+// shares the prefix never takes a name a record still points at, so re-running
+// that record's release cannot reach the newcomer's scratch.
+func TestContextScratchNeverTakesANameARecordReferences(t *testing.T) {
+	t.Setenv(scratch.RootEnv, filepath.Join(t.TempDir(), "root"))
+	r := &Runtime{config: Config{Directory: t.TempDir()}}
+	for kind, reserve := range map[string]func(root, id string, referenced map[string]bool) (string, error){
+		"live-": r.liveScratch,
+		"ro-":   r.readOnlyCheckoutScratch,
+	} {
+		first := ids.New()
+		second := first[:8] + ids.New()[8:]
+		released, err := reserve(t.TempDir(), first, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := scratch.Release(released); err != nil {
+			t.Fatal(err)
+		}
+		got, err := reserve(t.TempDir(), second, map[string]bool{filepath.Base(released): true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.HasPrefix(filepath.Base(got), kind+second[:16]+"-") {
+			t.Fatalf("%s scratch = %s, want the 16-hex prefix of %s past the referenced %s", kind, got, second, released)
+		}
+	}
+}
+
+// Preparing a context reads every record's scratch as referenced.
+func TestReferencedScratchesNamesEveryRecord(t *testing.T) {
+	t.Setenv(scratch.RootEnv, filepath.Join(t.TempDir(), "root"))
+	r := scratchRuntime(t, doneModel(), false)
+	suspendAutoRelease(t, r)
+	ctx := context.Background()
+	if _, err := r.Agent(ctx, "", AgentRequest{Label: "first", Task: "inspect", ReadOnly: true, Tools: []string{}}); err != nil {
+		t.Fatal(err)
+	}
+	s, err := r.State(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(s.Contexts) == 0 {
+		t.Fatal("no context prepared")
+	}
+	referenced, err := r.referencedScratches(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range s.Contexts {
+		if c.Scratch == "" || !referenced[filepath.Base(c.Scratch)] {
+			t.Fatalf("context %s scratch %q not referenced in %v", c.ID, c.Scratch, referenced)
+		}
 	}
 }

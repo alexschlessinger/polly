@@ -40,20 +40,19 @@ func runMeasuredWorktree(t *testing.T, n int, phase string, run func(context.Con
 		}
 	}
 	manager, source, admin, refs, git := make([]time.Duration, n), make([]time.Duration, n), make([]time.Duration, n), make([]time.Duration, n), make([]time.Duration, n)
-	var probes, calls int64
+	var calls int64
 	for i := range n {
 		manager[i] = time.Duration(metrics[i].managerWait.Load())
 		source[i] = time.Duration(metrics[i].sourceWait.Load())
 		admin[i] = time.Duration(metrics[i].adminWait.Load())
 		refs[i] = time.Duration(metrics[i].refWait.Load())
 		git[i] = time.Duration(metrics[i].gitTime.Load())
-		probes += metrics[i].slotProbes.Load()
 		calls += metrics[i].gitCalls.Load()
 	}
 	summary := func(values []time.Duration) string {
 		slices.Sort(values)
 		return fmt.Sprintf("p50=%s p95=%s max=%s", values[(len(values)-1)/2], values[(95*len(values)+99)/100-1], values[len(values)-1])
 	}
-	t.Logf("%s n=%d wall=%s latency{%s} manager-wait{%s} source-wait{%s} admin-wait{%s} ref-wait{%s} git{%s} git-calls=%d slot-probes=%d", phase, n, wall, summary(elapsed), summary(manager), summary(source), summary(admin), summary(refs), summary(git), calls, probes)
+	t.Logf("%s n=%d wall=%s latency{%s} manager-wait{%s} source-wait{%s} admin-wait{%s} ref-wait{%s} git{%s} git-calls=%d", phase, n, wall, summary(elapsed), summary(manager), summary(source), summary(admin), summary(refs), summary(git), calls)
 	t.Log("Retained boundaries: same-source observations/writes (including live parent attributes for merge/diff), worktree administration including final cleanup proof, ref pinning and exclusive snapshot-ref cleanup; Git time includes process launch/output drain; summed worker Git time can exceed wall time.")
 }

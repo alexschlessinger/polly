@@ -120,7 +120,7 @@ func parseMergeOutput(out []byte, conflicted bool) (string, []Conflict, error) {
 }
 
 // CaptureCurrent reuses the baseline when the parent is unchanged, without
-// allocating a snapshot ref or worktree slot for a no-op refresh.
+// allocating a snapshot ref or worktree checkout for a no-op refresh.
 func (m *Manager) CaptureCurrent(ctx context.Context, baseline Snapshot) (Snapshot, error) {
 	defer lockWorktree(ctx, m.mu.RLocker(), "manager")()
 	unlock, err := m.reserveSource(ctx, m.Root)

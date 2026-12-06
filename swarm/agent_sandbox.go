@@ -92,7 +92,7 @@ func (r *Runtime) scopeOf(ctx context.Context, c *ExecutionContext, others []str
 		return tools.ToolScope{}, err
 	}
 	denied := append([]string(nil), r.config.PrivatePaths...)
-	// The runtime directory holds every slot and manifest. It is a no-op under
+	// The runtime directory holds every checkout and manifest. It is a no-op under
 	// the private home directory and hides them all when the runtime directory
 	// lives elsewhere; the member's own root is granted back inside it.
 	denied = append(denied, dir)

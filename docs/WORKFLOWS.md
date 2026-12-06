@@ -365,7 +365,7 @@ A known already-released member workspace returns `released` again.
 
 Inside a workflow, `polly.release(context)` can free its own idle validation copies
 or settled member workspaces while preserving reservations and conversations.
-The default capacity is 512 workspace slots, including validation copies.
+The default capacity is 512 concurrent workspaces, including validation copies.
 
 ```mermaid
 stateDiagram-v2

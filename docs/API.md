@@ -298,7 +298,7 @@ tools; `Config.Callbacks` runs under the same reserved-hook rules as `RunParent`
 | Delivery & workflows | `Send`, `Publish`, `Integrate`, `Settle`, `RunWorkflow`, `StartWorkflow`, `CancelWorkflow`, `SaveWorkflow`, `AcknowledgeWorkflow`, `DeferWorkflow` |
 | Resources & inspection | `Cleanup(ctx, id)`, `Forget(ctx)`, `State`; package funcs `ReadStateView`, `Present`, `MemberState`, `TaskStatus`, `DecisionCounts` |
 
-Defaults: 32 concurrent executions, 256 starts, 512 workspace slots. Exhausted
+Defaults: 32 concurrent executions, 256 starts, 512 concurrent workspaces. Exhausted
 members save as `paused`/`max_iterations` and return `*swarm.IterationLimitError`
 (wrapping `llm.ErrMaxIterations`). Task completion modes are `delivered`,
 `reviewed`, or `applied`. Structured `Schema` results require exclusive

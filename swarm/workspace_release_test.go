@@ -191,7 +191,7 @@ func suspendAutoRelease(t *testing.T, r *Runtime) {
 	})
 }
 
-func TestReleaseRecoversAfterFilesGoneAndProtectsReusedSlot(t *testing.T) {
+func TestReleaseRecoversAfterFilesGoneWithoutAffectingNewCheckout(t *testing.T) {
 	t.Parallel()
 	r, result, _ := noEditResult(t, false)
 	ctx := context.Background()
@@ -208,13 +208,13 @@ func TestReleaseRecoversAfterFilesGoneAndProtectsReusedSlot(t *testing.T) {
 	if err := manager.Cleanup(ctx, *old.Checkout, old.Checkout.Base.Tree); err != nil {
 		t.Fatal(err)
 	}
-	// Another checkout occupies the freed slot before the old deletion receipt.
+	// Another checkout is allocated before the old deletion receipt is saved.
 	fresh, err := r.makeContext(ctx, r.ID, AgentRequest{Snapshot: old.Checkout.Base.ID, ReadOnly: true})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if fresh.Root != old.Root {
-		t.Fatal("fixture did not reuse the freed slot")
+	if fresh.Root == old.Root {
+		t.Fatalf("new checkout unexpectedly reused removed path: %s", fresh.Root)
 	}
 	if n, err := r.releaseWorkspaces(ctx); err != nil || n != 1 {
 		t.Fatalf("recovery: removed=%d err=%v", n, err)

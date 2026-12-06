@@ -89,6 +89,23 @@ func sourceWaiters(t *testing.T, m *Manager, path string, n int) {
 		}
 	}
 }
+
+// adminWaiters waits until n callers are queued for the admin lock.
+func adminWaiters(t *testing.T, m *Manager, n int32) {
+	t.Helper()
+	deadline := time.NewTimer(10 * time.Second)
+	defer deadline.Stop()
+	tick := time.NewTicker(time.Millisecond)
+	defer tick.Stop()
+	for m.adminWaiters.Load() < n {
+		select {
+		case <-deadline.C:
+			t.Fatalf("admin did not reach %d waiters", n)
+		case <-tick.C:
+		}
+	}
+}
+
 func testCheckout(t *testing.T, m *Manager, base Snapshot) Checkout {
 	t.Helper()
 	c, err := m.Create(context.Background(), base)
@@ -217,13 +234,15 @@ func TestAdministrationWaitRechecksCleanupTreeAndOwnership(t *testing.T) {
 			sourceWaiters(t, m, c.Path, 1)
 			created := make(chan error, 1)
 			go func() { _, err := m.Create(ctx, base); created <- err }()
-			sourceWaiters(t, m, filepath.Join(m.Slots[2], "tree"), 1)
+			adminWaiters(t, m, 2) // both the cleanup and the create are queued
 			// Captures do not queue behind unrelated shared worktree administration.
 			if _, err := m.Capture(ctx, other.Path); err != nil {
 				t.Fatal(err)
 			}
 			if changeOwner {
-				writeTest(t, filepath.Join(filepath.Dir(c.Path), "owner"), "new-owner")
+				if err := os.Remove(filepath.Join(m.Directory, c.ID+".json")); err != nil {
+					t.Fatal(err)
+				}
 			} else {
 				writeTest(t, filepath.Join(c.Path, "late.txt"), "retain me\n")
 			}
@@ -248,12 +267,12 @@ func TestCleanupRechecksOwnerAfterContentProof(t *testing.T) {
 	c := testCheckout(t, m, base)
 	m.sandbox = commandBarrier(func(cmd *exec.Cmd) error {
 		if cmd.Dir == c.Path && slices.Contains(cmd.Args, "status") {
-			return os.WriteFile(filepath.Join(filepath.Dir(c.Path), "owner"), []byte("external-owner"), 0600)
+			return os.Remove(filepath.Join(m.Directory, c.ID+".json"))
 		}
 		return nil
 	})
 	if err := m.Cleanup(ctx, c, ""); err == nil {
-		t.Fatal("cleanup removed another owner's checkout")
+		t.Fatal("cleanup removed checkout after ownership manifest disappeared")
 	}
 	if _, err := os.Stat(c.Path); err != nil {
 		t.Fatal(err)
@@ -276,7 +295,7 @@ func TestWorktreeAdministrationSerializesRealCreates(t *testing.T) {
 		t.Fatal("worktree add lacks shared administration fence")
 	}
 	go func() { _, err := m.Create(ctx, base); results <- err }()
-	sourceWaiters(t, m, filepath.Join(m.Slots[1], "tree"), 1)
+	adminWaiters(t, m, 1)
 	// Merges reserve the parent's live attributes, not checkout/admin work.
 	if _, err := m.Merge(ctx, base, base, base); err != nil {
 		t.Fatal(err)
@@ -328,47 +347,44 @@ func TestConcurrentSandboxedCapturesAndMerges(t *testing.T) {
 	})
 }
 
-func TestSlotHintProbesAndRestartOwnership(t *testing.T) {
+func TestCapacityEnforcementAndRestartAccounting(t *testing.T) {
 	m, root := fixture(t)
 	ctx := context.Background()
-	m.Slots = SlotPaths(m.Directory, 4)
 	m.MaxWorktrees = 4
 	base := testSnapshot(t, m, root)
-	if err := os.MkdirAll(m.Slots[0], 0700); err != nil {
+	// Pre-populate one legacy slot with an owner file to verify mixed
+	// legacy + new-style capacity accounting.
+	legacySlot := filepath.Join(m.Directory, "slot-0000")
+	if err := os.MkdirAll(legacySlot, 0700); err != nil {
 		t.Fatal(err)
 	}
-	writeTest(t, filepath.Join(m.Slots[0], "owner"), "external-owner")
-	metrics := new(worktreeTimings)
-	measured := context.WithValue(ctx, worktreeTimingsKey{}, metrics)
+	writeTest(t, filepath.Join(legacySlot, "owner"), "external-owner")
 	copies := make([]Checkout, 3)
 	for i := range copies {
 		var err error
-		copies[i], err = m.Create(measured, base)
+		copies[i], err = m.Create(ctx, base)
 		if err != nil {
 			t.Fatal(err)
 		}
 	}
-	if got := metrics.slotProbes.Load(); got != 4 {
-		t.Fatalf("claims probed %d slots, want 4", got)
+	if _, err := m.Create(ctx, base); err == nil || !strings.Contains(err.Error(), "capacity") {
+		t.Fatalf("exceeded MaxWorktrees: %v", err)
 	}
 	if err := m.Cleanup(ctx, copies[1], ""); err != nil {
 		t.Fatal(err)
 	}
-	copy, err := m.Create(measured, base)
+	replacement, err := m.Create(ctx, base)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if copy.Path != copies[1].Path || copy.ID == copies[1].ID {
-		t.Fatal("released slot was not freshly claimed")
+	if replacement.Path == copies[1].Path || replacement.ID == copies[1].ID {
+		t.Fatal("replacement checkout reused removed checkout ID/path")
 	}
-	if got := metrics.slotProbes.Load(); got != 5 {
-		t.Fatalf("reuse probed %d total slots, want 5", got)
-	}
-	writeTest(t, filepath.Join(copy.ScratchDir(), "keep"), "new owner's scratch")
+	writeTest(t, filepath.Join(replacement.ScratchDir(), "keep"), "new owner's scratch")
 	if err := m.FinishCleanup(ctx, copies[1], ""); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(filepath.Join(copy.ScratchDir(), "keep")); err != nil {
+	if _, err := os.Stat(filepath.Join(replacement.ScratchDir(), "keep")); err != nil {
 		t.Fatal("old release touched new scratch", err)
 	}
 	restarted, err := New(ctx, m.Config)
@@ -376,17 +392,17 @@ func TestSlotHintProbesAndRestartOwnership(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := restarted.Create(ctx, base); err == nil || !strings.Contains(err.Error(), "capacity") {
-		t.Fatalf("restart stole live slot: %v", err)
+		t.Fatalf("restart stole live checkout capacity: %v", err)
 	}
-	if err := os.Remove(filepath.Join(m.Slots[0], "owner")); err != nil {
+	if err := os.Remove(filepath.Join(legacySlot, "owner")); err != nil {
 		t.Fatal(err)
 	}
 	next, err := restarted.Create(ctx, base)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if next.Path != filepath.Join(m.Slots[0], "tree") {
-		t.Fatal("restart failed to discover externally freed slot")
+	if filepath.Dir(next.Path) != filepath.Join(m.Directory, next.ID[:tokenLen]) {
+		t.Fatalf("unexpected checkout path: %s", next.Path)
 	}
 }
 

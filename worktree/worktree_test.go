@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/alexschlessinger/pollytool/internal/ids"
 	"github.com/alexschlessinger/pollytool/internal/scratch"
 	"github.com/alexschlessinger/pollytool/tools"
 	"github.com/alexschlessinger/pollytool/tools/sandbox"
@@ -544,7 +545,7 @@ func TestValidateTreeRefusesGitlinksAndOversizedUntrackedBlobs(t *testing.T) {
 	}
 }
 
-func TestFailedCreateReleasesSlotAndNewReclaimsStaleClaims(t *testing.T) {
+func TestFailedCreateReleasesDirAndNewReclaimsStaleClaims(t *testing.T) {
 	m, root := fixture(t)
 	ctx := context.Background()
 	base, err := m.Capture(ctx, root)
@@ -556,50 +557,56 @@ func TestFailedCreateReleasesSlotAndNewReclaimsStaleClaims(t *testing.T) {
 	if _, err := m.Create(ctx, bogus); err == nil {
 		t.Fatal("bogus commit checked out")
 	}
-	if _, err := os.Stat(filepath.Join(m.Slots[0], "owner")); err == nil {
-		t.Fatal("failed create kept its slot claim")
+	if count, err := m.countCheckouts(); err != nil || count != 0 {
+		t.Fatalf("failed create kept checkout directory: count=%d err=%v", count, err)
 	}
 	c, err := m.Create(ctx, base)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if filepath.Dir(c.Path) != m.Slots[0] {
-		t.Fatalf("released slot not reused: %s", c.Path)
+	if filepath.Dir(c.Path) != filepath.Join(m.Directory, c.ID[:tokenLen]) {
+		t.Fatalf("checkout path = %s, want <dir>/%s/tree", c.Path, c.ID[:tokenLen])
 	}
-	// A claim with no manifest is a crashed create once it is old enough; a
-	// fresh one may belong to another runtime mid-checkout and stays.
-	for _, slot := range m.Slots[1:3] {
-		if err := os.Mkdir(slot, 0700); err != nil {
+	// An uncommitted checkout directory with no manifest is a crashed create
+	// once it is old enough; a fresh one may belong to another runtime
+	// mid-checkout and stays. Legacy stale slots are also reclaimed.
+	staleDir := filepath.Join(m.Directory, ids.New()[:tokenLen])
+	freshDir := filepath.Join(m.Directory, ids.New()[:tokenLen])
+	legacySlot := filepath.Join(m.Directory, "slot-0001")
+	for _, dir := range []string{staleDir, freshDir, legacySlot} {
+		if err := os.Mkdir(dir, 0700); err != nil {
 			t.Fatal(err)
 		}
 	}
-	stale := filepath.Join(m.Slots[1], "owner")
-	writeTest(t, stale, "deadbeef")
 	old := time.Now().Add(-2 * staleClaim)
-	if err := os.Chtimes(stale, old, old); err != nil {
+	if err := os.Chtimes(staleDir, old, old); err != nil {
 		t.Fatal(err)
 	}
-	writeTest(t, filepath.Join(m.Slots[2], "owner"), "cafef00d")
+	legacyOwner := filepath.Join(legacySlot, "owner")
+	writeTest(t, legacyOwner, "deadbeef")
+	if err := os.Chtimes(legacyOwner, old, old); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := New(ctx, m.Config); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(stale); err == nil {
-		t.Fatal("stale claim survived New")
+	for _, gone := range []string{staleDir, legacyOwner, legacySlot} {
+		if _, err := os.Stat(gone); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("stale claim %s survived New: %v", gone, err)
+		}
 	}
-	if _, err := os.Stat(filepath.Join(m.Slots[2], "owner")); err != nil {
-		t.Fatal("fresh claim reclaimed")
+	if _, err := os.Stat(freshDir); err != nil {
+		t.Fatalf("fresh claim reclaimed: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(m.Slots[0], "owner")); err != nil {
-		t.Fatal("live checkout reclaimed")
+	if _, err := os.Stat(c.Path); err != nil {
+		t.Fatalf("live checkout reclaimed: %v", err)
 	}
 }
 
-func TestCreateProvidesSlotScratchAndCleanupRemovesIt(t *testing.T) {
+func TestCreateProvidesCheckoutScratchAndCleanupRemovesIt(t *testing.T) {
 	m, root := fixture(t)
-	for _, slot := range m.Slots {
-		if _, err := os.Stat(slot); !errors.Is(err, os.ErrNotExist) {
-			t.Fatalf("unused slot exists: %s: %v", slot, err)
-		}
+	if count, err := m.countCheckouts(); err != nil || count != 0 {
+		t.Fatalf("initial checkout count = %d, %v", count, err)
 	}
 	ctx := context.Background()
 	base, err := m.Capture(ctx, root)
@@ -644,34 +651,20 @@ func TestCreateProvidesSlotScratchAndCleanupRemovesIt(t *testing.T) {
 	if err := m.Cleanup(ctx, child, ""); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(dir); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("cleanup kept the scratch: %v", err)
+	for _, gone := range []string{dir, child.Path, filepath.Dir(child.Path), filepath.Join(m.Directory, child.ID+".json")} {
+		if _, err := os.Stat(gone); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("cleanup kept %s: %v", gone, err)
+		}
 	}
-	stale := scratch.DirFor(m.Slots[0])
-	if err := os.MkdirAll(stale, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(stale, "stale"), []byte("x"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chmod(stale, 0555); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.Chmod(stale, 0700) })
 	again, err := m.Create(ctx, base)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if filepath.Dir(again.Path) != m.Slots[0] {
-		t.Fatalf("freed slot not reused: %s", again.Path)
+	if again.ID == child.ID || again.Path == child.Path {
+		t.Fatalf("subsequent checkout reused prior path: %s", again.Path)
 	}
-	if _, err := os.Stat(filepath.Join(again.ScratchDir(), "stale")); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("reused slot kept an old scratch: %v", err)
-	}
-	for _, slot := range m.Slots[1:] {
-		if _, err := os.Stat(slot); !errors.Is(err, os.ErrNotExist) {
-			t.Fatalf("unused slot created: %s: %v", slot, err)
-		}
+	if count, err := m.countCheckouts(); err != nil || count != 1 {
+		t.Fatalf("checkout count = %d, want 1 (%v)", count, err)
 	}
 }
 
@@ -864,20 +857,38 @@ func TestFinishDiscardRemovesAChangedCheckout(t *testing.T) {
 	if err := m.FinishCleanup(ctx, child, ""); err == nil || !strings.Contains(err.Error(), "unintegrated changes") {
 		t.Fatalf("proving cleanup accepted a changed checkout: %v", err)
 	}
-	// A stale record whose slot now belongs to another checkout finishes
-	// without touching that slot, in discard mode as in the proving one.
-	stale := child
-	stale.ID = "an-earlier-owner-of-the-slot"
-	if err := m.FinishDiscard(ctx, stale); err != nil {
-		t.Fatal(err)
+	// A mismatched record naming another checkout's path is refused without
+	// touching that checkout, and a stale record for an already-removed ID
+	// finishes cleanly as a no-op.
+	mismatched := child
+	mismatched.ID = ids.New()
+	if err := m.FinishDiscard(ctx, mismatched); err == nil {
+		t.Fatal("mismatched checkout record was accepted")
 	}
 	if _, err := os.Stat(filepath.Join(child.Path, "leftover.bin")); err != nil {
-		t.Fatalf("a stale record discarded the slot's current checkout: %v", err)
+		t.Fatalf("mismatched record discarded another checkout: %v", err)
+	}
+	goneID := ids.New()
+	if err := m.FinishDiscard(ctx, Checkout{ID: goneID, Path: filepath.Join(m.Directory, goneID[:tokenLen], "tree")}); err != nil {
+		t.Fatalf("stale already-removed checkout: %v", err)
+	}
+	// A finished release whose token now names another checkout is done:
+	// its record has no authority over the new occupant.
+	reused := child
+	reused.ID = child.ID[:tokenLen] + ids.New()[tokenLen:]
+	if err := m.FinishDiscard(ctx, reused); err != nil {
+		t.Fatalf("finished release over a reused token: %v", err)
+	}
+	if present, err := m.CheckoutPresent(ctx, reused); err != nil || present {
+		t.Fatalf("finished release over a reused token present = %v, %v", present, err)
+	}
+	if _, err := os.Stat(filepath.Join(child.Path, "leftover.bin")); err != nil {
+		t.Fatalf("finished release over a reused token touched its occupant: %v", err)
 	}
 	if err := m.FinishDiscard(ctx, child); err != nil {
 		t.Fatal(err)
 	}
-	for _, path := range []string{child.Path, child.ScratchDir(), filepath.Join(m.Directory, child.ID+".json")} {
+	for _, path := range []string{child.Path, filepath.Dir(child.Path), child.ScratchDir(), filepath.Join(m.Directory, child.ID+".json")} {
 		if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
 			t.Fatalf("%s remains after discard: %v", path, err)
 		}
@@ -885,5 +896,184 @@ func TestFinishDiscardRemovesAChangedCheckout(t *testing.T) {
 	// A repeat finds nothing to remove, like a finished release resumed.
 	if err := m.FinishDiscard(ctx, child); err != nil {
 		t.Fatalf("repeated discard: %v", err)
+	}
+}
+
+// sunPath is darwin's sockaddr_un.sun_path less its terminating NUL, the
+// tightest Unix socket path budget polly runs under.
+const sunPath = 103
+
+// A checkout's scratch is its member's $TMPDIR, and its tree is where a
+// project binds its own sockets: both must leave an ordinary socket path room
+// inside sockaddr_un, as the slot names they replaced did.
+func TestCheckoutPathsLeaveRoomForUnixSockets(t *testing.T) {
+	m, root := fixture(t)
+	ctx := context.Background()
+	base, err := m.Capture(ctx, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := m.Create(ctx, base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	socket := filepath.Join(scratch.RootUnder("/private/tmp"), filepath.Base(c.ScratchDir()), "TestControlServerUnix1234567890", "001", "s.sock")
+	if len(socket) > sunPath {
+		t.Fatalf("a test socket under the default scratch is %d bytes, over %d: %s", len(socket), sunPath, socket)
+	}
+	if dir := filepath.Base(filepath.Dir(c.Path)); len(dir) > len("slot-0000") {
+		t.Fatalf("checkout directory %s is longer than the slot name it replaced", dir)
+	}
+}
+
+// Whatever a member leaves beside its tree belongs to the checkout: it must
+// not hold the release, or the capacity unit, forever.
+func TestReleaseRemovesLeftoversBesideTheTree(t *testing.T) {
+	m, root := fixture(t)
+	m.MaxWorktrees = 1
+	ctx := context.Background()
+	base, err := m.Capture(ctx, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, finishing := range []bool{false, true} {
+		c, err := m.Create(ctx, base)
+		if err != nil {
+			t.Fatalf("finishing=%v: %v", finishing, err)
+		}
+		dir := filepath.Dir(c.Path)
+		writeTest(t, filepath.Join(dir, "notes.md"), "x")
+		if err := os.MkdirAll(filepath.Join(dir, "feature", "src"), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if finishing {
+			// A release interrupted after the tree went.
+			if err := os.RemoveAll(c.Path); err != nil {
+				t.Fatal(err)
+			}
+			gitTest(t, root, "worktree", "prune")
+			err = m.FinishCleanup(ctx, c, "")
+		} else {
+			err = m.Cleanup(ctx, c, "")
+		}
+		if err != nil {
+			t.Fatalf("finishing=%v: release with leftovers: %v", finishing, err)
+		}
+		for _, gone := range []string{dir, filepath.Join(m.Directory, c.ID+".json")} {
+			if _, err := os.Stat(gone); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("finishing=%v: release kept %s: %v", finishing, gone, err)
+			}
+		}
+	}
+	if _, err := m.Create(ctx, base); err != nil {
+		t.Fatalf("released capacity not reusable: %v", err)
+	}
+}
+
+// Only a manifest provably absent leaves a checkout to reclaim: one New
+// cannot stat (here a symlink loop, ELOOP) still names a live checkout.
+func TestNewKeepsACheckoutWhoseManifestCannotBeRead(t *testing.T) {
+	m, root := fixture(t)
+	ctx := context.Background()
+	base, err := m.Capture(ctx, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := m.Create(ctx, base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifest := filepath.Join(m.Directory, c.ID+".json")
+	if err := os.Remove(manifest); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Base(manifest), manifest); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-2 * staleClaim)
+	if err := os.Chtimes(filepath.Dir(c.Path), old, old); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := New(ctx, m.Config); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(c.Path); err != nil {
+		t.Fatalf("New reclaimed a checkout whose manifest it could not read: %v", err)
+	}
+}
+
+// Managers in different processes share a runtime directory; the cap holds
+// across them. Two managers here have separate admin locks, as two processes do.
+func TestCapacityHoldsAcrossManagersSharingADirectory(t *testing.T) {
+	m, root := fixture(t)
+	ctx := context.Background()
+	base, err := m.Capture(ctx, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	config := m.Config
+	config.MaxWorktrees = 1
+	m.MaxWorktrees = 1
+	other, err := New(ctx, config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	results := make(chan error, 8)
+	for i := range cap(results) {
+		go func() {
+			_, err := []*Manager{m, other}[i%2].Create(ctx, base)
+			results <- err
+		}()
+	}
+	created := 0
+	for range cap(results) {
+		if err := awaitWorktreeResult(t, results); err == nil {
+			created++
+		} else if !strings.Contains(err.Error(), "capacity") {
+			t.Fatal(err)
+		}
+	}
+	if created != 1 {
+		t.Fatalf("%d checkouts created under a cap of 1", created)
+	}
+}
+
+// Directories polly did not make there hold no capacity and are never
+// reclaimed, and a runtime directory removed mid-session is recreated.
+func TestCapacityIgnoresForeignDirectoriesAndRecreatesTheRuntimeDirectory(t *testing.T) {
+	m, root := fixture(t)
+	m.MaxWorktrees = 1
+	ctx := context.Background()
+	base, err := m.Capture(ctx, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	session := filepath.Join(m.Directory, ids.New()) // an earlier session's directory
+	foreign := filepath.Join(m.Directory, "deadbeef")
+	for _, dir := range []string{filepath.Join(session, "tree"), filepath.Join(foreign, "notes")} {
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	old := time.Now().Add(-2 * staleClaim)
+	if err := os.Chtimes(foreign, old, old); err != nil {
+		t.Fatal(err)
+	}
+	if count, err := m.countCheckouts(); err != nil || count != 0 {
+		t.Fatalf("foreign directories counted: count=%d err=%v", count, err)
+	}
+	if _, err := New(ctx, m.Config); err != nil {
+		t.Fatal(err)
+	}
+	for _, dir := range []string{session, foreign} {
+		if _, err := os.Stat(dir); err != nil {
+			t.Fatalf("New reclaimed foreign %s: %v", dir, err)
+		}
+	}
+	if err := os.RemoveAll(m.Directory); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Create(ctx, base); err != nil {
+		t.Fatalf("create after the runtime directory was removed: %v", err)
 	}
 }

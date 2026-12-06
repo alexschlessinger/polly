@@ -13,13 +13,13 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/alexschlessinger/pollytool/internal/filelock"
 	"github.com/alexschlessinger/pollytool/internal/ids"
 	"github.com/alexschlessinger/pollytool/internal/scratch"
 	"github.com/alexschlessinger/pollytool/tools"
@@ -40,11 +40,11 @@ type Checkout struct {
 }
 
 // ScratchDir is the checkout's private scratch directory: a directory named
-// for the slot inside the runtime scratch root, which the sandbox keeps
+// for the checkout inside the runtime scratch root, which the sandbox keeps
 // private so only the owner's policy grants it. It sits outside the private
 // home so that every ancestor of it stays openable, which a tool that walks a
 // path one component at a time requires. Previews get one too; it is removed
-// with the slot.
+// with the checkout.
 func (c Checkout) ScratchDir() string {
 	if c.Scratch != "" {
 		return c.Scratch
@@ -52,18 +52,70 @@ func (c Checkout) ScratchDir() string {
 	return scratch.DirFor(filepath.Dir(c.Path))
 }
 
-// SlotPaths names the checkout slots a manager over directory allocates, in
-// order. The fixed names make claims and stale reclaim deterministic; they
-// are not a policy input. A non-positive max selects the default of 512.
-func SlotPaths(directory string, max int) []string {
-	if max <= 0 {
-		max = 512
+const defaultMaxWorktrees = 512
+
+// tokenLen is the length of a checkout directory's name: the leading hex of its
+// checkout ID. The directory, and the scratch named for it, sit on paths that
+// become a member's $TMPDIR and a project's socket directory, so the name
+// stays no longer than the slot-NNNN it replaced: sockaddr_un leaves little
+// room. create never hands out a token any runtime-directory entry still
+// carries, so while a checkout's manifest exists its token names it alone.
+const tokenLen = 8
+
+func isHex(s string) bool {
+	for i := range len(s) {
+		ch := s[i]
+		if !((ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f')) {
+			return false
+		}
 	}
-	slots := make([]string, max)
-	for n := range slots {
-		slots[n] = filepath.Join(directory, fmt.Sprintf("slot-%04d", n))
+	return true
+}
+
+func isCheckoutID(id string) bool { return len(id) == 32 && isHex(id) }
+
+func isCheckoutToken(name string) bool { return len(name) == tokenLen && isHex(name) }
+
+// entryToken is the checkout token an entry of the runtime directory carries:
+// a checkout directory, a checkout or preview manifest, or its temporary.
+func entryToken(name string) (string, bool) {
+	if len(name) < tokenLen || !isHex(name[:tokenLen]) {
+		return "", false
 	}
-	return slots
+	return name[:tokenLen], true
+}
+
+// CheckoutOnDisk reports whether c's tree is present and its directory still
+// belongs to it, without a manager: a new-style checkout by its manifest
+// beside the directory, a legacy slot by its owner file.
+func CheckoutOnDisk(c Checkout) bool {
+	if !isCheckoutID(c.ID) || filepath.Base(c.Path) != "tree" {
+		return false
+	}
+	dir := filepath.Dir(c.Path)
+	switch base := filepath.Base(dir); {
+	case isCheckoutToken(base) && strings.HasPrefix(c.ID, base):
+		if _, err := os.Stat(filepath.Join(filepath.Dir(dir), c.ID+".json")); err != nil {
+			return false
+		}
+	case isLegacySlotName(base):
+		owner, err := os.ReadFile(filepath.Join(dir, "owner"))
+		if err != nil || string(owner) != c.ID {
+			return false
+		}
+	default:
+		return false
+	}
+	_, err := os.Lstat(c.Path)
+	return err == nil
+}
+
+func isLegacySlotName(name string) bool {
+	if !strings.HasPrefix(name, "slot-") {
+		return false
+	}
+	n, err := strconv.Atoi(strings.TrimPrefix(name, "slot-"))
+	return err == nil && n >= 0 && name == fmt.Sprintf("slot-%04d", n)
 }
 
 type Preview struct {
@@ -82,30 +134,29 @@ type Config struct {
 	// reads snapshot content. Paths inside Root are excluded in every copy.
 	// Relative paths are resolved against Root.
 	PrivatePaths []string
-	// MaxWorktrees bounds the checkout slots the manager allocates and
-	// reclaims. Member policies hide the whole runtime directory, so the
-	// count does not affect isolation.
+	// MaxWorktrees bounds the concurrent checkouts the manager allocates.
+	// Member policies hide the whole runtime directory, so the count does not
+	// affect isolation. A non-positive value selects the default of 512.
 	MaxWorktrees int
 }
 type Manager struct {
 	Config
 	gitRunner
 	GitDir string
-	Slots  []string
 	// mu fences whole-runtime ref retirement against every in-flight operation.
 	// Ordinary operations share it; none upgrades it while holding a reservation.
 	mu sync.RWMutex
-	// Lock order: mu, source reservation, admin. Slot hints never hold a lock
-	// while waiting for a source. Git worktree add/remove/prune share admin;
-	// independent indexes and object writes do not. Ref pinning has a separate
-	// narrow lock: even unique refs can share storage (for example reftable).
-	admin  sync.Mutex
-	refsMu sync.Mutex
+	// Lock order: mu, source reservation, admin. Git worktree add/remove/prune
+	// and capacity accounting share admin; independent indexes and object
+	// writes do not. Ref pinning has a separate narrow lock: even unique refs
+	// can share storage (for example reftable).
+	admin        sync.Mutex
+	adminWaiters atomic.Int32 // callers queued for admin, so tests can tell one waits
+	refsMu       sync.Mutex
 	// applyMu is a leaf: rewrites of one apply manifest share a temporary name.
 	applyMu   sync.Mutex
 	sourcesMu sync.Mutex
 	sources   map[string]*sourceReservation
-	nextSlot  atomic.Uint32 // where create starts probing, modulo len(Slots)
 	// userConfigPaths are the user's Git configuration sources and the pinned
 	// ignore and attribute files, granted read-only to every sandbox that runs
 	// Git for this repository inside the private home directory.
@@ -118,7 +169,7 @@ type sourceReservation struct {
 	users int
 }
 
-// reserveSource coordinates operations on the manager's fixed root/slot paths.
+// reserveSource coordinates operations on the manager's root and checkout paths.
 // Callers accepting arbitrary aliases use reserveSourcePath and execute against
 // its returned identity, never re-resolving an alias after a reservation wait.
 func (m *Manager) reserveSource(ctx context.Context, path string) (func(), error) {
@@ -194,7 +245,7 @@ func (m *Manager) reserveSourcePath(ctx context.Context, path string) (string, f
 // No paths or payloads are retained and an ordinary context does not read clocks.
 type worktreeTimings struct {
 	managerWait, sourceWait, adminWait, refWait atomic.Int64
-	gitTime, gitCalls, slotProbes               atomic.Int64
+	gitTime, gitCalls                           atomic.Int64
 }
 type worktreeTimingsKey struct{}
 
@@ -234,7 +285,7 @@ type gitRunner struct {
 	userConfig []string
 }
 
-// staleClaim is how long a slot claim without a checkout manifest is trusted
+// staleClaim is how long a checkout directory without a manifest is trusted
 // to be a create still in progress in another runtime before New reclaims it.
 const staleClaim = time.Hour
 
@@ -344,17 +395,7 @@ func New(ctx context.Context, c Config) (*Manager, error) {
 	// Scratch lives outside the runtime directory, so a runtime area removed
 	// wholesale leaves its scratches with nothing else to find them by.
 	scratch.Sweep()
-	m.Slots = SlotPaths(c.Directory, m.MaxWorktrees)
-	for _, slot := range m.Slots {
-		if _, err := os.Lstat(slot); err != nil {
-			continue // Never claimed; nothing to reclaim.
-		}
-		m.reclaimStale(ctx, slot)
-		if _, err := os.Stat(filepath.Join(slot, "owner")); errors.Is(err, os.ErrNotExist) {
-			scratch.ReleaseSlot(slot, "")
-			scratch.RemoveAll(filepath.Join(slot, "scratch")) // before the scratch root, it lived beside the tree
-		}
-	}
+	m.reclaimDirectory(ctx)
 	return m, nil
 }
 
@@ -446,30 +487,129 @@ func validObjectID(id string) bool {
 	return err == nil && (len(id) == 40 || len(id) == 64)
 }
 
-// reclaimStale frees a slot whose claim never produced a checkout manifest:
-// a create that failed or a runtime that died mid-checkout. Another live
-// runtime could still be inside its create, so only old claims are reclaimed.
-func (m *Manager) reclaimStale(ctx context.Context, slot string) {
-	ownerPath := filepath.Join(slot, "owner")
-	owner, err := os.ReadFile(ownerPath)
-	if err != nil || strings.ContainsAny(string(owner), `/\`) {
-		return
+func (m *Manager) maxWorktrees() int {
+	if m.MaxWorktrees > 0 {
+		return m.MaxWorktrees
 	}
-	if _, err := os.Stat(filepath.Join(m.Directory, string(owner)+".json")); err == nil {
-		return
-	}
-	info, err := os.Stat(ownerPath)
-	if err != nil || time.Since(info.ModTime()) < staleClaim {
-		return
-	}
-	m.releaseSlot(ctx, filepath.Join(slot, "tree"))
+	return defaultMaxWorktrees
 }
 
-// releaseSlot returns a claimed slot after a failed or abandoned create. The
-// caller guarantees no checkout manifest names the claim.
-func (m *Manager) releaseSlot(ctx context.Context, tree string) {
+// directoryState lists the runtime directory once: the checkout directories in
+// it, and every token an entry still carries.
+type directoryState struct {
+	checkouts []string        // token-named checkout directories
+	legacy    []string        // slot-NNNN directories
+	tokens    map[string]bool // tokens any entry carries, manifests included
+	manifests map[string]bool // tokens a manifest or its temporary carries
+}
+
+func (m *Manager) readDirectory() (directoryState, error) {
+	entries, err := os.ReadDir(m.Directory)
+	if err != nil {
+		return directoryState{}, err
+	}
+	state := directoryState{tokens: map[string]bool{}, manifests: map[string]bool{}}
+	var dirs []string
+	for _, entry := range entries {
+		name := entry.Name()
+		token, ok := entryToken(name)
+		if ok {
+			state.tokens[token] = true
+		}
+		switch {
+		case !entry.IsDir():
+			if ok && strings.Contains(name, ".json") {
+				state.manifests[token] = true
+			}
+		case isCheckoutToken(name):
+			dirs = append(dirs, name)
+		case isLegacySlotName(name):
+			state.legacy = append(state.legacy, name)
+		}
+	}
+	for _, name := range dirs {
+		if state.manifests[name] || looksLikeCheckout(filepath.Join(m.Directory, name)) {
+			state.checkouts = append(state.checkouts, name)
+		}
+	}
+	return state, nil
+}
+
+// looksLikeCheckout keeps a directory polly did not make out of capacity and
+// reclaim: an unrecorded checkout directory holds its tree, or nothing yet.
+func looksLikeCheckout(dir string) bool {
+	if _, err := os.Lstat(filepath.Join(dir, "tree")); err == nil {
+		return true
+	}
+	f, err := os.Open(dir)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	_, err = f.Readdirnames(1)
+	return errors.Is(err, io.EOF)
+}
+
+func (m *Manager) countCheckouts() (int, error) {
+	state, err := m.readDirectory()
+	if err != nil {
+		return 0, err
+	}
+	return m.count(state), nil
+}
+
+// count is the capacity a listing holds: every checkout directory, and every
+// legacy slot still claimed by its owner file.
+func (m *Manager) count(state directoryState) int {
+	count := len(state.checkouts)
+	for _, name := range state.legacy {
+		if _, err := os.Lstat(filepath.Join(m.Directory, name, "owner")); err == nil {
+			count++
+		}
+	}
+	return count
+}
+
+func (m *Manager) reclaimDirectory(ctx context.Context) {
+	state, err := m.readDirectory()
+	if err != nil {
+		return
+	}
+	for _, name := range state.checkouts {
+		// Only a manifest provably absent from the listing, not one a stat
+		// failed to read, leaves a crashed create to reclaim.
+		if !state.manifests[name] {
+			m.reclaimCheckoutDir(ctx, filepath.Join(m.Directory, name))
+		}
+	}
+	for _, name := range state.legacy {
+		dir := filepath.Join(m.Directory, name)
+		m.reclaimLegacySlot(ctx, dir)
+		if _, err := os.Stat(filepath.Join(dir, "owner")); errors.Is(err, os.ErrNotExist) {
+			if scratch.ReleaseSlot(dir, "") == nil && scratch.RemoveAll(filepath.Join(dir, "scratch")) == nil {
+				_ = os.Remove(dir)
+			}
+		}
+	}
+}
+
+// reclaimCheckoutDir frees a checkout directory whose create never produced a
+// manifest: a create that failed or a runtime that died mid-checkout. Another
+// live runtime could still be inside its create, so only old claims are reclaimed.
+func (m *Manager) reclaimCheckoutDir(ctx context.Context, dir string) {
+	info, err := os.Lstat(dir)
+	if err != nil || !info.IsDir() || time.Since(info.ModTime()) < staleClaim {
+		return
+	}
+	m.releaseCheckoutDir(ctx, dir)
+}
+
+// releaseCheckoutDir removes an uncommitted checkout directory after a failed
+// or abandoned create. The caller guarantees no checkout manifest names it.
+func (m *Manager) releaseCheckoutDir(ctx context.Context, dir string) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
 	defer cancel()
+	tree := filepath.Join(dir, "tree")
 	if _, err := os.Lstat(tree); err == nil {
 		// worktree remove refuses trees it never finished registering.
 		if _, err := m.git(ctx, m.Root, nil, nil, "worktree", "remove", "--force", tree); err != nil {
@@ -477,20 +617,49 @@ func (m *Manager) releaseSlot(ctx context.Context, tree string) {
 			m.git(ctx, m.Root, nil, nil, "worktree", "prune")
 		}
 	}
-	if err := scratch.ReleaseSlot(filepath.Dir(tree), ""); err != nil {
-		return // Keep the claim until its scratch can be safely reclaimed.
+	if err := scratch.ReleaseSlot(dir, ""); err != nil {
+		return // Keep the directory until its scratch can be safely reclaimed.
 	}
-	if err := scratch.RemoveAll(filepath.Join(filepath.Dir(tree), "scratch")); err != nil {
-		return // A scratch from before the scratch root, kept beside the tree.
-	}
-	if os.Remove(filepath.Join(filepath.Dir(tree), "owner")) == nil {
-		m.offerSlot(tree)
-	}
+	_ = scratch.RemoveAll(dir)
 }
 
-func (m *Manager) offerSlot(tree string) {
-	if n := slices.Index(m.Slots, filepath.Dir(tree)); n >= 0 {
-		m.nextSlot.Store(uint32(n))
+// reclaimLegacySlot frees a pre-migration slot whose claim never produced a
+// checkout manifest.
+func (m *Manager) reclaimLegacySlot(ctx context.Context, slot string) {
+	ownerPath := filepath.Join(slot, "owner")
+	owner, err := os.ReadFile(ownerPath)
+	if err != nil || strings.ContainsAny(string(owner), `/\`) {
+		return
+	}
+	if _, err := os.Stat(filepath.Join(m.Directory, string(owner)+".json")); !errors.Is(err, os.ErrNotExist) {
+		return // Present, or unreadable: either way not proven abandoned.
+	}
+	info, err := os.Stat(ownerPath)
+	if err != nil || time.Since(info.ModTime()) < staleClaim {
+		return
+	}
+	m.releaseLegacySlot(ctx, filepath.Join(slot, "tree"))
+}
+
+// releaseLegacySlot returns a claimed legacy slot after an abandoned create.
+func (m *Manager) releaseLegacySlot(ctx context.Context, tree string) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
+	defer cancel()
+	slot := filepath.Dir(tree)
+	if _, err := os.Lstat(tree); err == nil {
+		if _, err := m.git(ctx, m.Root, nil, nil, "worktree", "remove", "--force", tree); err != nil {
+			os.RemoveAll(tree)
+			m.git(ctx, m.Root, nil, nil, "worktree", "prune")
+		}
+	}
+	if err := scratch.ReleaseSlot(slot, ""); err != nil {
+		return // Keep the claim until its scratch can be safely reclaimed.
+	}
+	if err := scratch.RemoveAll(filepath.Join(slot, "scratch")); err != nil {
+		return // A scratch from before the scratch root, kept beside the tree.
+	}
+	if os.Remove(filepath.Join(slot, "owner")) == nil {
+		_ = os.Remove(slot)
 	}
 }
 
@@ -611,10 +780,61 @@ func (m *Manager) Unchanged(ctx context.Context, c Checkout) (bool, error) {
 	return m.unchanged(ctx, c)
 }
 
-// owned checks the runtime's claim on a checkout slot.
+// checkoutDir validates that c names a checkout directory inside m.Directory,
+// reporting whether it uses the legacy slot-NNNN layout.
+func (m *Manager) checkoutDir(c Checkout) (dir string, legacy bool, err error) {
+	if c.ID == "" || filepath.Base(c.ID) != c.ID || strings.ContainsAny(c.ID, `/\`) || c.ID == "." || c.ID == ".." {
+		return "", false, errors.New("not a runtime-owned worktree")
+	}
+	if !sandbox.PathWithin(c.Path, m.Directory) || filepath.Base(c.Path) != "tree" {
+		return "", false, errors.New("not a runtime-owned worktree")
+	}
+	dir = filepath.Dir(c.Path)
+	if filepath.Dir(dir) != m.Directory {
+		return "", false, errors.New("not a runtime-owned worktree")
+	}
+	base := filepath.Base(dir)
+	if isCheckoutToken(base) && isCheckoutID(c.ID) && strings.HasPrefix(c.ID, base) {
+		return dir, false, nil
+	}
+	if isLegacySlotName(base) {
+		return dir, true, nil
+	}
+	return "", false, errors.New("not a runtime-owned worktree")
+}
+
+// manifestPresent reports whether c's checkout manifest exists. The manifest
+// is written once the tree is registered and removed last on release, and no
+// create reuses a token while it exists, so its presence alone ties c to the
+// directory its token names.
+func (m *Manager) manifestPresent(c Checkout) (bool, error) {
+	_, err := os.Stat(filepath.Join(m.Directory, c.ID+".json"))
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+// owned verifies the runtime's ownership of a checkout directory. New-style
+// checkouts prove ownership through their token-named directory and manifest;
+// legacy slot-NNNN checkouts verify their adjacent owner file.
 func (m *Manager) owned(c Checkout) error {
-	owner, readErr := os.ReadFile(filepath.Join(filepath.Dir(c.Path), "owner"))
-	if c.ID == "" || !sandbox.PathWithin(c.Path, m.Directory) || readErr != nil || string(owner) != c.ID {
+	dir, legacy, err := m.checkoutDir(c)
+	if err != nil {
+		return err
+	}
+	if legacy {
+		owner, readErr := os.ReadFile(filepath.Join(dir, "owner"))
+		if readErr != nil || string(owner) != c.ID {
+			return errors.New("not a runtime-owned worktree")
+		}
+		return nil
+	}
+	info, err := os.Lstat(dir)
+	if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		return errors.New("not a runtime-owned worktree")
+	}
+	if present, err := m.manifestPresent(c); err != nil || !present {
 		return errors.New("not a runtime-owned worktree")
 	}
 	return nil
@@ -1155,88 +1375,92 @@ func (m *Manager) Create(ctx context.Context, s Snapshot) (Checkout, error) {
 }
 
 // CreateReadOnly prepares a detached worktree checkout for read-only sharing
-// without claiming a slot-owned scratch directory. Callers sharing the
+// without claiming a checkout-owned scratch directory. Callers sharing the
 // read-only tree allocate a private per-context scratch of their own.
 func (m *Manager) CreateReadOnly(ctx context.Context, s Snapshot) (Checkout, error) {
 	defer lockWorktree(ctx, m.mu.RLocker(), "manager")()
 	return m.create(ctx, s, false)
 }
 
+// lockAdmin takes admin, counting the callers queued for it.
+func (m *Manager) lockAdmin(ctx context.Context) func() {
+	m.adminWaiters.Add(1)
+	defer m.adminWaiters.Add(-1)
+	return lockWorktree(ctx, &m.admin, "admin")
+}
+
+// lockCreates holds the runtime directory's create lock, which arbitrates
+// capacity and token choice with every manager and process sharing the
+// directory. Where file locks are unsupported only admin serializes creates.
+func (m *Manager) lockCreates(ctx context.Context) (func(), error) {
+	f, err := os.OpenFile(filepath.Join(m.Directory, "create.lock"), os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		return nil, err
+	}
+	if err := filelock.LockContext(ctx, f); err != nil && !errors.Is(err, filelock.ErrUnsupported) {
+		f.Close()
+		return nil, err
+	}
+	return func() { f.Close() }, nil
+}
+
 func (m *Manager) create(ctx context.Context, s Snapshot, withScratch bool) (Checkout, error) {
-	c := Checkout{ID: ids.New(), Base: s}
-	// Start after the last successful claim (or at a recently freed slot),
-	// but visit each slot at most once. The hint never proves ownership.
-	start := int(m.nextSlot.Add(1) - 1)
-	timings := timingsFrom(ctx)
-	for probe := range len(m.Slots) {
-		n := (start + probe) % len(m.Slots)
-		slot := m.Slots[n]
-		if timings != nil {
-			timings.slotProbes.Add(1)
-		}
-		ownerPath := filepath.Join(slot, "owner")
-		// Avoid waiting for an occupied checkout's long capture or cleanup.
-		// This is only a hint: the exclusive create below remains mandatory.
-		if _, err := os.Lstat(ownerPath); err == nil {
-			continue
-		}
-		unlock, err := m.reserveSource(ctx, filepath.Join(slot, "tree"))
-		if err != nil {
-			return Checkout{}, err
-		}
-		// O_EXCL, not the allocator hint, arbitrates other managers/processes.
-		owner, err := os.OpenFile(ownerPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
-		if errors.Is(err, os.ErrNotExist) {
-			if err = os.MkdirAll(slot, 0700); err == nil {
-				owner, err = os.OpenFile(ownerPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
-			}
-		}
-		if errors.Is(err, os.ErrExist) {
-			unlock()
-			continue
-		}
-		if err != nil {
-			unlock()
-			return Checkout{}, err
-		}
-		_, err = owner.WriteString(c.ID)
-		closeErr := owner.Close()
-		if err != nil || closeErr != nil {
-			// An incompletely written owner cannot prove a safe release. Keep
-			// it for the existing stale-claim recovery rather than guessing.
-			unlock()
-			return Checkout{}, errors.Join(err, closeErr)
-		}
-		defer unlock() // excludes old release records until the manifest exists
-		m.nextSlot.Store(uint32(n + 1))
-		c.Path = filepath.Join(slot, "tree")
-		break
-	}
-	if c.Path == "" {
-		return Checkout{}, errors.New("worktree capacity exhausted; explicitly clean integrated worktrees")
-	}
-	// Shared Git worktree administration remains serialized, including failed
-	// registration cleanup/prune. No source/global lock is taken under admin.
-	defer lockWorktree(ctx, &m.admin, "admin")()
-	if withScratch {
-		// A reused slot never hands a new occupant an old scratch.
-		dir, err := scratch.Claim(filepath.Dir(c.Path))
-		if err != nil {
-			m.releaseSlot(ctx, c.Path)
-			return Checkout{}, err
-		}
-		c.Scratch = dir
-	} else if err := scratch.ReleaseSlot(filepath.Dir(c.Path), ""); err != nil {
-		// Reclaim any leftover slot scratch from a prior exclusive occupant.
-		m.releaseSlot(ctx, c.Path)
+	// Shared Git worktree administration and capacity accounting are
+	// serialized under admin, and across processes by the create lock, held
+	// until the manifest records the checkout. No source/global lock is taken
+	// under admin.
+	defer m.lockAdmin(ctx)()
+	if err := ctx.Err(); err != nil {
 		return Checkout{}, err
 	}
+	if err := os.MkdirAll(m.Directory, 0700); err != nil {
+		return Checkout{}, err
+	}
+	unlock, err := m.lockCreates(ctx)
+	if err != nil {
+		return Checkout{}, err
+	}
+	defer unlock()
+	state, err := m.readDirectory()
+	if err != nil {
+		return Checkout{}, err
+	}
+	if m.count(state) >= m.maxWorktrees() {
+		return Checkout{}, errors.New("worktree capacity exhausted; explicitly clean integrated worktrees")
+	}
+	c := Checkout{Base: s}
+	var dir string
+	for {
+		c.ID = ids.New()
+		token := c.ID[:tokenLen]
+		if state.tokens[token] {
+			continue // Some entry still carries it: never reuse a live token.
+		}
+		dir = filepath.Join(m.Directory, token)
+		err := os.Mkdir(dir, 0700)
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, os.ErrExist) {
+			return Checkout{}, err
+		}
+		state.tokens[token] = true
+	}
+	c.Path = filepath.Join(dir, "tree")
+	if withScratch {
+		scratchDir, err := scratch.Claim(dir)
+		if err != nil {
+			m.releaseCheckoutDir(ctx, dir)
+			return Checkout{}, err
+		}
+		c.Scratch = scratchDir
+	}
 	if _, err := m.git(ctx, m.Root, nil, nil, "worktree", "add", "--detach", c.Path, s.Commit); err != nil {
-		m.releaseSlot(ctx, c.Path)
+		m.releaseCheckoutDir(ctx, dir)
 		return Checkout{}, err
 	}
 	if err := m.manifest(c.ID, c); err != nil {
-		m.releaseSlot(ctx, c.Path)
+		m.releaseCheckoutDir(ctx, dir)
 		return Checkout{}, err
 	}
 	return c, nil
@@ -1266,7 +1490,7 @@ func (m *Manager) Preview(ctx context.Context, base, candidate Snapshot) (Previe
 	}
 	p := Preview{ID: ids.New(), Parent: parent, Candidate: candidate}
 	// Keep the captured parent's attributes stable until merge-tree finishes.
-	// Release before retaining the immutable result or waiting on slot/admin
+	// Release before retaining the immutable result or waiting on checkout/admin
 	// work, so independent checkout administration still overlaps parent work.
 	merged, mergeErr := m.git(ctx, m.Root, nil, nil, "merge-tree", "--write-tree", "--merge-base="+base.Commit, parent.Commit, candidate.Commit)
 	unlock()
@@ -1323,7 +1547,8 @@ func (m *Manager) Cleanup(ctx context.Context, c Checkout, expectedTree string) 
 }
 
 // FinishCleanup resumes a host's durably recorded release. It tolerates files
-// already removed by an interrupted cleanup without touching a new slot owner.
+// already removed by an interrupted cleanup without touching a checkout that
+// has since taken its directory name.
 func (m *Manager) FinishCleanup(ctx context.Context, c Checkout, expectedTree string) error {
 	return m.cleanup(ctx, c, expectedTree, true, false)
 }
@@ -1347,34 +1572,66 @@ func (m *Manager) cleanup(ctx context.Context, c Checkout, expectedTree string, 
 	// boundary: an earlier eligibility check is not authority to remove files
 	// after waiting for another add/remove. This deliberately serializes cleanup
 	// proofs, but not independent captures or parent merges.
-	defer lockWorktree(ctx, &m.admin, "admin")()
-	if c.ID == "" || filepath.Base(c.ID) != c.ID || !sandbox.PathWithin(c.Path, m.Directory) {
-		return errors.New("not a runtime-owned worktree")
-	}
-	owner, ownerErr := os.ReadFile(filepath.Join(filepath.Dir(c.Path), "owner"))
-	_, pathErr := os.Lstat(c.Path)
-	// A persisted releasing record can outlive file removal. A reused slot
-	// belongs to its new owner; only the old checkout's manifest may be removed.
-	if finishing && ownerErr == nil && string(owner) != c.ID {
-		return removeIfPresent(filepath.Join(m.Directory, c.ID+".json"))
-	}
-	if finishing && errors.Is(ownerErr, os.ErrNotExist) && errors.Is(pathErr, os.ErrNotExist) {
-		if err := m.releaseCheckoutScratch(c); err != nil {
-			return err
-		}
-		return removeIfPresent(filepath.Join(m.Directory, c.ID+".json"))
-	}
-	if err := m.owned(c); err != nil {
+	defer m.lockAdmin(ctx)()
+	dir, legacy, err := m.checkoutDir(c)
+	if err != nil {
 		return err
 	}
-	if finishing && errors.Is(pathErr, os.ErrNotExist) {
-		if err := m.releaseCheckoutScratch(c); err != nil {
+	_, pathErr := os.Lstat(c.Path)
+	manifest := filepath.Join(m.Directory, c.ID+".json")
+	if legacy {
+		owner, ownerErr := os.ReadFile(filepath.Join(dir, "owner"))
+		// A persisted releasing record can outlive file removal. A reused slot
+		// belongs to its new owner; only the old checkout's manifest may be removed.
+		if finishing && ownerErr == nil && string(owner) != c.ID {
+			return removeIfPresent(manifest)
+		}
+		if finishing && errors.Is(ownerErr, os.ErrNotExist) && errors.Is(pathErr, os.ErrNotExist) {
+			if err := m.releaseCheckoutScratch(c); err != nil {
+				return err
+			}
+			_ = os.Remove(dir)
+			return removeIfPresent(manifest)
+		}
+		if err := m.owned(c); err != nil {
 			return err
 		}
-		if err := removeIfPresent(filepath.Join(filepath.Dir(c.Path), "owner")); err != nil {
+		if finishing && errors.Is(pathErr, os.ErrNotExist) {
+			if err := m.releaseCheckoutScratch(c); err != nil {
+				return err
+			}
+			if err := removeIfPresent(filepath.Join(dir, "owner")); err != nil {
+				return err
+			}
+			_ = os.Remove(dir)
+			return removeIfPresent(manifest)
+		}
+	} else {
+		present, err := m.manifestPresent(c)
+		if err != nil {
 			return err
 		}
-		return removeIfPresent(filepath.Join(m.Directory, c.ID+".json"))
+		// The manifest goes last, so a resumed release without one already
+		// finished, and its token may since name another checkout.
+		if finishing && !present {
+			return nil
+		}
+		if finishing && errors.Is(pathErr, os.ErrNotExist) {
+			if info, statErr := os.Lstat(dir); statErr == nil && (!info.IsDir() || info.Mode()&os.ModeSymlink != 0) {
+				return errors.New("not a runtime-owned worktree")
+			}
+			if err := m.releaseCheckoutScratch(c); err != nil {
+				return err
+			}
+			// Whatever a member left beside the tree goes with it.
+			if err := scratch.RemoveAll(dir); err != nil {
+				return err
+			}
+			return removeIfPresent(manifest)
+		}
+		if err := m.owned(c); err != nil {
+			return err
+		}
 	}
 	if expectedTree == "" {
 		expectedTree = c.Base.Tree
@@ -1404,34 +1661,38 @@ func (m *Manager) cleanup(ctx context.Context, c Checkout, expectedTree string, 
 	if err := m.releaseCheckoutScratch(c); err != nil {
 		return err
 	}
-	if err := os.Remove(filepath.Join(filepath.Dir(c.Path), "owner")); err != nil {
+	if legacy {
+		if err := os.Remove(filepath.Join(dir, "owner")); err != nil {
+			return err
+		}
+		_ = os.Remove(dir)
+	} else if err := scratch.RemoveAll(dir); err != nil {
+		// Whatever a member left beside the tree goes with it.
 		return err
 	}
-	m.offerSlot(c.Path)
-	return os.Remove(filepath.Join(m.Directory, c.ID+".json"))
+	return os.Remove(manifest)
 }
 
-// releaseCheckoutScratch runs only after cleanup's slot-owner fence. Legacy
+// releaseCheckoutScratch runs only after cleanup's ownership fence. Legacy
 // scratch had no adjacent ownership record: only the exact managed slot's
 // scratch child is eligible, including a release whose tree and claim are gone.
 func (m *Manager) releaseCheckoutScratch(c Checkout) error {
-	slot := filepath.Dir(c.Path)
-	legacy := filepath.Join(slot, "scratch")
+	dir := filepath.Dir(c.Path)
+	legacy := filepath.Join(dir, "scratch")
 	if c.Scratch != legacy {
-		return scratch.ReleaseSlot(slot, c.Scratch)
+		return scratch.ReleaseSlot(dir, c.Scratch)
 	}
-	n, err := strconv.Atoi(strings.TrimPrefix(filepath.Base(slot), "slot-"))
-	if err != nil || n < 0 || c.Path != filepath.Join(m.Directory, fmt.Sprintf("slot-%04d", n), "tree") {
+	if !isLegacySlotName(filepath.Base(dir)) || c.Path != filepath.Join(m.Directory, filepath.Base(dir), "tree") {
 		return errors.New("not a runtime-owned legacy scratch")
 	}
-	info, err := os.Lstat(slot)
+	info, err := os.Lstat(dir)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
 	if err == nil && !info.IsDir() {
 		return errors.New("legacy scratch slot is not a directory")
 	}
-	if err := scratch.ReleaseSlot(slot, ""); err != nil {
+	if err := scratch.ReleaseSlot(dir, ""); err != nil {
 		return err
 	}
 	return scratch.RemoveAll(legacy)
@@ -1446,7 +1707,8 @@ func removeIfPresent(path string) error {
 }
 
 // CheckoutPresent distinguishes a release interrupted after removal from a
-// still-present checkout. It never gives an old record authority over a reused slot.
+// still-present checkout. It never gives an old record authority over a reused
+// legacy slot.
 func (m *Manager) CheckoutPresent(ctx context.Context, c Checkout) (bool, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -1460,15 +1722,29 @@ func (m *Manager) CheckoutPresent(ctx context.Context, c Checkout) (bool, error)
 		return false, err
 	}
 	defer unlock()
-	if c.ID == "" || !sandbox.PathWithin(c.Path, m.Directory) {
-		return false, errors.New("not a runtime-owned worktree")
-	}
-	owner, err := os.ReadFile(filepath.Join(filepath.Dir(c.Path), "owner"))
-	if err == nil && string(owner) != c.ID {
-		return false, nil
-	}
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
+	dir, legacy, err := m.checkoutDir(c)
+	if err != nil {
 		return false, err
+	}
+	if legacy {
+		owner, err := os.ReadFile(filepath.Join(dir, "owner"))
+		if err == nil && string(owner) != c.ID {
+			return false, nil
+		}
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return false, err
+		}
+		_, pathErr := os.Lstat(c.Path)
+		if errors.Is(pathErr, os.ErrNotExist) {
+			return false, nil
+		}
+		if pathErr != nil {
+			return false, pathErr
+		}
+		if err != nil {
+			return false, errors.New("checkout has no ownership claim")
+		}
+		return true, nil
 	}
 	_, pathErr := os.Lstat(c.Path)
 	if errors.Is(pathErr, os.ErrNotExist) {
@@ -1477,13 +1753,17 @@ func (m *Manager) CheckoutPresent(ctx context.Context, c Checkout) (bool, error)
 	if pathErr != nil {
 		return false, pathErr
 	}
-	if err != nil {
+	// Without its manifest the release finished; the token may name another.
+	if present, err := m.manifestPresent(c); err != nil || !present {
+		return false, err
+	}
+	if err := m.owned(c); err != nil {
 		return false, errors.New("checkout has no ownership claim")
 	}
 	return true, nil
 }
 
-// ValidateSnapshot checks the saved commit before a restoration allocates a slot.
+// ValidateSnapshot checks the saved commit before a restoration allocates a checkout.
 // The tree must still be the one recorded with that immutable commit.
 func (m *Manager) ValidateSnapshot(ctx context.Context, s Snapshot) error {
 	defer lockWorktree(ctx, m.mu.RLocker(), "manager")()

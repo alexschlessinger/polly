@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/alexschlessinger/pollytool/internal/ids"
 	"github.com/alexschlessinger/pollytool/internal/scratch"
 	"github.com/alexschlessinger/pollytool/llm"
 	"github.com/alexschlessinger/pollytool/messages"
@@ -229,11 +230,12 @@ func TestPrepareRemovesOrphanLiveScratch(t *testing.T) {
 func TestRelativeRuntimeDirectoryPreservesLiveScratchAndCleansReleasedScratch(t *testing.T) {
 	t.Chdir(t.TempDir())
 	r := &Runtime{config: Config{Directory: "runtime"}}
-	live, err := r.liveScratch(t.TempDir(), "live")
+	liveID := ids.New()
+	live, err := r.liveScratch(t.TempDir(), liveID, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	orphan, err := r.liveScratch(t.TempDir(), "orphan")
+	orphan, err := r.liveScratch(t.TempDir(), ids.New(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -244,7 +246,7 @@ func TestRelativeRuntimeDirectoryPreservesLiveScratchAndCleansReleasedScratch(t 
 	if _, err := os.Stat(orphan); !os.IsNotExist(err) {
 		t.Fatalf("orphan scratch retained: %v", err)
 	}
-	if err := r.removeContextFiles(context.Background(), &ExecutionContext{Scratch: live}, ""); err != nil {
+	if err := r.removeContextFiles(context.Background(), &ExecutionContext{ID: liveID, Scratch: live}, ""); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(live); !os.IsNotExist(err) {
@@ -349,7 +351,7 @@ func TestLiveScratchSurvivesRuntimeDirectoryInsideRootAndSkipsAnEnclosingRoot(t 
 	}
 	// An observed tree that encloses the scratch root is the one case left:
 	// a scratch there would sit inside the read-only island.
-	if dir, err := r.liveScratch(filepath.Dir(scratch.Root()), "id"); err != nil || dir != "" {
+	if dir, err := r.liveScratch(filepath.Dir(scratch.Root()), ids.New(), nil); err != nil || dir != "" {
 		t.Fatalf("liveScratch inside an enclosing root = %q, %v", dir, err)
 	}
 	without := *c
@@ -361,5 +363,38 @@ func TestLiveScratchSurvivesRuntimeDirectoryInsideRootAndSkipsAnEnclosingRoot(t 
 	}
 	if !ec.ReadOnly || !ec.Sandbox.DenyWrite || ec.Sandbox.Env != nil {
 		t.Fatalf("member without scratch lost the all-writes-denied policy: %+v", ec.Sandbox)
+	}
+}
+
+// A live scratch is its member's $TMPDIR: an ordinary socket path under it
+// must fit darwin's sockaddr_un, as it did under the live-NNNN names.
+func TestLiveScratchLeavesRoomForUnixSockets(t *testing.T) {
+	t.Parallel()
+	r := &Runtime{config: Config{Directory: t.TempDir()}}
+	live, err := r.liveScratch(t.TempDir(), ids.New(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { scratch.Release(live) })
+	const sunPath = 103 // darwin's sockaddr_un.sun_path less its NUL
+	socket := filepath.Join(scratch.RootUnder("/private/tmp"), filepath.Base(live), "TestControlServerUnix1234567890", "001", "s.sock")
+	if len(socket) > sunPath {
+		t.Fatalf("a test socket under the default live scratch is %d bytes, over %d: %s", len(socket), sunPath, socket)
+	}
+}
+
+// A read-only context's scratch is its member's $TMPDIR too.
+func TestReadOnlyScratchLeavesRoomForUnixSockets(t *testing.T) {
+	t.Parallel()
+	r := &Runtime{config: Config{Directory: t.TempDir()}}
+	ro, err := r.readOnlyCheckoutScratch(t.TempDir(), ids.New(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { scratch.Release(ro) })
+	const sunPath = 103 // darwin's sockaddr_un.sun_path less its NUL
+	socket := filepath.Join(scratch.RootUnder("/private/tmp"), filepath.Base(ro), "TestControlServerUnix1234567890", "001", "s.sock")
+	if len(socket) > sunPath {
+		t.Fatalf("a test socket under the default read-only scratch is %d bytes, over %d: %s", len(socket), sunPath, socket)
 	}
 }

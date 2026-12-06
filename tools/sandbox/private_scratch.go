@@ -13,8 +13,8 @@ import (
 // storage roots qualify. A command reaches its scratch by opening each component
 // of the path in turn — the hardening internal/safefile applies, and what any
 // careful tool may do — and a wholly denied ancestor refuses that open however
-// the leaf is granted. Listing the root reveals polly's own slot names and
-// nothing belonging to the user, while every slot inside it stays unreadable
+// the leaf is granted. Listing the root reveals polly's own scratch names and
+// nothing belonging to the user, while every scratch inside it stays unreadable
 // without a grant, as under the private home.
 func traversablePrivateRoots() []string {
 	roots := append(scratch.PrivateRoots(), envstorage.PrivateRoots()...)
