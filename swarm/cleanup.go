@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -503,10 +502,11 @@ func (r *Runtime) releaseReadOnlyScratch(dir, roSuffix string, c *ExecutionConte
 	if c == nil || c.Scratch == "" {
 		return nil
 	}
-	if !isReadOnlyContextScratchWithSuffix(roSuffix, c) {
+	logical := readOnlyScratchLogical(roSuffix, c)
+	if logical == "" {
 		return fmt.Errorf("not a runtime-owned read-only scratch: %s", c.Scratch)
 	}
-	return scratch.ReleaseOwned(c.Scratch, readOnlyScratchSlot(dir, c.ID))
+	return scratch.ReleaseOwned(c.Scratch, filepath.Join(dir, logical))
 }
 
 func (r *Runtime) removeContextFiles(ctx context.Context, c *ExecutionContext, tree string) error {
@@ -533,15 +533,20 @@ func (r *Runtime) removeContextFiles(ctx context.Context, c *ExecutionContext, t
 	if err != nil {
 		return err
 	}
-	// The retained root need not be the active one, and its slot may exceed
-	// today's allocation capacity. Derive a canonical logical slot, then
-	// require both the exact scratch name and its protected owner record.
+	// The retained root need not be the active one, and its context may exceed
+	// today's allocation capacity. Derive a canonical logical owner name
+	// (live-<id prefix> or legacy live-NNNN), then require both the exact
+	// scratch name and its protected owner record. A prefix-named scratch
+	// must also be this context's: never a sibling's.
 	name := filepath.Base(c.Scratch)
-	index, _, _ := strings.Cut(strings.TrimPrefix(name, "live-"), "-")
-	if n, err := strconv.Atoi(index); err == nil && n >= 0 {
-		slot := filepath.Join(dir, fmt.Sprintf("live-%04d", n))
-		if name == filepath.Base(scratch.DirFor(slot)) {
-			return scratch.ReleaseOwned(c.Scratch, slot)
+	suffix := runtimeScratchSuffix(dir)
+	if strings.HasSuffix(name, suffix) {
+		logical := strings.TrimSuffix(name, suffix)
+		if isCanonicalLiveScratch(logical) {
+			if prefix := strings.TrimPrefix(logical, "live-"); isScratchIDPrefix(prefix) && !strings.HasPrefix(c.ID, prefix) {
+				return fmt.Errorf("live scratch %s belongs to another context than %s", c.Scratch, c.ID)
+			}
+			return scratch.ReleaseOwned(c.Scratch, filepath.Join(dir, logical))
 		}
 	}
 	// Before the separate root, live scratches were immediate children of

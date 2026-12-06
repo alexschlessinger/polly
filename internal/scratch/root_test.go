@@ -85,11 +85,19 @@ func EnsureRootMust(t *testing.T) string {
 }
 
 // A scratch is a member's $TMPDIR, and Unix socket paths inside it must fit
-// sockaddr_un: the names polly adds under the temp directory stay short.
+// sockaddr_un: the names polly adds under the temp directory stay short. The
+// owners are the real shapes: a checkout directory (eight hex of its ID) and
+// a live-tree or read-only context (live- or ro- and eight hex of its ID).
 func TestScratchNamesAreShort(t *testing.T) {
-	base := filepath.Base(DirFor("/x/slot-0000"))
-	if want := len("slot-0000-") + 8; len(base) != want {
-		t.Fatalf("scratch name %s is %d bytes, want %d", base, len(base), want)
+	for _, owner := range []string{"/x/0123abcd", "/x/live-0123abcd", "/x/ro-0123abcd"} {
+		base := filepath.Base(DirFor(owner))
+		if want := len(filepath.Base(owner)) + len("-") + 8; len(base) != want {
+			t.Fatalf("scratch name %s is %d bytes, want %d", base, len(base), want)
+		}
+		socket := filepath.Join(RootUnder("/private/tmp"), base, "TestControlServerUnix1234567890", "001", "s.sock")
+		if len(socket) > 103 { // darwin's sockaddr_un.sun_path less its NUL
+			t.Fatalf("a test socket under scratch %s is %d bytes", base, len(socket))
+		}
 	}
 	root := filepath.Base(RootUnder(t.TempDir()))
 	if len(root) > len("polly-")+10 {

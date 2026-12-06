@@ -19,7 +19,7 @@ func TestDarwinDefaultScratchFitsUnixSocketsWithLongTempDir(t *testing.T) {
 	if filepath.Dir(Root()) != "/private/tmp" {
 		t.Fatalf("default scratch root follows long TMPDIR: %s", Root())
 	}
-	dir, err := Reserve(filepath.Join(owner, "slot-0000"))
+	dir, err := Reserve(filepath.Join(owner, "live-0123abcd")) // the longest real scratch owner
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -28,7 +28,7 @@ func TestDarwinDefaultScratchFitsUnixSocketsWithLongTempDir(t *testing.T) {
 			t.Error(err)
 		}
 	})
-	for _, name := range []string{"psock1234567890/a.sock", "pagent1234567890/agent.sock"} {
+	for _, name := range []string{"psock1234567890/a.sock", "pagent1234567890/agent.sock", "TestControlServerUnix1234567890/001/s.sock"} {
 		path := filepath.Join(dir, name)
 		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 			t.Fatal(err)

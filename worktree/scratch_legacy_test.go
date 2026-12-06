@@ -6,8 +6,31 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/alexschlessinger/pollytool/internal/scratch"
+	"github.com/alexschlessinger/pollytool/internal/ids"
 )
+
+func legacySlotCheckout(t *testing.T, m *Manager, root string, base Snapshot, slotName string) Checkout {
+	t.Helper()
+	slot := filepath.Join(m.Directory, slotName)
+	if err := os.MkdirAll(slot, 0700); err != nil {
+		t.Fatal(err)
+	}
+	c := Checkout{
+		ID:      ids.New(),
+		Path:    filepath.Join(slot, "tree"),
+		Base:    base,
+		Scratch: filepath.Join(slot, "scratch"),
+	}
+	writeTest(t, filepath.Join(slot, "owner"), c.ID)
+	gitTest(t, root, "worktree", "add", "--detach", c.Path, base.Commit)
+	if err := os.Mkdir(c.Scratch, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.manifest(c.ID, c); err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
 
 func TestCleanupLegacySlotScratch(t *testing.T) {
 	for _, phase := range []string{"cleanup", "finish_cleanup", "tree_removed", "claim_removed", "discard"} {
@@ -18,17 +41,7 @@ func TestCleanupLegacySlotScratch(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			c, err := m.Create(ctx, base)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := scratch.Release(c.ScratchDir()); err != nil {
-				t.Fatal(err)
-			}
-			c.Scratch = filepath.Join(filepath.Dir(c.Path), "scratch")
-			if err := os.Mkdir(c.Scratch, 0700); err != nil {
-				t.Fatal(err)
-			}
+			c := legacySlotCheckout(t, m, root, base, "slot-0000")
 			writeTest(t, filepath.Join(c.Scratch, "retained"), "old scratch")
 			if phase == "tree_removed" || phase == "claim_removed" {
 				gitTest(t, root, "worktree", "remove", "--force", c.Path)
@@ -50,7 +63,7 @@ func TestCleanupLegacySlotScratch(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			for _, path := range []string{c.Scratch, c.Path, filepath.Join(filepath.Dir(c.Path), "owner"), filepath.Join(m.Directory, c.ID+".json")} {
+			for _, path := range []string{c.Scratch, c.Path, filepath.Join(filepath.Dir(c.Path), "owner"), filepath.Dir(c.Path), filepath.Join(m.Directory, c.ID+".json")} {
 				if _, err := os.Lstat(path); !os.IsNotExist(err) {
 					t.Fatalf("cleanup kept %s: %v", path, err)
 				}
@@ -71,14 +84,7 @@ func TestLegacySlotScratchCleanupPreservesReusedOwner(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			c, err := m.Create(ctx, base)
-			if err != nil {
-				t.Fatal(err)
-			}
-			c.Scratch = filepath.Join(filepath.Dir(c.Path), "scratch")
-			if err := os.Mkdir(c.Scratch, 0700); err != nil {
-				t.Fatal(err)
-			}
+			c := legacySlotCheckout(t, m, root, base, "slot-0000")
 			marker := filepath.Join(c.Scratch, "keep")
 			writeTest(t, marker, "new occupant scratch")
 			owner := filepath.Join(filepath.Dir(c.Path), "owner")

@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/alexschlessinger/pollytool/internal/filelock"
 	"github.com/alexschlessinger/pollytool/internal/ids"
 	"github.com/alexschlessinger/pollytool/internal/scratch"
 	swarmstate "github.com/alexschlessinger/pollytool/swarm/internal/state"
@@ -281,7 +282,11 @@ func (r *Runtime) prepareContext(ctx context.Context, actor string, req AgentReq
 		if err != nil {
 			return nil, err
 		}
-		if c.Scratch, err = r.liveScratch(c.Root, c.ID); err != nil {
+		referenced, err := r.referencedScratches(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if c.Scratch, err = r.liveScratch(c.Root, c.ID, referenced); err != nil {
 			return nil, err
 		}
 		return &preparedContext{c: c}, nil
@@ -299,7 +304,7 @@ func (r *Runtime) prepareContext(ctx context.Context, actor string, req AgentReq
 	}
 
 	// Editing and disposable contexts always receive their own exclusive
-	// worktree checkout and slot-owned scratch directory. So does a read-only
+	// worktree checkout and checkout-owned scratch directory. So does a read-only
 	// context whose commands run without a process sandbox: nothing would keep
 	// them from writing into a tree its siblings read.
 	if !req.ReadOnly || c.Disposable || !r.rootWritesDenied(c) {
@@ -394,7 +399,10 @@ func (p *preparedContext) reprepareSharedCheckout(ctx context.Context, r *Runtim
 		}
 		p.c.Root = checkout.Path
 		if p.c.Scratch == "" {
-			scratchDir, err := r.readOnlyCheckoutScratch(p.c.Root, p.c.ID)
+			referenced, err := r.referencedScratches(ctx)
+			if err == nil {
+				p.c.Scratch, err = r.readOnlyCheckoutScratch(p.c.Root, p.c.ID, referenced)
+			}
 			if err != nil {
 				if createdCheckout != nil {
 					cleanupCtx, cancel := context.WithTimeout(r.config.Parent.Context(), 2*time.Minute)
@@ -408,7 +416,6 @@ func (p *preparedContext) reprepareSharedCheckout(ctx context.Context, r *Runtim
 				}
 				return err
 			}
-			p.c.Scratch = scratchDir
 		}
 		checkout.Scratch = p.c.Scratch
 		p.c.Checkout = &checkout
@@ -444,7 +451,7 @@ func findReusableReadOnlyCheckout(s *State, dir string, snapshot worktree.Snapsh
 		if !isReusableReadOnlyContextWithSuffix(suffix, other) {
 			return true
 		}
-		if !checkoutOwnedOnDisk(*other.Checkout) {
+		if !worktree.CheckoutOnDisk(*other.Checkout) {
 			return false
 		}
 		best = other.Checkout
@@ -476,18 +483,6 @@ func hasActiveCheckoutHolder(s *State, dir, checkoutID, checkoutPath string) boo
 	return found
 }
 
-func checkoutOwnedOnDisk(c worktree.Checkout) bool {
-	if c.ID == "" || c.Path == "" {
-		return false
-	}
-	owner, err := os.ReadFile(filepath.Join(filepath.Dir(c.Path), "owner"))
-	if err != nil || string(owner) != c.ID {
-		return false
-	}
-	_, err = os.Lstat(c.Path)
-	return err == nil
-}
-
 // runtimeDirectory resolves the runtime directory, creating it, so scratch
 // paths match the resolved forms policies compare against.
 func (r *Runtime) runtimeDirectory() (string, error) {
@@ -509,18 +504,56 @@ func (r *Runtime) runtimeDirectory() (string, error) {
 	return resolved, nil
 }
 
-func liveScratchSlot(dir string, n int) string {
-	return filepath.Join(dir, fmt.Sprintf("live-%04d", n))
+// scratchPrefixes are the lengths of context-ID prefix a context's live or
+// read-only scratch is named for, shortest first. The scratch is its member's
+// $TMPDIR, so the name stays short enough to leave sockaddr_un room for
+// ordinary socket paths; a longer prefix steps in only while a shorter name is
+// held or still referenced by a record.
+var scratchPrefixes = []int{8, 16, 32}
+
+func liveScratchOwner(dir, idPrefix string) string {
+	return filepath.Join(dir, "live-"+idPrefix)
 }
 
-func readOnlyScratchSlot(dir, contextID string) string {
-	return filepath.Join(dir, "ro-"+contextID)
+func readOnlyScratchOwner(dir, idPrefix string) string {
+	return filepath.Join(dir, "ro-"+idPrefix)
 }
 
-func isHexID(s string) bool {
-	if len(s) != 32 {
-		return false
+// reserveContextScratch reserves the scratch of context id named kind plus
+// the shortest ID prefix whose name no record in referenced still points at
+// and no holder has. A record keeps its name out of reuse even after its
+// scratch is gone, so re-running that record's release can never reach a
+// later context's scratch.
+func reserveContextScratch(dir, kind, id string, referenced map[string]bool) (string, error) {
+	for _, n := range scratchPrefixes {
+		owner := filepath.Join(dir, kind+id[:n])
+		if referenced[filepath.Base(scratch.DirFor(owner))] {
+			continue
+		}
+		claimed, err := scratch.Reserve(owner)
+		if !errors.Is(err, fs.ErrExist) {
+			return claimed, err
+		}
 	}
+	return "", fmt.Errorf("%sscratch for context %s is already held", kind, id)
+}
+
+// referencedScratches names every scratch a context record points at.
+func (r *Runtime) referencedScratches(ctx context.Context) (map[string]bool, error) {
+	referenced := map[string]bool{}
+	err := r.look(ctx, func(s *State) {
+		for _, c := range s.Contexts {
+			if c.Scratch != "" {
+				referenced[filepath.Base(c.Scratch)] = true
+			}
+		}
+	})
+	return referenced, err
+}
+
+func isHexID(s string) bool { return len(s) == 32 && isHex(s) }
+
+func isHex(s string) bool {
 	for i := range len(s) {
 		c := s[i]
 		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
@@ -530,32 +563,51 @@ func isHexID(s string) bool {
 	return true
 }
 
-func isCanonicalLiveSlot(logical string) bool {
+// isScratchIDPrefix reports whether a scratch name's tail is a context-ID
+// prefix, rather than a legacy live-NNNN index.
+func isScratchIDPrefix(s string) bool {
+	return slices.Contains(scratchPrefixes, len(s)) && isHex(s)
+}
+
+func isCanonicalLiveScratch(logical string) bool {
 	if !strings.HasPrefix(logical, "live-") {
 		return false
 	}
 	rest := strings.TrimPrefix(logical, "live-")
+	if isScratchIDPrefix(rest) {
+		return true
+	}
 	n, err := strconv.Atoi(rest)
 	return err == nil && n >= 0 && logical == fmt.Sprintf("live-%04d", n)
 }
 
-func isCanonicalROSlot(logical string) bool {
+func isCanonicalROScratch(logical string) bool {
 	if !strings.HasPrefix(logical, "ro-") {
 		return false
 	}
-	return isHexID(strings.TrimPrefix(logical, "ro-"))
+	return isScratchIDPrefix(strings.TrimPrefix(logical, "ro-"))
+}
+
+// readOnlyScratchLogical is the owner name of c's read-only scratch, cut
+// from c's own ID, or "" when c.Scratch is not one.
+func readOnlyScratchLogical(suffix string, c *ExecutionContext) string {
+	if c == nil || c.Scratch == "" || !isHexID(c.ID) {
+		return ""
+	}
+	logical, ok := strings.CutSuffix(filepath.Base(c.Scratch), suffix)
+	if !ok || !isCanonicalROScratch(logical) || !strings.HasPrefix(c.ID, strings.TrimPrefix(logical, "ro-")) {
+		return ""
+	}
+	return logical
 }
 
 func isReadOnlyContextScratchWithSuffix(suffix string, c *ExecutionContext) bool {
-	if c == nil || c.Scratch == "" || !isHexID(c.ID) {
-		return false
-	}
-	return filepath.Base(c.Scratch) == "ro-"+c.ID+suffix
+	return readOnlyScratchLogical(suffix, c) != ""
 }
 
 // readOnlyCheckoutScratch claims a unique private scratch directory for a
-// read-only context sharing a Git snapshot checkout. No fixed slot cap applies.
-func (r *Runtime) readOnlyCheckoutScratch(root, id string) (string, error) {
+// read-only context sharing a Git snapshot checkout. No fixed cap applies.
+func (r *Runtime) readOnlyCheckoutScratch(root, id string, referenced map[string]bool) (string, error) {
 	dir, err := r.runtimeDirectory()
 	if err != nil {
 		return "", err
@@ -566,19 +618,73 @@ func (r *Runtime) readOnlyCheckoutScratch(root, id string) (string, error) {
 	if !isHexID(id) {
 		return "", fmt.Errorf("invalid execution context id for scratch: %q", id)
 	}
-	return scratch.Reserve(readOnlyScratchSlot(dir, id))
+	return reserveContextScratch(dir, "ro-", id, referenced)
+}
+
+// countLiveScratches counts active live-tree scratch directories belonging to
+// this runtime directory in every private scratch root, since a release
+// searches them all: a scratch kept in a former root still holds capacity.
+func countLiveScratches(dir string) (int, error) {
+	suffix := runtimeScratchSuffix(dir)
+	seen := map[string]bool{}
+	count := 0
+	for _, root := range scratch.PrivateRoots() {
+		entries, err := os.ReadDir(root)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return 0, err
+		}
+		for _, entry := range entries {
+			base := strings.TrimSuffix(entry.Name(), ".owner")
+			if seen[base] || !strings.HasSuffix(base, suffix) {
+				continue
+			}
+			logical := strings.TrimSuffix(base, suffix)
+			if !isCanonicalLiveScratch(logical) {
+				continue
+			}
+			path := filepath.Join(root, base)
+			if info, err := os.Lstat(path); err != nil || !info.IsDir() {
+				continue
+			}
+			expectedOwner := filepath.Join(dir, logical)
+			if ownerBytes, err := os.ReadFile(path + ".owner"); err == nil && string(ownerBytes) != expectedOwner {
+				continue
+			}
+			seen[base] = true
+			count++
+		}
+	}
+	return count, nil
+}
+
+// lockLiveScratches holds the runtime directory's live-scratch lock, which
+// arbitrates the cap with every runtime sharing the directory. Where file
+// locks are unsupported only liveScratchMu serializes claims.
+func lockLiveScratches(dir string) (func(), error) {
+	f, err := os.OpenFile(filepath.Join(dir, "live-scratch.lock"), os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		return nil, err
+	}
+	if err := filelock.Lock(f); err != nil && !errors.Is(err, filelock.ErrUnsupported) {
+		f.Close()
+		return nil, err
+	}
+	return func() { f.Close() }, nil
 }
 
 // liveScratch claims the private scratch directory of a context observing a
-// live tree: a free reserved slot in the runtime scratch root, which
+// live tree: a unique per-context directory in the runtime scratch root, which
 // is outside both the observed root and the private home, so the member's own
 // sandbox can grant it while siblings deny it. When the scratch root would
 // fall inside the observed tree (polly run from the directory that holds it),
 // a scratch there would be inside the read-only island, so the context gets
 // none and keeps denying every write. When MaxWorktrees > 0, that explicit cap
-// bounds live slots; when MaxWorktrees == 0, live slots grow dynamically
-// without an artificial 512-slot ceiling.
-func (r *Runtime) liveScratch(root, id string) (string, error) {
+// bounds live scratches; when MaxWorktrees == 0, live scratches grow without
+// an artificial cap.
+func (r *Runtime) liveScratch(root, id string, referenced map[string]bool) (string, error) {
 	dir, err := r.runtimeDirectory()
 	if err != nil {
 		return "", err
@@ -586,41 +692,32 @@ func (r *Runtime) liveScratch(root, id string) (string, error) {
 	if sandbox.PathWithin(scratch.Root(), root) {
 		return "", nil
 	}
-	if r.config.MaxWorktrees > 0 {
-		// Start after the last slot claimed: the ones before it are usually
-		// still taken, and trying each costs a system call. The search wraps, so
-		// a released slot is found again.
-		count := r.config.MaxWorktrees
-		start := int(r.scratchNext.Load()) % count
-		for n := range count {
-			at := (start + n) % count
-			claimed, err := scratch.Reserve(liveScratchSlot(dir, at))
-			if err == nil {
-				r.scratchNext.Store(int64(at + 1))
-				return claimed, nil
-			}
-			if !errors.Is(err, fs.ErrExist) {
-				return "", err
-			}
-		}
-		return "", errors.New("scratch capacity exhausted; clean up unused contexts")
+	if !isHexID(id) {
+		return "", fmt.Errorf("invalid execution context id for scratch: %q", id)
 	}
-	for {
-		at := int(r.scratchNext.Add(1) - 1)
-		claimed, err := scratch.Reserve(liveScratchSlot(dir, at))
-		if err == nil {
-			return claimed, nil
-		}
-		if !errors.Is(err, fs.ErrExist) {
+	if r.config.MaxWorktrees > 0 {
+		r.liveScratchMu.Lock()
+		defer r.liveScratchMu.Unlock()
+		unlock, err := lockLiveScratches(dir)
+		if err != nil {
 			return "", err
 		}
+		defer unlock()
+		count, err := countLiveScratches(dir)
+		if err != nil {
+			return "", err
+		}
+		if count >= r.config.MaxWorktrees {
+			return "", errors.New("scratch capacity exhausted; clean up unused contexts")
+		}
 	}
+	return reserveContextScratch(dir, "live-", id, referenced)
 }
 
 // pruneLiveScratch removes per-context scratch directories (live-tree and
 // shared read-only checkout scratches) no record references, such as those a
-// crashed run left behind. Exclusive checkout slot scratches follow their
-// slots instead.
+// crashed run left behind. Exclusive checkout scratches follow their checkouts
+// instead.
 func (r *Runtime) pruneLiveScratch(live map[string]bool) {
 	dir, err := r.runtimeDirectory()
 	if err != nil {
@@ -638,20 +735,20 @@ func (r *Runtime) pruneLiveScratch(live map[string]bool) {
 			}
 			seen[base] = true
 			logical := strings.TrimSuffix(base, suffix)
-			if !isCanonicalLiveSlot(logical) && !isCanonicalROSlot(logical) {
+			if !isCanonicalLiveScratch(logical) && !isCanonicalROScratch(logical) {
 				continue
 			}
 			path := filepath.Join(root, base)
 			if live[path] {
 				continue
 			}
-			expectedSlot := filepath.Join(dir, logical)
+			expectedOwner := filepath.Join(dir, logical)
 			ownerBytes, ownerErr := os.ReadFile(path + ".owner")
 			if ownerErr == nil {
-				if string(ownerBytes) != expectedSlot {
+				if string(ownerBytes) != expectedOwner {
 					continue
 				}
-				_ = scratch.ReleaseOwned(path, expectedSlot)
+				_ = scratch.ReleaseOwned(path, expectedOwner)
 			} else if errors.Is(ownerErr, os.ErrNotExist) {
 				_ = scratch.Release(path)
 			}

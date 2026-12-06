@@ -312,7 +312,7 @@ type ExecutionContext struct {
 	// of a copy whose contents they chose to lose.
 	Disposable bool               `json:"disposable,omitempty"`
 	Checkout   *worktree.Checkout `json:"checkout,omitempty"`
-	// Scratch is the member's private writable directory: the slot's scratch
+	// Scratch is the member's private writable directory: the checkout's scratch
 	// for checkouts, a runtime-directory entry for live trees. Empty on records
 	// written before scratch directories existed; those keep denying all writes.
 	Scratch string `json:"scratch,omitempty"`

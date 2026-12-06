@@ -454,9 +454,18 @@ func TestRefreshFilesystemFailures(t *testing.T) {
 			case "capture":
 				writeRefreshFile(t, r.config.Root, ".gitattributes", "* filter=untrusted\n")
 			case "allocation":
-				manager.Slots = nil
+				base, err := manager.Capture(ctx, r.config.Root)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := manager.Create(ctx, base); err != nil {
+					t.Fatal(err)
+				}
+				manager.MaxWorktrees = 1
 			case "release":
-				writeRefreshFile(t, filepath.Dir(c.Root), "owner", "different-owner")
+				if err := os.Remove(filepath.Join(manager.Directory, c.Checkout.ID+".json")); err != nil {
+					t.Fatal(err)
+				}
 			}
 			if _, err := r.followupTask(ctx, a.Session, "refresh", "filesystem", true); err == nil {
 				t.Fatal("filesystem failure ignored")

@@ -340,9 +340,13 @@ func TestContextCreationSaveFailureDoesNotLeakCheckout(t *testing.T) {
 	if _, err := r.makeContext(ctx, r.ID, AgentRequest{ReadOnly: true}); err == nil {
 		t.Fatal("injected creation failure succeeded")
 	}
-	for _, slot := range manager.Slots {
-		if _, err := os.Stat(filepath.Join(slot, "owner")); !os.IsNotExist(err) {
-			t.Fatalf("failed creation leaked a slot: %s %v", slot, err)
+	entries, err := os.ReadDir(manager.Directory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		if entry.IsDir() {
+			t.Fatalf("failed creation leaked a checkout dir: %s", entry.Name())
 		}
 	}
 	if n, err := r.releaseWorkspaces(ctx); err != nil || n != 0 {
