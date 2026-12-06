@@ -147,7 +147,7 @@ func (d *askDialog) rowLabel(i int) string {
 	return d.req.Options[i].Label
 }
 
-func (d *askDialog) readOnly() bool { return d.rowCount() == 0 }
+func (d *askDialog) readOnly() bool { return d.req.ReadOnly }
 
 // text renders the question as the panel that rises from the status bar: a
 // title row carrying the key hints, the Markdown body, the choices, and the

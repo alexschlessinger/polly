@@ -101,6 +101,7 @@ func planViewRequest(path, text string) askRequest {
 		Header:      filepath.Base(path),
 		Question:    text,
 		MaxBodyRows: -1,
+		ReadOnly:    true,
 	}
 }
 

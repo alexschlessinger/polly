@@ -90,6 +90,8 @@ type askRequest struct {
 	// OtherLabel and OtherPlaceholder customize the free-text row.
 	OtherLabel       string
 	OtherPlaceholder string
+	// ReadOnly renders only the scrollable Markdown body without choices.
+	ReadOnly bool
 }
 
 // askAnswer is how a question ended. Index is the chosen option's position,

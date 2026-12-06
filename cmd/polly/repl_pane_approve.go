@@ -225,7 +225,7 @@ func (r *managedREPL) hasUnhostedAsk() bool {
 // another dialog. Caller holds m.mu.
 func modelQuestion(m *replModel) *askDialog {
 	for _, modal := range []*replModal{m.modal, m.pendingModal} {
-		if modal != nil && modal.ask != nil && !modal.ask.answered && modal.ask.rowCount() > 0 {
+		if modal != nil && modal.ask != nil && !modal.ask.answered && !modal.ask.readOnly() {
 			return modal.ask
 		}
 	}

@@ -16,7 +16,7 @@ func registerPlanCommands(r *replCommandRegistry) {
 	r.register(replCommand{
 		name:    "/plan",
 		usage:   "/plan [goal | review | accept | grill | edit | view | exit]",
-		summary: "toggle plan mode, or draft, review, grill, and implement a plan",
+		summary: "toggle plan mode, or draft, review, and grill a plan",
 		// Dispatch immediately to refuse unsafe transitions, never queue them.
 		busySafe: true,
 		run:      replPlanCommand,
