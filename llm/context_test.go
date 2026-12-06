@@ -287,7 +287,7 @@ func TestValidateImageProjectionEnforcesAggregateImageCaps(t *testing.T) {
 			ref := artifacts.Ref{ID: fmt.Sprintf("img-%03d", i), Kind: artifacts.KindImage, MIMEType: "image/png", Bytes: 10}
 			parts = append(parts, messages.ContentPart{Type: "image_artifact", Artifact: &ref})
 		}
-		err := ValidateImageProjection([]messages.ChatMessage{{Role: messages.MessageRoleUser, Parts: parts}})
+		err := validateImageProjection([]messages.ChatMessage{{Role: messages.MessageRoleUser, Parts: parts}})
 		if err == nil || !strings.Contains(err.Error(), "portable maximum") {
 			t.Fatalf("error = %v, want request image cap", err)
 		}
@@ -298,13 +298,13 @@ func TestValidateImageProjectionEnforcesAggregateImageCaps(t *testing.T) {
 			ref := artifacts.Ref{ID: fmt.Sprintf("big-%d", i), Kind: artifacts.KindImage, MIMEType: "image/png", Bytes: 8 << 20}
 			parts = append(parts, messages.ContentPart{Type: "image_artifact", Artifact: &ref})
 		}
-		err := ValidateImageProjection([]messages.ChatMessage{{Role: messages.MessageRoleUser, Parts: parts}})
+		err := validateImageProjection([]messages.ChatMessage{{Role: messages.MessageRoleUser, Parts: parts}})
 		if err == nil || !strings.Contains(err.Error(), "portable limit") {
 			t.Fatalf("error = %v, want encoded byte cap", err)
 		}
 	})
 	t.Run("unresolvable reference without a store", func(t *testing.T) {
-		err := ValidateImageProjection([]messages.ChatMessage{{Role: messages.MessageRoleUser, Content: "explain [image #4]"}})
+		err := validateImageProjection([]messages.ChatMessage{{Role: messages.MessageRoleUser, Content: "explain [image #4]"}})
 		if err == nil || !strings.Contains(err.Error(), "not available") {
 			t.Fatalf("error = %v, want unavailable image reference", err)
 		}

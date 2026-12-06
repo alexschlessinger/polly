@@ -69,16 +69,6 @@ func Unlock(f *os.File) error {
 // LockContext acquires an exclusive lock on f, polling until the lock is
 // acquired or ctx is canceled.
 func LockContext(ctx context.Context, f *os.File) error {
-	return lockContext(ctx, f, TryLock)
-}
-
-// RLockContext acquires a shared lock on f, polling until the lock is acquired
-// or ctx is canceled.
-func RLockContext(ctx context.Context, f *os.File) error {
-	return lockContext(ctx, f, TryRLock)
-}
-
-func lockContext(ctx context.Context, f *os.File, try func(*os.File) error) error {
 	if f == nil {
 		return os.ErrInvalid
 	}
@@ -86,7 +76,7 @@ func lockContext(ctx context.Context, f *os.File, try func(*os.File) error) erro
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		err := try(f)
+		err := TryLock(f)
 		if err == nil {
 			return nil
 		}

@@ -113,7 +113,7 @@ func TestUserStopPrecedesParentRecoveryAndSurvivesRestore(t *testing.T) {
 	model := modelFunc(func(ctx context.Context, _ *llm.CompletionRequest) messages.ChatMessage {
 		if calls.Add(1) == 1 {
 			<-ctx.Done()
-			_, err := r.FollowupTask(context.Background(), member, "resume now", "parent-recovery")
+			_, err := r.followup(context.Background(), member, "resume now", "parent-recovery")
 			recovery <- err
 		}
 		return answer("done")
@@ -229,7 +229,7 @@ func TestNonUserCancellationsRemainResumableByParent(t *testing.T) {
 					t.Fatalf("manual-recovery fixture did not exhaust into a pause: calls=%d execution=%+v", calls.Load(), e)
 				}
 			}
-			if _, err := r.FollowupTask(ctx, result.Session, "continue after cancellation", "recover"); err != nil {
+			if _, err := r.followup(ctx, result.Session, "continue after cancellation", "recover"); err != nil {
 				t.Fatal(err)
 			}
 			awaitIdle(t, r, ctx)

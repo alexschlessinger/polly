@@ -32,10 +32,9 @@ const (
 	parentPublicationPreamble = swarmpub.ParentPreamble
 )
 
-func publicationKind(p *Publication) string      { return swarmpub.Kind(p) }
-func publicationScope(p *Publication) string     { return swarmpub.Scope(p) }
-func publicationPreamble(parent bool) string     { return swarmpub.Preamble(parent) }
-func activePublications(s *State) []*Publication { return swarmpub.Active(s) }
+func publicationKind(p *Publication) string  { return swarmpub.Kind(p) }
+func publicationScope(p *Publication) string { return swarmpub.Scope(p) }
+func publicationPreamble(parent bool) string { return swarmpub.Preamble(parent) }
 func currentPublications(s *State) []*Publication {
 	return swarmpub.Current(s)
 }

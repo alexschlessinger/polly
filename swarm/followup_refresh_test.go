@@ -428,7 +428,7 @@ func TestFollowupDoesNotClaimTerminalExecutionWillSteer(t *testing.T) {
 		t.Fatal(err)
 	}
 	<-finished
-	_, err = r.FollowupTask(ctx, i.member, "inspect again", "finishing")
+	_, err = r.followup(ctx, i.member, "inspect again", "finishing")
 	close(release)
 	if err == nil || !strings.Contains(err.Error(), "finishing") {
 		t.Fatalf("issued a false steering receipt: %v", err)

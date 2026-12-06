@@ -182,7 +182,7 @@ func TestRetryPauseCheckpointSurvivesMissingFinish(t *testing.T) {
 	if !errors.Is(receiptErr, subagent.ErrRetryPaused) || receipt.Execution != executionID || receipt.Session != result.Session || receipt.Value != "partial finding" || calls.Load() != 2 {
 		t.Fatalf("idempotent call lost saved pause or restarted: %+v %v", receipt, receiptErr)
 	}
-	if _, err := r.FollowupTask(ctx, result.Session, "continue explicitly", "resume"); err != nil {
+	if _, err := r.followup(ctx, result.Session, "continue explicitly", "resume"); err != nil {
 		t.Fatal(err)
 	}
 	s = waitIterationMember(t, ctx, r, result.Session)
@@ -242,7 +242,7 @@ func TestRetryPauseStopAfterCheckpointClearsRecoveryAuthority(t *testing.T) {
 	if e := s.Executions[i.id]; e.RetryPause != nil || s.Members[i.member].Control != MemberControlStopped || errors.Is(i.err, subagent.ErrRetryPaused) {
 		t.Fatalf("stop retained retry authority: %+v %v", e, i.err)
 	}
-	if _, err := r.FollowupTask(ctx, i.member, "continue", "unauthorized"); err == nil || !strings.Contains(err.Error(), "stopped by the user") {
+	if _, err := r.followup(ctx, i.member, "continue", "unauthorized"); err == nil || !strings.Contains(err.Error(), "stopped by the user") {
 		t.Fatalf("parent resumed user-stopped work: %v", err)
 	}
 	r.wakeIdleMember(i.member)

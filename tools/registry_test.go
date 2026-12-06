@@ -110,17 +110,17 @@ func TestSetToolLockedClosesOrphanedClient(t *testing.T) {
 	registry.setToolLocked("srv__b", &testTool{name: "srv__b"}, first)
 	// Replacing one of two tools keeps the shared client alive.
 	registry.setToolLocked("srv__a", &testTool{name: "srv__a"}, second)
-	if first.Closed() {
+	if first.isClosed() {
 		t.Fatal("client closed while another tool still used it")
 	}
 	// Replacing the last tool that used it closes it.
 	retired := registry.setToolLocked("srv__b", &testTool{name: "srv__b"}, nil)
 	registry.mu.Unlock()
 	closeMCPClients([]*MCPClient{retired})
-	if !first.Closed() {
+	if !first.isClosed() {
 		t.Fatal("orphaned client was not closed")
 	}
-	if second.Closed() {
+	if second.isClosed() {
 		t.Fatal("live client was closed")
 	}
 	if _, ok := registry.toolClients["srv__b"]; ok {
@@ -136,7 +136,7 @@ func TestSetToolLockedKeepsPendingClientAlive(t *testing.T) {
 	registry.pendingToolClients["srv__c"] = client
 	registry.setToolLocked("srv__a", &testTool{name: "srv__a"}, nil)
 	registry.mu.Unlock()
-	if client.Closed() {
+	if client.isClosed() {
 		t.Fatal("client referenced by a pending tool was closed")
 	}
 }
@@ -151,7 +151,7 @@ func TestDropServerToolsLockedClosesPreviousClient(t *testing.T) {
 	retired := registry.dropServerToolsLocked("/cfg.json#srv")
 	registry.mu.Unlock()
 	closeMCPClients(retired)
-	if !old.Closed() {
+	if !old.isClosed() {
 		t.Fatal("previous server client was not closed")
 	}
 	if len(registry.tools) != 0 || len(registry.toolClients) != 0 || len(registry.serverTools) != 0 {
@@ -161,7 +161,7 @@ func TestDropServerToolsLockedClosesPreviousClient(t *testing.T) {
 
 func TestMCPClientCloseIsIdempotent(t *testing.T) {
 	client := &MCPClient{}
-	if client.Closed() {
+	if client.isClosed() {
 		t.Fatal("new client reports closed")
 	}
 	if err := client.Close(); err != nil {
@@ -170,7 +170,7 @@ func TestMCPClientCloseIsIdempotent(t *testing.T) {
 	if err := client.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if !client.Closed() {
+	if !client.isClosed() {
 		t.Fatal("client does not report closed")
 	}
 }

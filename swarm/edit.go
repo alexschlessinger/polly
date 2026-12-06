@@ -30,8 +30,6 @@ func ownIntegration(s *State, id string) *IntegrationCandidate {
 	return swarmstate.OwnIntegration(s, id)
 }
 func ownFollowup(s *State, id string) *FollowupCall    { return swarmstate.OwnFollowup(s, id) }
-func ownParent(s *State, id string) *ParentRecord      { return swarmstate.OwnParent(s, id) }
-func ownPublication(s *State, id string) *Publication  { return swarmstate.OwnPublication(s, id) }
 func ownWorkflow(s *State, id string) *workflow.Report { return swarmstate.OwnWorkflow(s, id) }
 func ownWorkflowHeader(s *State, id string) *workflow.Report {
 	return swarmstate.OwnWorkflowHeader(s, id)

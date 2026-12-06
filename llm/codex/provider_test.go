@@ -448,7 +448,7 @@ func TestUsageMetersLandInTheReply(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	usage, ok := UsageFrom(*reply)
+	usage, ok := usageFrom(*reply)
 	if !ok || usage.Plan != "pro" || usage.Primary.UsedPercent != 42.5 || usage.Primary.WindowMinutes != 300 || !usage.Primary.ResetAt.Equal(reset) || usage.Secondary.UsedPercent != 7 || usage.Secondary.WindowMinutes != 10080 || !usage.Secondary.ResetAt.IsZero() {
 		t.Fatalf("usage = %+v (%v) from %v", usage, ok, reply.Metadata)
 	}
@@ -457,10 +457,10 @@ func TestUsageMetersLandInTheReply(t *testing.T) {
 	if err := json.Unmarshal(raw, &loaded); err != nil {
 		t.Fatal(err)
 	}
-	if reloaded, ok := UsageFrom(loaded); !ok || reloaded != usage {
+	if reloaded, ok := usageFrom(loaded); !ok || reloaded != usage {
 		t.Fatalf("reloaded usage = %+v (%v)", reloaded, ok)
 	}
-	if _, ok := UsageFrom(messages.ChatMessage{}); ok {
+	if _, ok := usageFrom(messages.ChatMessage{}); ok {
 		t.Fatal("usage read from a reply without any")
 	}
 }

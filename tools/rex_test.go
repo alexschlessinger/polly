@@ -44,7 +44,7 @@ func TestRexToolsOptInAndSandboxFailClosed(t *testing.T) {
 	// Generic registry must not offer or install any Rex tools.
 	generic := NewToolRegistry(nil)
 	defer generic.Close()
-	for _, name := range RexToolNames {
+	for _, name := range rexToolNames {
 		if generic.HasNativeTool(name) {
 			t.Fatalf("generic registry unexpectedly offers %s", name)
 		}
@@ -53,7 +53,7 @@ func TestRexToolsOptInAndSandboxFailClosed(t *testing.T) {
 	// Native registry without sandbox or WithUnsafeNoSandbox fails closed.
 	strict := NewToolRegistry(nil, WithNativeTools())
 	defer strict.Close()
-	for _, name := range RexToolNames {
+	for _, name := range rexToolNames {
 		if !strict.HasNativeTool(name) {
 			t.Fatalf("native registry missing %s", name)
 		}
@@ -66,7 +66,7 @@ func TestRexToolsOptInAndSandboxFailClosed(t *testing.T) {
 	factory := mockSandboxFactory(&mockSandbox{})
 	sandboxed := NewToolRegistry(nil, WithNativeTools(), WithSandboxFactory(factory, sandbox.DefaultConfig()))
 	defer sandboxed.Close()
-	for _, name := range RexToolNames {
+	for _, name := range rexToolNames {
 		loaded, err := sandboxed.LoadToolAuto(name)
 		if err != nil {
 			t.Fatalf("LoadToolAuto(%s) with sandbox: %v", name, err)
@@ -240,7 +240,7 @@ func TestRexToolsRebuildOnSandboxPolicyChange(t *testing.T) {
 	reg := NewToolRegistry(nil, WithNativeTools(), WithSandboxFactory(factory, sandbox.Config{}))
 	defer reg.Close()
 
-	for _, name := range RexToolNames {
+	for _, name := range rexToolNames {
 		if _, err := reg.LoadToolAuto(name); err != nil {
 			t.Fatalf("LoadToolAuto(%s): %v", name, err)
 		}
@@ -253,7 +253,7 @@ func TestRexToolsRebuildOnSandboxPolicyChange(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SetSandboxLayer(add): %v", err)
 	}
-	for _, name := range RexToolNames {
+	for _, name := range rexToolNames {
 		if !slices.Contains(change.Rebuilt, name) {
 			t.Fatalf("expected %s in Rebuilt %v", name, change.Rebuilt)
 		}
@@ -272,7 +272,7 @@ func TestRexToolsRebuildOnSandboxPolicyChange(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SetSandboxLayer(remove): %v", err)
 	}
-	for _, name := range RexToolNames {
+	for _, name := range rexToolNames {
 		if !slices.Contains(change.Rebuilt, name) {
 			t.Fatalf("expected %s in Rebuilt on revoke: %v", name, change.Rebuilt)
 		}
@@ -288,7 +288,7 @@ func TestRexToolsRebuildOnSandboxPolicyChange(t *testing.T) {
 	if err != nil {
 		t.Fatalf("AppendBaseReadPaths: %v", err)
 	}
-	for _, name := range RexToolNames {
+	for _, name := range rexToolNames {
 		if !slices.Contains(change.Rebuilt, name) {
 			t.Fatalf("expected %s in Rebuilt after AppendBaseReadPaths: %v", name, change.Rebuilt)
 		}

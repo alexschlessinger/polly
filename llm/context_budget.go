@@ -92,11 +92,11 @@ func windowFit(provider string, window, maxTokens int) (budget, output int) {
 	return window - reserve, min(maxTokens, reserve)
 }
 
-// ClampContextBudget bounds a positive context budget by a discovered model
+// clampContextBudget bounds a positive context budget by a discovered model
 // window less the room its reply keeps (see ContextReserve). A zero or
 // negative budget means the user chose unlimited and is respected verbatim,
 // as is an unknown (non-positive) window.
-func ClampContextBudget(budget, window, maxTokens int) int {
+func clampContextBudget(budget, window, maxTokens int) int {
 	if budget <= 0 || window <= 0 {
 		return budget
 	}

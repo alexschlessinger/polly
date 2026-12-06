@@ -19,16 +19,16 @@ func TestReadOnlyBuiltinNamesOmitsRestoreArtifact(t *testing.T) {
 
 	agent := NewAgent(nil, reg, AgentConfig{
 		ArtifactStore: store,
-		Builtins:      ReadOnlyBuiltinNames(),
+		Builtins:      readOnlyBuiltinNames(),
 	})
 	defer agent.Close()
 
 	if _, ok := agent.ToolRegistry().Get(BuiltinRestoreArtifact); ok {
-		t.Fatal("ReadOnlyBuiltinNames installed restore_artifact")
+		t.Fatal("readOnlyBuiltinNames installed restore_artifact")
 	}
 	for _, want := range []string{BuiltinListArtifacts, BuiltinReadArtifact, BuiltinReadTranscript} {
 		if _, ok := agent.ToolRegistry().Get(want); !ok {
-			t.Fatalf("ReadOnlyBuiltinNames missing %s", want)
+			t.Fatalf("readOnlyBuiltinNames missing %s", want)
 		}
 	}
 }
@@ -50,7 +50,7 @@ func TestEstimateContextFloorMatchesAgentProjection(t *testing.T) {
 		withArtifacts bool
 		disableTools  bool
 	}{
-		{name: "read-only builtins with artifacts", builtins: ReadOnlyBuiltinNames(), withArtifacts: true},
+		{name: "read-only builtins with artifacts", builtins: readOnlyBuiltinNames(), withArtifacts: true},
 		{name: "no builtins with tools", builtins: []string{}, withArtifacts: false},
 		{name: "disabled tools", builtins: []string{}, withArtifacts: false, disableTools: true},
 	} {
@@ -266,8 +266,8 @@ func TestDisableToolsFlattensPriorToolBlocksAfterCompaction(t *testing.T) {
 	if len(history[1].ToolCalls) != 1 || history[2].Role != messages.MessageRoleTool || history[2].Metadata != nil {
 		t.Fatal("caller history was mutated")
 	}
-	if !slices.Equal(ReadOnlyBuiltinNames(), []string{BuiltinListArtifacts, BuiltinReadArtifact, BuiltinReadTranscript}) {
-		t.Fatalf("unexpected ReadOnlyBuiltinNames: %v", ReadOnlyBuiltinNames())
+	if !slices.Equal(readOnlyBuiltinNames(), []string{BuiltinListArtifacts, BuiltinReadArtifact, BuiltinReadTranscript}) {
+		t.Fatalf("unexpected readOnlyBuiltinNames: %v", readOnlyBuiltinNames())
 	}
 }
 

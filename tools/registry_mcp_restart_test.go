@@ -56,10 +56,10 @@ func TestRestartMCPServerKeepsItsNamespaceAndTools(t *testing.T) {
 				t.Fatalf("restarted tools = %v, loaded = %v, want %v", got, toolNames(registry.All()), tc.want)
 			}
 			fresh := registry.toolClients[tc.want[0]]
-			if fresh == nil || fresh == running || fresh.Closed() {
+			if fresh == nil || fresh == running || fresh.isClosed() {
 				t.Fatal("the restart did not swap in a new client")
 			}
-			if !running.Closed() || closed.Load() != closedBefore+1 {
+			if !running.isClosed() || closed.Load() != closedBefore+1 {
 				t.Fatal("the restart left the running server's session open")
 			}
 		})
@@ -77,7 +77,7 @@ func TestRestartMCPServerKeepsTheRunningServerWhenTheNewOneFails(t *testing.T) {
 	running := registry.toolClients["srv__alpha"]
 	kept := func(stage string) {
 		t.Helper()
-		if registry.toolClients["srv__alpha"] != running || running.Closed() || len(registry.All()) != 2 {
+		if registry.toolClients["srv__alpha"] != running || running.isClosed() || len(registry.All()) != 2 {
 			t.Fatalf("%s: the running server was replaced or closed", stage)
 		}
 	}
@@ -106,7 +106,7 @@ func TestRestartMCPServerKeepsTheRunningServerWhenTheNewOneFails(t *testing.T) {
 	if names := toolNames(registry.All()); !slices.Equal(names, []string{"srv__alpha"}) {
 		t.Fatalf("tools after a partial restart = %v, want only srv__alpha", names)
 	}
-	if !running.Closed() {
+	if !running.isClosed() {
 		t.Fatal("the partial restart left the old session open")
 	}
 }

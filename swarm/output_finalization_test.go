@@ -40,7 +40,7 @@ func TestOutputsSurviveProvisionalFinal(t *testing.T) {
 					if err := os.WriteFile(path, original, 0o600); err != nil {
 						t.Fatal(err)
 					}
-					if _, err := r.FollowupTask(ctx, "worker", "Check the output once more", "followup"); err != nil {
+					if _, err := r.followup(ctx, "worker", "Check the output once more", "followup"); err != nil {
 						t.Fatal(err)
 					}
 					return answer("provisional result")
@@ -175,7 +175,7 @@ func TestOutputsSurviveCommitFailure(t *testing.T) {
 					t.Fatal("failed pin exposed output")
 				}
 				admitParent(t, r)
-				if _, err := r.FollowupTask(ctx, "worker", "Retry the file handoff", ""); err != nil {
+				if _, err := r.followup(ctx, "worker", "Retry the file handoff", ""); err != nil {
 					t.Fatal(err)
 				}
 				awaitIdle(t, r, ctx)

@@ -341,7 +341,7 @@ func TestParseConfig(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			cfg, err := ParseConfig(json.RawMessage(tt.input))
+			cfg, err := parseConfig(json.RawMessage(tt.input))
 			if tt.wantErr {
 				if err == nil {
 					t.Fatalf("expected error for input %s, got config %+v", tt.input, cfg)
@@ -1209,9 +1209,9 @@ func TestEffectiveUnixSocketGrants(t *testing.T) {
 }
 
 func TestParseConfigPassEnvAndAllowUnixSockets(t *testing.T) {
-	cfg, err := ParseConfig(json.RawMessage(`{"passEnv":["SSH_AUTH_SOCK"],"allowUnixSockets":["/tmp/agent.sock"]}`))
+	cfg, err := parseConfig(json.RawMessage(`{"passEnv":["SSH_AUTH_SOCK"],"allowUnixSockets":["/tmp/agent.sock"]}`))
 	if err != nil {
-		t.Fatalf("ParseConfig() error = %v", err)
+		t.Fatalf("parseConfig() error = %v", err)
 	}
 	if cfg == nil || len(cfg.PassEnv) != 1 || cfg.PassEnv[0] != "SSH_AUTH_SOCK" {
 		t.Fatalf("PassEnv = %+v, want [SSH_AUTH_SOCK]", cfg)
@@ -1271,9 +1271,9 @@ func TestAllDeniedPathsIncludesUserDenyPaths(t *testing.T) {
 }
 
 func TestParseConfigDenyPaths(t *testing.T) {
-	cfg, err := ParseConfig([]byte(`{"denyPaths":["~/secrets","/var/private"]}`))
+	cfg, err := parseConfig([]byte(`{"denyPaths":["~/secrets","/var/private"]}`))
 	if err != nil {
-		t.Fatalf("ParseConfig error = %v", err)
+		t.Fatalf("parseConfig error = %v", err)
 	}
 	if len(cfg.DenyPaths) != 2 {
 		t.Fatalf("DenyPaths = %v, want 2 entries", cfg.DenyPaths)

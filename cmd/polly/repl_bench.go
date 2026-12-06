@@ -483,10 +483,6 @@ func (b *benchRun) notifyIdle() {
 	b.idleMu.Unlock()
 }
 
-func (b *benchRun) isStopped() bool {
-	return b.stoppedFlag.Load()
-}
-
 func (b *benchRun) stop() {
 	b.stopOnce.Do(func() {
 		b.stoppedFlag.Store(true)

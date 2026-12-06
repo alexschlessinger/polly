@@ -81,10 +81,10 @@ func pendingFollowup(s *State, memberID string) bool {
 	return false
 }
 
-// FollowupTask steers an active execution or explicitly starts an idle member.
+// followup steers an active execution or explicitly starts an idle member.
 // The start intent and the message share a durable receipt, but reading it
 // cannot consume either. Only an input checkpoint marks the receipt delivered.
-func (r *Runtime) FollowupTask(ctx context.Context, target, message, callID string) (*Mail, error) {
+func (r *Runtime) followup(ctx context.Context, target, message, callID string) (*Mail, error) {
 	return r.followupTask(ctx, target, message, callID, false)
 }
 

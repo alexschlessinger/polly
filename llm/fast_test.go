@@ -9,7 +9,7 @@ import (
 
 func TestFastModeReachesOnlyModelsWithATier(t *testing.T) {
 	for _, model := range []string{"codex/gpt-5.5", "openai/gpt-5.4"} {
-		if err := FastModeFor(model, ModelCapabilities{}); err != nil {
+		if err := fastModeFor(model, ModelCapabilities{}); err != nil {
 			t.Fatalf("%s: %v", model, err)
 		}
 	}
@@ -19,7 +19,7 @@ func TestFastModeReachesOnlyModelsWithATier(t *testing.T) {
 		"codex/gpt-reserve":           ruledOut,
 		"bare-model":                  {},
 	} {
-		err := FastModeFor(model, caps)
+		err := fastModeFor(model, caps)
 		want := "fast mode is not available for " + model
 		if model == "anthropic/claude-sonnet-4-6" {
 			want = "fast mode is not available for anthropic/ models"

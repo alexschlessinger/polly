@@ -43,12 +43,12 @@ func TestExpandPathExpandsTilde(t *testing.T) {
 
 func TestResolveDirsDeduplicates(t *testing.T) {
 	dir := t.TempDir()
-	dirs, err := ResolveDirs([]string{dir, dir, dir})
+	dirs, err := resolveDirs([]string{dir, dir, dir}, discoveryOptions{})
 	if err != nil {
-		t.Fatalf("ResolveDirs() error = %v", err)
+		t.Fatalf("resolveDirs() error = %v", err)
 	}
 	if len(dirs) != 1 {
-		t.Fatalf("ResolveDirs() returned %d dirs, want 1", len(dirs))
+		t.Fatalf("resolveDirs() returned %d dirs, want 1", len(dirs))
 	}
 }
 
@@ -524,7 +524,7 @@ func TestResolveSkillContextUsesSandboxFactory(t *testing.T) {
 		gotCfg = cfg
 		return sb, nil
 	}
-	_, err := ResolveSkillContext(context.Background(), "https://github.com/example/repo", WithResolveSandbox(factory))
+	_, err := ResolveSkillContext(context.Background(), "https://github.com/example/repo", withResolveSandbox(factory))
 	if err == nil {
 		t.Fatal("expected stubbed false command to fail")
 	}

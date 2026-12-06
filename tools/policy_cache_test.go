@@ -260,7 +260,7 @@ func TestNativeToolSchemasAreCachedSingletons(t *testing.T) {
 	}
 
 	// Rex tools return distinct cached singletons for unsandboxed vs sandboxed.
-	for _, name := range RexToolNames {
+	for _, name := range rexToolNames {
 		plain := rexToolForSchemaTest(t, name, false)
 		if p1, p2 := plain.GetSchema(), plain.GetSchema(); p1 == nil || p1 != p2 {
 			t.Fatalf("%s unsandboxed GetSchema() not cached", name)

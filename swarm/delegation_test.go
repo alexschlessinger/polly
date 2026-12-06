@@ -196,7 +196,7 @@ func TestPendingFollowupSurvivesRuntimeRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	<-entered
-	if _, err := r.FollowupTask(ctx, "worker", "Durable follow-up evidence", "pending"); err != nil {
+	if _, err := r.followup(ctx, "worker", "Durable follow-up evidence", "pending"); err != nil {
 		t.Fatal(err)
 	}
 	if err := r.Close(); err != nil {
@@ -235,7 +235,7 @@ func TestPendingFollowupSurvivesRuntimeRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer recovered.Close()
-	if _, err := recovered.FollowupTask(ctx, "worker", "Continue after restart", ""); err != nil {
+	if _, err := recovered.followup(ctx, "worker", "Continue after restart", ""); err != nil {
 		t.Fatal(err)
 	}
 	awaitIdle(t, recovered, ctx)
@@ -274,7 +274,7 @@ func TestConcurrentInterruptThenFollowupKeepsWork(t *testing.T) {
 		}
 	}
 	followed := make(chan error, 1)
-	go func() { _, err := r.FollowupTask(ctx, "worker", "Continue after interruption", ""); followed <- err }()
+	go func() { _, err := r.followup(ctx, "worker", "Continue after interruption", ""); followed <- err }()
 	close(release)
 	if err := <-interrupted; err != nil {
 		t.Fatal(err)
@@ -302,7 +302,7 @@ func TestInterruptDoesNotHoldLaunchLockWhileJoiningCallback(t *testing.T) {
 			<-ctx.Done()
 			// A host callback may request work while cancellation settles.
 			// It must not deadlock with the interrupt joining this invocation.
-			if _, err := r.FollowupTask(context.WithoutCancel(ctx), "worker", "Continue from the callback", ""); err != nil {
+			if _, err := r.followup(context.WithoutCancel(ctx), "worker", "Continue from the callback", ""); err != nil {
 				t.Error(err)
 			}
 		}
@@ -340,7 +340,7 @@ func TestFollowupHonorsWorkflowReservationAndUncertainApply(t *testing.T) {
 	r.mu.Lock()
 	r.workflowCancels["workflow"] = func(error) {}
 	r.mu.Unlock()
-	if _, err := r.FollowupTask(ctx, "worker", "steal", ""); err == nil {
+	if _, err := r.followup(ctx, "worker", "steal", ""); err == nil {
 		t.Fatal("workflow reservation bypassed")
 	}
 	if _, err := r.InterruptAgent(ctx, "worker"); err == nil {
@@ -355,7 +355,7 @@ func TestFollowupHonorsWorkflowReservationAndUncertainApply(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := r.FollowupTask(ctx, "worker", "continue", ""); err == nil || !strings.Contains(err.Error(), "reconcile") {
+	if _, err := r.followup(ctx, "worker", "continue", ""); err == nil || !strings.Contains(err.Error(), "reconcile") {
 		t.Fatalf("uncertain apply reopened: %v", err)
 	}
 }
@@ -440,7 +440,7 @@ func TestFollowupDuringFinalizationUsesSameExecution(t *testing.T) {
 			var calls atomic.Int32
 			model := modelFunc(func(ctx context.Context, req *llm.CompletionRequest) messages.ChatMessage {
 				if calls.Add(1) == 1 {
-					if _, err := r.FollowupTask(ctx, "cache_audit", "Also verify eviction", "steer"); err != nil {
+					if _, err := r.followup(ctx, "cache_audit", "Also verify eviction", "steer"); err != nil {
 						t.Error(err)
 					}
 				} else {
@@ -524,7 +524,7 @@ func TestFollowupDuringToolBatchAdmitsOnce(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())
 	}
-	if _, err := r.FollowupTask(ctx, i.member, "Check the race", ""); err != nil {
+	if _, err := r.followup(ctx, i.member, "Check the race", ""); err != nil {
 		t.Fatal(err)
 	}
 	close(release)
@@ -580,7 +580,7 @@ func TestInterruptPreservesAssignmentAndFencesLateFinal(t *testing.T) {
 			t.Fatalf("misleading interrupt notice: %s", mail.Text)
 		}
 	}
-	if _, err := r.FollowupTask(ctx, "worker", "Continue verification", ""); err != nil {
+	if _, err := r.followup(ctx, "worker", "Continue verification", ""); err != nil {
 		t.Fatal(err)
 	}
 	awaitIdle(t, r, ctx)
@@ -601,7 +601,7 @@ func TestFollowupCannotBypassIterationAllowance(t *testing.T) {
 	t.Parallel()
 	var r *Runtime
 	r = runtimeTest(t, modelFunc(func(ctx context.Context, _ *llm.CompletionRequest) messages.ChatMessage {
-		if _, err := r.FollowupTask(ctx, "worker", "One more check", "last-call"); err != nil {
+		if _, err := r.followup(ctx, "worker", "One more check", "last-call"); err != nil {
 			t.Error(err)
 		}
 		return answer("provisional")
@@ -613,7 +613,7 @@ func TestFollowupCannotBypassIterationAllowance(t *testing.T) {
 	if !llm.IsIterationLimit(err) {
 		t.Fatalf("limit bypassed: %v", err)
 	}
-	if _, err := r.FollowupTask(ctx, "worker", "Try again", ""); !llm.IsIterationLimit(err) {
+	if _, err := r.followup(ctx, "worker", "Try again", ""); !llm.IsIterationLimit(err) {
 		t.Fatalf("follow-up granted iterations: %v", err)
 	}
 	s, _ := r.State(ctx)

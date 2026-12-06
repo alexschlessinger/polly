@@ -107,7 +107,7 @@ func (item Item) String() string {
 
 // IsManaged reports whether the item is managed by automatic environment storage.
 func (item Item) IsManaged() bool {
-	return item.Automatic || item.Managed || strings.HasPrefix(item.Value, "@state/") || strings.HasPrefix(item.Value, "@config/")
+	return item.Automatic || item.Managed || strings.HasPrefix(item.Value, StateVar+"/") || strings.HasPrefix(item.Value, ConfigVar+"/")
 }
 
 // SameItem reports whether two items grant the same thing, so allowing one

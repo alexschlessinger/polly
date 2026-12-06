@@ -91,9 +91,9 @@ func (w Window) metadata() map[string]any {
 	return m
 }
 
-// UsageFrom reads the meters a reply recorded, whether it was just
+// usageFrom reads the meters a reply recorded, whether it was just
 // produced or reloaded from a session.
-func UsageFrom(msg messages.ChatMessage) (Usage, bool) {
+func usageFrom(msg messages.ChatMessage) (Usage, bool) {
 	provider, _ := msg.Metadata[MetadataKey].(map[string]any)
 	raw, _ := provider["usage"].(map[string]any)
 	if raw == nil {

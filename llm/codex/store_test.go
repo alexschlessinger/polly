@@ -19,7 +19,7 @@ import (
 func newTestStore(t *testing.T, issuer *fakeIssuer, opts ...StoreOption) *Store {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "auth.json")
-	return NewStore(path, append([]StoreOption{WithIssuer(issuer.URL), WithStoreHTTPClient(issuer.Client())}, opts...)...)
+	return NewStore(path, append([]StoreOption{withIssuer(issuer.URL), withStoreHTTPClient(issuer.Client())}, opts...)...)
 }
 
 // sameAccount compares accounts by instant, not by time.Time internals.
@@ -132,7 +132,7 @@ func TestStoreDefersATransientRefreshFailure(t *testing.T) {
 func TestStoreNoticesAnotherProcessRotatingTheSignIn(t *testing.T) {
 	issuer := newFakeIssuer(t)
 	s1 := newTestStore(t, issuer)
-	s2 := NewStore(s1.Path(), WithIssuer(issuer.URL), WithStoreHTTPClient(issuer.Client()))
+	s2 := NewStore(s1.Path(), withIssuer(issuer.URL), withStoreHTTPClient(issuer.Client()))
 	ctx := context.Background()
 	first := issuer.tokens()
 	if _, err := s1.Save(first); err != nil {

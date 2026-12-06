@@ -40,11 +40,6 @@ func (r *ToolRegistry) RegisterPrivateMutation(tool Tool) {
 	}
 }
 
-// RegisterArtifactRestore is retained for callers installing restore_artifact.
-func (r *ToolRegistry) RegisterArtifactRestore(tool Tool) {
-	r.RegisterPrivateMutation(tool)
-}
-
 func (r *ToolRegistry) privateMutationAllowed(name string) bool {
 	r.mu.RLock()
 	defer r.mu.RUnlock()

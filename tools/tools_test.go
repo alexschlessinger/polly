@@ -16,7 +16,7 @@ import (
 func TestMCPClient(t *testing.T) {
 	configPath := mcpFixtureConfig(t)
 
-	client, err := NewUnsafeMCPClient(configPath)
+	client, err := newUnsafeMCPClient(configPath)
 	if err != nil {
 		t.Fatalf("Could not start MCP fixture: %v", err)
 	}
@@ -52,7 +52,7 @@ func TestMCPToolExecution(t *testing.T) {
 
 	configPath := mcpFixtureConfig(t)
 
-	client, err := NewUnsafeMCPClient(configPath)
+	client, err := newUnsafeMCPClient(configPath)
 	if err != nil {
 		t.Fatalf("Could not start MCP fixture: %v", err)
 	}
@@ -105,7 +105,7 @@ func TestMCPToolExecution(t *testing.T) {
 func TestMCPToolSchema(t *testing.T) {
 	configPath := mcpFixtureConfig(t)
 
-	client, err := NewUnsafeMCPClient(configPath)
+	client, err := newUnsafeMCPClient(configPath)
 	if err != nil {
 		t.Fatalf("Could not start MCP fixture: %v", err)
 	}
@@ -141,7 +141,7 @@ func TestMCPToolSchema(t *testing.T) {
 
 func TestMCPClientInvalidCommand(t *testing.T) {
 	// Test with a non-existent command
-	_, err := NewUnsafeMCPClient("this-command-does-not-exist")
+	_, err := newUnsafeMCPClient("this-command-does-not-exist")
 	if err == nil {
 		t.Error("Expected error for non-existent command")
 	}
@@ -149,14 +149,14 @@ func TestMCPClientInvalidCommand(t *testing.T) {
 
 func TestMCPClientEmptyCommand(t *testing.T) {
 	// Test with empty command
-	_, err := NewUnsafeMCPClient("")
+	_, err := newUnsafeMCPClient("")
 	if err == nil {
 		t.Error("Expected error for empty command")
 	}
 }
 
 func TestMCPToolEmptyArguments(t *testing.T) {
-	client, err := NewUnsafeMCPClient(mcpFixtureConfig(t))
+	client, err := newUnsafeMCPClient(mcpFixtureConfig(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -219,7 +219,7 @@ func TestNewShellTool(t *testing.T) {
 	dir := t.TempDir()
 	scriptPath := createTestScript(t, dir)
 
-	tool, err := NewUnsafeShellTool(scriptPath)
+	tool, err := newUnsafeShellTool(scriptPath)
 	if err != nil {
 		t.Fatalf("Failed to create shell tool: %v", err)
 	}
@@ -1315,7 +1315,7 @@ func TestSandboxState(t *testing.T) {
 	dir := t.TempDir()
 	shell, err := newShellTool(createTestScript(t, dir), nil)
 	if err != nil {
-		t.Fatalf("NewUnsafeShellTool error = %v", err)
+		t.Fatalf("newUnsafeShellTool error = %v", err)
 	}
 	sandboxedBash := newBashTool("").WithSandbox(&mockSandbox{})
 

@@ -162,19 +162,6 @@ func (c *Controller) Snapshot() Stats {
 	}
 }
 
-// ResetStats zeroes cumulative counters without resetting sequence state.
-func (c *Controller) ResetStats() {
-	c.requests.Store(0)
-	c.parentTurns.Store(0)
-	c.childTurns.Store(0)
-	c.compactions.Store(0)
-	c.toolCalls.Store(0)
-	c.reasoningChunks.Store(0)
-	c.contentChunks.Store(0)
-	c.inputTokens.Store(0)
-	c.outputTokensSum.Store(0)
-}
-
 func (c *Controller) waitStep(ctx context.Context, base time.Duration) error {
 	for c.paused.Load() {
 		if c.stopped.Load() {

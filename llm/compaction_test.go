@@ -866,7 +866,7 @@ func TestAgentKeepsWithinTheWindowARejectionStates(t *testing.T) {
 	if marker.ClearThrough != "read" {
 		t.Fatalf("marker = %+v, want the read result cleared", marker)
 	}
-	limit := ClampContextBudget(8_400, 8_400, 0)
+	limit := clampContextBudget(8_400, 8_400, 0)
 	if response.Projection.CountedTokens > limit {
 		t.Fatalf("resent request at %d tokens, over the stated window's %d", response.Projection.CountedTokens, limit)
 	}
@@ -907,7 +907,7 @@ func TestAgentCutsAnOutputReserveTheWindowCannotHold(t *testing.T) {
 	if response, err := agent.Run(context.Background(), req, cb); err != nil || response.Message.Content != "answer" {
 		t.Fatalf("run = %v, %+v", err, response)
 	}
-	budget := ClampContextBudget(32_768, 32_768, 64_000)
+	budget := clampContextBudget(32_768, 32_768, 64_000)
 	output := 32_768 - budget
 	if len(model.requests) != 2 || model.requests[1].MaxTokens != output || !strings.Contains(notes[len(notes)-1], fmt.Sprintf("output limited to %d tokens", output)) {
 		t.Fatalf("requests = %d, resent with %d output tokens; notes = %q", len(model.requests), model.requests[len(model.requests)-1].MaxTokens, notes)

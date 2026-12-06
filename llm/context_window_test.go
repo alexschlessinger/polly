@@ -33,8 +33,8 @@ func TestClampContextBudget(t *testing.T) {
 		{name: "small window keeps a quarter for the reply", budget: 256_000, window: 32_768, maxTokens: 32_000, want: 24_576},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := ClampContextBudget(tc.budget, tc.window, tc.maxTokens); got != tc.want {
-				t.Fatalf("ClampContextBudget(%d, %d, %d) = %d, want %d", tc.budget, tc.window, tc.maxTokens, got, tc.want)
+			if got := clampContextBudget(tc.budget, tc.window, tc.maxTokens); got != tc.want {
+				t.Fatalf("clampContextBudget(%d, %d, %d) = %d, want %d", tc.budget, tc.window, tc.maxTokens, got, tc.want)
 			}
 		})
 	}

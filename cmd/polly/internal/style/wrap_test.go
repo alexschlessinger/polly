@@ -261,7 +261,7 @@ func TestWrapCellRowsMatchesOwnedWrapping(t *testing.T) {
 		Styled("▎ ", "accent", "bold") + "ab界 cd éf",
 		Styled("│ ", "muted", "") + "  ab界cd éf  ",
 		Styled("▎ ", "accent", "bold"), Styled("│ ", "muted", ""),
-		Rail + "  " + Styled("1: ab界éfg  hij\n", "code", "") + RailBar,
+		Rail + "  " + Styled("1: ab界éfg  hij\n", "code", ""),
 		Rail + Styled("+a  b   c  d", "syn-add", ""),
 		Rail + Styled("    abcdefghijklmnopqrstuvwxyz", "syn-comment", ""),
 		Styled(string(ImageMarker(0)), "accent", "bold") + "\ncaption\n",

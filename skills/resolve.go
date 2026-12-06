@@ -88,12 +88,6 @@ func defaultDir(options discoveryOptions) (string, bool, error) {
 	return path, true, nil
 }
 
-// ResolveDirs expands, validates, and deduplicates skill directory paths.
-// If paths is empty, the default skill directory is used when present.
-func ResolveDirs(paths []string) ([]string, error) {
-	return resolveDirs(paths, discoveryOptions{})
-}
-
 func resolveDirs(paths []string, options discoveryOptions) ([]string, error) {
 	if len(paths) == 0 {
 		defaultDir, ok, err := defaultDir(options)
@@ -155,9 +149,9 @@ type resolveOptions struct {
 	sandboxFactory func(sandbox.Config) (sandbox.Sandbox, error)
 }
 
-// WithResolveSandbox runs remote git skill clones through the supplied sandbox
+// withResolveSandbox runs remote git skill clones through the supplied sandbox
 // factory instead of directly on the host.
-func WithResolveSandbox(factory func(sandbox.Config) (sandbox.Sandbox, error)) ResolveOption {
+func withResolveSandbox(factory func(sandbox.Config) (sandbox.Sandbox, error)) ResolveOption {
 	return func(o *resolveOptions) {
 		o.sandboxFactory = factory
 	}

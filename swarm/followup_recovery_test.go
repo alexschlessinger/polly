@@ -184,7 +184,7 @@ func TestOrdinaryFollowupLostSelectionReplyDisablesStartup(t *testing.T) {
 				admitParent(t, r)
 			}
 			setParent(r, &refreshStoreFault{CoordinationSession: r.parent, match: refreshTransition("selection"), after: func() error { return errors.New("lost selection reply") }})
-			if _, err := r.FollowupTask(ctx, i.member, "inspect again", "ordinary-failure"); err == nil {
+			if _, err := r.followup(ctx, i.member, "inspect again", "ordinary-failure"); err == nil {
 				t.Fatal("lost reply was not reported")
 			}
 			s, _ := r.read(ctx)
@@ -227,7 +227,7 @@ func TestRefreshUnconfirmedLaunchIsPaused(t *testing.T) {
 	if data, err := os.ReadFile(filepath.Join(c.Scratch, "saved-helper")); err != nil || string(data) != "keep me" {
 		t.Fatalf("unconfirmed launch lost its adopted scratch: %q, %v", data, err)
 	}
-	if _, err := r.FollowupTask(ctx, a.Session, "Resume the committed assignment", "resume"); err != nil {
+	if _, err := r.followup(ctx, a.Session, "Resume the committed assignment", "resume"); err != nil {
 		t.Fatal(err)
 	}
 	awaitIdle(t, r, ctx)
@@ -395,7 +395,7 @@ func TestRefreshRestartAfterLaunchUsesPausedRecovery(t *testing.T) {
 	if calls.Load() != 2 || len(s.Executions) != 2 || s.Executions[f.Execution].Status != "paused" || s.Tasks[f.Task].Status != "blocked" {
 		t.Fatal("restart or receipt replay launched a paused assignment")
 	}
-	if _, err := r.FollowupTask(ctx, a.Session, "Continue the interrupted assignment", "resume"); err != nil {
+	if _, err := r.followup(ctx, a.Session, "Continue the interrupted assignment", "resume"); err != nil {
 		t.Fatal(err)
 	}
 	awaitIdle(t, r, ctx)

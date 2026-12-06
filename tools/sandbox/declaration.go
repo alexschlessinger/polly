@@ -22,10 +22,10 @@ type Declaration struct {
 // DeclareConfig is the declaration of the overrides cfg.
 func DeclareConfig(cfg Config) Declaration { return Declaration{config: &cfg} }
 
-// ParseConfig parses a raw "sandbox" entry into its overrides: nil for an
+// parseConfig parses a raw "sandbox" entry into its overrides: nil for an
 // absent entry or an opt-out, an empty config for true, an error for an
 // unsupported value.
-func ParseConfig(raw json.RawMessage) (*Config, error) {
+func parseConfig(raw json.RawMessage) (*Config, error) {
 	config, _, err := parseDeclaration(raw)
 	return config, err
 }
@@ -33,7 +33,7 @@ func ParseConfig(raw json.RawMessage) (*Config, error) {
 // OptOut reports a declaration of false.
 func (d Declaration) OptOut() bool { return d.optOut }
 
-// Config returns the declared overrides as ParseConfig does.
+// Config returns the declared overrides as parseConfig does.
 func (d Declaration) Config() (*Config, error) { return d.config, d.err }
 
 // IsZero reports an absent declaration, which omitzero leaves out.

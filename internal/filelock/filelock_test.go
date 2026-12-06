@@ -25,13 +25,12 @@ func openLockFile(t *testing.T, path string) *os.File {
 func TestNilFile(t *testing.T) {
 	ctx := context.Background()
 	for name, err := range map[string]error{
-		"Lock":         Lock(nil),
-		"TryLock":      TryLock(nil),
-		"RLock":        RLock(nil),
-		"TryRLock":     TryRLock(nil),
-		"Unlock":       Unlock(nil),
-		"LockContext":  LockContext(ctx, nil),
-		"RLockContext": RLockContext(ctx, nil),
+		"Lock":        Lock(nil),
+		"TryLock":     TryLock(nil),
+		"RLock":       RLock(nil),
+		"TryRLock":    TryRLock(nil),
+		"Unlock":      Unlock(nil),
+		"LockContext": LockContext(ctx, nil),
 	} {
 		if !errors.Is(err, os.ErrInvalid) {
 			t.Fatalf("%s(nil) = %v, want os.ErrInvalid", name, err)
@@ -227,43 +226,6 @@ func TestLockContext(t *testing.T) {
 	}
 	if err := <-done; err != nil {
 		t.Fatalf("LockContext(f2) after unlock: %v", err)
-	}
-	if err := Unlock(f2); err != nil {
-		t.Fatalf("Unlock(f2): %v", err)
-	}
-}
-
-func TestRLockContext(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "rctx.lock")
-	f1 := openLockFile(t, path)
-	f2 := openLockFile(t, path)
-
-	if err := Lock(f1); err != nil {
-		if errors.Is(err, ErrUnsupported) {
-			t.Skip("file locking unsupported on this platform")
-		}
-		t.Fatalf("Lock(f1): %v", err)
-	}
-
-	shortCtx, cancel := context.WithTimeout(context.Background(), 60*time.Millisecond)
-	defer cancel()
-	if err := RLockContext(shortCtx, f2); !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("RLockContext(contended) = %v, want context.DeadlineExceeded", err)
-	}
-
-	waitCtx, waitCancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer waitCancel()
-	done := make(chan error, 1)
-	go func() {
-		done <- RLockContext(waitCtx, f2)
-	}()
-
-	time.Sleep(50 * time.Millisecond)
-	if err := Unlock(f1); err != nil {
-		t.Fatalf("Unlock(f1): %v", err)
-	}
-	if err := <-done; err != nil {
-		t.Fatalf("RLockContext(f2) after unlock: %v", err)
 	}
 	if err := Unlock(f2); err != nil {
 		t.Fatalf("Unlock(f2): %v", err)

@@ -351,7 +351,7 @@ func ServiceTierFor(model, baseURL string, c ModelCapabilities, tier string) err
 	return nil
 }
 
-// FastModeFor reports whether model can use the priority service tier.
-func FastModeFor(model string, c ModelCapabilities) error {
+// fastModeFor reports whether model can use the priority service tier.
+func fastModeFor(model string, c ModelCapabilities) error {
 	return ServiceTierFor(model, "", c, ServiceTierPriority)
 }

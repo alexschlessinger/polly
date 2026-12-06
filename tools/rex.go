@@ -18,9 +18,9 @@ import (
 	"github.com/alexschlessinger/pollytool/tools/sandbox"
 )
 
-// RexToolNames lists the opt-in native Rex tool names registered by
+// rexToolNames lists the opt-in native Rex tool names registered by
 // WithNativeTools. None are loaded into a registry until explicitly selected.
-var RexToolNames = []string{
+var rexToolNames = []string{
 	"rex_inspect",
 	"rex_layout",
 	"rex_terminal",

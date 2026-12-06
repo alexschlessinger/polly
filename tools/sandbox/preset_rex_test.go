@@ -17,9 +17,9 @@ func TestRexPresetValidationAndOptIn(t *testing.T) {
 		t.Fatalf("ValidatePreset(workspace+git+net+rex): %v", err)
 	}
 
-	def, err := ParsePresetAtRoot(DefaultPresetSpec, t.TempDir())
+	def, err := parsePresetAtAbsoluteRoot(DefaultPresetSpec, t.TempDir())
 	if err != nil {
-		t.Fatalf("ParsePresetAtRoot(default): %v", err)
+		t.Fatalf("parsePresetAtAbsoluteRoot(default): %v", err)
 	}
 	for _, env := range []string{"REX_SESSION", "REX_BLOCK", "REX_RUNTIME_DIR"} {
 		if slices.Contains(def.PassEnv, env) {

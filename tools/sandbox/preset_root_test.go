@@ -7,7 +7,7 @@ import (
 	"testing"
 )
 
-func TestParsePresetAtRootDoesNotUseWorkingDirectory(t *testing.T) {
+func TestParsePresetAtAbsoluteRootDoesNotUseWorkingDirectory(t *testing.T) {
 	root, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -17,7 +17,7 @@ func TestParsePresetAtRootDoesNotUseWorkingDirectory(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Chdir(elsewhere)
-	cfg, err := ParsePresetAtRoot("workspace", root)
+	cfg, err := parsePresetAtAbsoluteRoot("workspace", root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -28,7 +28,7 @@ func TestParsePresetAtRootDoesNotUseWorkingDirectory(t *testing.T) {
 	if err != nil || cwd != elsewhere {
 		t.Fatalf("parser changed process cwd: %s %v", cwd, err)
 	}
-	if _, err := ParsePresetAtRoot("workspace", "relative"); err == nil {
+	if _, err := parsePresetAtAbsoluteRoot("workspace", "relative"); err == nil {
 		t.Fatal("relative root accepted")
 	}
 }

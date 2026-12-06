@@ -70,10 +70,10 @@ func ParsePreset(spec string) (Config, error) {
 	return parsePresetAtRoot(spec, "")
 }
 
-// ParsePresetAtRoot resolves workspace authority against root, never the
+// parsePresetAtAbsoluteRoot resolves workspace authority against root, never the
 // process working directory. Like ParsePreset it may materialize Git guards;
 // use ValidatePreset for syntax-only validation.
-func ParsePresetAtRoot(spec, root string) (Config, error) {
+func parsePresetAtAbsoluteRoot(spec, root string) (Config, error) {
 	if !filepath.IsAbs(root) {
 		return Config{}, fmt.Errorf("sandbox preset root must be absolute")
 	}
@@ -115,7 +115,7 @@ func presetParts(spec string) ([]string, error) {
 // inherited grants and later presets may deny those writes, or policy resolution
 // may fail. Presets that do not include workspace deny writes to root so a
 // checkout living under host temp cannot inherit temp write access. Trusted
-// parent setup can still materialize guards with ParsePresetAtRoot.
+// parent setup can still materialize guards with parsePresetAtAbsoluteRoot.
 func ParseChildPresetAtRoot(spec, root string) (Config, error) {
 	if !filepath.IsAbs(root) {
 		return Config{}, fmt.Errorf("sandbox preset root must be absolute")

@@ -242,7 +242,7 @@ func TestRestoreArtifactRegistrationFollowsSourceSkillPolicies(t *testing.T) {
 	defer binding.Close()
 	private := binding.Registry.Derive()
 	defer private.Close()
-	private.RegisterArtifactRestore(&Func{Name: "restore_artifact"})
+	private.RegisterPrivateMutation(&Func{Name: "restore_artifact"})
 	if _, ok := private.Get("restore_artifact"); !ok {
 		t.Fatal("unrestricted restore missing")
 	}

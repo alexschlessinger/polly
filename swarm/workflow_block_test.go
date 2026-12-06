@@ -426,7 +426,7 @@ func TestWorkflowBlockPreservesCandidatesEditsAndRecovery(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(r.config.Root, "work.txt")); !os.IsNotExist(err) {
 		t.Fatal("unfinished edits reached parent files")
 	}
-	if _, err := r.FollowupTask(ctx, unfinished.Owner, "finish using retained work", "recover-blocker"); err != nil {
+	if _, err := r.followup(ctx, unfinished.Owner, "finish using retained work", "recover-blocker"); err != nil {
 		t.Fatal(err)
 	}
 	awaitIdle(t, r, ctx)

@@ -165,10 +165,10 @@ func BuiltinToolNames() []string {
 	return []string{BuiltinListArtifacts, BuiltinReadArtifact, BuiltinReadTranscript, BuiltinRestoreArtifact}
 }
 
-// ReadOnlyBuiltinNames returns the non-mutating private recall built-ins
+// readOnlyBuiltinNames returns the non-mutating private recall built-ins
 // (omitting restore_artifact). Hosts that do not want artifact restoration
 // writing files on the host pass this as AgentConfig.Builtins.
-func ReadOnlyBuiltinNames() []string {
+func readOnlyBuiltinNames() []string {
 	return []string{BuiltinListArtifacts, BuiltinReadArtifact, BuiltinReadTranscript}
 }
 

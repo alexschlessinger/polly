@@ -123,7 +123,7 @@ func TestInformationalMailCannotRestartMember(t *testing.T) {
 	if calls.Load() != 1 {
 		t.Fatal("ordinary request started idle worker")
 	}
-	if _, err := r.FollowupTask(ctx, result.Session, "one more thing", ""); err != nil {
+	if _, err := r.followup(ctx, result.Session, "one more thing", ""); err != nil {
 		t.Fatal(err)
 	}
 	awaitIdle(t, r, ctx)

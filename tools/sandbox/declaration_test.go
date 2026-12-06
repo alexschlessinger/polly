@@ -57,8 +57,8 @@ func TestDeclarationJSON(t *testing.T) {
 	if err != nil || cfg == nil || !cfg.DenyWrite || len(cfg.DenyPaths) != 1 || declared.OptOut() {
 		t.Fatalf("declared overrides did not round-trip: %+v %v", cfg, err)
 	}
-	if _, err := ParseConfig(json.RawMessage(`{"allowNetwork":true}{"denyWrite":true}`)); err == nil {
-		t.Fatal("ParseConfig accepted trailing JSON data")
+	if _, err := parseConfig(json.RawMessage(`{"allowNetwork":true}{"denyWrite":true}`)); err == nil {
+		t.Fatal("parseConfig accepted trailing JSON data")
 	}
 }
 

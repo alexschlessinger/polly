@@ -174,9 +174,9 @@ func newShellTool(command string, schemaSandbox sandbox.Sandbox) (*ShellTool, er
 	return tool, nil
 }
 
-// NewUnsafeShellTool loads a shell tool without containing its --schema
+// newUnsafeShellTool loads a shell tool without containing its --schema
 // command or future executions. Prefer ToolRegistry.LoadShellTool.
-func NewUnsafeShellTool(command string) (*ShellTool, error) {
+func newUnsafeShellTool(command string) (*ShellTool, error) {
 	return newShellTool(command, nil)
 }
 

@@ -164,7 +164,7 @@ func TestRetryPauseMemberReopensAndContinuesWithoutReplay(t *testing.T) {
 	if e.RetryPause == nil || e.RetryPause.Reason != exhausted.Err.Error() || !e.RetryPause.NextRetryAt.Equal(exhausted.NextRetryAt) || e.Generation != generation {
 		t.Fatalf("reopen lost metadata or resumed: %+v", e)
 	}
-	if _, err := r.FollowupTask(ctx, result.Session, "continue too soon", "early"); err == nil {
+	if _, err := r.followup(ctx, result.Session, "continue too soon", "early"); err == nil {
 		t.Fatal("early follow-up resumed the member")
 	}
 	if _, err := r.Send(ctx, r.ID, result.Session, "info", "", "ordinary information"); err != nil {
@@ -188,7 +188,7 @@ func TestRetryPauseMemberReopensAndContinuesWithoutReplay(t *testing.T) {
 	if calls.Load() != 2 {
 		t.Fatal("eligibility automatically retried")
 	}
-	if _, err := r.FollowupTask(ctx, result.Session, "continue from saved evidence", "resume"); err != nil {
+	if _, err := r.followup(ctx, result.Session, "continue from saved evidence", "resume"); err != nil {
 		t.Fatal(err)
 	}
 	s = waitIterationMember(t, ctx, r, result.Session)

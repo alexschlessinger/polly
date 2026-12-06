@@ -190,14 +190,10 @@ func RenderImages(images []Image, prefix string) string {
 }
 
 // RailIndent is the two-column indent beneath a flush-left disclosure caret.
-// Rail styles it so wrapped detail rows repeat the same indent. RailBar is an
-// empty separator between detail sections.
+// Rail styles it so wrapped detail rows repeat the same indent.
 const RailIndent = "  "
 
-var (
-	RailBar = ""
-	Rail    = Styled(RailIndent, "muted", "")
-)
+var Rail = Styled(RailIndent, "muted", "")
 
 // RenderInspectionImages gives model-viewed media its own subtle
 // rail beneath the Images disclosure. The rail is text-layer chrome; native

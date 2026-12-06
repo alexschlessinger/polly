@@ -102,10 +102,6 @@ func errorValue(err error) *Error {
 	return &Error{Code: code, Message: err.Error(), Cause: err}
 }
 
-func cloneReport(r Report) (Report, error) {
-	return cloneJSON(r)
-}
-
 func cloneJSON[T any](v T) (T, error) {
 	data, err := json.Marshal(v)
 	if err != nil {

@@ -119,12 +119,12 @@ func projectCompletionRequest(ctx context.Context, req *CompletionRequest, store
 	return projectCompletionRequestOwned(ctx, req, store, state, false)
 }
 
-// ValidateImageProjection runs the deterministic image-selection phase of the
+// validateImageProjection runs the deterministic image-selection phase of the
 // provider projection over the given history without reading any artifact
 // bytes. It reports the errors a subsequent Agent.Run would hit regardless of
 // store state — unresolvable or ambiguous image references and the aggregate
 // request caps — so callers can reject a prompt before durably persisting it.
-func ValidateImageProjection(history []messages.ChatMessage) error {
+func validateImageProjection(history []messages.ChatMessage) error {
 	return imgproj.Validate(history)
 }
 
@@ -145,7 +145,7 @@ func projectCompletionRequestOwned(ctx context.Context, req *CompletionRequest, 
 	}
 	// Own the message slice on first mutation; transformations copy nested
 	// slices only when changing them. Durable strings and untouched containers
-	// are shared. Image selection reports what ValidateImageProjection would.
+	// are shared. Image selection reports what validateImageProjection would.
 	projected, hydrated, owned, err := imgproj.Project(ctx, visible, store, images, owned)
 	if err != nil {
 		return nil, ProjectionStats{}, err

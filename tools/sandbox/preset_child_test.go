@@ -57,7 +57,7 @@ func TestParseChildPresetGitGuards(t *testing.T) {
 			}
 			// Trusted parent parsing retains its existing materialization behavior.
 			if missing != "" {
-				if _, err := ParsePresetAtRoot("workspace+git", root); err != nil {
+				if _, err := parsePresetAtAbsoluteRoot("workspace+git", root); err != nil {
 					t.Fatal(err)
 				}
 				if _, err := os.Lstat(filepath.Join(gitDir, missing)); err != nil {

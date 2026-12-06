@@ -124,13 +124,13 @@ func TestMCPFilteredReloadOwnsOnlyRetainedClients(t *testing.T) {
 		t.Fatal(err)
 	}
 	second := registry.toolClients["srv__beta"]
-	if !first.Closed() || second == nil || second.Closed() || len(registry.All()) != 1 || closed.Load() != 1 {
+	if !first.isClosed() || second == nil || second.isClosed() || len(registry.All()) != 1 || closed.Load() != 1 {
 		t.Fatal("reload did not replace the old client and selected tools")
 	}
 	if err := registry.LoadMCPServerWithFilter(path, nil); err != nil {
 		t.Fatal(err)
 	}
-	if !second.Closed() || len(registry.All()) != 0 || len(registry.serverTools) != 0 || len(registry.toolClients) != 0 || closed.Load() != 3 {
+	if !second.isClosed() || len(registry.All()) != 0 || len(registry.serverTools) != 0 || len(registry.toolClients) != 0 || closed.Load() != 3 {
 		t.Fatalf("empty selection retained tools or a connection: tools=%v, servers=%v, clients=%v, closed=%d", registry.All(), registry.serverTools, registry.toolClients, closed.Load())
 	}
 }
@@ -289,7 +289,7 @@ func TestMCPLoadRevalidatesBeforeInstallation(t *testing.T) {
 				if err != nil {
 					t.Fatalf("independent load invalidated restart: %v", err)
 				}
-				if registry.toolClients["srv__probe"] == old || !old.Closed() {
+				if registry.toolClients["srv__probe"] == old || !old.isClosed() {
 					t.Fatal("successful restart did not transfer ownership")
 				}
 			} else {
@@ -354,7 +354,7 @@ func TestNativeMCPBindingPreservesNamespaceOwnershipAndOutput(t *testing.T) {
 		if err := binding.Close(); err != nil {
 			t.Fatal(err)
 		}
-		if !client.Closed() || original.Closed() {
+		if !client.isClosed() || original.isClosed() {
 			t.Fatal("binding closed wrong owner")
 		}
 		previous = client

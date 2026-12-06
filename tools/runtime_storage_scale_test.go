@@ -143,7 +143,7 @@ func TestRuntimeStorageMCPStalledCancellation(t *testing.T) {
 				if command.cmd.ProcessState == nil {
 					t.Fatal("owned child was not waited/reaped before returning")
 				}
-				if template.Closed() {
+				if template.isClosed() {
 					t.Fatal("caller-owned template was closed")
 				}
 				if len(registry.toolClients) != 0 {

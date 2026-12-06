@@ -284,7 +284,7 @@ func TestNativeBindingRevalidatesContextCallbacks(t *testing.T) {
 	if err := awaitLifecycle(t, done); err == nil {
 		t.Fatal("context callback published a binding after source replacement")
 	}
-	if candidate == nil || candidate == original || !candidate.Closed() || original.Closed() {
+	if candidate == nil || candidate == original || !candidate.isClosed() || original.isClosed() {
 		t.Fatal("failed context callback binding disposed the wrong client")
 	}
 }
@@ -394,10 +394,10 @@ func TestNativeOpenFinalSourceRevalidation(t *testing.T) {
 				if mutation == "cancel" && !errors.Is(got.err, context.Canceled) {
 					t.Fatalf("cancellation lost: %v", got.err)
 				}
-				if candidate != nil && !candidate.Closed() || len(bound.toolClients) != 0 || len(bound.All()) != 0 {
+				if candidate != nil && !candidate.isClosed() || len(bound.toolClients) != 0 || len(bound.All()) != 0 {
 					t.Fatal("unpublished/closed binding leaked owned resources")
 				}
-				if mutation != "close" && mutation != "remove" && (mutation != "replace" || ownership == "borrowed") && original.Closed() {
+				if mutation != "close" && mutation != "remove" && (mutation != "replace" || ownership == "borrowed") && original.isClosed() {
 					t.Fatal("candidate disposal closed a borrowed source client")
 				}
 			})

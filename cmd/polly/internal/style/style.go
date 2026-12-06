@@ -313,18 +313,3 @@ func (p *LiteralParagraph) Draw(buf *ui.Buffer) {
 	}
 	DrawCellRows(buf, p.Inner, p.cacheRows)
 }
-
-// RestoreLiterals rewrites the substitute runes within rect back to
-// brackets.
-func RestoreLiterals(buf *ui.Buffer, rect image.Rectangle) {
-	for y := rect.Min.Y; y < rect.Max.Y; y++ {
-		for x := rect.Min.X; x < rect.Max.X; x++ {
-			pt := image.Pt(x, y)
-			cell := buf.GetCell(pt)
-			if r, ok := styledLiteralRune(cell.Rune); ok {
-				cell.Rune = r
-				buf.SetCell(cell, pt)
-			}
-		}
-	}
-}

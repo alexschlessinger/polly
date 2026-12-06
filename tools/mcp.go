@@ -472,16 +472,16 @@ type MCPClient struct {
 	closed    atomic.Bool
 }
 
-// NewUnsafeMCPClient creates an unsandboxed MCP client from a server spec.
+// newUnsafeMCPClient creates an unsandboxed MCP client from a server spec.
 // Prefer ToolRegistry.LoadMCPServer, which applies the registry sandbox policy
 // before starting stdio servers.
-func NewUnsafeMCPClient(serverSpec string) (*MCPClient, error) {
+func newUnsafeMCPClient(serverSpec string) (*MCPClient, error) {
 	return NewUnsafeMCPClientContext(context.Background(), serverSpec)
 }
 
-// NewUnsafeMCPClientContext is NewUnsafeMCPClient with cancellable connection
-// and initialization. After success the caller owns the client until Close;
-// cancellation of ctx does not close a successfully opened client.
+// NewUnsafeMCPClientContext creates an unsandboxed MCP client with cancellable
+// connection and initialization. After success the caller owns the client until
+// Close; cancellation of ctx does not close a successfully opened client.
 func NewUnsafeMCPClientContext(ctx context.Context, serverSpec string) (*MCPClient, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -720,7 +720,7 @@ func (c *MCPClient) kill() {
 	}
 }
 
-// Closed reports whether Close has been called.
-func (c *MCPClient) Closed() bool {
+// isClosed reports whether Close has been called.
+func (c *MCPClient) isClosed() bool {
 	return c.closed.Load()
 }

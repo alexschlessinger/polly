@@ -84,13 +84,13 @@ type storeConfig struct {
 	client *http.Client
 }
 
-// WithStoreHTTPClient supplies the client the store refreshes through.
-func WithStoreHTTPClient(client *http.Client) StoreOption {
+// withStoreHTTPClient supplies the client the store refreshes through.
+func withStoreHTTPClient(client *http.Client) StoreOption {
 	return func(_ *Store, c *storeConfig) { c.client = client }
 }
 
-// WithIssuer points the store at another authority; tests use it.
-func WithIssuer(issuer string) StoreOption {
+// withIssuer points the store at another authority; tests use it.
+func withIssuer(issuer string) StoreOption {
 	return func(_ *Store, c *storeConfig) { c.issuer = issuer }
 }
 

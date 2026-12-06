@@ -434,7 +434,7 @@ func (j Judge) JudgeItem(item Item, base sandbox.Config) ItemState {
 		state.Problem = fmt.Sprintf("it was allowed for the origin %s and the workspace's origin is now %s; allow it again to keep it", OriginName(item.Origin), OriginName(j.ws.Origin))
 	case (item.Kind == KindRead || item.Kind == KindWrite) && sandbox.DeniedBy(base.DenyPaths, ExpandHome(item.Path)):
 		state.Problem = "a denied path of the sandbox covers it"
-	case base.DenyWrite && (item.Kind == KindWrite || item.Kind == KindEnv && (item.Automatic || UsesCache(item.Value) || strings.HasPrefix(item.Value, "@state/") || strings.HasPrefix(item.Value, "@config/"))):
+	case base.DenyWrite && (item.Kind == KindWrite || item.Kind == KindEnv && (item.Automatic || UsesCache(item.Value) || strings.HasPrefix(item.Value, StateVar+"/") || strings.HasPrefix(item.Value, ConfigVar+"/"))):
 		state.Problem = ProblemWritesDenied
 	case item.Kind == KindRead || item.Kind == KindWrite:
 		if _, err := os.Stat(ExpandHome(item.Path)); err != nil {
