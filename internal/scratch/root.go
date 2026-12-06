@@ -122,13 +122,28 @@ func ensureExclusiveDir(dir string) error {
 }
 
 // Reserve creates the scratch directory for slot, reporting fs.ErrExist when
-// another occupant already holds it.
+// its name is taken: another occupant holds it, or a retired scratch's
+// ownership record still stands (see RetireOwned). The record is created
+// exclusively, so the name passes to one caller across processes.
 func Reserve(slot string) (string, error) {
-	dir, err := prepare(slot)
+	if _, err := EnsureRoot(); err != nil {
+		return "", err
+	}
+	dir := DirFor(slot)
+	record, err := os.OpenFile(dir+ownerSuffix, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil {
 		return "", err
 	}
-	if err := os.Mkdir(dir, 0700); err != nil {
+	_, err = record.WriteString(slot)
+	if closeErr := record.Close(); err == nil {
+		err = closeErr
+	}
+	if err == nil {
+		err = os.Mkdir(dir, 0700)
+	}
+	if err != nil {
+		// A directory with no record (or a failed write) is not ours to keep.
+		os.Remove(dir + ownerSuffix)
 		return "", err
 	}
 	return dir, nil

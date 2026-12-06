@@ -231,11 +231,11 @@ func TestRelativeRuntimeDirectoryPreservesLiveScratchAndCleansReleasedScratch(t 
 	t.Chdir(t.TempDir())
 	r := &Runtime{config: Config{Directory: "runtime"}}
 	liveID := ids.New()
-	live, err := r.liveScratch(t.TempDir(), liveID, nil)
+	live, err := r.liveScratch(t.TempDir(), liveID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	orphan, err := r.liveScratch(t.TempDir(), ids.New(), nil)
+	orphan, err := r.liveScratch(t.TempDir(), ids.New())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -351,7 +351,7 @@ func TestLiveScratchSurvivesRuntimeDirectoryInsideRootAndSkipsAnEnclosingRoot(t 
 	}
 	// An observed tree that encloses the scratch root is the one case left:
 	// a scratch there would sit inside the read-only island.
-	if dir, err := r.liveScratch(filepath.Dir(scratch.Root()), ids.New(), nil); err != nil || dir != "" {
+	if dir, err := r.liveScratch(filepath.Dir(scratch.Root()), ids.New()); err != nil || dir != "" {
 		t.Fatalf("liveScratch inside an enclosing root = %q, %v", dir, err)
 	}
 	without := *c
@@ -371,7 +371,7 @@ func TestLiveScratchSurvivesRuntimeDirectoryInsideRootAndSkipsAnEnclosingRoot(t 
 func TestLiveScratchLeavesRoomForUnixSockets(t *testing.T) {
 	t.Parallel()
 	r := &Runtime{config: Config{Directory: t.TempDir()}}
-	live, err := r.liveScratch(t.TempDir(), ids.New(), nil)
+	live, err := r.liveScratch(t.TempDir(), ids.New())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -387,7 +387,7 @@ func TestLiveScratchLeavesRoomForUnixSockets(t *testing.T) {
 func TestReadOnlyScratchLeavesRoomForUnixSockets(t *testing.T) {
 	t.Parallel()
 	r := &Runtime{config: Config{Directory: t.TempDir()}}
-	ro, err := r.readOnlyCheckoutScratch(t.TempDir(), ids.New(), nil)
+	ro, err := r.readOnlyCheckoutScratch(t.TempDir(), ids.New())
 	if err != nil {
 		t.Fatal(err)
 	}
