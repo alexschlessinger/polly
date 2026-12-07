@@ -111,7 +111,7 @@ func TestRexRelayPanelsDisableQuickExitHold(t *testing.T) {
 	}
 	ctx := context.Background()
 
-	if _, err := host.Float(ctx, []string{"polly", "pane", "/tmp/s", "tok"}, "polly context", [4]float64{0.5, 0.5, 0.4, 0.4}, false); err != nil {
+	if _, err := host.Float(ctx, []string{"polly", "pane", "/tmp/s", "tok"}, "polly context", [4]float64{0.5, 0.5, 0.4, 0.4}); err != nil {
 		t.Fatalf("Float: %v", err)
 	}
 	if _, err := host.Dock(ctx, []string{"polly", "pane", "/tmp/s", "tok"}, "polly context", "", 0.3); err != nil {
@@ -130,63 +130,6 @@ func TestRexRelayPanelsDisableQuickExitHold(t *testing.T) {
 	names := []string{"Float", "Dock", "Tile", "Grow"}
 	for i, layout := range seenLayouts {
 		assertImmediateExitLayout(t, names[i], layout)
-	}
-}
-
-func TestRexFloatFocusFlag(t *testing.T) {
-	var seenFocus []bool
-	var rawBodies []string
-	runner := &recordingRexRunner{
-		run: func(_ context.Context, spec rex.CommandSpec) (rex.CommandResult, error) {
-			method := spec.Args[len(spec.Args)-2]
-			switch method {
-			case "session.view":
-				return rex.CommandResult{Stdout: []byte(`{
-					"revision": 1,
-					"session_id": "session:1",
-					"windows": [{
-						"window_id": "window:1",
-						"layers": [{
-							"layer_id": "layer:1",
-							"kind": "tiled",
-							"layout": {"rect": [0, 0, 1, 1], "block_id": "block:anchor"},
-							"blocks": [{"block_id": "block:anchor"}]
-						}]
-					}]
-				}`)}, nil
-			case "session.new_layer":
-				rawBodies = append(rawBodies, string(spec.Stdin))
-				var req rex.NewLayerRequest
-				if err := json.Unmarshal(spec.Stdin, &req); err != nil {
-					t.Fatalf("decode new_layer: %v", err)
-				}
-				seenFocus = append(seenFocus, req.Focus)
-				return rex.CommandResult{Stdout: []byte(`{"layer_id":"layer:2","block_ids":["block:float"],"revision":2}`)}, nil
-			default:
-				return rex.CommandResult{Stdout: []byte(`{}`)}, nil
-			}
-		},
-	}
-	host := &Rex{
-		Anchor: "block:anchor",
-		Client: rex.NewClient(rex.WithCommandRunner(runner)),
-		placed: map[string]RexPlaced{},
-	}
-	ctx := context.Background()
-	if _, err := host.Float(ctx, []string{"polly", "pane", "/tmp/s", "t1"}, "polly todo", [4]float64{0.6, 0.1, 0.35, 0.3}, false); err != nil {
-		t.Fatalf("Float(focus=false): %v", err)
-	}
-	if _, err := host.Float(ctx, []string{"polly", "pane", "/tmp/s", "t2"}, "polly setup", [4]float64{0.1, 0.2, 0.8, 0.5}, true); err != nil {
-		t.Fatalf("Float(focus=true): %v", err)
-	}
-	if len(seenFocus) != 2 || seenFocus[0] || !seenFocus[1] {
-		t.Fatalf("seen Focus = %v, want [false true]", seenFocus)
-	}
-	if raw := rawBodies[0]; jsonContainsKey(t, raw, "focus") {
-		t.Fatalf("Float(focus=false) serialized focus field: %s", raw)
-	}
-	if raw := rawBodies[1]; !jsonContainsKey(t, raw, "focus") {
-		t.Fatalf("Float(focus=true) omitted focus field: %s", raw)
 	}
 }
 
@@ -325,5 +268,26 @@ func TestRexFrontSelectsPollysTabFromAnotherTab(t *testing.T) {
 	refuse = true
 	if err := host.Front(ctx); !IsBehind(err) {
 		t.Fatalf("Front with Remote Control off = %v, want BehindError", err)
+	}
+}
+
+func TestIsGone(t *testing.T) {
+	cases := []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"nil", nil, false},
+		{"generic", errors.New("connection reset"), false},
+		{"behind", &BehindError{Reason: "Remote Control off", Cause: &rex.APIError{Status: 404, Code: "not_found"}}, false},
+		{"rex-session-not-found", &rex.APIError{Method: "target.resolve", Status: 404, Code: "session_not_found", Message: `no open block has ID "block:1"`}, true},
+		{"rex-block-not-found", &rex.APIError{Method: "session.focus_block", Status: 404, Code: "block_not_found", Message: "missing"}, true},
+		{"tmux-missing-pane", errors.New("can't find pane: %3"), true},
+		{"zellij-missing-pane", errors.New("zellij lists no pane terminal_4"), true},
+	}
+	for _, tc := range cases {
+		if got := IsGone(tc.err); got != tc.want {
+			t.Errorf("%s: IsGone(%v) = %v, want %v", tc.name, tc.err, got, tc.want)
+		}
 	}
 }

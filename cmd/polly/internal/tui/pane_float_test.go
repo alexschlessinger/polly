@@ -110,14 +110,14 @@ func TestTheChecklistFloatsInTheHost(t *testing.T) {
 	open()
 	floatScreen(t, r, floatChecklist, 44, 10)
 	open()
-	if len(r.panes.floats) != 0 || fake.floated() != 2 || r.model.modal != nil {
-		t.Fatalf("opening the panel twice left %d windows of %d", len(r.panes.floats), fake.floated())
+	if r.panes.modalPanelCount() != 0 || fake.floated() != 2 || r.model.modal != nil {
+		t.Fatalf("opening the panel twice left %d windows of %d", r.panes.modalPanelCount(), fake.floated())
 	}
 
 	// The window closed in the host is simply gone.
 	open()
 	third, _ := floatScreen(t, r, floatChecklist, 44, 10)
-	if !r.handlePaneEvent(paneEvent{pane: third, lost: true}) || len(r.panes.floats) != 0 || r.panes.floatless {
+	if !r.handlePaneEvent(paneEvent{pane: third, lost: true}) || r.panes.modalPanelCount() != 0 || r.panes.floatless {
 		t.Fatal("a window closed in the host was not let go")
 	}
 
@@ -125,7 +125,7 @@ func TestTheChecklistFloatsInTheHost(t *testing.T) {
 	fake.setErr(errors.New("no floating layers"))
 	open()
 	pumpUI(t, r, func() bool { return r.panes.floatless })
-	if p := r.panes.floatOf(floatChecklist); p == nil || !p.own || len(r.panes.floats) != 1 || !strings.Contains(notices(r), "showing it here · no floating layers") {
+	if p := r.panes.floatOf(floatChecklist); p == nil || !p.isOwn() || r.panes.modalPanelCount() != 1 || !strings.Contains(notices(r), "showing it here · no floating layers") {
 		t.Fatalf("polly's own screen did not take the window over:\n%s", notices(r))
 	}
 	r.model.mu.Lock()
@@ -133,7 +133,7 @@ func TestTheChecklistFloatsInTheHost(t *testing.T) {
 	r.OpenTodoPanel() // and open again.
 	own := r.panes.floatOf(floatChecklist)
 	r.model.mu.Unlock()
-	if own == nil || !own.own || fake.floated() != 4 {
+	if own == nil || !own.isOwn() || fake.floated() != 4 {
 		t.Fatalf("a host that cannot float was asked again (%d windows)", fake.floated())
 	}
 }
@@ -187,14 +187,14 @@ func TestTheContextPopoverFloatsInTheHost(t *testing.T) {
 
 	// Opening it again closes it, and so does Escape.
 	open()
-	if len(r.panes.floats) != 0 || fake.floated() != 1 {
-		t.Fatalf("/context twice left %d windows of %d", len(r.panes.floats), fake.floated())
+	if r.panes.modalPanelCount() != 0 || fake.floated() != 1 {
+		t.Fatalf("/context twice left %d windows of %d", r.panes.modalPanelCount(), fake.floated())
 	}
 	open()
 	p, _ = floatScreen(t, r, floatContext, 50, 30)
 	reading := p.panel.modal.context.ctx
 	floatKey(r, p, "<Escape>")
-	if len(r.panes.floats) != 0 || reading.Err() == nil {
+	if r.panes.modalPanelCount() != 0 || reading.Err() == nil {
 		t.Fatal("Escape left the window open, or its popover reading")
 	}
 
@@ -203,20 +203,20 @@ func TestTheContextPopoverFloatsInTheHost(t *testing.T) {
 	r.model.mu.Lock()
 	r.OpenTodoPanel()
 	r.model.mu.Unlock()
-	if r.panes.floatOf(floatContext) == nil || r.panes.floatOf(floatChecklist) == nil || len(r.panes.floats) != 2 {
-		t.Fatalf("%d windows are open, want the context and the checklist", len(r.panes.floats))
+	if r.panes.floatOf(floatContext) == nil || r.panes.floatOf(floatChecklist) == nil || r.panes.modalPanelCount() != 2 {
+		t.Fatalf("%d windows are open, want the context and the checklist", r.panes.modalPanelCount())
 	}
 	pumpUI(t, r, func() bool {
 		return r.panes.floatOf(floatContext).blockID != "" && r.panes.floatOf(floatChecklist).blockID != ""
 	})
 
 	// A host that cannot float leaves the popover built for it to polly's screen.
-	r.closeFloats()
+	r.closePanels()
 	fake.setErr(errors.New("no floating layers"))
 	open()
 	built := r.panes.floatOf(floatContext).panel.modal
 	pumpUI(t, r, func() bool { return r.panes.floatless })
-	if p := r.panes.floatOf(floatContext); p == nil || !p.own || p.panel.modal != built || built.context.ctx.Err() != nil {
+	if p := r.panes.floatOf(floatContext); p == nil || !p.isOwn() || p.panel.modal != built || built.context.ctx.Err() != nil {
 		t.Fatal("polly's own screen did not take over the popover built for the window")
 	}
 }
@@ -325,7 +325,7 @@ func TestWindowsMakeRoomForEachOther(t *testing.T) {
 	// The view opens alone, down the tab's right.
 	r.openAttention()
 	settle()
-	view := r.panes.pane
+	view := r.panes.panelOf(floatView)
 	alone := view.spot
 	if moves := fake.moved(); len(moves) != 0 || alone[3] < 0.8 {
 		t.Fatalf("the view alone is at %v after %d moves", alone, len(moves))
@@ -387,7 +387,7 @@ func TestWindowsMakeRoomForEachOther(t *testing.T) {
 		}
 	}
 	// The checklist, alone again as far as polly plans, has its rows back.
-	if todo := r.panes.floatOf(floatChecklist); todo == nil || r.panes.pane != view || len(r.panes.floatWindows()) != 1 {
+	if todo := r.panes.floatOf(floatChecklist); todo == nil || r.panes.panelOf(floatView) != view || len(r.panes.floatWindows()) != 1 {
 		t.Fatalf("polly places %d windows, want the checklist alone", len(r.panes.floatWindows()))
 	}
 }
@@ -459,10 +459,10 @@ func TestAWindowWhoseProxyNeverConnectsIsDrawnHere(t *testing.T) {
 	r.OpenTodoPanel()
 	r.model.mu.Unlock()
 	p := r.panes.floatOf(floatChecklist)
-	if p == nil || p.own {
+	if p == nil || p.isOwn() {
 		t.Fatal("the checklist was not asked of the host")
 	}
-	pumpUI(t, r, func() bool { return p.own })
+	pumpUI(t, r, func() bool { return p.isOwn() })
 	if r.panes.floatOf(floatChecklist) != p || !r.panes.floatless || p.blockID != "" || p.connectTimer != nil {
 		t.Fatalf("the window was not taken over whole: floatless=%v block=%q", r.panes.floatless, p.blockID)
 	}
@@ -474,7 +474,7 @@ func TestAWindowWhoseProxyNeverConnectsIsDrawnHere(t *testing.T) {
 	}
 	fake.waitClosed(t, "pane-1")
 	r.render()
-	if p.rect.Empty() || len(r.panes.floats) != 1 {
+	if p.rect.Empty() || r.panes.modalPanelCount() != 1 {
 		t.Fatalf("polly's own screen does not show the window: %v", p.rect)
 	}
 }
@@ -489,14 +489,14 @@ func TestTheViewStaysInTheFrameUntilItsPaneConnects(t *testing.T) {
 		t.Fatal("the view entered polly's frame before syncViewPane asked for a pane")
 	}
 	r.render()
-	p := r.panes.pane
+	p := r.panes.panelOf(floatView)
 	if p == nil {
 		t.Fatal("opening the view asked for no pane")
 	}
 	if r.viewDetached || r.framed() || !r.chrome.frame.Empty() {
 		t.Fatalf("the view flashed polly's own frame while its pane was connecting: detached=%v framed=%v chrome=%+v", r.viewDetached, r.framed(), r.chrome)
 	}
-	pumpUI(t, r, func() bool { return r.panes.pane == nil })
+	pumpUI(t, r, func() bool { return r.panes.panelOf(floatView) == nil })
 	r.render()
 	if !r.panes.floatless || r.viewDetached || !r.framed() || r.chrome.frame.Empty() || !r.workspace().inspector.open {
 		t.Fatalf("the view did not fall back to the frame: floatless=%v detached=%v framed=%v", r.panes.floatless, r.viewDetached, r.framed())
@@ -527,7 +527,7 @@ func TestAMoveTheHostFailsIsTriedAgain(t *testing.T) {
 	}
 	r.openAttention()
 	settleFloats(t, r)
-	view := r.panes.pane
+	view := r.panes.panelOf(floatView)
 	alone := view.spot
 
 	// The checklist opens above the view, which the host fails to move down.
@@ -590,7 +590,7 @@ func TestWindowsFollowTheChecklistAndTheComposer(t *testing.T) {
 	r.openAttention()
 	settleFloats(t, r)
 	settleFloats(t, r)
-	view := r.panes.pane
+	view := r.panes.panelOf(floatView)
 	if bottom := view.spot[1] + view.spot[3]; bottom > 1-float64(floatFooterRows)/40+1e-9 || bottom < 0.8 {
 		t.Fatalf("the view ends at %v of the tab", bottom)
 	}
@@ -635,7 +635,7 @@ func TestTabGoesRoundTheHostsWindows(t *testing.T) {
 	r.model.mu.Unlock()
 	todo, _ := floatScreen(t, r, floatChecklist, 44, 10)
 	view, _ := openTestPane(t, r, fake)
-	if todo.own || !r.viewDetached || len(fake.focuses()) != 0 {
+	if todo.isOwn() || !r.viewDetached || len(fake.focuses()) != 0 {
 		t.Fatalf("the panels are not the host's windows, or one was focused unasked: %q", fake.focuses())
 	}
 
@@ -659,7 +659,7 @@ func TestTabGoesRoundTheHostsWindows(t *testing.T) {
 	if got := fake.waitFocused(t, 3); got[2] != "block-of-polly" {
 		t.Fatalf("Tab in the last window focused %q, want polly's own terminal", got)
 	}
-	if r.model.ed.Text() != "half a thought" || r.panes.floatOf(floatChecklist) != todo || r.panes.pane != view {
+	if r.model.ed.Text() != "half a thought" || r.panes.floatOf(floatChecklist) != todo || r.panes.panelOf(floatView) != view {
 		t.Fatalf("going round changed the draft to %q, or closed a window", r.model.ed.Text())
 	}
 
@@ -693,11 +693,11 @@ func TestAltPDocksAWindowOfTheHosts(t *testing.T) {
 
 	floatKey(r, floating, "<M-p>")
 	docked, _ := floatScreen(t, r, floatChecklist, 44, 10)
-	if docked == floating || docked.own || !docked.docked || docked.panel.modal != dialog || len(fake.docksOpened()) != 1 || fake.floated() != 1 {
+	if docked == floating || docked.isOwn() || !docked.docked || docked.panel.modal != dialog || len(fake.docksOpened()) != 1 || fake.floated() != 1 {
 		t.Fatalf("Alt-P left the checklist in %d floating windows and %d panes, docked=%v", fake.floated(), len(fake.docksOpened()), docked.docked)
 	}
-	if saved() != "todo" || len(r.panes.floats) != 1 {
-		t.Fatalf("docking saved %q with %d windows open", saved(), len(r.panes.floats))
+	if saved() != "todo" || r.panes.modalPanelCount() != 1 {
+		t.Fatalf("docking saved %q with %d windows open", saved(), r.panes.modalPanelCount())
 	}
 	if got := fake.waitFocused(t, 1); got[0] != docked.blockID {
 		t.Fatalf("the pane opened for it did not take the keys: %q", got)
@@ -705,14 +705,14 @@ func TestAltPDocksAWindowOfTheHosts(t *testing.T) {
 
 	floatKey(r, docked, "<M-p>")
 	again, _ := floatScreen(t, r, floatChecklist, 44, 10)
-	if again == docked || again.own || again.docked || again.panel.modal != dialog || fake.floated() != 2 || saved() != "" {
+	if again == docked || again.isOwn() || again.docked || again.panel.modal != dialog || fake.floated() != 2 || saved() != "" {
 		t.Fatalf("Alt-P again left the checklist docked=%v in %d floating windows, with %q saved", again.docked, fake.floated(), saved())
 	}
 
 	// The view's window docks the same way, opened again by the next frame.
 	view, _ := openTestPane(t, r, fake)
 	paneKey(r, view, "<M-p>")
-	pane := r.panes.pane
+	pane := r.panes.panelOf(floatView)
 	if pane == nil || pane == view {
 		t.Fatal("Alt-P in the view's window did not open it again")
 	}
@@ -737,7 +737,7 @@ func TestAltPRedockViewDoesNotFlashOwnFrame(t *testing.T) {
 	// Float -> dock: between closing the old pane and attaching the replacement,
 	// framed() stays false and no main-screen frame is painted.
 	paneKey(r, view, "<M-p>")
-	docked := r.panes.pane
+	docked := r.panes.panelOf(floatView)
 	if docked == nil || docked == view || !docked.docked {
 		t.Fatalf("Alt-P did not start a docked replacement pane: %+v", docked)
 	}
@@ -761,7 +761,7 @@ func TestAltPRedockViewDoesNotFlashOwnFrame(t *testing.T) {
 
 	// Dock -> float: again no own-screen frame flash while reconnecting.
 	paneKey(r, docked, "<M-p>")
-	floated := r.panes.pane
+	floated := r.panes.panelOf(floatView)
 	if floated == nil || floated == docked || floated.docked {
 		t.Fatalf("Alt-P did not start a floating replacement pane: %+v", floated)
 	}

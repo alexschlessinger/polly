@@ -145,7 +145,7 @@ func TestContextSessionUsageLiveSwarmRefresh(t *testing.T) {
 			t.Fatalf("missing %q from report:\n%s", want, text)
 		}
 	}
-	r.closeFloats()
+	r.closePanels()
 
 	// A failed coordination read must not hide the parent's context statistics
 	// or present unavailable child usage as a complete zero.

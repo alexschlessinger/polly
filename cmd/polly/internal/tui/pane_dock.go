@@ -33,12 +33,9 @@ const (
 	dockMost  = 0.5
 )
 
-// kindOf says which panel p shows: the inspected view has no dialog.
+// kindOf says which panel p shows.
 func (h *paneHost) kindOf(p *satellitePane) floatKind {
-	if p.panel != nil {
-		return p.panel.kind
-	}
-	return floatView
+	return p.kind
 }
 
 // panelWindows returns every open panel's window in canonical order, docked or
@@ -99,9 +96,8 @@ func (r *managedREPL) hostWindow(p *satellitePane, argv []string, label string, 
 	if !ok {
 		return false
 	}
-	kind := h.kindOf(p)
-	canDock := p.panel == nil || !p.panel.dialog || kind == floatSessions
-	if canDock && h.docks[kind] && !h.dockless {
+	kind := p.kind
+	if h.docks[kind] && !h.dockless {
 		// Beside polly, or under the closest preceding docked panel in
 		// canonical order (falling back to any docked panel to stay in one
 		// right-hand column).
@@ -111,7 +107,7 @@ func (r *managedREPL) hostWindow(p *satellitePane, argv []string, label string, 
 			if other == p || !other.docked || other.blockID == "" {
 				continue
 			}
-			otherOrder := slices.Index(panelOrder, h.kindOf(other))
+			otherOrder := slices.Index(panelOrder, other.kind)
 			if otherOrder < targetOrder {
 				under = other.blockID
 			} else if under == "" {
@@ -121,9 +117,6 @@ func (r *managedREPL) hostWindow(p *satellitePane, argv []string, label string, 
 		columns, _ := ui.TerminalDimensions()
 		share := min(dockMost, max(dockLeast, float64(p.want.columns)/float64(max(1, columns))))
 		p.docked = true
-		if p.focus {
-			h.keysFor, h.keysUntil = kind, time.Now().Add(panes.OpenTimeout)
-		}
 		return r.background(func() {
 			ctx, cancel := context.WithTimeout(r.work.ctx, panes.OpenTimeout)
 			defer cancel()
@@ -136,11 +129,10 @@ func (r *managedREPL) hostWindow(p *satellitePane, argv []string, label string, 
 	}
 	p.docked = false
 	spot := h.spotFor(p, max(floatFooterRows, h.footerRows))
-	focus := p.focus
 	return r.background(func() {
 		ctx, cancel := context.WithTimeout(r.work.ctx, panes.OpenTimeout)
 		defer cancel()
-		id, err := opener.Float(ctx, argv, label, spot, focus)
+		id, err := opener.Float(ctx, argv, label, spot)
 		r.postUI(r.work.ctx, func() {
 			done(id, err)
 		})

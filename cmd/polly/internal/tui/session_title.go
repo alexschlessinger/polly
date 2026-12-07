@@ -73,8 +73,7 @@ func (r *managedREPL) refreshSessionTitle(id string, locked *replModel) {
 		r.model.mu.Lock()
 		defer r.model.mu.Unlock()
 	}
-	if p := r.sessionsPicker; p != nil && r.modalActive(p.modal) {
-		m := p.modal
+	if p, m := r.sessionsPicker, r.model.modal; p != nil && m != nil && p.modal == m {
 		selected := pickerSelection(m)
 		p.merge(summaries, m.expanded)
 		r.refreshSessionsPickerItems(p, m, selected)
@@ -114,16 +113,6 @@ func (r *managedREPL) openSessionTitleInput(summary sessions.SessionSummary) {
 		onSubmit: func(title string) { r.editSessionTitle(summary, title) },
 	}
 	m.input.SetText(sessions.DisplayLabel(md))
-	if pane := r.panes.floatOf(floatSessions); pane != nil {
-		m.keepHostOnClose = true
-		m.noReturnFocus = true
-		if pane.own {
-			r.openOwnSessionsSidebar(m)
-			return
-		}
-		r.swapDialogModal(pane, m)
-		return
-	}
 	r.openModal(m)
 }
 

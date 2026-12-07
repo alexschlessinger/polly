@@ -77,10 +77,9 @@ const (
 
 // Opener is the core terminal-host contract: open a terminal running argv,
 // close it, bring a terminal to the front, and name the tab polly is in.
-// Optional capabilities—floating/docked windows (WindowHost), transient
-// focused overlays (PopupHost), tiled agent walls (WallHost), and host
-// command-palette prompts (PromptHost)—are discovered by interface assertion
-// on the host.
+// Optional capabilities—floating/docked windows (WindowHost), tiled agent
+// walls (WallHost), and host command-palette prompts (PromptHost)—are
+// discovered by interface assertion on the host.
 //
 // A terminal that is meant to be in front (a tab, the wall, one focused) and
 // that the host has but would not show is reported with a *BehindError: the
@@ -116,11 +115,10 @@ const (
 // WindowHost is implemented by hosts that can float and dock panel terminals
 // alongside polly's own pane.
 type WindowHost interface {
-	// Float runs argv in a window that floats over polly's own pane. When
-	// focus is true, the window takes keyboard focus immediately; otherwise
-	// keys stay where they are. spot is its top left corner and its size,
-	// each as a share of that pane's width and height.
-	Float(ctx context.Context, argv []string, label string, spot [4]float64, focus bool) (id string, err error)
+	// Float runs argv in a window that floats over polly's own pane without
+	// taking keyboard focus. spot is its top left corner and its size, each as
+	// a share of that pane's width and height.
+	Float(ctx context.Context, argv []string, label string, spot [4]float64) (id string, err error)
 	// Arrange moves floating windows to new spots over polly's pane, and
 	// reports for each whether it was moved or left alone: one that is no
 	// longer floating where polly put it, because the user moved, resized or
@@ -141,14 +139,6 @@ type WindowHost interface {
 // too.
 type Fronter interface {
 	Front(ctx context.Context) error
-}
-
-// PopupHost is implemented by hosts that can show a transient focused
-// overlay running argv when floating panes are unavailable (such as
-// tmux 3.2–3.7 display-popup). Popup blocks until the overlay exits or
-// ctx is cancelled.
-type PopupHost interface {
-	Popup(ctx context.Context, argv []string, label string, spot [4]float64) error
 }
 
 // WallHost is implemented by hosts that can tile multiple agent panes in a
@@ -243,6 +233,37 @@ func (e *BehindError) Unwrap() error { return e.Cause }
 func IsBehind(err error) bool {
 	var behind *BehindError
 	return errors.As(err, &behind)
+}
+
+// IsGone reports whether err means the target pane or block no longer exists
+// on the host (for example, Rex 404 or tmux/Zellij missing pane errors).
+func IsGone(err error) bool {
+	if err == nil || IsBehind(err) {
+		return false
+	}
+	var api *rex.APIError
+	if errors.As(err, &api) {
+		if api.Status == 404 {
+			return true
+		}
+		switch api.Code {
+		case "session_not_found", "block_not_found", "not_found":
+			return true
+		}
+	}
+	msg := strings.ToLower(err.Error())
+	for _, sub := range []string{
+		"no open block",
+		"can't find pane",
+		"can't find window",
+		"zellij lists no pane",
+		"pane not found",
+	} {
+		if strings.Contains(msg, sub) {
+			return true
+		}
+	}
+	return false
 }
 
 // NearSpot reports whether two spots are the same place, as near as a host

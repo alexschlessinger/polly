@@ -119,12 +119,12 @@ func (r *managedREPL) checklistWantLocked() floatWant {
 // openTodoPanel shows the checklist in a window (see repl_pane_float.go),
 // which opening it again closes. Caller holds the visible model's lock.
 func (r *managedREPL) OpenTodoPanel() {
-	if r.closeFloat(floatChecklist) {
+	if r.closePanel(floatChecklist) {
 		return
 	}
 	m := r.newTodoModal()
 	// A row per task and a few to spare, at the tab's top right.
-	r.floatModal(floatChecklist, m, panelSpecs[floatChecklist].label, r.checklistWantLocked())
+	r.openModalPanel(floatChecklist, m, r.checklistWantLocked())
 }
 
 func (r *managedREPL) newTodoModal() *replModal {

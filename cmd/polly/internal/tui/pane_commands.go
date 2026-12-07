@@ -82,7 +82,7 @@ func (r *managedREPL) PickCommandInHost() bool {
 		switch skill, isSkill := strings.CutPrefix(answer.ID, pickSkill); {
 		case !answer.Given:
 		case answer.ID == pickHelpPage:
-			if !r.dialogBusy() {
+			if !r.dialogOpen() {
 				r.OpenHelp(registry.HelpLines(), "Help")
 			}
 		case isSkill:
@@ -172,7 +172,7 @@ func (r *managedREPL) PickModelInHost() bool {
 	form := func() {
 		r.model.mu.Lock()
 		defer r.model.mu.Unlock()
-		if r.model == tab.model && !r.dialogBusy() {
+		if r.model == tab.model && !r.dialogOpen() {
 			r.OpenSetupForm()
 		}
 	}
