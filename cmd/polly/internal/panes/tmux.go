@@ -36,13 +36,9 @@ type Tmux struct {
 	Run            func(ctx context.Context, args ...string) (string, error)
 
 	// placed is where polly last put each floating pane, and the size the
-	// window had then. popup* cache display-popup availability and -T title
-	// support for tmux 3.2–3.7.
-	mu           sync.Mutex
-	placed       map[string]tmuxPlace
-	popupChecked bool
-	popupOK      bool
-	popupTitle   bool
+	// window had then.
+	mu     sync.Mutex
+	placed map[string]tmuxPlace
 }
 
 // tmuxPlace is a pane's cells in its window, its left and top and its size,
@@ -249,22 +245,19 @@ func tmuxCells(home, spot [4]float64) (x, y, width, height string) {
 	return cell(home[0] + spot[0]*home[2]), cell(home[1] + spot[1]*home[3]), cell(max(3, spot[2]*home[2])), cell(max(3, spot[3]*home[3]))
 }
 
-func (h *Tmux) Float(ctx context.Context, argv []string, label string, spot [4]float64, focus bool) (string, error) {
+func (h *Tmux) Float(ctx context.Context, argv []string, label string, spot [4]float64) (string, error) {
 	home, err := h.place(ctx, h.Anchor)
 	if err != nil {
 		return "", err
 	}
 	x, y, width, height := tmuxCells(home.at, spot)
-	// A new pane takes the keys; for passive panels they go straight back to
-	// the pane that had them. -A keeps the pane in sight while polly's is
-	// zoomed.
+	// A new pane takes the keys, so they go straight back to the pane that had
+	// them. -A keeps the pane in sight while polly's is zoomed.
 	command := []string{"new-pane", "-A", "-t", h.Anchor, "-T", label, "-x", width, "-y", height, "-X", x, "-Y", y, "-P", "-F", "#{pane_id}", "--"}
 	args := make([]string, 0, len(command)+len(argv)+3)
 	args = append(args, command...)
 	args = append(args, argv...)
-	if !focus {
-		args = append(args, ";", "last-pane", "-t", h.Anchor)
-	}
+	args = append(args, ";", "last-pane", "-t", h.Anchor)
 	id, err := h.Run(ctx, args...)
 	if err != nil {
 		return "", err
@@ -278,71 +271,6 @@ func (h *Tmux) Float(ctx context.Context, argv []string, label string, spot [4]f
 		h.put(id, place)
 	}
 	return id, nil
-}
-
-// popupSupport checks once whether tmux supports display-popup and whether
-// -T (border title, tmux 3.3+) is accepted.
-func (h *Tmux) popupSupport(ctx context.Context) (withTitle bool, err error) {
-	h.mu.Lock()
-	if h.popupChecked {
-		ok, title := h.popupOK, h.popupTitle
-		h.mu.Unlock()
-		if !ok {
-			return false, errors.New("tmux display-popup is unavailable")
-		}
-		return title, nil
-	}
-	h.mu.Unlock()
-
-	out, err := h.Run(ctx, "list-commands", "display-popup")
-	if err != nil {
-		if ctx.Err() == nil {
-			h.mu.Lock()
-			h.popupChecked, h.popupOK, h.popupTitle = true, false, false
-			h.mu.Unlock()
-		}
-		return false, err
-	}
-	title := strings.Contains(out, "-T")
-	h.mu.Lock()
-	h.popupChecked, h.popupOK, h.popupTitle = true, true, title
-	h.mu.Unlock()
-	return title, nil
-}
-
-// Popup runs argv in a transient centered tmux display-popup over h.Anchor,
-// blocking until the overlay exits or ctx is cancelled.
-func (h *Tmux) Popup(ctx context.Context, argv []string, label string, spot [4]float64) error {
-	withTitle, err := h.popupSupport(ctx)
-	if err != nil {
-		return err
-	}
-	home, err := h.place(ctx, h.Anchor)
-	if err != nil {
-		return err
-	}
-	// Add 2 cols/rows for the popup's border so its inner terminal matches
-	// the requested area, clamped to the enclosing window.
-	width := int(spot[2]*home.at[2]+0.5) + 2
-	height := int(spot[3]*home.at[3]+0.5) + 2
-	maxW, maxH := max(5, home.window[0]), max(5, home.window[1])
-	width = min(max(5, width), maxW)
-	height = min(max(5, height), maxH)
-	args := []string{
-		"display-popup", "-E",
-		"-t", h.Anchor,
-		"-w", strconv.Itoa(width),
-		"-h", strconv.Itoa(height),
-		"-x", "C",
-		"-y", "C",
-	}
-	if withTitle && label != "" {
-		args = append(args, "-T", label)
-	}
-	args = append(args, "--")
-	args = append(args, argv...)
-	_, err = h.Run(ctx, args...)
-	return err
 }
 
 // Arrange moves the floating panes polly placed. One that is docked now is

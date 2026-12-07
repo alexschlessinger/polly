@@ -75,7 +75,7 @@ func (r *managedREPL) splitColumn(width int) int {
 // to open or connect, is open with no frame, and the main screen is laid out,
 // painted and clicked as if it had no inspector.
 func (r *managedREPL) framed() bool {
-	return len(r.tabs) > 0 && r.workspace().inspector.open && !r.viewDetached && r.panes.pane == nil && !r.panes.hosts(floatView)
+	return len(r.tabs) > 0 && r.workspace().inspector.open && !r.viewDetached && r.panes.panelOf(floatView) == nil && !r.panes.hosts(floatView)
 }
 
 // handleFramedEvent applies a main-screen event to the framed view: the keys

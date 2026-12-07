@@ -614,10 +614,10 @@ func (r *managedREPL) reviewAgentApproval(target viewTarget) {
 	owner, scope, pane := r.visibleTab(), r.viewScope(), r.scoped != nil || r.viewDetached
 	r.workspaceActions = append(r.workspaceActions, func() {
 		if r.visibleTab() == owner {
-			hosted := false
-			scope(func() { hosted = r.openAgentApproval(target) })
-			if pane && !hosted {
-				// The choices open on polly's own screen, which is in another tab.
+			opened := false
+			scope(func() { opened = r.openAgentApproval(target) })
+			if pane && opened {
+				// The choices open on polly's own screen, which may be behind another pane/tab.
 				r.comeForward()
 			}
 		}
@@ -680,9 +680,6 @@ func (r *managedREPL) openAgentApproval(target viewTarget) bool {
 			})
 		},
 	}
-	if r.openDialogPanel(floatApproval, dialog, dialogLabelFor(floatApproval, dialog), dynamicApprovalWant(len(body), len(items))) {
-		return true
-	}
 	r.openModal(dialog)
-	return false
+	return true
 }

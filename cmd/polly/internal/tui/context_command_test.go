@@ -32,7 +32,7 @@ func TestContextCommandOpensPopupWithoutTranscriptOutput(t *testing.T) {
 			if quit || m.modal != nil || panel == nil || panel.title != "Context" || panel.context == nil {
 				t.Fatalf("/context did not open the live popup: quit=%t modal=%+v panel=%+v", quit, m.modal, panel)
 			}
-			t.Cleanup(r.closeFloats)
+			t.Cleanup(r.closePanels)
 			if m.fullTranscript() != before || len(testSessionHistory(t, session)) != 1 {
 				t.Fatal("opening Context added output or changed durable history")
 			}

@@ -120,7 +120,7 @@ func (r *managedREPL) withdrawSandboxProposal(m *replModel, d *sandboxTryDialog)
 		return
 	}
 	d.answered = true
-	if !r.removeModalLocked(m, d.modal, false) {
+	if !r.removeModalLocked(m, d.modal) {
 		return
 	}
 	m.appendNoticeLine("sandbox setup: the turn ended, and nothing was allowed")

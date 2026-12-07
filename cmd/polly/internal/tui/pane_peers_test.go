@@ -165,37 +165,32 @@ func TestPickingAHeldSessionBringsItsPollyForward(t *testing.T) {
 	asker, fake := peerPollys(t)
 	asker.model.mu.Lock()
 	asker.openSessionsPickerSelected("held")
-	pane := asker.panes.floatOf(floatSessions)
-	var picker *replModal
-	if pane != nil {
-		picker = pane.panel.modal
-	}
+	picker := asker.model.modal
 	asker.model.mu.Unlock()
 	if picker == nil || picker.canSubmit("held") {
 		t.Fatal("a session another polly holds was offered for opening here")
 	}
 	pumpUI(t, asker, func() bool { return len(fake.focuses()) == 1 })
-	if got := fake.focuses(); got[0] != "block-of-holder" || fake.opens() != 1 || asker.opening != "" {
+	if got := fake.focuses(); got[0] != "block-of-holder" || fake.opens() != 0 || asker.opening != "" {
 		t.Fatalf("picking a held session focused %q and opened %d panes", got, fake.opens())
 	}
 	// The reader has gone to the other tab; the picker does not wait here. It
 	// closes when the answer reaches the event loop, which is after the focus.
 	pumpUI(t, asker, func() bool {
-		return asker.panes.floatOf(floatSessions) == nil && asker.model.modal == nil
+		return asker.model.modal == nil
 	})
 
 	// With nobody to answer, the row refuses as it always has.
 	asker.panes.store = "elsewhere"
 	asker.model.mu.Lock()
 	asker.openSessionsPickerSelected("held")
-	pane = asker.panes.floatOf(floatSessions)
-	picker = pane.panel.modal
+	picker = asker.model.modal
 	asker.model.mu.Unlock()
 	if picker.canSubmit("held") {
 		t.Fatal("a held session was offered for opening here")
 	}
 	pumpUI(t, asker, func() bool { return !asker.sessionsPicker.flashUntil.IsZero() })
-	if asker.panes.floatOf(floatSessions) != pane || pane.panel.modal != picker || len(fake.focuses()) != 1 {
+	if asker.model.modal != picker || len(fake.focuses()) != 1 {
 		t.Fatal("a held session nobody answered for did not just refuse")
 	}
 }

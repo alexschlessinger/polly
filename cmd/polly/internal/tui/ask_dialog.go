@@ -490,12 +490,6 @@ func (t *gotuiTurnUI) AskUser(ctx context.Context, req engine.AskRequest) engine
 		case m.modal != nil || m.pendingModal != nil:
 			reply <- engine.AskAnswer{Outcome: engine.AskOutcomeBusy, Why: "a dialog is already open on this tab"}
 			return
-		case m == t.repl.model && t.repl.hasActiveHostedDialog():
-			// A dialog in a host window or popup leaves m.modal empty and
-			// keeps the keys: the question would open under it, unanswerable.
-			// The docked Sessions sidebar does not count.
-			reply <- engine.AskAnswer{Outcome: engine.AskOutcomeBusy, Why: "a dialog is already open in a window over this tab"}
-			return
 		}
 		m.modal, d.shown = d.modal, time.Now()
 		detail := "question"
@@ -532,5 +526,5 @@ func (t *gotuiTurnUI) withdrawAsk(d *askDialog) {
 // on screen, behind another tab, or parked under another dialog. Caller holds
 // m.mu.
 func (r *managedREPL) removeAskLocked(m *replModel, d *askDialog) {
-	r.removeModalLocked(m, d.modal, false)
+	r.removeModalLocked(m, d.modal)
 }

@@ -10,10 +10,7 @@ import (
 )
 
 func (r *managedREPL) OpenHelp(lines []string, title string) {
-	m := &replModal{title: title, width: 92, helpLines: lines}
-	if !r.openDialogPanel(floatHelp, m, dialogLabelFor(floatHelp, m), helpWant) {
-		r.openModal(m)
-	}
+	r.openModal(&replModal{title: title, width: 92, helpLines: lines})
 }
 
 // Match complete reference lines before wrapping them so a match keeps its

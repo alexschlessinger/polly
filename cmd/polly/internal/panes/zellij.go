@@ -136,14 +136,10 @@ func (h *Zellij) Home(ctx context.Context) (ZellijPane, map[string]ZellijPane, e
 	return home, panes, nil
 }
 
-// created runs an action that makes a pane running argv and reports the
-// pane's name. When focus is false, --no-focus leaves keyboard focus where it
-// was.
-func (h *Zellij) created(ctx context.Context, focus bool, argv []string, flags ...string) (string, error) {
-	base := []string{"new-pane", "--close-on-exit"}
-	if !focus {
-		base = append(base, "--no-focus")
-	}
+// created runs an action that makes a pane running argv without taking
+// keyboard focus and reports the pane's name.
+func (h *Zellij) created(ctx context.Context, argv []string, flags ...string) (string, error) {
+	base := []string{"new-pane", "--close-on-exit", "--no-focus"}
 	out, err := h.action(ctx, append(append(base, flags...), append([]string{"--"}, argv...)...)...)
 	if err != nil {
 		return "", err
@@ -243,15 +239,14 @@ func zellijCells(home, spot [4]float64) []string {
 	return []string{"--x", x, "--y", y, "--width", width, "--height", height}
 }
 
-func (h *Zellij) Float(ctx context.Context, argv []string, label string, spot [4]float64, focus bool) (string, error) {
+func (h *Zellij) Float(ctx context.Context, argv []string, label string, spot [4]float64) (string, error) {
 	home, _, err := h.Home(ctx)
 	if err != nil {
 		return "", err
 	}
 	// Pinned, the pane stays in sight while the keys are in the panes under
-	// it. Interactive dialogs pass focus=true so keys move into the pane on
-	// creation; passive panels keep focus=false.
-	id, err := h.created(ctx, focus, argv, append([]string{"--floating", "--pinned", "true", "--name=" + label}, zellijCells(home.at(), spot)...)...)
+	// it.
+	id, err := h.created(ctx, argv, append([]string{"--floating", "--pinned", "true", "--name=" + label}, zellijCells(home.at(), spot)...)...)
 	if err != nil {
 		return "", err
 	}
@@ -308,7 +303,7 @@ func (h *Zellij) Arrange(ctx context.Context, moves []Move) ([]bool, error) {
 // Dock splits polly's own pane for a pane at its right. Zellij splits only
 // the pane that asks, in half: under and share have no say here.
 func (h *Zellij) Dock(ctx context.Context, argv []string, label, _ string, _ float64) (string, error) {
-	return h.created(ctx, false, argv, "--direction", "right", "--name="+label)
+	return h.created(ctx, argv, "--direction", "right", "--name="+label)
 }
 
 func (h *Zellij) Docked(ctx context.Context, ids []string) ([]DockState, error) {
@@ -375,7 +370,7 @@ func (h *Zellij) Tile(ctx context.Context, label string, argvs [][]string) ([]st
 	ids := first
 	for _, argv := range argvs[1:] {
 		// Zellij lays a tab's panes out itself as they are added.
-		id, err := h.created(ctx, false, argv, "--tab-id", strconv.Itoa(tab))
+		id, err := h.created(ctx, argv, "--tab-id", strconv.Itoa(tab))
 		if err != nil {
 			_, _ = h.action(ctx, "close-tab", "--tab-id", strconv.Itoa(tab))
 			return nil, err
@@ -396,5 +391,5 @@ func (h *Zellij) Grow(ctx context.Context, beside string, _ bool, argv []string)
 	if !ok {
 		return "", fmt.Errorf("zellij lists no pane %s", beside)
 	}
-	return h.created(ctx, false, argv, "--tab-id", strconv.Itoa(pane.TabID))
+	return h.created(ctx, argv, "--tab-id", strconv.Itoa(pane.TabID))
 }

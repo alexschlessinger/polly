@@ -77,9 +77,7 @@ func (r *managedREPL) OpenLogin(provider string, device bool) {
 		login:    d,
 		onCancel: func() { m.appendNoticeLine("sign-in cancelled") },
 	}
-	if !r.openDialogPanel(floatLogin, d.modal, "polly login", loginWant) {
-		r.openModal(d.modal)
-	}
+	r.openModal(d.modal)
 	r.startLogin(d)
 }
 
@@ -116,7 +114,7 @@ func (r *managedREPL) startLogin(d *loginDialog) {
 			r.postUI(r.work.ctx, func() {
 				m.mu.Lock()
 				defer m.mu.Unlock()
-				if !r.modalActiveForModel(m, d.modal) || d.attempt != attempt {
+				if (m.modal != d.modal && m.pendingModal != d.modal) || d.attempt != attempt {
 					return
 				}
 				d.code, d.userCode, d.verifyURL = code, code.UserCode(), code.VerifyURL()
@@ -150,7 +148,7 @@ func (r *managedREPL) startLogin(d *loginDialog) {
 		r.postUI(r.work.ctx, func() {
 			m.mu.Lock()
 			defer m.mu.Unlock()
-			if !r.modalActiveForModel(m, d.modal) || d.attempt != attempt {
+			if (m.modal != d.modal && m.pendingModal != d.modal) || d.attempt != attempt {
 				return
 			}
 			r.finishLogin(m, d, acct, err)
@@ -173,7 +171,7 @@ func (r *managedREPL) finishLogin(m *replModel, d *loginDialog, acct llm.Account
 		d.setStatus("sign-in failed: "+err.Error(), "err")
 		return
 	}
-	r.removeModalLocked(m, d.modal, true)
+	r.removeModalLocked(m, d.modal)
 	m.appendNoticeLine(appconfig.SignedInNotice(d.provider, acct))
 }
 
@@ -201,7 +199,7 @@ func (d *loginDialog) buttons() []string {
 	return []string{loginBrowserButton, loginDeviceButton, loginCancelButton}
 }
 
-func (r *managedREPL) handleLoginEventFor(d *loginDialog, e ui.Event, hosted bool) bool {
+func (r *managedREPL) handleLoginEvent(d *loginDialog, e ui.Event) bool {
 	if key, ok := e.Payload.(*tcell.EventKey); ok && (key.Key() == tcell.KeyBacktab || key.Key() == tcell.KeyTab && key.Modifiers()&tcell.ModShift != 0) {
 		e.ID = "<S-Tab>"
 	}
@@ -214,11 +212,11 @@ func (r *managedREPL) handleLoginEventFor(d *loginDialog, e ui.Event, hosted boo
 		return true
 	}
 	if e.Type == ui.MouseEvent {
-		r.handleLoginMouse(d, e, hosted)
+		r.handleLoginMouse(d, e)
 		return true
 	}
 	if e.ID == "<Escape>" {
-		r.dismissDialog(d.modal, hosted)
+		r.dismissModal()
 		return true
 	}
 	buttons := d.buttons()
@@ -248,7 +246,7 @@ func (r *managedREPL) handleLoginEventFor(d *loginDialog, e ui.Event, hosted boo
 		if d.focus == loginPasteRow {
 			r.submitLoginPaste(d)
 		} else {
-			r.pressLoginButton(d, buttons[d.focus], hosted)
+			r.pressLoginButton(d, buttons[d.focus])
 		}
 		return true
 	}
@@ -275,20 +273,17 @@ func (r *managedREPL) handleLoginEventFor(d *loginDialog, e ui.Event, hosted boo
 	return true
 }
 
-func (r *managedREPL) handleLoginMouse(d *loginDialog, e ui.Event, hosted bool) {
+func (r *managedREPL) handleLoginMouse(d *loginDialog, e ui.Event) {
 	mouse, ok := e.Payload.(ui.Mouse)
 	if !ok || e.ID != "<MouseLeft>" {
 		return
 	}
 	point := image.Pt(mouse.X, mouse.Y)
-	if !hosted && !d.modal.bounds.Empty() && !point.In(d.modal.bounds) {
-		r.dismissDialog(d.modal, false)
+	if !d.modal.bounds.Empty() && !point.In(d.modal.bounds) {
+		r.dismissModal()
 		return
 	}
 	origin := d.modal.bounds.Min.Add(image.Pt(1, 1))
-	if hosted {
-		origin = d.modal.bounds.Min.Add(image.Pt(0, 1))
-	}
 	local := point.Sub(origin)
 	if local.Y != d.buttonsY {
 		return
@@ -297,7 +292,7 @@ func (r *managedREPL) handleLoginMouse(d *loginDialog, e ui.Event, hosted bool) 
 		buttons := d.buttons()
 		if i < len(buttons) {
 			d.focus = i
-			r.pressLoginButton(d, buttons[i], hosted)
+			r.pressLoginButton(d, buttons[i])
 		}
 	}
 }
@@ -321,7 +316,7 @@ func (r *managedREPL) submitLoginPaste(d *loginDialog) {
 }
 
 // pressLoginButton runs one of the dialog's buttons.
-func (r *managedREPL) pressLoginButton(d *loginDialog, label string, hosted bool) {
+func (r *managedREPL) pressLoginButton(d *loginDialog, label string) {
 	switch label {
 	case loginBrowserButton:
 		if d.url == "" || r.openURL == nil {
@@ -339,7 +334,7 @@ func (r *managedREPL) pressLoginButton(d *loginDialog, label string, hosted bool
 		d.device = true
 		r.startLogin(d)
 	case loginCancelButton:
-		r.dismissDialog(d.modal, hosted)
+		r.dismissModal()
 	}
 }
 
