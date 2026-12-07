@@ -59,7 +59,7 @@ func TestUTF8SafeTruncationAndShortRemoteAgentID(t *testing.T) {
 
 	// Short remote agent ID (<8 chars) with empty label must not panic.
 	root := &replTab{
-		remoteAgents: &backend.RemoteAgentRoster{
+		remoteAgents: &remoteAgentRoster{
 			Rows: map[control.ID]control.Row{
 				"abc": {ID: "abc", State: control.StateDone},
 			},

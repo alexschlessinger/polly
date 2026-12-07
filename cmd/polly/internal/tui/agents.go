@@ -3,7 +3,6 @@ package tui
 import (
 	"encoding/json"
 	"fmt"
-	"github.com/alexschlessinger/pollytool/cmd/polly/internal/backend"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/engine"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnui"
 	"slices"
@@ -514,6 +513,63 @@ func (r *managedREPL) openAgentAt(x, y int) bool {
 	return false
 }
 
+// remoteAgentRoster is a root tab's children, as their rows last said. It is
+// owned by the event loop; a refresh runs in the background and posts.
+type remoteAgentRoster struct {
+	Since     uint64
+	Rows      map[control.ID]control.Row
+	Order     []control.ID
+	Loading   bool
+	RefreshAt time.Time
+	// Finals are the children that ended, whose final row was read.
+	Finals map[control.ID]bool
+}
+
+// remoteRosterEvery is how often a root's children are asked after while
+// something of them may be moving, and remoteRosterIdle when nothing is.
+const (
+	remoteRosterEvery = time.Second
+	remoteRosterIdle  = 10 * time.Second
+)
+
+func (r *remoteAgentRoster) Running() bool {
+	for _, row := range r.Rows {
+		if row.Running() {
+			return true
+		}
+	}
+	return false
+}
+
+// remoteRowStatus is a child row's short status as the agents list shows one.
+func remoteRowStatus(row control.Row) string {
+	switch row.State {
+	case control.StateRunning:
+		if row.Phase != "" {
+			return row.Phase
+		}
+		return "running"
+	case control.StateCancelled:
+		return "canceled"
+	case "":
+		return "starting"
+	}
+	return row.State
+}
+
+func remoteRowGlyph(row control.Row) (glyph, color string) {
+	switch row.State {
+	case control.StateRunning:
+		return "●", "run"
+	case control.StateFailed:
+		return "✗", "err"
+	case control.StateDone:
+		return "✓", "ok"
+	default:
+		return "·", "muted"
+	}
+}
+
 // refreshRemoteAgents asks the backend for each backend root tab's children,
 // as often as they may be moving.
 func (r *managedREPL) refreshRemoteAgents() {
@@ -526,7 +582,7 @@ func (r *managedREPL) refreshRemoteAgents() {
 		}
 		roster := tab.remoteAgents
 		if roster == nil {
-			roster = &backend.RemoteAgentRoster{Rows: map[control.ID]control.Row{}, Finals: map[control.ID]bool{}}
+			roster = &remoteAgentRoster{Rows: map[control.ID]control.Row{}, Finals: map[control.ID]bool{}}
 			tab.remoteAgents = roster
 		}
 		if roster.Loading || time.Now().Before(roster.RefreshAt) || tab.state.Remote.Pending() {
@@ -539,9 +595,9 @@ func (r *managedREPL) refreshRemoteAgents() {
 			busy = true
 		}
 		busy = busy || roster.Running()
-		every := backend.RemoteRosterIdle
+		every := remoteRosterIdle
 		if busy {
-			every = backend.RemoteRosterEvery
+			every = remoteRosterEvery
 		}
 		roster.Loading = true
 		roster.RefreshAt = time.Now().Add(every)

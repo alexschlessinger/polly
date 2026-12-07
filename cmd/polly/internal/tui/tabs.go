@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/alexschlessinger/pollytool/cmd/polly/internal/backend"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/engine"
 	"sort"
 	"time"
@@ -66,9 +65,9 @@ type replTab struct {
 	swarmCounts     swarmCountsCache
 	swarmActivities map[string]swarm.LiveActivity
 	swarmView       swarm.StateCache
-	// remoteAgents is a backend root's children, as their rows last said
-	// (backend_agents.go); nil for a tab of polly's own engine.
-	remoteAgents *backend.RemoteAgentRoster
+	// remoteAgents is a backend root's children, as their rows last said;
+	// nil for a tab of polly's own engine.
+	remoteAgents *remoteAgentRoster
 	// Typed launches announce each settled execution once, independently of paint.
 	swarmAnnounced map[string]string
 }

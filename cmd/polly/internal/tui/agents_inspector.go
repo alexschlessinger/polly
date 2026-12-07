@@ -2,7 +2,6 @@ package tui
 
 import (
 	"fmt"
-	"github.com/alexschlessinger/pollytool/cmd/polly/internal/backend"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/commands"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/engine"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnui"
@@ -486,11 +485,11 @@ func remoteAgentEntries(root *replTab) map[string]agentsInspectorEntry {
 			label = "agent " + id[:min(8, len(id))]
 		}
 		active := row.Running()
-		glyph, glyphColor := backend.RemoteRowGlyph(row)
+		glyph, glyphColor := remoteRowGlyph(row)
 		entries[id] = agentsInspectorEntry{
 			target:     sessions.ViewTarget{ID: id},
 			label:      label,
-			status:     backend.RemoteRowStatus(row),
+			status:     remoteRowStatus(row),
 			glyph:      glyph,
 			glyphColor: glyphColor,
 			active:     active,

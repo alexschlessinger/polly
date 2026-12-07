@@ -2,14 +2,13 @@ package backend
 
 import (
 	"context"
-	"github.com/alexschlessinger/pollytool/cmd/polly/internal/engine"
-	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnui"
 	"slices"
 	"strings"
-	"time"
 
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/engine"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/style"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnfmt"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnui"
 	"github.com/alexschlessinger/pollytool/control"
 	"github.com/alexschlessinger/pollytool/messages"
 	"github.com/alexschlessinger/pollytool/subagent"
@@ -19,34 +18,6 @@ import (
 // polly shows them from what it says: the rows `agents` gives of a root's
 // children (the Agents inspector), and, while a turn runs, its children's
 // events, which say whose spawn_agent row each is.
-
-// remoteAgentRoster is a root tab's children, as their rows last said. It
-// is owned by the event loop; a refresh runs in the background and posts.
-type RemoteAgentRoster struct {
-	Since     uint64
-	Rows      map[control.ID]control.Row
-	Order     []control.ID
-	Loading   bool
-	RefreshAt time.Time
-	// finals are the children that ended, whose final row was read.
-	Finals map[control.ID]bool
-}
-
-// remoteRosterEvery is how often a root's children are asked after while
-// something of them may be moving, and remoteRosterIdle when nothing is.
-const (
-	RemoteRosterEvery = time.Second
-	RemoteRosterIdle  = 10 * time.Second
-)
-
-func (r *RemoteAgentRoster) Running() bool {
-	for _, row := range r.Rows {
-		if row.Running() {
-			return true
-		}
-	}
-	return false
-}
 
 // childRows asks for a window of a root's latest children, and the final
 // rows of those that ended since they were last seen running.
@@ -77,35 +48,6 @@ func (b *RemoteBackend) childRows(ctx context.Context, parent control.ID, since 
 		}
 	}
 	return rows, finals, nil
-}
-
-// remoteRowStatus is a child row's short status as the agents list shows one.
-func RemoteRowStatus(row control.Row) string {
-	switch row.State {
-	case control.StateRunning:
-		if row.Phase != "" {
-			return row.Phase
-		}
-		return "running"
-	case control.StateCancelled:
-		return "canceled"
-	case "":
-		return "starting"
-	}
-	return row.State
-}
-
-func RemoteRowGlyph(row control.Row) (glyph, color string) {
-	switch row.State {
-	case control.StateRunning:
-		return "●", "run"
-	case control.StateFailed:
-		return "✗", "err"
-	case control.StateDone:
-		return "✓", "ok"
-	default:
-		return "·", "muted"
-	}
 }
 
 func Style1Line(text string) string {
