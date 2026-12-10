@@ -75,6 +75,9 @@ func pollManagedEvents(screen tcell.Screen, done <-chan struct{}) <-chan ui.Even
 				if !ok {
 					return
 				}
+				if _, failed := ev.(*tcell.EventError); failed {
+					return
+				}
 				if out, ok := convertTcellEvent(ev); ok {
 					if mouse, isMouse := ev.(*tcell.EventMouse); isMouse {
 						out = markMouseDrag(&held, mouse, out)
