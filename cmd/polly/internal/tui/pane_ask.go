@@ -26,7 +26,27 @@ import (
 // cancel takes it down.
 type hostAsk struct {
 	about  any
+	owner  *replTab
 	cancel context.CancelFunc
+}
+
+func (r *managedREPL) askOwnerTab(about any) *replTab {
+	var m *replModel
+	switch v := about.(type) {
+	case approvalAsk:
+		m = v.model
+	case questionAsk:
+		m = v.model
+	}
+	if m != nil {
+		if i := r.tabIndexOfModel(m); i >= 0 {
+			return r.tabs[i]
+		}
+	}
+	if i := r.visibleTabIndex(); i >= 0 {
+		return r.tabs[i]
+	}
+	return nil
 }
 
 // askHost puts q to the user in the host and hands the outcome to answered,
@@ -44,7 +64,7 @@ func (r *managedREPL) askHost(q panes.Question, about any, answered func(answer 
 		return false
 	}
 	ctx, cancel := context.WithTimeout(r.work.ctx, cmp.Or(q.Wait, panes.AskTime)+panes.OpenTimeout)
-	ask := &hostAsk{about: about, cancel: cancel}
+	ask := &hostAsk{about: about, owner: r.askOwnerTab(about), cancel: cancel}
 	h.asked = ask
 	name := h.opener.Words().Name
 	if !r.background(func() {
