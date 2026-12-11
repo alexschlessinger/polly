@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"strconv"
@@ -49,6 +50,57 @@ func supportsAdaptiveThinking(model string) bool {
 		}
 	}
 	return true
+}
+
+// legacyStructuredOutputPrefixes enumerates the older Claude models that lack
+// native output_config.format structured output and fall back to the synthetic
+// extract_structured_data tool. Opus 4.1, Sonnet 4.5, Haiku 4.5, and all
+// 4.6+/5.x/unknown models default to native.
+var legacyStructuredOutputPrefixes = [...]string{
+	"claude-2",
+	"claude-3",
+	"claude-opus-4-0",
+	"claude-opus-4-20250514",
+	"claude-sonnet-4-0",
+	"claude-sonnet-4-20250514",
+}
+
+// supportsNativeStructuredOutput reports whether the model supports native
+// output_config.format JSON-schema constrained decoding rather than the
+// extract_structured_data tool fallback.
+func supportsNativeStructuredOutput(model string) bool {
+	for _, p := range legacyStructuredOutputPrefixes {
+		if strings.HasPrefix(model, p) {
+			return false
+		}
+	}
+	return true
+}
+
+// nativeOutputFormat returns the output_config.format that carries req's
+// response schema, or nil when the schema rides on the extract_structured_data
+// tool instead: the model has no native mode, or the mode cannot carry this
+// schema (see outputSchema).
+func nativeOutputFormat(req *contract.CompletionRequest) *OutputFormat {
+	if req.ResponseSchema == nil {
+		return nil
+	}
+	if req.Capabilities != nil && req.Capabilities.StructuredOutput != nil {
+		if !*req.Capabilities.StructuredOutput {
+			return nil
+		}
+	} else if !supportsNativeStructuredOutput(req.Model) {
+		return nil
+	}
+	shaped, ok := outputSchema(req.ResponseSchema)
+	if !ok {
+		return nil
+	}
+	return &OutputFormat{Type: OutputFormatJSONSchema, Schema: shaped}
+}
+
+func usesToolStructuredOutput(params *MessageRequest, req *contract.CompletionRequest) bool {
+	return req.ResponseSchema != nil && (params.OutputConfig == nil || params.OutputConfig.Format == nil)
 }
 
 // rejectsSamplingParams reports whether the model 400s on temperature/top_p/top_k.
@@ -132,6 +184,12 @@ type Provider struct {
 	// thinking.block_binding. Their later requests leave the binding out
 	// instead of each failing once before the fallback resends them.
 	bindingRefused sync.Map
+	// formatRefused holds the output_config.format schemas, by formatKey,
+	// that this endpoint has refused, and toolChoiceRefused the models for
+	// which it has refused a forced tool_choice. Later requests carry those
+	// schemas on the extract_structured_data tool and leave the force out.
+	formatRefused     sync.Map
+	toolChoiceRefused sync.Map
 }
 
 // NewProvider uses the public endpoint when baseURL is empty.
@@ -252,17 +310,21 @@ func buildMessageRequestShell(req *contract.CompletionRequest, systemPrompt stri
 	}
 	params.TopP, params.TopK = sampled.Sampling.TopP, sampled.Sampling.TopK
 
-	// Enable thinking for supported models if requested
+	// Enable thinking for supported models if requested, and enforce any
+	// structured output schema via output_config.format when supported.
+	var output OutputConfig
 	if req.ThinkingEffort.IsEnabled() {
 		params.Thinking = thinkingConfig(req.ThinkingEffort, req.Model, maxTokens)
 		// Adaptive thinking pairs with output_config effort to control depth,
 		// replacing the legacy budget_tokens knob. Dynamic effort means "let the
 		// model decide", so we send adaptive thinking with no explicit effort.
 		if supportsAdaptiveThinking(req.Model) && !req.ThinkingEffort.IsDynamic() {
-			params.OutputConfig = &OutputConfig{
-				Effort: mapEffort(req.ThinkingEffort),
-			}
+			output.Effort = mapEffort(req.ThinkingEffort)
 		}
+	}
+	output.Format = nativeOutputFormat(req)
+	if output.Effort != "" || output.Format != nil {
+		params.OutputConfig = &output
 	}
 
 	// Add system prompt if present
@@ -270,27 +332,72 @@ func buildMessageRequestShell(req *contract.CompletionRequest, systemPrompt stri
 		params.System = []*ContentBlock{textBlock(systemPrompt)}
 	}
 
-	// Add tools and/or structured output support
-	var anthropicTools []*Tool
-	if req.ResponseSchema != nil {
-		anthropicTools = append(anthropicTools, structuredOutputTool(req.ResponseSchema))
-	}
 	for _, tool := range req.Tools {
-		anthropicTools = append(anthropicTools, toolParam(tool.GetSchema()))
+		params.Tools = append(params.Tools, toolParam(tool.GetSchema()))
 	}
-	if len(anthropicTools) > 0 {
-		params.Tools = anthropicTools
-
-		// Only force tool use if ONLY schema is provided (no regular tools).
-		// Anthropic rejects thinking+forced tool_choice together, so skip the
-		// force when thinking is enabled — the schema tool is still available,
-		// the model just isn't compelled to call it.
-		if req.ResponseSchema != nil && len(req.Tools) == 0 && !req.ThinkingEffort.IsEnabled() {
-			params.ToolChoice = &ToolChoice{Type: "any"}
-		}
+	if req.ResponseSchema != nil && output.Format == nil {
+		addSchemaTool(params, req)
 	}
 
 	return params
+}
+
+// addSchemaTool puts req's response schema on params as the synthetic
+// extract_structured_data tool, ahead of the request's own tools. Its use is
+// forced only when it is the only tool. Anthropic rejects thinking+forced
+// tool_choice together, so the force is skipped when thinking is enabled: the
+// schema tool is still available, the model just isn't compelled to call it.
+func addSchemaTool(params *MessageRequest, req *contract.CompletionRequest) {
+	params.Tools = append([]*Tool{structuredOutputTool(req.ResponseSchema)}, params.Tools...)
+	if len(req.Tools) == 0 && !req.ThinkingEffort.IsEnabled() {
+		params.ToolChoice = &ToolChoice{Type: "any"}
+	}
+}
+
+// withSchemaTool returns params with the response schema moved from
+// output_config.format to the extract_structured_data tool.
+func withSchemaTool(params *MessageRequest, req *contract.CompletionRequest) *MessageRequest {
+	cp := *params
+	output := *cp.OutputConfig
+	output.Format = nil
+	cp.OutputConfig = &output
+	if output == (OutputConfig{}) {
+		cp.OutputConfig = nil
+	}
+	addSchemaTool(&cp, req)
+	return &cp
+}
+
+// formatKey identifies an output_config.format schema among the ones an
+// endpoint has refused.
+func formatKey(format *OutputFormat) string {
+	raw, _ := json.Marshal(format.Schema)
+	return string(raw)
+}
+
+// withRefusals returns params less what this endpoint has refused before, so
+// that a request does not fail once more before its fallback resends it.
+func (p *Provider) withRefusals(params *MessageRequest, req *contract.CompletionRequest) *MessageRequest {
+	if _, refused := p.bindingRefused.Load(params.Model); refused {
+		params = withoutBlockBinding(params)
+	}
+	if params.OutputConfig != nil && params.OutputConfig.Format != nil {
+		if _, refused := p.formatRefused.Load(formatKey(params.OutputConfig.Format)); refused {
+			params = withSchemaTool(params, req)
+		}
+	}
+	if params.ToolChoice != nil {
+		if _, refused := p.toolChoiceRefused.Load(params.Model); refused {
+			params = withoutToolChoice(params)
+		}
+	}
+	return params
+}
+
+func withoutToolChoice(params *MessageRequest) *MessageRequest {
+	cp := *params
+	cp.ToolChoice = nil
+	return &cp
 }
 
 func hasDroppedThinkingMetadata(msgs []messages.ChatMessage) bool {
@@ -365,9 +472,7 @@ func (p *Provider) ChatCompletionStream(ctx context.Context, req *contract.Compl
 			return
 		}
 		defer release()
-		if _, refused := p.bindingRefused.Load(params.Model); refused {
-			params = withoutBlockBinding(params)
-		}
+		params = p.withRefusals(params, req)
 		isStreaming := req.IsStreaming()
 		slog.Debug("anthropic_completion_started", "model", req.Model, "stream", isStreaming)
 
@@ -383,11 +488,7 @@ func (p *Provider) materializeIfRaw(params *MessageRequest, req *contract.Comple
 	if !params.hasRawMessages {
 		return params
 	}
-	full := p.BuildRequest(req)
-	if _, refused := p.bindingRefused.Load(full.Model); refused {
-		full = withoutBlockBinding(full)
-	}
-	return full
+	return p.withRefusals(p.BuildRequest(req), req)
 }
 
 // processStream handles the main stream processing logic
@@ -398,8 +499,8 @@ func (p *Provider) processStream(ctx context.Context, params *MessageRequest, re
 		for event, err := range p.client.CreateMessageStream(ctx, params) {
 			if err != nil {
 				if !sawEvent {
-					if next, reason, ok := p.nextThinkingFallback(p.materializeIfRaw(params, req), err, streamCore.GetState()); ok {
-						slog.Debug("anthropic_thinking_fallback", "model", req.Model, "reason", reason)
+					if next, reason, ok := p.nextFallback(p.materializeIfRaw(params, req), req, err, streamCore.GetState()); ok {
+						slog.Debug("anthropic_request_fallback", "model", req.Model, "reason", reason)
 						retry = next
 						break
 					}
@@ -447,8 +548,8 @@ func (p *Provider) processStream(ctx context.Context, params *MessageRequest, re
 		break
 	}
 
-	// Handle structured output response
-	if req.ResponseSchema != nil && completeStructuredOutput(streamCore) {
+	// Handle tool-based structured output response
+	if usesToolStructuredOutput(params, req) && completeStructuredOutput(streamCore) {
 		return
 	}
 
@@ -467,8 +568,8 @@ func (p *Provider) processNonStreaming(ctx context.Context, params *MessageReque
 		if err == nil {
 			break
 		}
-		if next, reason, ok := p.nextThinkingFallback(p.materializeIfRaw(params, req), err, streamCore.GetState()); ok {
-			slog.Debug("anthropic_thinking_fallback", "model", req.Model, "reason", reason)
+		if next, reason, ok := p.nextFallback(p.materializeIfRaw(params, req), req, err, streamCore.GetState()); ok {
+			slog.Debug("anthropic_request_fallback", "model", req.Model, "reason", reason)
 			params = next
 			continue
 		}
@@ -494,8 +595,8 @@ func (p *Provider) processNonStreaming(ctx context.Context, params *MessageReque
 		}
 	}
 
-	// Handle structured output if needed
-	if req.ResponseSchema != nil && completeStructuredOutput(streamCore) {
+	// Handle tool-based structured output if needed
+	if usesToolStructuredOutput(params, req) && completeStructuredOutput(streamCore) {
 		return
 	}
 
@@ -623,14 +724,9 @@ func blockAt(sent []MessageParam, path string) *ContentBlock {
 // refused block_binding is remembered for the model on the provider, which
 // serves one endpoint, so its later requests leave the binding out. Stripped
 // thinking is recorded in state, which marks the reply with thinkingResetKey
-// so that the conversation's later requests leave the same blocks out.
-func (p *Provider) nextThinkingFallback(params *MessageRequest, err error, state streaming.StreamStateInterface) (*MessageRequest, string, bool) {
-	var apiErr *APIError
-	if !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusBadRequest || !strings.EqualFold(apiErr.Type, "invalid_request_error") {
-		return nil, "", false
-	}
-	msg := strings.ToLower(apiErr.Message)
-
+// so that the conversation's later requests leave the same blocks out. msg is
+// the error's message in lower case.
+func (p *Provider) nextThinkingFallback(params *MessageRequest, msg string, state streaming.StreamStateInterface) (*MessageRequest, string, bool) {
 	if hasReplayedThinkingBlocks(params.Messages) &&
 		strings.Contains(msg, "thinking") &&
 		(strings.Contains(msg, "signature") || strings.Contains(msg, "bound to a different conversation")) {
@@ -650,8 +746,164 @@ func (p *Provider) nextThinkingFallback(params *MessageRequest, err error, state
 	return nil, "", false
 }
 
-// completeStructuredOutput finishes a structured-output turn. Anthropic has
-// no native schema mode, so the schema rides on the synthetic
+// nextFallback returns the request to send in place of params after the API
+// refused it with err, the reason, and whether there is one: only a 400
+// invalid_request_error that names something a fallback can take out of the
+// request has one. Each fallback strictly shrinks the request, so they bound
+// the retries between them.
+func (p *Provider) nextFallback(params *MessageRequest, req *contract.CompletionRequest, err error, state streaming.StreamStateInterface) (*MessageRequest, string, bool) {
+	var apiErr *APIError
+	if !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusBadRequest || !strings.EqualFold(apiErr.Type, "invalid_request_error") {
+		return nil, "", false
+	}
+	msg := strings.ToLower(apiErr.Message)
+	if next, reason, ok := p.nextThinkingFallback(params, msg, state); ok {
+		return next, reason, true
+	}
+	return p.nextStructuredOutputFallback(params, req, msg)
+}
+
+// nextStructuredOutputFallback recovers from the API refusing how a response
+// schema was sent. output_config.format takes a subset of JSON Schema and
+// caps a schema's optional and union-typed properties, and the API is the
+// authority on both, so a schema it refuses there goes to the
+// extract_structured_data tool, which takes any schema. The newest models in
+// turn refuse a forced tool_choice, which then leaves that tool available but
+// not compelled. Both refusals are remembered on the provider, which serves
+// one endpoint, so that later requests skip the failing attempt.
+func (p *Provider) nextStructuredOutputFallback(params *MessageRequest, req *contract.CompletionRequest, msg string) (*MessageRequest, string, bool) {
+	// A refusal of a tool's own input_schema is not about the response schema.
+	if params.OutputConfig != nil && params.OutputConfig.Format != nil &&
+		(strings.Contains(msg, "output_config") || strings.Contains(msg, "schema") && !strings.Contains(msg, "input_schema")) {
+		p.formatRefused.Store(formatKey(params.OutputConfig.Format), struct{}{})
+		return p.withRefusals(withSchemaTool(params, req), req), "unsupported_output_format", true
+	}
+
+	if params.ToolChoice != nil && strings.Contains(msg, "tool_choice") {
+		p.toolChoiceRefused.Store(params.Model, struct{}{})
+		return withoutToolChoice(params), "unsupported_tool_choice", true
+	}
+
+	return nil, "", false
+}
+
+// unsupportedOutputSchemaKeywords lists the JSON Schema validation keywords
+// that Anthropic's native output_config.format mode rejects. outputSchema
+// moves them into the node's description.
+var unsupportedOutputSchemaKeywords = [...]string{
+	"minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "multipleOf", "minLength",
+	"maxLength", "minItems", "maxItems", "uniqueItems", "minProperties", "maxProperties",
+}
+
+// outputSchema returns a copy of s shaped for output_config.format, and
+// whether that mode can carry it; s.Raw is left as it is. Objects get
+// additionalProperties=false, oneOf becomes anyOf, and the validation keywords
+// the mode rejects move into the node's description, where the model still
+// reads them while the caller's validation goes on enforcing them. The mode
+// fills in only the keys an object lists, so an object that takes others, a
+// map or one that lists none, is accepted and then only ever returned as {}:
+// a schema holding one reports false.
+func outputSchema(s *schema.Schema) (map[string]any, bool) {
+	copied := schema.DeepCopyMap(s.Raw)
+	if copied == nil {
+		copied = map[string]any{}
+	}
+	faithful := true
+	var shape func(node map[string]any)
+	shape = func(node map[string]any) {
+		if !shapeOutputSchemaNode(node) {
+			faithful = false
+		}
+		visitSubschemas(node, shape)
+	}
+	shape(copied)
+	return copied, faithful
+}
+
+// shapeOutputSchemaNode shapes one schema node for output_config.format and
+// reports whether the mode can carry it.
+func shapeOutputSchemaNode(node map[string]any) bool {
+	var constraints []string
+	for _, key := range unsupportedOutputSchemaKeywords {
+		value, ok := node[key]
+		if !ok {
+			continue
+		}
+		// The mode enforces an array's minItems of 0 or 1 itself.
+		if text := fmt.Sprint(value); key == "minItems" && (text == "0" || text == "1") {
+			continue
+		}
+		constraints = append(constraints, fmt.Sprintf("%s: %v", key, value))
+		delete(node, key)
+	}
+	if len(constraints) > 0 {
+		note := "{" + strings.Join(constraints, ", ") + "}"
+		if description, _ := node["description"].(string); description != "" {
+			note = description + "\n\n" + note
+		}
+		node["description"] = note
+	}
+	if _, hasAnyOf := node["anyOf"]; !hasAnyOf {
+		if oneOf, hasOneOf := node["oneOf"]; hasOneOf {
+			node["anyOf"] = oneOf
+			delete(node, "oneOf")
+		}
+	}
+	if !declaresObject(node) && node["properties"] == nil {
+		return true
+	}
+	properties, _ := node["properties"].(map[string]any)
+	extra, open := node["additionalProperties"]
+	node["additionalProperties"] = false
+	return len(properties) > 0 && (!open || extra == false)
+}
+
+func declaresObject(node map[string]any) bool {
+	switch t := node["type"].(type) {
+	case string:
+		return t == "object"
+	case []any:
+		for _, item := range t {
+			if s, ok := item.(string); ok && s == "object" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func visitSubschemas(node map[string]any, visit func(map[string]any)) {
+	for key, value := range node {
+		switch key {
+		case "$defs", "definitions", "properties", "patternProperties", "dependentSchemas", "dependencies":
+			if children, ok := value.(map[string]any); ok {
+				for _, child := range children {
+					if childMap, ok := child.(map[string]any); ok {
+						visit(childMap)
+					}
+				}
+			}
+		case "allOf", "anyOf", "oneOf", "prefixItems", "items":
+			switch v := value.(type) {
+			case []any:
+				for _, child := range v {
+					if childMap, ok := child.(map[string]any); ok {
+						visit(childMap)
+					}
+				}
+			case map[string]any:
+				visit(v)
+			}
+		case "additionalProperties", "additionalItems", "unevaluatedProperties", "unevaluatedItems", "propertyNames", "contains", "not", "if", "then", "else", "contentSchema":
+			if childMap, ok := value.(map[string]any); ok {
+				visit(childMap)
+			}
+		}
+	}
+}
+
+// completeStructuredOutput finishes a tool-based structured-output turn. A
+// request whose schema is not on output_config.format carries it on the synthetic
 // extract_structured_data tool and the model's call is the answer: its data
 // argument becomes the reply's content. The stop reason flips from ToolUse to
 // EndTurn so the agent loop terminates instead of issuing another call
@@ -683,7 +935,8 @@ func completeStructuredOutput(streamCore *streaming.StreamingCore) bool {
 }
 
 // structuredOutputTool creates the synthetic tool that carries a structured
-// output schema.
+// output schema where output_config.format does not: for a legacy model, or a
+// schema that mode cannot carry or the API refused there.
 func structuredOutputTool(s *schema.Schema) *Tool {
 	if s == nil {
 		return &Tool{}

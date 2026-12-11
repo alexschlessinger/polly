@@ -14,6 +14,7 @@ import (
 	"github.com/alexschlessinger/pollytool/llm/internal/contract"
 	"github.com/alexschlessinger/pollytool/messages"
 	"github.com/alexschlessinger/pollytool/schema"
+	"github.com/alexschlessinger/pollytool/tools"
 )
 
 // reloadMessage returns msg as a session store hands it back: through JSON,
@@ -237,21 +238,25 @@ func TestDroppedThinkingRecordStopsReplay(t *testing.T) {
 		return thinkingBlockID(&ContentBlock{Type: "thinking", Signature: signature})
 	}
 	opaque := thinkingBlockID(&ContentBlock{Type: "redacted_thinking", Data: "opaque"})
-	answer := &schema.Schema{Raw: map[string]any{"type": "object", "properties": map[string]any{"answer": map[string]any{"type": "string"}}}}
+	lookup := &tools.Func{
+		Name:   "lookup",
+		Desc:   "Look up a record",
+		Params: schema.Params{"q": schema.S("query")},
+	}
 	// build is the request for a transcript whose system prompt is system,
-	// with the tool that a response schema adds.
-	build := func(history []messages.ChatMessage, system string, response *schema.Schema) *MessageRequest {
+	// with an optional tool that changes systemAndToolsID.
+	build := func(history []messages.ChatMessage, system string, extra ...tools.Tool) *MessageRequest {
 		return (*Provider)(nil).BuildRequest(&contract.CompletionRequest{
 			Model:          "claude-fable-5-2",
 			MaxTokens:      4096,
 			ThinkingEffort: contract.EffortLevel(contract.LevelMedium),
 			Messages:       append([]messages.ChatMessage{{Role: messages.MessageRoleSystem, Content: system}}, history...),
-			ResponseSchema: response,
+			Tools:          extra,
 		})
 	}
-	here := systemAndToolsID(build(nil, "be brief", nil))
-	withTool := systemAndToolsID(build(nil, "be brief", answer))
-	otherPrompt := systemAndToolsID(build(nil, "be thorough", nil))
+	here := systemAndToolsID(build(nil, "be brief"))
+	withTool := systemAndToolsID(build(nil, "be brief", lookup))
+	otherPrompt := systemAndToolsID(build(nil, "be thorough"))
 
 	// turn is a reply with signed thinking, and with marks on it when given.
 	turn := func(text string, marks map[string]any, signatures ...string) messages.ChatMessage {
@@ -274,10 +279,10 @@ func TestDroppedThinkingRecordStopsReplay(t *testing.T) {
 		map[string]any{"type": "redacted_thinking", "data": "sealed"})
 
 	for _, tc := range []struct {
-		name     string
-		history  []messages.ChatMessage
-		response *schema.Schema
-		want     []string
+		name    string
+		history []messages.ChatMessage
+		tools   []tools.Tool
+		want    []string
 	}{
 		{"no record", []messages.ChatMessage{user, turn("a", nil, "one", "two"), user, turn("b", nil, "three")}, nil, []string{"one", "two", "three"}},
 		{"recorded blocks", []messages.ChatMessage{user, turn("a", nil, "one", "two"), user, turn("b", dropped(here, id("two")), "three")}, nil, []string{"one", "three"}},
@@ -287,9 +292,9 @@ func TestDroppedThinkingRecordStopsReplay(t *testing.T) {
 		{"records add up", []messages.ChatMessage{user, turn("a", nil, "one"), user, turn("b", dropped(here, id("one")), "two"), user, turn("c", dropped(here, id("two")), "three")}, nil, []string{"three"}},
 		{"a record of blocks out of view", []messages.ChatMessage{user, turn("a", dropped(here, id("gone")), "one"), user, turn("b", nil, "two")}, nil, []string{"one", "two"}},
 		{"beside a reset", []messages.ChatMessage{user, turn("a", nil, "one"), user, turn("b", map[string]any{thinkingResetKey: true}, "two"), user, turn("c", dropped(here, id("two")), "three")}, nil, []string{"three"}},
-		{"a record made with the same tools", []messages.ChatMessage{user, turn("a", nil, "one", "two"), user, turn("b", dropped(withTool, id("two")), "three")}, answer, []string{"one", "three"}},
+		{"a record made with the same tools", []messages.ChatMessage{user, turn("a", nil, "one", "two"), user, turn("b", dropped(withTool, id("two")), "three")}, []tools.Tool{lookup}, []string{"one", "three"}},
 		{"a record made with other tools", []messages.ChatMessage{user, turn("a", nil, "one", "two"), user, turn("b", dropped(withTool, id("two")), "three")}, nil, []string{"one", "two", "three"}},
-		{"a record made without these tools", []messages.ChatMessage{user, turn("a", nil, "one", "two"), user, turn("b", dropped(here, id("two")), "three")}, answer, []string{"one", "two", "three"}},
+		{"a record made without these tools", []messages.ChatMessage{user, turn("a", nil, "one", "two"), user, turn("b", dropped(here, id("two")), "three")}, []tools.Tool{lookup}, []string{"one", "two", "three"}},
 		{"a record made under another system prompt", []messages.ChatMessage{user, turn("a", nil, "one", "two"), user, turn("b", dropped(otherPrompt, id("two")), "three")}, nil, []string{"one", "two", "three"}},
 		{"one record of each", []messages.ChatMessage{user, turn("a", nil, "one", "two"), user, turn("b", dropped(otherPrompt, id("one")), "three"), user, turn("c", dropped(here, id("two")), "four")}, nil, []string{"one", "three", "four"}},
 		{"a record in another form", []messages.ChatMessage{user, turn("a", nil, "one"), user, turn("b", map[string]any{thinkingDroppedKey: []string{id("one")}}, "two")}, nil, []string{"one", "two"}},
@@ -309,7 +314,7 @@ func TestDroppedThinkingRecordStopsReplay(t *testing.T) {
 						history[i] = reloadMessage(t, msg)
 					}
 				}
-				params := build(history, "be brief", tc.response)
+				params := build(history, "be brief", tc.tools...)
 				if len(params.Messages) != len(history) {
 					t.Fatalf("turns = %d, want %d: every turn keeps its text", len(params.Messages), len(history))
 				}

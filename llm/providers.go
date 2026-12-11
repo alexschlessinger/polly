@@ -56,9 +56,9 @@ type providerSpec struct {
 	// nativeEndpoint marks a provider served only by its own API: a global
 	// OpenAI-compatible base URL never applies to it.
 	nativeEndpoint bool
-	// schemaViaTool marks a provider that carries a response schema in a tool
-	// rather than through native structured output, so a model advertising
-	// none still accepts the request.
+	// schemaViaTool marks a provider that can carry a response schema in a
+	// tool when a model lacks native structured output, so a model
+	// advertising none still accepts the request.
 	schemaViaTool bool
 	// keyless reports whether a request with the given (undefaulted) base
 	// URL may proceed without an API key. nil means a key is always required.
