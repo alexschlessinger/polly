@@ -63,7 +63,7 @@ func buildConversationSwarm(state *conversationState, config *Config, client llm
 					ui = run.ui
 				}
 			}
-			agg.MemberPauseGen(e.Member)
+			agg.MemberEndAttempt(e.Member)
 			if host, ok := ui.(lineMemberActivityHost); ok {
 				status := "done"
 				switch e.Kind {
@@ -236,6 +236,15 @@ func memberCallbacksWithRuns(config *Config, state *conversationState, runs *swa
 		}
 		memberID := m.ID
 		var localIn, localOut int
+		modelAttempt := cb.OnModelAttempt
+		cb.OnModelAttempt = func(event llm.ModelAttemptEvent) {
+			if event.Purpose == "conversation" && event.Finished {
+				agg.MemberEndAttempt(memberID)
+			}
+			if modelAttempt != nil {
+				modelAttempt(event)
+			}
+		}
 		request := cb.OnModelRequest
 		cb.OnModelRequest = func(iteration, attempt int) {
 			spend.BeginAttempt()
@@ -267,7 +276,7 @@ func memberCallbacksWithRuns(config *Config, state *conversationState, runs *swa
 		}
 		toolStart := cb.OnToolStart
 		cb.OnToolStart = func(calls []messages.ChatMessageToolCall) {
-			agg.MemberPauseGen(memberID)
+			agg.MemberEndAttempt(memberID)
 			if toolStart != nil {
 				toolStart(calls)
 			}
@@ -276,6 +285,8 @@ func memberCallbacksWithRuns(config *Config, state *conversationState, runs *swa
 		cb.OnRetry = func(event llm.RetryEvent) {
 			if event.Waiting {
 				agg.MemberPauseGen(memberID)
+			} else if !event.Canceled && event.WaitError == nil {
+				agg.MemberResumeAttempt(memberID)
 			}
 			if retry != nil {
 				retry(event)
@@ -283,7 +294,7 @@ func memberCallbacksWithRuns(config *Config, state *conversationState, runs *swa
 		}
 		onErr := cb.OnError
 		cb.OnError = func(err error) {
-			agg.MemberPauseGen(memberID)
+			agg.MemberEndAttempt(memberID)
 			runs.setError(memberID, err)
 			if onErr != nil {
 				onErr(err)

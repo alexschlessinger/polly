@@ -37,7 +37,7 @@ type remoteTurnView struct {
 	startedOrder     []string
 	peakIn, totalOut int
 	totalIn          int
-	liveOutGuess     int
+	liveOutBytes     int
 	cacheRead        int
 	cacheWrite       int
 	summaryIn        int
@@ -74,10 +74,11 @@ func (v *remoteTurnView) syncParentAggregate(outEst bool) {
 	if v.agg == nil {
 		return
 	}
+	liveOut := turnfmt.EstimatedStreamedTokens(v.liveOutBytes)
 	in := v.totalIn + v.summaryIn
-	out := v.totalOut + v.summaryOut + v.liveOutGuess
-	genOut := v.totalOut + v.liveOutGuess
-	v.agg.SetParent(in, out, genOut, false, outEst && v.liveOutGuess > 0, turnfmt.Cost{})
+	out := v.totalOut + v.summaryOut + liveOut
+	genOut := v.totalOut + liveOut
+	v.agg.SetParent(in, out, genOut, false, outEst && liveOut > 0, turnfmt.Cost{})
 }
 
 // watched takes the committed count a watch found.
@@ -160,7 +161,7 @@ func (v *remoteTurnView) delta(d control.Delta) {
 		return
 	}
 	if text != "" {
-		v.liveOutGuess += messages.EstimatedStringTokens(text)
+		v.liveOutBytes += len(text)
 		v.agg.ParentGeneratingStart()
 		v.syncParentAggregate(true)
 	}
@@ -208,7 +209,7 @@ func (v *remoteTurnView) applyMessage(msg messages.ChatMessage, usage *control.L
 	case messages.MessageRoleAssistant:
 		v.ui.ThinkingEnded()
 		v.agg.ParentGeneratingPause()
-		v.liveOutGuess = 0
+		v.liveOutBytes = 0
 		for _, call := range msg.ToolCalls {
 			v.calls[call.ID] = call
 		}
@@ -425,7 +426,7 @@ func (v *remoteTurnView) finish(ctx context.Context, config *Config, schema *llm
 	out := int(reply.Usage.OutputTokens)
 	v.totalIn = max(v.totalIn, int(reply.Usage.InputTokens))
 	v.totalOut = max(v.totalOut, out)
-	v.liveOutGuess = 0
+	v.liveOutBytes = 0
 	v.syncParentAggregate(false)
 	// The agents' totals so far came from their live events alone, and
 	// catching up reads only the root's lines. The reply counts them all.

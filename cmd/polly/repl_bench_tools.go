@@ -371,7 +371,7 @@ func openBenchConversation(ctx context.Context, config *Config, ctrl *bench.Cont
 					ui = run.ui
 				}
 			}
-			agg.MemberPauseGen(e.Member)
+			agg.MemberEndAttempt(e.Member)
 			if host, ok := ui.(lineMemberActivityHost); ok {
 				status := "done"
 				switch e.Kind {
