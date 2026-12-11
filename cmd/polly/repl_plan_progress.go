@@ -1,10 +1,12 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"image"
 	"slices"
 	"strings"
+	"unicode"
 
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/style"
 	"github.com/alexschlessinger/pollytool/sessions"
@@ -12,15 +14,96 @@ import (
 	ui "github.com/metaspartan/gotui/v5"
 )
 
+// readChecklist reads the session's plan state and standalone todos for UI projection.
+func readChecklist(ctx context.Context, state *conversationState) (*sessions.Plan, []sessions.PlanTodo, error) {
+	plan, err := currentPlan(ctx, state)
+	if err != nil || state == nil {
+		return nil, nil, err
+	}
+	store, ok := state.session.(sessions.TodoSession)
+	if !ok {
+		return plan, nil, nil
+	}
+	todos, err := store.GetTodos(ctx)
+	if err != nil {
+		return nil, nil, fmt.Errorf("read session todos: %w", err)
+	}
+	return plan, todos, nil
+}
+
+type planProgress struct {
+	active, accepted bool
+	path             string
+	todos            []sessions.PlanTodo
+	count, current   string
+	done             int
+}
+
+func projectChecklist(plan *sessions.Plan, todos []sessions.PlanTodo) *planProgress {
+	p := &planProgress{todos: slices.Clone(todos)}
+	if plan != nil {
+		p.active, p.accepted, p.path = plan.Active, plan.Accepted, plan.Path
+	}
+	priority := 0
+	for _, step := range todos {
+		_, label, _, rank := todoAppearance(step.State)
+		if step.State == sessions.TodoDone {
+			p.done++
+		}
+		if rank > priority {
+			priority = rank
+			p.current = label + ": " + planLabel(step.Text)
+			if step.State == sessions.TodoBlocked && step.Reason != "" {
+				p.current = label + ": " + planLabel(step.Reason) + " — " + planLabel(step.Text)
+			}
+		}
+	}
+	p.count = fmt.Sprintf("%d/%d done", p.done, len(todos))
+	if p.done == len(todos) && p.done > 0 {
+		p.current = "Complete"
+	}
+	return p
+}
+
+func planLabel(s string) string { return planDisplayText(strings.Join(strings.Fields(s), " ")) }
+
+func todoAppearance(s sessions.TodoState) (mark, label, role string, priority int) {
+	switch s {
+	case sessions.TodoBlocked:
+		return "!", "Blocked", "err", 4
+	case sessions.TodoActive:
+		return "▶", "Active", "accent", 3
+	case sessions.TodoPending:
+		return "○", "Pending", "muted", 2
+	case sessions.TodoDone:
+		return "✓", "Done", "ok", 0
+	default:
+		return "?", "Unknown", "muted", 1
+	}
+}
+
+func planDraftNotice(path string) string {
+	return "PLAN · Draft: " + planDisplayText(path) + " · /plan review"
+}
+
+func planDisplayText(s string) string {
+	return strings.Map(func(r rune) rune {
+		if r != '\t' && (unicode.IsControl(r) || unicode.Is(unicode.Cf, r)) {
+			return '\uFFFD'
+		}
+		return r
+	}, s)
+}
+
 // Caller holds m.mu. Preserve panel layout on repeated snapshots. In
 // particular, neither a committed update nor a resize should open a panel.
 func (m *replModel) setPlanProgress(plan *sessions.Plan, todos []sessions.PlanTodo) {
-	var mode sessions.PlanMode
+	var active, accepted bool
 	var path string
 	if plan != nil {
-		mode, path = plan.Mode, plan.Path
+		active, accepted, path = plan.Active, plan.Accepted, plan.Path
 	}
-	if p := m.planProgress; p != nil && p.mode == mode && p.path == path && slices.Equal(p.todos, todos) {
+	if p := m.planProgress; p != nil && p.active == active && p.accepted == accepted && p.path == path && slices.Equal(p.todos, todos) {
 		return
 	}
 	m.planProgress = projectChecklist(plan, todos)
@@ -41,14 +124,14 @@ func (t *gotuiTurnUI) TodoProgress(p *sessions.Plan, todos []sessions.PlanTodo) 
 
 const todoDividerMarkLimit = 10
 
-// dividerLabel keeps the collapsed control to completion marks. The checklist
-// panel carries the task names, states, counts, and blocker reasons.
+// dividerLabel keeps the collapsed control to completion marks and the PLAN badge.
+// The checklist panel carries the task names, states, counts, and blocker reasons.
 func (p *planProgress) dividerLabel(width int) string {
 	if p == nil || width <= 0 {
 		return ""
 	}
 	label := ""
-	if p.mode == sessions.PlanDraft {
+	if p.active {
 		label = "PLAN"
 		if width < len(label) {
 			return ""
@@ -86,39 +169,25 @@ const (
 // Share checklist order and plan details, not the frontends' task formatting.
 type checklistRow struct {
 	text, action string
-	heading      bool
 	todo         *sessions.PlanTodo
 }
 
 func (p *planProgress) checklistRows() []checklistRow {
 	var rows []checklistRow
-	if len(p.todos) == 0 && p.mode != sessions.PlanAccepted {
+	if len(p.todos) == 0 && p.path == "" {
 		rows = append(rows, checklistRow{text: "No todos yet. Ask Polly to track a task here."})
 	}
-	for _, linked := range []bool{true, false} {
-		if linked && p.linked == 0 || !linked && len(p.todos) == p.linked {
-			continue
-		}
-		heading := "Session tasks"
-		if linked {
-			heading = "Approved outcomes"
-		}
-		rows = append(rows, checklistRow{text: heading, heading: true})
-		for i := range p.todos {
-			step := &p.todos[i]
-			if (step.PlanStep > 0) == linked {
-				rows = append(rows, checklistRow{todo: step})
-			}
-		}
+	for i := range p.todos {
+		rows = append(rows, checklistRow{todo: &p.todos[i]})
 	}
-	switch p.mode {
-	case sessions.PlanAccepted:
-		if p.linked == 0 {
-			rows = append(rows, checklistRow{text: "Plan accepted. Its checklist hasn’t been started yet."})
-		}
-		rows = append(rows, checklistRow{text: "View accepted plan (read-only)", action: planViewAction})
-	case sessions.PlanDraft:
-		rows = append(rows, checklistRow{text: "Draft: " + planLabel(p.path)}, checklistRow{text: "Review draft", action: planReviewAction})
+	switch {
+	case p.active && p.path != "":
+		rows = append(rows,
+			checklistRow{text: "Draft: " + planLabel(p.path)},
+			checklistRow{text: "Review draft", action: planReviewAction},
+		)
+	case !p.active && p.path != "":
+		rows = append(rows, checklistRow{text: "View plan", action: planViewAction})
 	}
 	return rows
 }
@@ -131,11 +200,7 @@ func (p *planProgress) checklistLines() []string {
 	for _, row := range p.checklistRows() {
 		if step := row.todo; step != nil {
 			mark, label, _, _ := todoAppearance(step.State)
-			text := fmt.Sprintf("%s #%d  %s · %s", mark, step.Number, label, planLabel(step.Text))
-			if step.PlanStep > 0 {
-				text += fmt.Sprintf(" (step %d)", step.PlanStep)
-			}
-			lines = append(lines, text)
+			lines = append(lines, fmt.Sprintf("%s #%d  %s · %s", mark, step.Number, label, planLabel(step.Text)))
 			if step.Reason != "" {
 				lines = append(lines, "    Reason: "+planLabel(step.Reason))
 			}
@@ -150,8 +215,6 @@ func (p *planProgress) checklistLines() []string {
 
 // todoPanel is the checklist's read-only dialog. Its wrapped rows are rebuilt
 // only when the projection or width changes, not on every activity tick.
-// plain leaves the letter keys out of its rows: where the panel has no
-// terminal of its own, letters are the composer's.
 type todoPanel struct {
 	model   *replModel
 	painted *planProgress
@@ -177,7 +240,6 @@ func (r *managedREPL) openTodoPanel() {
 		return
 	}
 	m := r.newTodoModal()
-	// A row per task and a few to spare, at the tab's top right.
 	r.floatModal(floatChecklist, m, panelSpecs[floatChecklist].label, r.checklistWantLocked())
 }
 
@@ -205,8 +267,6 @@ func appendTodoPanelTask(items []replModalItem, todo *sessions.PlanTodo, width i
 	indent := strings.Repeat(" ", rw.StringWidth(badge)+2)
 	prefix, styledPrefix := badge+"  ", styledBadge+"  "
 	if width-len(indent) < 8 {
-		// On a very narrow terminal, put the badge above the task rather
-		// than squeezing all its text into a thin hanging column.
 		if rw.StringWidth(badge) <= width {
 			items = append(items, replModalItem{label: badge, display: styledBadge, identity: id})
 		} else {
@@ -248,7 +308,7 @@ func (d *todoPanel) refreshItems(m *replModal, width int) {
 	}
 	m.items = nil
 	m.title = "TODO"
-	if p.mode == sessions.PlanDraft && len(p.todos) == 0 {
+	if p.active && len(p.todos) == 0 {
 		m.title = "PLAN"
 	}
 	m.title = rw.Truncate(m.title, max(0, width-3), "")
@@ -262,20 +322,13 @@ func (d *todoPanel) refreshItems(m *replModal, width int) {
 		}
 	}
 	bodyWidth := max(1, width-2)
-	mixed := p.linked > 0 && p.linked < len(p.todos)
 	for _, row := range p.checklistRows() {
 		if row.todo != nil {
 			m.items = appendTodoPanelTask(m.items, row.todo, bodyWidth)
 			continue
 		}
-		if row.heading && !mixed {
-			continue
-		}
 		text, role, id := row.text, "muted", row.text
 		if row.action != "" {
-			if row.action == planViewAction {
-				text = "View plan"
-			}
 			if !d.plain {
 				text += " · v"
 			}
@@ -286,7 +339,6 @@ func (d *todoPanel) refreshItems(m *replModal, width int) {
 	}
 	selected := todoPanelItemIndex(m.items, selectedID, offset)
 	if taskID, reason := strings.CutSuffix(selectedID, "/reason"); selected < 0 && reason {
-		// Clearing a blocker returns the reading position to its task.
 		selected = todoPanelItemIndex(m.items, taskID, 0)
 	}
 	if selected >= 0 {
@@ -308,23 +360,20 @@ func todoPanelItemIndex(items []replModalItem, identity string, offset int) int 
 
 func (p *planProgress) viewAction() string {
 	if p != nil {
-		switch p.mode {
-		case sessions.PlanDraft:
+		if p.active && p.path != "" {
 			return planReviewAction
-		case sessions.PlanAccepted:
+		}
+		if !p.active && p.path != "" {
 			return planViewAction
 		}
 	}
 	return ""
 }
 
-// A shortcut or painted action goes through the same command as typed input,
-// without touching the draft. Re-check mode in case acceptance just landed.
 func (r *managedREPL) activatePlanAction(action string) bool {
 	if action == "" || action != r.model.planProgress.viewAction() {
 		return false
 	}
-	// A window the action was chosen in stays up; a dialog closes.
 	if r.focusedOwnWindow() != nil {
 		r.yieldPanelKeys()
 	} else if r.model.modal != nil {

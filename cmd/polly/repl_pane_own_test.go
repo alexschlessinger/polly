@@ -55,8 +55,8 @@ func TestPanelsStandBesideTheConversationOnPollysOwnScreen(t *testing.T) {
 	screen.SetSize(140, 40)
 	store := testOpenMemoryStore(t, nil)
 	r.state = &conversationState{session: testAcquireSession(t, store, "ctx"), settings: Settings{MaxHistoryTokens: 256_000}}
-	plan := progressFixture()
-	r.model.setPlanProgress(plan, plan.Todos)
+	plan, todos := progressFixture()
+	r.model.setPlanProgress(plan, todos)
 	r.model.ed.SetText("half a thought")
 
 	// Both are up at once, each in a window of its own, and neither covers
@@ -118,8 +118,8 @@ func TestTheViewFloatsOnPollysOwnScreenUntilDocked(t *testing.T) {
 	screen.SetSize(160, 40)
 	t.Cleanup(func() { _ = saveDockedPanels(nil) })
 	r.panes.docks = loadDockedPanels()
-	plan := progressFixture()
-	r.model.setPlanProgress(plan, plan.Todos)
+	plan, todos := progressFixture()
+	r.model.setPlanProgress(plan, todos)
 	r.model.appendLine("a conversation as wide as the terminal")
 	r.inspect(tabViewTarget(r.visibleTab()))
 	waitInspector(t, r, 160)
@@ -228,8 +228,8 @@ func TestPanelsDockBesideTheConversationOnPollysOwnScreen(t *testing.T) {
 	r.panes.docks = loadDockedPanels()
 	store := testOpenMemoryStore(t, nil)
 	r.state = &conversationState{session: testAcquireSession(t, store, "ctx"), settings: Settings{MaxHistoryTokens: 256_000}}
-	plan := progressFixture()
-	r.model.setPlanProgress(plan, plan.Todos)
+	plan, todos := progressFixture()
+	r.model.setPlanProgress(plan, todos)
 	r.model.mu.Lock()
 	r.openTodoPanel()
 	r.openContextPopover()
@@ -312,8 +312,8 @@ func ownPanels(t *testing.T, width, height int) (r *managedREPL, screen *headles
 	r.panes.docks = loadDockedPanels()
 	store := testOpenMemoryStore(t, nil)
 	r.state = &conversationState{session: testAcquireSession(t, store, "ctx"), settings: Settings{MaxHistoryTokens: 256_000}}
-	plan := progressFixture()
-	r.model.setPlanProgress(plan, plan.Todos)
+	plan, todos := progressFixture()
+	r.model.setPlanProgress(plan, todos)
 	r.model.ed.SetText("half a thought")
 	r.inspect(tabViewTarget(r.visibleTab()))
 	waitInspector(t, r, width)

@@ -15,7 +15,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/alexschlessinger/pollytool/messages"
-	"github.com/alexschlessinger/pollytool/sessions"
 	"github.com/alexschlessinger/pollytool/skills"
 	"github.com/alexschlessinger/pollytool/tools"
 )
@@ -350,7 +349,7 @@ func activateComposerSkills(ctx context.Context, state *conversationState, msg m
 	if err != nil {
 		return msg, err
 	}
-	if plan != nil && plan.Mode == sessions.PlanDraft {
+	if plan != nil && plan.Active {
 		return msg, fmt.Errorf("skills cannot be activated in plan mode")
 	}
 	var guidance []messages.ContentPart

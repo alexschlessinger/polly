@@ -225,7 +225,7 @@ func (r *managedREPL) hasUnhostedAsk() bool {
 // another dialog. Caller holds m.mu.
 func modelQuestion(m *replModel) *askDialog {
 	for _, modal := range []*replModal{m.modal, m.pendingModal} {
-		if modal != nil && modal.ask != nil && !modal.ask.answered {
+		if modal != nil && modal.ask != nil && !modal.ask.answered && !modal.ask.readOnly() {
 			return modal.ask
 		}
 	}
@@ -254,6 +254,13 @@ func approvalQuestion(session string, a *approvalState) panes.Question {
 // line, with the choices and their explanations as rows.
 func askQuestion(session string, req askRequest) panes.Question {
 	title, _, _ := strings.Cut(strings.TrimSpace(req.Question), "\n")
+	if req.Title != "" {
+		if req.Header != "" {
+			title = req.Title + " · " + req.Header
+		} else {
+			title = req.Title
+		}
+	}
 	if req.Requester != "" {
 		title = "agent " + req.Requester + " asks: " + title
 	}
@@ -300,12 +307,20 @@ func (r *managedREPL) answerQuestionAsk(ask questionAsk, answer panes.Answer) {
 	if d.answered {
 		return
 	}
-	reply := askAnswer{Outcome: askOutcomeAnswered, Index: len(d.req.Options), Choice: askOtherLabel, Text: strings.TrimSpace(answer.Text)}
+	reply := askAnswer{Outcome: askOutcomeAnswered, Index: len(d.req.Options), Choice: d.rowLabel(len(d.req.Options)), Text: strings.TrimSpace(answer.Text)}
 	if i, err := strconv.Atoi(answer.ID); err == nil && i >= 0 && i < len(d.req.Options) {
 		reply = askAnswer{Outcome: askOutcomeAnswered, Index: i, Choice: d.req.Options[i].Label}
 	} else if reply.Text == "" || !d.req.Other {
 		return
 	}
-	d.answer(reply)
+	d.answered = true
+	onAnswer := d.onAnswer
+	d.onAnswer = nil
+	if d.reply != nil {
+		d.reply <- reply
+	}
 	r.removeAskLocked(m, d)
+	if onAnswer != nil {
+		onAnswer(reply)
+	}
 }

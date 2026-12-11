@@ -569,7 +569,7 @@ func (m *replModel) frameProgramStatus() termfx.ProgramStatusSnapshot {
 			msg = "Approve " + toolLabel(m.approval.calls[0])
 		}
 		root.Msg = msg
-	case m.modal != nil && m.modal.ask != nil:
+	case m.modal != nil && m.modal.ask != nil && !m.modal.ask.readOnly():
 		root.State = "blocked"
 		root.Kind = "question"
 		msg := strings.TrimSpace(m.modal.ask.req.Header)

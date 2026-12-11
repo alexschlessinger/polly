@@ -66,6 +66,10 @@ func summarizeToolArgs(toolName, argsJSON string) string {
 		return summarizeAskUserArgs(args)
 	case "update_todos":
 		return summarizeTodoArgs(args)
+	case planToolWrite:
+		return summarizeWritePlanArgs(args)
+	case planToolRead, planToolPropose:
+		return ""
 	case "read":
 		return summarizeReadArgs(args)
 	case "read_file":
@@ -103,8 +107,6 @@ func summarizeTodoArgs(args tools.Args) string {
 		if reason := args.String("reason"); reason != "" {
 			label += " · " + reason
 		}
-	case "init_plan":
-		label = "track approved outcomes"
 	case "list":
 		label = "view checklist"
 		if after := args.Int("after", 0); after > 0 {
@@ -114,6 +116,14 @@ func summarizeTodoArgs(args tools.Args) string {
 		return summarizeGenericToolArgs(args)
 	}
 	return style.Truncate(turnfmt.CleanActivityText(label), genericToolSummaryWidth)
+}
+
+func summarizeWritePlanArgs(args tools.Args) string {
+	text := args.String("text")
+	if heading := planHeading(text, ""); heading != "" {
+		return style.Truncate(turnfmt.CleanActivityText(heading), genericToolSummaryWidth)
+	}
+	return fmt.Sprintf("%d bytes", len(text))
 }
 
 // summarizeSandboxProposeArgs names a proposal by how many items it holds

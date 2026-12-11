@@ -35,6 +35,7 @@ type managedCommandUI interface {
 	themeCommand(name string) []string
 	planChanged(plan *sessions.Plan, todos []sessions.PlanTodo)
 	planBusy() bool
+	openPlanDialog(req askRequest, onAnswer func(askAnswer))
 	openTodoPanel()
 	openContextPopover()
 	openHelp(lines []string, title string)
@@ -427,7 +428,6 @@ func (r *managedREPL) resetConversation() error {
 		r.model.discardQueuedInputs()
 		return err
 	}
-	r.state.planReview = ""
 	plan, todos, err := readChecklist(r.state.session.Context(), r.state)
 	if err != nil {
 		return err

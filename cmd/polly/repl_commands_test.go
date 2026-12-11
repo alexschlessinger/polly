@@ -95,7 +95,8 @@ func (u *testManagedCommandUI) planBusy() bool {
 	}
 	return false
 }
-func (*testManagedCommandUI) openTodoPanel() {}
+func (*testManagedCommandUI) openPlanDialog(askRequest, func(askAnswer)) {}
+func (*testManagedCommandUI) openTodoPanel()                             {}
 func (u *testManagedCommandUI) openContextPopover() {
 	if u.onOpenContextPopover != nil {
 		u.onOpenContextPopover()
@@ -1294,16 +1295,19 @@ func TestManagedCommandUIWiringAndUnavailableMessages(t *testing.T) {
 	if err != nil || plan == nil {
 		t.Fatalf("GetPlan() = %v, %v", plan, err)
 	}
-	draft := "# Plan\n## Steps\n- Verify markup wiring\n"
+	draft := "# Plan\n\nVerify review dialog wiring.\n"
 	editPlanInTest(t, plan.Path, draft)
 	clearTranscriptForTest(r.model)
 	if handled, quit := r.runCommand("/plan review"); !handled || quit {
 		t.Fatalf("/plan review handled=%v quit=%v", handled, quit)
 	}
-	wantStyled := style.Styled("Plan review · "+sessions.PlanRevision(draft)[:12], "accent", "bold")
-	if raw := r.model.fullTranscript(); !strings.Contains(raw, wantStyled) {
-		t.Fatalf("managed /plan review did not emit styled markup %q in transcript: %q", wantStyled, raw)
+	if r.model.modal == nil || r.model.modal.ask == nil {
+		t.Fatal("managed /plan review did not open the rendered plan review dialog")
 	}
+	if rendered := plainStyledText(r.model.modal.text(24, 80)); !strings.Contains(rendered, "Plan review") || !strings.Contains(rendered, "Verify review dialog wiring.") {
+		t.Fatalf("managed /plan review dialog missing expected content: %q", rendered)
+	}
+	r.closeModal()
 
 	// Managed /help routes through pickCommandInHost / openHelp; non-managed /help
 	// falls back to plain replyLines.

@@ -21,8 +21,8 @@ func userDocks(t *testing.T, r *managedREPL, fake *fakePanes, p *satellitePane, 
 func TestAPanelTheUserDockedOpensDocked(t *testing.T) {
 	r, fake, _ := paneTestREPL(t)
 	t.Cleanup(func() { _ = saveDockedPanels(nil) })
-	plan := progressFixture()
-	r.model.setPlanProgress(plan, plan.Todos)
+	plan, todos := progressFixture()
+	r.model.setPlanProgress(plan, todos)
 	todo := func() {
 		r.model.mu.Lock()
 		r.openTodoPanel()
@@ -124,8 +124,8 @@ func TestDockedPanelsAreReadFromTheEnvironmentFirst(t *testing.T) {
 func TestAPaneClosedInTheHostIsNotOneTheUserFloated(t *testing.T) {
 	r, fake, _ := paneTestREPL(t)
 	t.Cleanup(func() { _ = saveDockedPanels(nil) })
-	plan := progressFixture()
-	r.model.setPlanProgress(plan, plan.Todos)
+	plan, todos := progressFixture()
+	r.model.setPlanProgress(plan, todos)
 	todo := func() {
 		r.model.mu.Lock()
 		r.openTodoPanel()
@@ -168,8 +168,8 @@ func TestAPaneClosedInTheHostIsNotOneTheUserFloated(t *testing.T) {
 func TestDockedPanelsFallBackToFloatWhenDockless(t *testing.T) {
 	t.Run("checklist", func(t *testing.T) {
 		r, fake, _ := paneTestREPL(t)
-		plan := progressFixture()
-		r.model.setPlanProgress(plan, plan.Todos)
+		plan, todos := progressFixture()
+		r.model.setPlanProgress(plan, todos)
 		r.panes.docks = map[floatKind]bool{floatChecklist: true}
 		fake.setDockErr(errors.New("dock unsupported"))
 

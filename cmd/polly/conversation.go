@@ -25,13 +25,6 @@ import (
 )
 
 type conversationState struct {
-	// planReview is the revision last shown by this frontend. It is never
-	// restored from history or session storage.
-	planReview string
-	// resumeExecution is set only for a session reopened in draft mode. The
-	// frontend restores its normal tools at an explicit plan transition,
-	// with no active turns or workers. A failed restore leaves readers only.
-	resumeExecution func(context.Context) error
 	// planWork includes detached turns and background write-capable launches
 	// until their goroutines actually return (not merely until UI cancellation).
 	planWork         atomic.Int32
@@ -362,22 +355,8 @@ func (o *conversationOpener) open(ctx context.Context, contextID string, setting
 		displayContract:    o.displayContract,
 		outputCapabilities: o.outputCapabilities,
 	}
-	plan, err := currentPlan(ctx, opened)
-	if err != nil {
+	if err := o.installToolRuntime(ctx, opened, llmClient, metadata); err != nil {
 		return nil, err
-	}
-	draft := plan != nil && plan.Mode == sessions.PlanDraft
-	if err := o.installToolRuntime(ctx, opened, llmClient, metadata, draft); err != nil {
-		return nil, err
-	}
-	if draft {
-		opened.resumeExecution = func(ctx context.Context) error {
-			md, err := session.GetMetadata(ctx)
-			if err != nil {
-				return err
-			}
-			return o.installToolRuntime(ctx, opened, llmClient, md, false)
-		}
 	}
 	return opened, nil
 }

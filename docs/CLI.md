@@ -152,7 +152,7 @@ Run `/help` for a filterable command/skill launcher and full key reference, or
 | Setup & settings | `/setup`, `/model`, `/set [key [value]]`, `/speed [default\|fast\|ultrafast]` |
 | Sign-in | `/login [provider] [--device]`, `/logout [provider]` |
 | Sessions | `/sessions` (`/resume`), `/new`, `/close`, `/title [text]`, `/rename <name>` |
-| Planning | `/plan [goal\|review\|accept\|exit\|edit\|view\|continue]`, `/todo` |
+| Planning | `/plan [goal\|review\|accept\|grill\|edit\|view\|exit]`, `/todo` |
 | Context & files | `/context [text]`, `/compact`, `/attach <path>`, `/add-dir [path]` |
 | Display | `/theme [name]`, `/clear`, `/copy`, `/screenshot [path]` |
 | Tools & agents | `/tools [list\|show\|restart]`, `/spawn [--read-only] [--review] <brief>`, `/workflow <script.js> <input.json>`, `/wall` |
@@ -289,20 +289,26 @@ dedicated tab/window.
 
 ### Track work without a plan
 
-Ask Polly to track outcomes on any multi-step task. Progress lives in the
-session database via `update_todos` (never Markdown checkboxes) and appears as
-`✓`/`☐` marks above the composer. Click them or run `/todo` (read-only) to
-inspect status and blockers; resuming restores the list without starting work.
+Ask Polly to track outcomes on any multi-step task. Terse checklist items live
+in the session database via `update_todos` and appear as `✓`/`☐` marks above the
+composer. Click them or run `/todo` (read-only) to inspect status and blockers;
+resuming restores the list without starting work.
 
 ### Plan first, then implement
 
-Run `/plan <goal>` to investigate read-only and draft a Markdown plan (`PLAN`
-badge visible). Revise in chat or `/plan edit` (`$VISUAL`/`$EDITOR`), listing
-tracked outcomes as top-level bullets under `## Steps`. Run `/plan review`
-(required after any edit), then `/plan accept` to freeze the snapshot into the
-session DB and start work, or `/plan exit` to cancel. Use `/plan view` to read
-the accepted plan and `/plan continue` to resume after reopening. See
-[Session todos and plan mode](PLAN.md) for full rules.
+Run `/plan` to toggle plan mode (or `/plan <goal>` to start investigating right
+away). Plan mode runs read-only (using Polly's read-only sandbox when sandboxed,
+or omitting `bash`/MCP/shell tools when unsandboxed) and lets Polly draft a
+freeform Markdown plan in `~/.pollytool/plans/<name>.md` via `read_plan`,
+`write_plan`, and `propose_plan` (plus `ask_user` for clarifying questions).
+
+When Polly calls `propose_plan` — or when you run `/plan review` — a rendered
+Markdown review dialog opens with **Implement**, **Implement (subagent)**,
+**Grill me** (also `/plan grill`), **Revise…**, **Edit in editor** (`/plan edit`),
+and **Exit plan mode** (`/plan exit` or `/plan`). Use `/plan accept` to approve
+and start immediately, or `/plan view` to read the current or last plan. You can
+run `/plan` again later in the same session for a fresh plan. See
+[Plan mode and session todos](PLAN.md) for full details.
 
 ## Models
 
