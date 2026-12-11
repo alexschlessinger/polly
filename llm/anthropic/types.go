@@ -113,9 +113,20 @@ const (
 	EffortMax    Effort = "max"
 )
 
-// OutputConfig pairs with adaptive thinking to control response effort.
+// OutputFormatJSONSchema is the type for JSON-schema constrained decoding.
+const OutputFormatJSONSchema = "json_schema"
+
+// OutputFormat constrains the final response to a JSON schema via
+// output_config.format.
+type OutputFormat struct {
+	Type   string         `json:"type"`
+	Schema map[string]any `json:"schema"`
+}
+
+// OutputConfig controls adaptive-thinking effort and structured output format.
 type OutputConfig struct {
-	Effort Effort `json:"effort,omitempty"`
+	Effort Effort        `json:"effort,omitempty"`
+	Format *OutputFormat `json:"format,omitempty"`
 }
 
 // Tool declares one callable function. InputSchema.Properties accepts a raw

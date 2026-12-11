@@ -342,7 +342,7 @@ func TestToolChoiceWithThinking(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			params := client.BuildRequest(&contract.CompletionRequest{
-				Model:          "claude-haiku-4-5",
+				Model:          "claude-sonnet-4-0",
 				MaxTokens:      1024,
 				ResponseSchema: responseSchema,
 				ThinkingEffort: tc.effort,
