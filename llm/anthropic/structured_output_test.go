@@ -106,12 +106,12 @@ func TestBuildRequest_NativeStructuredOutput(t *testing.T) {
 	responseSchema := schema.MustSchemaFromJSON(`{
 		"type": "object",
 		"required": ["answer"],
-		"additionalProperties": true,
 		"properties": {
 			"answer": {"type": "integer", "minimum": 1, "maximum": 9},
 			"exclusive": {"type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 10, "multipleOf": 0.5},
-			"minimum": {"type": "string", "minLength": 1, "maxLength": 5},
+			"minimum": {"type": "string", "description": "a short word", "minLength": 1, "maxLength": 5},
 			"tags": {"type": "array", "minItems": 2, "maxItems": 4, "uniqueItems": true, "items": {"type": "object", "properties": {"name": {"type": "string"}}}},
+			"some": {"type": "array", "minItems": 1, "items": {"type": "string"}},
 			"meta": {"type": "object", "minProperties": 1, "maxProperties": 3, "properties": {"k": {"type": "string"}}},
 			"nullable": {"type": ["null", "object"], "properties": {"x": {"type": "string"}}},
 			"implicit": {"properties": {"y": {"type": "string"}}},
@@ -174,6 +174,10 @@ func TestBuildRequest_NativeStructuredOutput(t *testing.T) {
 			if _, ok := answer["maximum"]; ok {
 				t.Fatalf("maximum was not stripped")
 			}
+			// What the mode rejects stays where the model reads it.
+			if answer["description"] != "{minimum: 1, maximum: 9}" {
+				t.Fatalf("answer description = %q, want its stripped constraints", answer["description"])
+			}
 			exclusive := props["exclusive"].(map[string]any)
 			for _, kw := range []string{"exclusiveMinimum", "exclusiveMaximum", "multipleOf"} {
 				if _, ok := exclusive[kw]; ok {
@@ -183,6 +187,9 @@ func TestBuildRequest_NativeStructuredOutput(t *testing.T) {
 			minProp := props["minimum"].(map[string]any)
 			if minProp["type"] != "string" {
 				t.Fatalf("property named minimum was corrupted: %+v", minProp)
+			}
+			if minProp["description"] != "a short word\n\n{minLength: 1, maxLength: 5}" {
+				t.Fatalf("description = %q, want the constraints after the caller's text", minProp["description"])
 			}
 			for _, kw := range []string{"minLength", "maxLength"} {
 				if _, ok := minProp[kw]; ok {
@@ -197,6 +204,11 @@ func TestBuildRequest_NativeStructuredOutput(t *testing.T) {
 			}
 			if tags["items"].(map[string]any)["additionalProperties"] != false {
 				t.Fatalf("array item object missing additionalProperties:false")
+			}
+			// The mode enforces minItems of 0 or 1 itself.
+			some := props["some"].(map[string]any)
+			if _, described := some["description"]; some["minItems"] == nil || described {
+				t.Fatalf("minItems of 1 was not left in place: %+v", some)
 			}
 			meta := props["meta"].(map[string]any)
 			for _, kw := range []string{"minProperties", "maxProperties"} {
@@ -409,6 +421,58 @@ func TestProvider_StructuredOutputRoundTrip(t *testing.T) {
 					}
 				}
 			})
+		}
+	}
+}
+
+// A schema output_config.format cannot carry stays on the tool: the mode fills
+// in only the keys an object lists, so one that takes others would come back
+// as {}.
+func TestBuildRequest_StructuredOutputKeepsOpenObjectsOnTool(t *testing.T) {
+	p := NewProvider("", "")
+	build := func(raw string) *MessageRequest {
+		return p.BuildRequest(&contract.CompletionRequest{
+			Model:          "claude-opus-4-7",
+			MaxTokens:      1024,
+			ResponseSchema: schema.MustSchemaFromJSON(raw),
+			Messages:       []messages.ChatMessage{{Role: messages.MessageRoleUser, Content: "hi"}},
+		})
+	}
+	for name, raw := range map[string]string{
+		"free-form root":            `{"type":"object"}`,
+		"free-form property":        `{"type":"object","properties":{"meta":{"type":"object"}}}`,
+		"no properties listed":      `{"type":"object","properties":{"meta":{"type":"object","properties":{}}}}`,
+		"map":                       `{"type":"object","properties":{"meta":{"type":"object","additionalProperties":{"type":"string"}}}}`,
+		"extra keys allowed":        `{"type":"object","properties":{"name":{"type":"string"}},"additionalProperties":true}`,
+		"nullable free-form":        `{"type":"object","properties":{"meta":{"type":["object","null"]}}}`,
+		"free-form array items":     `{"type":"object","properties":{"rows":{"type":"array","items":{"type":"object"}}}}`,
+		"free-form definition":      `{"type":"object","properties":{"meta":{"$ref":"#/$defs/meta"}},"$defs":{"meta":{"type":"object"}}}`,
+		"free-form union member":    `{"type":"object","properties":{"meta":{"anyOf":[{"type":"object"},{"type":"null"}]}}}`,
+		"free-form oneOf member":    `{"type":"object","properties":{"meta":{"oneOf":[{"type":"object"},{"type":"string"}]}}}`,
+		"map under a listed object": `{"type":"object","properties":{"a":{"type":"object","properties":{"b":{"type":"object","additionalProperties":{"type":"integer"}}}}}}`,
+	} {
+		params := build(raw)
+		if params.OutputConfig != nil {
+			t.Errorf("%s: output_config = %+v, want the schema on the tool", name, params.OutputConfig)
+		}
+		if len(params.Tools) != 1 || params.Tools[0].Name != structuredOutputToolName {
+			t.Errorf("%s: tools = %+v, want %s", name, params.Tools, structuredOutputToolName)
+			continue
+		}
+		// The tool carries the schema as the caller wrote it.
+		want := schema.MustSchemaFromJSON(raw).Raw
+		if got := params.Tools[0].InputSchema.Properties["data"]; !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: tool schema = %+v, want %+v", name, got, want)
+		}
+	}
+	for name, raw := range map[string]string{
+		"closed object":  `{"type":"object","properties":{"name":{"type":"string"}},"additionalProperties":false}`,
+		"listed nesting": `{"type":"object","properties":{"a":{"type":"object","properties":{"b":{"type":"string"}}},"rows":{"type":"array","items":{"type":"string"}}}}`,
+		"array root":     `{"type":"array","items":{"type":"string"}}`,
+	} {
+		params := build(raw)
+		if params.OutputConfig == nil || params.OutputConfig.Format == nil || len(params.Tools) != 0 {
+			t.Errorf("%s: output_config = %+v, tools = %+v, want output_config.format alone", name, params.OutputConfig, params.Tools)
 		}
 	}
 }

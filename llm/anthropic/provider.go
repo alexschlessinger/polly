@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"strconv"
@@ -76,14 +77,26 @@ func supportsNativeStructuredOutput(model string) bool {
 	return true
 }
 
-func usesNativeStructuredOutput(req *contract.CompletionRequest) bool {
+// nativeOutputFormat returns the output_config.format that carries req's
+// response schema, or nil when the schema rides on the extract_structured_data
+// tool instead: the model has no native mode, or the mode cannot carry this
+// schema (see outputSchema).
+func nativeOutputFormat(req *contract.CompletionRequest) *OutputFormat {
 	if req.ResponseSchema == nil {
-		return false
+		return nil
 	}
 	if req.Capabilities != nil && req.Capabilities.StructuredOutput != nil {
-		return *req.Capabilities.StructuredOutput
+		if !*req.Capabilities.StructuredOutput {
+			return nil
+		}
+	} else if !supportsNativeStructuredOutput(req.Model) {
+		return nil
 	}
-	return supportsNativeStructuredOutput(req.Model)
+	shaped, ok := outputSchema(req.ResponseSchema)
+	if !ok {
+		return nil
+	}
+	return &OutputFormat{Type: OutputFormatJSONSchema, Schema: shaped}
 }
 
 func usesToolStructuredOutput(params *MessageRequest, req *contract.CompletionRequest) bool {
@@ -303,13 +316,7 @@ func buildMessageRequestShell(req *contract.CompletionRequest, systemPrompt stri
 			output.Effort = mapEffort(req.ThinkingEffort)
 		}
 	}
-	nativeSchema := usesNativeStructuredOutput(req)
-	if nativeSchema {
-		output.Format = &OutputFormat{
-			Type:   OutputFormatJSONSchema,
-			Schema: outputSchema(req.ResponseSchema),
-		}
-	}
+	output.Format = nativeOutputFormat(req)
 	if output.Effort != "" || output.Format != nil {
 		params.OutputConfig = &output
 	}
@@ -319,27 +326,26 @@ func buildMessageRequestShell(req *contract.CompletionRequest, systemPrompt stri
 		params.System = []*ContentBlock{textBlock(systemPrompt)}
 	}
 
-	// Add tools and/or legacy structured output tool fallback
-	var anthropicTools []*Tool
-	if req.ResponseSchema != nil && !nativeSchema {
-		anthropicTools = append(anthropicTools, structuredOutputTool(req.ResponseSchema))
-	}
 	for _, tool := range req.Tools {
-		anthropicTools = append(anthropicTools, toolParam(tool.GetSchema()))
+		params.Tools = append(params.Tools, toolParam(tool.GetSchema()))
 	}
-	if len(anthropicTools) > 0 {
-		params.Tools = anthropicTools
-
-		// Only force tool use if ONLY the legacy schema tool is provided (no
-		// regular tools). Anthropic rejects thinking+forced tool_choice
-		// together, so skip the force when thinking is enabled — the schema tool
-		// is still available, the model just isn't compelled to call it.
-		if req.ResponseSchema != nil && !nativeSchema && len(req.Tools) == 0 && !req.ThinkingEffort.IsEnabled() {
-			params.ToolChoice = &ToolChoice{Type: "any"}
-		}
+	if req.ResponseSchema != nil && output.Format == nil {
+		addSchemaTool(params, req)
 	}
 
 	return params
+}
+
+// addSchemaTool puts req's response schema on params as the synthetic
+// extract_structured_data tool, ahead of the request's own tools. Its use is
+// forced only when it is the only tool. Anthropic rejects thinking+forced
+// tool_choice together, so the force is skipped when thinking is enabled: the
+// schema tool is still available, the model just isn't compelled to call it.
+func addSchemaTool(params *MessageRequest, req *contract.CompletionRequest) {
+	params.Tools = append([]*Tool{structuredOutputTool(req.ResponseSchema)}, params.Tools...)
+	if len(req.Tools) == 0 && !req.ThinkingEffort.IsEnabled() {
+		params.ToolChoice = &ToolChoice{Type: "any"}
+	}
 }
 
 func hasDroppedThinkingMetadata(msgs []messages.ChatMessage) bool {
@@ -496,7 +502,7 @@ func (p *Provider) processStream(ctx context.Context, params *MessageRequest, re
 		break
 	}
 
-	// Handle legacy tool-based structured output response
+	// Handle tool-based structured output response
 	if usesToolStructuredOutput(params, req) && completeStructuredOutput(streamCore) {
 		return
 	}
@@ -543,7 +549,7 @@ func (p *Provider) processNonStreaming(ctx context.Context, params *MessageReque
 		}
 	}
 
-	// Handle legacy tool-based structured output if needed
+	// Handle tool-based structured output if needed
 	if usesToolStructuredOutput(params, req) && completeStructuredOutput(streamCore) {
 		return
 	}
@@ -699,35 +705,61 @@ func (p *Provider) nextThinkingFallback(params *MessageRequest, err error, state
 	return nil, "", false
 }
 
-// unsupportedOutputSchemaKeywords lists JSON Schema keywords rejected by
-// Anthropic's native output_config.format mode. They are stripped before
-// sending; caller validation still enforces them.
+// unsupportedOutputSchemaKeywords lists the JSON Schema validation keywords
+// that Anthropic's native output_config.format mode rejects. outputSchema
+// moves them into the node's description.
 var unsupportedOutputSchemaKeywords = [...]string{
 	"minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "multipleOf", "minLength",
 	"maxLength", "minItems", "maxItems", "uniqueItems", "minProperties", "maxProperties",
 }
 
-// outputSchema returns a copy of s shaped for output_config.format: sets
-// additionalProperties=false on objects, converts oneOf to anyOf, and strips
-// unsupported validation keywords without mutating s.Raw.
-func outputSchema(s *schema.Schema) map[string]any {
-	if s == nil {
-		return nil
-	}
+// outputSchema returns a copy of s shaped for output_config.format, and
+// whether that mode can carry it; s.Raw is left as it is. Objects get
+// additionalProperties=false, oneOf becomes anyOf, and the validation keywords
+// the mode rejects move into the node's description, where the model still
+// reads them while the caller's validation goes on enforcing them. The mode
+// fills in only the keys an object lists, so an object that takes others, a
+// map or one that lists none, is accepted and then only ever returned as {}:
+// a schema holding one reports false.
+func outputSchema(s *schema.Schema) (map[string]any, bool) {
 	copied := schema.DeepCopyMap(s.Raw)
 	if copied == nil {
 		copied = map[string]any{}
 	}
-	shapeOutputSchema(copied)
-	return copied
+	faithful := true
+	var shape func(node map[string]any)
+	shape = func(node map[string]any) {
+		if !shapeOutputSchemaNode(node) {
+			faithful = false
+		}
+		visitSubschemas(node, shape)
+	}
+	shape(copied)
+	return copied, faithful
 }
 
-func shapeOutputSchema(node map[string]any) {
-	if node == nil {
-		return
-	}
+// shapeOutputSchemaNode shapes one schema node for output_config.format and
+// reports whether the mode can carry it.
+func shapeOutputSchemaNode(node map[string]any) bool {
+	var constraints []string
 	for _, key := range unsupportedOutputSchemaKeywords {
+		value, ok := node[key]
+		if !ok {
+			continue
+		}
+		// The mode enforces an array's minItems of 0 or 1 itself.
+		if text := fmt.Sprint(value); key == "minItems" && (text == "0" || text == "1") {
+			continue
+		}
+		constraints = append(constraints, fmt.Sprintf("%s: %v", key, value))
 		delete(node, key)
+	}
+	if len(constraints) > 0 {
+		note := "{" + strings.Join(constraints, ", ") + "}"
+		if description, _ := node["description"].(string); description != "" {
+			note = description + "\n\n" + note
+		}
+		node["description"] = note
 	}
 	if _, hasAnyOf := node["anyOf"]; !hasAnyOf {
 		if oneOf, hasOneOf := node["oneOf"]; hasOneOf {
@@ -735,10 +767,13 @@ func shapeOutputSchema(node map[string]any) {
 			delete(node, "oneOf")
 		}
 	}
-	if declaresObject(node) || node["properties"] != nil {
-		node["additionalProperties"] = false
+	if !declaresObject(node) && node["properties"] == nil {
+		return true
 	}
-	visitSubschemas(node, shapeOutputSchema)
+	properties, _ := node["properties"].(map[string]any)
+	extra, open := node["additionalProperties"]
+	node["additionalProperties"] = false
+	return len(properties) > 0 && (!open || extra == false)
 }
 
 func declaresObject(node map[string]any) bool {
@@ -785,8 +820,8 @@ func visitSubschemas(node map[string]any, visit func(map[string]any)) {
 	}
 }
 
-// completeStructuredOutput finishes a legacy tool-based structured-output turn.
-// Models without native output_config.format carry the schema on the synthetic
+// completeStructuredOutput finishes a tool-based structured-output turn. A
+// request whose schema is not on output_config.format carries it on the synthetic
 // extract_structured_data tool and the model's call is the answer: its data
 // argument becomes the reply's content. The stop reason flips from ToolUse to
 // EndTurn so the agent loop terminates instead of issuing another call
@@ -818,7 +853,8 @@ func completeStructuredOutput(streamCore *streaming.StreamingCore) bool {
 }
 
 // structuredOutputTool creates the synthetic tool that carries a structured
-// output schema for legacy models without native output_config.format.
+// output schema where output_config.format does not: for a legacy model, or a
+// schema that mode cannot carry.
 func structuredOutputTool(s *schema.Schema) *Tool {
 	if s == nil {
 		return &Tool{}
