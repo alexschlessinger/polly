@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/alexschlessinger/pollytool/llm/internal/contract"
@@ -473,6 +474,218 @@ func TestBuildRequest_StructuredOutputKeepsOpenObjectsOnTool(t *testing.T) {
 		params := build(raw)
 		if params.OutputConfig == nil || params.OutputConfig.Format == nil || len(params.Tools) != 0 {
 			t.Errorf("%s: output_config = %+v, tools = %+v, want output_config.format alone", name, params.OutputConfig, params.Tools)
+		}
+	}
+}
+
+// The API is the authority on what output_config.format takes. A schema it
+// refuses there is resent on the tool, a forced tool_choice it refuses is
+// resent unforced, and the provider remembers both.
+func TestProvider_StructuredOutputRefusalFallsBackToTool(t *testing.T) {
+	const (
+		keywordErr    = `{"type":"error","error":{"type":"invalid_request_error","message":"output_config.format.schema: Schema keyword 'not' is not supported"}}`
+		optionalErr   = `{"type":"error","error":{"type":"invalid_request_error","message":"Schemas contains too many optional parameters (25), which would make grammar compilation inefficient. Reduce the number of optional parameters in your tool schemas (limit: 24)."}}`
+		toolChoiceErr = `{"type":"error","error":{"type":"invalid_request_error","message":"tool_choice: type \"tool\" and \"any\" are not supported for this model."}}`
+		unrelatedErr  = `{"type":"error","error":{"type":"invalid_request_error","message":"max_tokens: 99999999 > 128000, which is the maximum allowed number of output tokens"}}`
+		toolSchemaErr = `{"type":"error","error":{"type":"invalid_request_error","message":"tools.0.custom.input_schema: JSON schema is invalid. It must match JSON Schema draft 2020-12"}}`
+	)
+	responseSchema := schema.MustSchemaFromJSON(`{"type":"object","properties":{"answer":{"type":"string","not":{"const":"no"}}},"required":["answer"]}`)
+	otherSchema := schema.MustSchemaFromJSON(`{"type":"object","properties":{"other":{"type":"string"}},"required":["other"]}`)
+	lookup := &tools.Func{Name: "lookup", Desc: "Look up", Params: schema.Params{"q": schema.S("query")}}
+
+	type attempt struct {
+		format     bool
+		tools      []string
+		toolChoice bool
+		effort     Effort
+	}
+	// serve answers each request as the API does: refuse, with the body
+	// refusal gives for it, or else answer on whichever channel the request
+	// asks for.
+	serve := func(t *testing.T, stream bool, refusal func(attempt) string) (*Provider, *[]attempt) {
+		var seen []attempt
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			raw, _ := io.ReadAll(r.Body)
+			var req MessageRequest
+			if err := json.Unmarshal(raw, &req); err != nil {
+				t.Errorf("decode request: %v", err)
+			}
+			got := attempt{toolChoice: req.ToolChoice != nil}
+			if req.OutputConfig != nil {
+				got.format, got.effort = req.OutputConfig.Format != nil, req.OutputConfig.Effort
+			}
+			for _, tool := range req.Tools {
+				got.tools = append(got.tools, tool.Name)
+			}
+			seen = append(seen, got)
+			if body := refusal(got); body != "" {
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = io.WriteString(w, body)
+				return
+			}
+			onTool := len(got.tools) > 0 && got.tools[0] == structuredOutputToolName
+			switch {
+			case stream && onTool:
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = io.WriteString(w, "data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\",\"usage\":{\"input_tokens\":10}}}\n\n"+
+					"data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"toolu_1\",\"name\":\"extract_structured_data\",\"input\":{}}}\n\n"+
+					"data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"data\\\":{\\\"answer\\\":\\\"tool\\\"}}\"}}\n\n"+
+					"data: {\"type\":\"content_block_stop\",\"index\":0}\n\n"+
+					"data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"},\"usage\":{\"output_tokens\":5}}\n\n"+
+					"data: {\"type\":\"message_stop\"}\n\n")
+			case stream:
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = io.WriteString(w, "data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\",\"usage\":{\"input_tokens\":10}}}\n\n"+
+					"data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n"+
+					"data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"{\\\"answer\\\":\\\"native\\\"}\"}}\n\n"+
+					"data: {\"type\":\"content_block_stop\",\"index\":0}\n\n"+
+					"data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":5}}\n\n"+
+					"data: {\"type\":\"message_stop\"}\n\n")
+			case onTool:
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, `{"id":"msg_1","role":"assistant","content":[{"type":"tool_use","id":"toolu_1","name":"extract_structured_data","input":{"data":{"answer":"tool"}}}],"stop_reason":"tool_use","usage":{"input_tokens":10,"output_tokens":5}}`)
+			default:
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, `{"id":"msg_1","role":"assistant","content":[{"type":"text","text":"{\"answer\":\"native\"}"}],"stop_reason":"end_turn","usage":{"input_tokens":10,"output_tokens":5}}`)
+			}
+		}))
+		t.Cleanup(srv.Close)
+		return NewProvider("test-key", srv.URL), &seen
+	}
+	refuseFormat := func(body string) func(attempt) string {
+		return func(a attempt) string {
+			if a.format {
+				return body
+			}
+			return ""
+		}
+	}
+
+	for _, stream := range []bool{true, false} {
+		mode, streamMode := "buffered", contract.Buffered
+		if stream {
+			mode, streamMode = "streaming", contract.Streaming
+		}
+		request := func(responseSchema *schema.Schema, effort contract.ThinkingEffort, extra ...tools.Tool) *contract.CompletionRequest {
+			return &contract.CompletionRequest{
+				Model:          "claude-opus-5-5",
+				MaxTokens:      1024,
+				StreamMode:     streamMode,
+				ResponseSchema: responseSchema,
+				ThinkingEffort: effort,
+				Tools:          extra,
+				Messages:       []messages.ChatMessage{{Role: messages.MessageRoleUser, Content: "hi"}},
+			}
+		}
+		// complete runs req and returns the reply, which is on the tool
+		// channel when the answer came through extract_structured_data.
+		complete := func(t *testing.T, p *Provider, req *contract.CompletionRequest) string {
+			t.Helper()
+			msg, err := contract.Complete(context.Background(), p, req)
+			if err != nil {
+				t.Fatalf("complete: %v", err)
+			}
+			if msg.StopReason != messages.StopReasonEndTurn {
+				t.Fatalf("StopReason = %v, want EndTurn", msg.StopReason)
+			}
+			return msg.GetContent()
+		}
+
+		for name, body := range map[string]string{"unsupported_keyword": keywordErr, "too_many_optional": optionalErr} {
+			t.Run(mode+"/"+name+"_moves_schema_to_tool", func(t *testing.T) {
+				p, seen := serve(t, stream, refuseFormat(body))
+				req := request(responseSchema, contract.EffortLevel(contract.LevelHigh), lookup)
+				if got := complete(t, p, req); got != `{"answer":"tool"}` {
+					t.Fatalf("content = %q, want the tool's answer", got)
+				}
+				want := []attempt{
+					{format: true, tools: []string{"lookup"}, effort: EffortHigh},
+					{tools: []string{structuredOutputToolName, "lookup"}, effort: EffortHigh},
+				}
+				if !reflect.DeepEqual(*seen, want) {
+					t.Fatalf("attempts = %+v, want %+v", *seen, want)
+				}
+
+				// The refusal is remembered for that schema, and only for it.
+				if got := complete(t, p, req); got != `{"answer":"tool"}` {
+					t.Fatalf("second content = %q, want the tool's answer", got)
+				}
+				if len(*seen) != 3 || (*seen)[2].format {
+					t.Fatalf("attempts = %+v, want the third straight on the tool", *seen)
+				}
+				p2, seen2 := serve(t, stream, func(attempt) string { return "" })
+				p2.formatRefused.Range(func(any, any) bool { t.Fatalf("a new provider remembers a refusal"); return false })
+				p.formatRefused.Range(func(key, _ any) bool { p2.formatRefused.Store(key, struct{}{}); return true })
+				if got := complete(t, p2, request(otherSchema, contract.EffortOff())); got != `{"answer":"native"}` {
+					t.Fatalf("other schema content = %q, want the native answer", got)
+				}
+				if len(*seen2) != 1 || !(*seen2)[0].format {
+					t.Fatalf("other schema attempts = %+v, want one on output_config.format", *seen2)
+				}
+			})
+		}
+
+		t.Run(mode+"/refused_forced_tool_choice_is_dropped", func(t *testing.T) {
+			p, seen := serve(t, stream, func(a attempt) string {
+				switch {
+				case a.format:
+					return keywordErr
+				case a.toolChoice:
+					return toolChoiceErr
+				}
+				return ""
+			})
+			req := request(responseSchema, contract.EffortOff())
+			if got := complete(t, p, req); got != `{"answer":"tool"}` {
+				t.Fatalf("content = %q, want the tool's answer", got)
+			}
+			want := []attempt{
+				{format: true},
+				{tools: []string{structuredOutputToolName}, toolChoice: true},
+				{tools: []string{structuredOutputToolName}},
+			}
+			if !reflect.DeepEqual(*seen, want) {
+				t.Fatalf("attempts = %+v, want %+v", *seen, want)
+			}
+			if got := complete(t, p, req); got != `{"answer":"tool"}` {
+				t.Fatalf("second content = %q, want the tool's answer", got)
+			}
+			if len(*seen) != 4 || !reflect.DeepEqual((*seen)[3], want[2]) {
+				t.Fatalf("attempts = %+v, want the fourth unforced on the tool", *seen)
+			}
+		})
+
+		t.Run(mode+"/open_object_with_refused_tool_choice", func(t *testing.T) {
+			p, seen := serve(t, stream, func(a attempt) string {
+				if a.toolChoice {
+					return toolChoiceErr
+				}
+				return ""
+			})
+			open := schema.MustSchemaFromJSON(`{"type":"object","properties":{"answer":{"type":"string"},"meta":{"type":"object"}}}`)
+			if got := complete(t, p, request(open, contract.EffortOff())); got != `{"answer":"tool"}` {
+				t.Fatalf("content = %q, want the tool's answer", got)
+			}
+			want := []attempt{
+				{tools: []string{structuredOutputToolName}, toolChoice: true},
+				{tools: []string{structuredOutputToolName}},
+			}
+			if !reflect.DeepEqual(*seen, want) {
+				t.Fatalf("attempts = %+v, want %+v", *seen, want)
+			}
+		})
+
+		for name, body := range map[string]string{"unrelated": unrelatedErr, "tool_schema": toolSchemaErr} {
+			t.Run(mode+"/"+name+"_refusal_is_not_retried", func(t *testing.T) {
+				p, seen := serve(t, stream, func(attempt) string { return body })
+				_, err := contract.Complete(context.Background(), p, request(responseSchema, contract.EffortOff(), lookup))
+				if err == nil || !strings.Contains(err.Error(), "invalid_request_error") {
+					t.Fatalf("err = %v, want the API's refusal", err)
+				}
+				if len(*seen) != 1 {
+					t.Fatalf("attempts = %+v, want 1", *seen)
+				}
+			})
 		}
 	}
 }

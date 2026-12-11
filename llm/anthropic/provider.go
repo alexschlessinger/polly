@@ -184,6 +184,12 @@ type Provider struct {
 	// thinking.block_binding. Their later requests leave the binding out
 	// instead of each failing once before the fallback resends them.
 	bindingRefused sync.Map
+	// formatRefused holds the output_config.format schemas, by formatKey,
+	// that this endpoint has refused, and toolChoiceRefused the models for
+	// which it has refused a forced tool_choice. Later requests carry those
+	// schemas on the extract_structured_data tool and leave the force out.
+	formatRefused     sync.Map
+	toolChoiceRefused sync.Map
 }
 
 // NewProvider uses the public endpoint when baseURL is empty.
@@ -348,6 +354,52 @@ func addSchemaTool(params *MessageRequest, req *contract.CompletionRequest) {
 	}
 }
 
+// withSchemaTool returns params with the response schema moved from
+// output_config.format to the extract_structured_data tool.
+func withSchemaTool(params *MessageRequest, req *contract.CompletionRequest) *MessageRequest {
+	cp := *params
+	output := *cp.OutputConfig
+	output.Format = nil
+	cp.OutputConfig = &output
+	if output == (OutputConfig{}) {
+		cp.OutputConfig = nil
+	}
+	addSchemaTool(&cp, req)
+	return &cp
+}
+
+// formatKey identifies an output_config.format schema among the ones an
+// endpoint has refused.
+func formatKey(format *OutputFormat) string {
+	raw, _ := json.Marshal(format.Schema)
+	return string(raw)
+}
+
+// withRefusals returns params less what this endpoint has refused before, so
+// that a request does not fail once more before its fallback resends it.
+func (p *Provider) withRefusals(params *MessageRequest, req *contract.CompletionRequest) *MessageRequest {
+	if _, refused := p.bindingRefused.Load(params.Model); refused {
+		params = withoutBlockBinding(params)
+	}
+	if params.OutputConfig != nil && params.OutputConfig.Format != nil {
+		if _, refused := p.formatRefused.Load(formatKey(params.OutputConfig.Format)); refused {
+			params = withSchemaTool(params, req)
+		}
+	}
+	if params.ToolChoice != nil {
+		if _, refused := p.toolChoiceRefused.Load(params.Model); refused {
+			params = withoutToolChoice(params)
+		}
+	}
+	return params
+}
+
+func withoutToolChoice(params *MessageRequest) *MessageRequest {
+	cp := *params
+	cp.ToolChoice = nil
+	return &cp
+}
+
 func hasDroppedThinkingMetadata(msgs []messages.ChatMessage) bool {
 	for i := range msgs {
 		if msgs[i].Role != messages.MessageRoleAssistant || msgs[i].Metadata == nil {
@@ -420,9 +472,7 @@ func (p *Provider) ChatCompletionStream(ctx context.Context, req *contract.Compl
 			return
 		}
 		defer release()
-		if _, refused := p.bindingRefused.Load(params.Model); refused {
-			params = withoutBlockBinding(params)
-		}
+		params = p.withRefusals(params, req)
 		isStreaming := req.IsStreaming()
 		slog.Debug("anthropic_completion_started", "model", req.Model, "stream", isStreaming)
 
@@ -438,11 +488,7 @@ func (p *Provider) materializeIfRaw(params *MessageRequest, req *contract.Comple
 	if !params.hasRawMessages {
 		return params
 	}
-	full := p.BuildRequest(req)
-	if _, refused := p.bindingRefused.Load(full.Model); refused {
-		full = withoutBlockBinding(full)
-	}
-	return full
+	return p.withRefusals(p.BuildRequest(req), req)
 }
 
 // processStream handles the main stream processing logic
@@ -453,8 +499,8 @@ func (p *Provider) processStream(ctx context.Context, params *MessageRequest, re
 		for event, err := range p.client.CreateMessageStream(ctx, params) {
 			if err != nil {
 				if !sawEvent {
-					if next, reason, ok := p.nextThinkingFallback(p.materializeIfRaw(params, req), err, streamCore.GetState()); ok {
-						slog.Debug("anthropic_thinking_fallback", "model", req.Model, "reason", reason)
+					if next, reason, ok := p.nextFallback(p.materializeIfRaw(params, req), req, err, streamCore.GetState()); ok {
+						slog.Debug("anthropic_request_fallback", "model", req.Model, "reason", reason)
 						retry = next
 						break
 					}
@@ -522,8 +568,8 @@ func (p *Provider) processNonStreaming(ctx context.Context, params *MessageReque
 		if err == nil {
 			break
 		}
-		if next, reason, ok := p.nextThinkingFallback(p.materializeIfRaw(params, req), err, streamCore.GetState()); ok {
-			slog.Debug("anthropic_thinking_fallback", "model", req.Model, "reason", reason)
+		if next, reason, ok := p.nextFallback(p.materializeIfRaw(params, req), req, err, streamCore.GetState()); ok {
+			slog.Debug("anthropic_request_fallback", "model", req.Model, "reason", reason)
 			params = next
 			continue
 		}
@@ -678,14 +724,9 @@ func blockAt(sent []MessageParam, path string) *ContentBlock {
 // refused block_binding is remembered for the model on the provider, which
 // serves one endpoint, so its later requests leave the binding out. Stripped
 // thinking is recorded in state, which marks the reply with thinkingResetKey
-// so that the conversation's later requests leave the same blocks out.
-func (p *Provider) nextThinkingFallback(params *MessageRequest, err error, state streaming.StreamStateInterface) (*MessageRequest, string, bool) {
-	var apiErr *APIError
-	if !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusBadRequest || !strings.EqualFold(apiErr.Type, "invalid_request_error") {
-		return nil, "", false
-	}
-	msg := strings.ToLower(apiErr.Message)
-
+// so that the conversation's later requests leave the same blocks out. msg is
+// the error's message in lower case.
+func (p *Provider) nextThinkingFallback(params *MessageRequest, msg string, state streaming.StreamStateInterface) (*MessageRequest, string, bool) {
 	if hasReplayedThinkingBlocks(params.Messages) &&
 		strings.Contains(msg, "thinking") &&
 		(strings.Contains(msg, "signature") || strings.Contains(msg, "bound to a different conversation")) {
@@ -700,6 +741,47 @@ func (p *Provider) nextThinkingFallback(params *MessageRequest, err error, state
 			strings.Contains(msg, "anthropic-beta")) {
 		p.bindingRefused.Store(params.Model, struct{}{})
 		return withoutBlockBinding(params), "unsupported_block_binding", true
+	}
+
+	return nil, "", false
+}
+
+// nextFallback returns the request to send in place of params after the API
+// refused it with err, the reason, and whether there is one: only a 400
+// invalid_request_error that names something a fallback can take out of the
+// request has one. Each fallback strictly shrinks the request, so they bound
+// the retries between them.
+func (p *Provider) nextFallback(params *MessageRequest, req *contract.CompletionRequest, err error, state streaming.StreamStateInterface) (*MessageRequest, string, bool) {
+	var apiErr *APIError
+	if !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusBadRequest || !strings.EqualFold(apiErr.Type, "invalid_request_error") {
+		return nil, "", false
+	}
+	msg := strings.ToLower(apiErr.Message)
+	if next, reason, ok := p.nextThinkingFallback(params, msg, state); ok {
+		return next, reason, true
+	}
+	return p.nextStructuredOutputFallback(params, req, msg)
+}
+
+// nextStructuredOutputFallback recovers from the API refusing how a response
+// schema was sent. output_config.format takes a subset of JSON Schema and
+// caps a schema's optional and union-typed properties, and the API is the
+// authority on both, so a schema it refuses there goes to the
+// extract_structured_data tool, which takes any schema. The newest models in
+// turn refuse a forced tool_choice, which then leaves that tool available but
+// not compelled. Both refusals are remembered on the provider, which serves
+// one endpoint, so that later requests skip the failing attempt.
+func (p *Provider) nextStructuredOutputFallback(params *MessageRequest, req *contract.CompletionRequest, msg string) (*MessageRequest, string, bool) {
+	// A refusal of a tool's own input_schema is not about the response schema.
+	if params.OutputConfig != nil && params.OutputConfig.Format != nil &&
+		(strings.Contains(msg, "output_config") || strings.Contains(msg, "schema") && !strings.Contains(msg, "input_schema")) {
+		p.formatRefused.Store(formatKey(params.OutputConfig.Format), struct{}{})
+		return p.withRefusals(withSchemaTool(params, req), req), "unsupported_output_format", true
+	}
+
+	if params.ToolChoice != nil && strings.Contains(msg, "tool_choice") {
+		p.toolChoiceRefused.Store(params.Model, struct{}{})
+		return withoutToolChoice(params), "unsupported_tool_choice", true
 	}
 
 	return nil, "", false
@@ -854,7 +936,7 @@ func completeStructuredOutput(streamCore *streaming.StreamingCore) bool {
 
 // structuredOutputTool creates the synthetic tool that carries a structured
 // output schema where output_config.format does not: for a legacy model, or a
-// schema that mode cannot carry.
+// schema that mode cannot carry or the API refused there.
 func structuredOutputTool(s *schema.Schema) *Tool {
 	if s == nil {
 		return &Tool{}
