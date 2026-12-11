@@ -2,6 +2,8 @@ package main
 
 import (
 	"bytes"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/commands"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -14,11 +16,11 @@ import (
 func TestSandboxProfileSessionOverride(t *testing.T) {
 	_, state := sandboxTryState(t)
 	var output bytes.Buffer
-	ctx := newWriterReplCommandContext(&Config{}, state, &output)
+	ctx := commands.NewWriterReplCommandContext(&appconfig.Config{}, state, &output)
 	command := func(line string) string {
 		t.Helper()
 		output.Reset()
-		if _, _, err := defaultReplCommands.dispatch(line, ctx); err != nil {
+		if _, _, err := commands.DefaultReplCommands.Dispatch(line, ctx); err != nil {
 			t.Fatal(err)
 		}
 		return output.String()
@@ -26,28 +28,28 @@ func TestSandboxProfileSessionOverride(t *testing.T) {
 	allow := func(item string, save bool) {
 		t.Helper()
 		try, _ := scriptedTry(t, state)
-		p, err := try.suggested(item, "use this setting")
-		if err != nil || p.refused != "" {
+		p, err := try.Suggested(item, "use this setting")
+		if err != nil || p.Refused != "" {
 			t.Fatalf("row = %+v, %v", p, err)
 		}
-		p.ticked = true
-		try.rows = append(try.rows, p)
-		if _, err := try.allow(save); err != nil {
+		p.Ticked = true
+		try.Rows = append(try.Rows, p)
+		if _, err := try.Allow(save); err != nil {
 			t.Fatal(err)
 		}
 	}
 	cache := func(want string) {
 		t.Helper()
-		cfg, _, err := state.toolRegistry.SandboxReadPolicy()
+		cfg, _, err := state.ToolRegistry.SandboxReadPolicy()
 		if err != nil || cfg.Env["GOCACHE"] != want {
 			t.Fatalf("GOCACHE = %q, %v; want %q", cfg.Env["GOCACHE"], err, want)
 		}
-		bash, _ := state.toolRegistry.Get("bash")
+		bash, _ := state.ToolRegistry.Get("bash")
 		if got := tools.SandboxDetails(bash).Config.Env["GOCACHE"]; got != want {
 			t.Fatalf("loaded bash GOCACHE = %q, want %q", got, want)
 		}
 	}
-	profile := state.sandboxProfile
+	profile := state.SandboxProfile
 	allow("env GOCACHE=@cache/old", true)
 	allow("env GOCACHE=@workspace/new", false)
 	cache(filepath.Join(profile.WS.Dir, "new"))
@@ -89,26 +91,26 @@ func TestSandboxProfileSessionOverride(t *testing.T) {
 
 func TestSandboxProfileSessionOverrideCanNarrowMemberCredentials(t *testing.T) {
 	_, state := sandboxTryState(t)
-	profile := state.sandboxProfile
+	profile := state.SandboxProfile
 	item := sandboxprofile.Item{Kind: sandboxprofile.KindPassEnv, Name: "NPM_TOKEN", Members: true, Credential: true, Origin: profile.WS.Origin}
-	if _, err := profile.Change(state.toolRegistry, func(items []sandboxprofile.Item) []sandboxprofile.Item { return append(items, item) }, item); err != nil {
+	if _, err := profile.Change(state.ToolRegistry, func(items []sandboxprofile.Item) []sandboxprofile.Item { return append(items, item) }, item); err != nil {
 		t.Fatal(err)
 	}
 	try, _ := scriptedTry(t, state)
-	p, err := try.suggested("passenv NPM_TOKEN", "keep the credential out of members")
-	if err != nil || p.refused != "" {
+	p, err := try.Suggested("passenv NPM_TOKEN", "keep the credential out of members")
+	if err != nil || p.Refused != "" {
 		t.Fatalf("row = %+v, %v", p, err)
 	}
-	p.ticked = true
-	try.rows = append(try.rows, p)
-	if _, err := try.allow(false); err != nil {
+	p.Ticked = true
+	try.Rows = append(try.Rows, p)
+	if _, err := try.Allow(false); err != nil {
 		t.Fatal(err)
 	}
-	member, err := state.toolRegistry.ExecutionPolicy(t.TempDir(), tools.ExecutionGrant{})
+	member, err := state.ToolRegistry.ExecutionPolicy(t.TempDir(), tools.ExecutionGrant{})
 	if err != nil || slices.Contains(member.Sandbox.PassEnv, "NPM_TOKEN") {
 		t.Fatalf("session override kept the member credential: %+v, %v", member.Sandbox.PassEnv, err)
 	}
-	if cfg, _, err := state.toolRegistry.SandboxReadPolicy(); err != nil || !slices.Contains(cfg.PassEnv, "NPM_TOKEN") {
+	if cfg, _, err := state.ToolRegistry.SandboxReadPolicy(); err != nil || !slices.Contains(cfg.PassEnv, "NPM_TOKEN") {
 		t.Fatalf("session override lost the parent's credential: %v, %v", cfg.PassEnv, err)
 	}
 }

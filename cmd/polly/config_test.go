@@ -2,6 +2,9 @@ package main
 
 import (
 	"context"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/engine"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnui"
 	"os"
 	"slices"
 	"strings"
@@ -26,15 +29,15 @@ func TestValidateModel(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			err := validateModel(tt.model)
+			err := appconfig.ValidateModel(tt.model)
 			if tt.wantErr == "" {
 				if err != nil {
-					t.Fatalf("validateModel(%q) error = %v", tt.model, err)
+					t.Fatalf("appconfig.ValidateModel(%q) error = %v", tt.model, err)
 				}
 				return
 			}
 			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
-				t.Fatalf("validateModel(%q) error = %v, want substring %q", tt.model, err, tt.wantErr)
+				t.Fatalf("appconfig.ValidateModel(%q) error = %v, want substring %q", tt.model, err, tt.wantErr)
 			}
 		})
 	}
@@ -54,15 +57,15 @@ func TestValidateTemperature(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			err := validateTemperature(tt.temp)
+			err := appconfig.ValidateTemperature(tt.temp)
 			if tt.wantErr == "" {
 				if err != nil {
-					t.Fatalf("validateTemperature(%v) error = %v", tt.temp, err)
+					t.Fatalf("appconfig.ValidateTemperature(%v) error = %v", tt.temp, err)
 				}
 				return
 			}
 			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
-				t.Fatalf("validateTemperature(%v) error = %v, want substring %q", tt.temp, err, tt.wantErr)
+				t.Fatalf("appconfig.ValidateTemperature(%v) error = %v, want substring %q", tt.temp, err, tt.wantErr)
 			}
 		})
 	}
@@ -165,7 +168,7 @@ func TestConfigFlagsRejectPurgeWithOtherFlags(t *testing.T) {
 }
 
 func TestDefineFlagsWithGroupsContextManagementMutex(t *testing.T) {
-	_, groups := defineFlagsWithGroups(nil)
+	_, groups := appconfig.DefineFlagsWithGroups(nil)
 	if len(groups) != 1 {
 		t.Fatalf("len(groups) = %d, want 1", len(groups))
 	}
@@ -203,9 +206,9 @@ func TestAskAliases(t *testing.T) {
 	} {
 		t.Run(strings.Join(args, " "), func(t *testing.T) {
 			cmd := getCommand()
-			var got *Config
+			var got *appconfig.Config
 			cmd.Action = func(_ context.Context, c *cli.Command) error {
-				got = parseConfig(c)
+				got = appconfig.ParseConfig(c)
 				return nil
 			}
 			err := cmd.Run(context.Background(), normalizeCommandArgs(append([]string{"polly"}, args...)))
@@ -234,12 +237,12 @@ func TestAskAliases(t *testing.T) {
 
 func TestParseConfigMetadata(t *testing.T) {
 	var got bool
-	tracker := newFlagTracker()
+	tracker := appconfig.NewFlagTracker()
 	cmd := &cli.Command{
-		Flags:    func() []cli.Flag { f, _ := defineFlagsWithGroups(tracker); return f }(),
-		Metadata: tracker.metadata(),
+		Flags:    func() []cli.Flag { f, _ := appconfig.DefineFlagsWithGroups(tracker); return f }(),
+		Metadata: tracker.Metadata(),
 		Action: func(_ context.Context, c *cli.Command) error {
-			got = parseConfig(c).Metadata
+			got = appconfig.ParseConfig(c).Metadata
 			return nil
 		},
 	}
@@ -252,16 +255,16 @@ func TestParseConfigMetadata(t *testing.T) {
 }
 
 func TestSandboxPresetFlagDefaultsAndValidation(t *testing.T) {
-	var parsed *Config
-	tracker := newFlagTracker()
-	flags, groups := defineFlagsWithGroups(tracker)
+	var parsed *appconfig.Config
+	tracker := appconfig.NewFlagTracker()
+	flags, groups := appconfig.DefineFlagsWithGroups(tracker)
 	cmd := &cli.Command{
 		Name:                   "polly",
 		Flags:                  flags,
 		MutuallyExclusiveFlags: groups,
-		Metadata:               tracker.metadata(),
+		Metadata:               tracker.Metadata(),
 		Action: func(ctx context.Context, cmd *cli.Command) error {
-			parsed = parseConfig(cmd)
+			parsed = appconfig.ParseConfig(cmd)
 			return nil
 		},
 	}
@@ -279,7 +282,7 @@ func TestSandboxPresetFlagDefaultsAndValidation(t *testing.T) {
 	if err := cmd.Run(context.Background(), []string{"polly", "--writepath", "/data"}); err != nil {
 		t.Fatalf("run error = %v", err)
 	}
-	if parsed.SandboxPreset != defaultSandboxPreset || parsed.NoSandbox {
+	if parsed.SandboxPreset != appconfig.DefaultSandboxPreset || parsed.NoSandbox {
 		t.Fatalf("a lone grant did not ask for a sandbox: preset %q nosandbox %v", parsed.SandboxPreset, parsed.NoSandbox)
 	}
 
@@ -296,18 +299,18 @@ func TestSandboxPresetFlagDefaultsAndValidation(t *testing.T) {
 	if err := cmd.Run(context.Background(), []string{"polly", "--sandbox="}); err != nil {
 		t.Fatalf("run error = %v", err)
 	}
-	if parsed.SandboxPreset != defaultSandboxPreset || parsed.NoSandbox {
+	if parsed.SandboxPreset != appconfig.DefaultSandboxPreset || parsed.NoSandbox {
 		t.Fatalf("an empty preset ran unsandboxed: preset %q nosandbox %v", parsed.SandboxPreset, parsed.NoSandbox)
 	}
 
 	// The variable asks for one the same way the flag does, on a command of
 	// its own: a flag keeps what an earlier parse put in it.
-	t.Setenv(envVarSandbox, "base")
+	t.Setenv(appconfig.EnvVarSandbox, "base")
 	fromEnv, _ := parseEnvTestConfig(t)
 	if fromEnv.SandboxPreset != "base" || fromEnv.NoSandbox {
 		t.Fatalf("the environment did not ask for a sandbox: preset %q nosandbox %v", fromEnv.SandboxPreset, fromEnv.NoSandbox)
 	}
-	os.Unsetenv(envVarSandbox)
+	os.Unsetenv(appconfig.EnvVarSandbox)
 
 	// "default" is an input spelling: it passes validation, pairs git with a
 	// workspace, and reaches the policy as the parts it names, so the posture
@@ -315,7 +318,7 @@ func TestSandboxPresetFlagDefaultsAndValidation(t *testing.T) {
 	if err := cmd.Run(context.Background(), []string{"polly", "--sandbox", "default+private-home"}); err != nil {
 		t.Fatalf("run error = %v", err)
 	}
-	if parsed.SandboxPreset != defaultSandboxPreset+"+private-home" || parsed.NoSandbox {
+	if parsed.SandboxPreset != appconfig.DefaultSandboxPreset+"+private-home" || parsed.NoSandbox {
 		t.Fatalf("default did not expand: preset %q nosandbox %v", parsed.SandboxPreset, parsed.NoSandbox)
 	}
 
@@ -329,7 +332,7 @@ func TestSandboxPresetFlagValidationDoesNotInspectWorkspace(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home) // Windows os.UserHomeDir
-	t.Setenv("POLLYTOOL_SANDBOX", defaultSandboxPreset)
+	t.Setenv("POLLYTOOL_SANDBOX", appconfig.DefaultSandboxPreset)
 	t.Chdir(home)
 
 	// This command never constructs a sandbox. Supplying the documented default
@@ -453,15 +456,15 @@ func TestParseConfigCollectsRepeatedAddDirFlags(t *testing.T) {
 }
 
 func runConfigValidationCommand(args ...string) error {
-	tracker := newFlagTracker()
-	flags, groups := defineFlagsWithGroups(tracker)
+	tracker := appconfig.NewFlagTracker()
+	flags, groups := appconfig.DefineFlagsWithGroups(tracker)
 	cmd := &cli.Command{
 		Name:                   "polly",
 		Flags:                  flags,
 		MutuallyExclusiveFlags: groups,
-		Metadata:               tracker.metadata(),
+		Metadata:               tracker.Metadata(),
 		Action: func(ctx context.Context, cmd *cli.Command) error {
-			return validateSandboxFlagCombination(cmd, parseConfig(cmd))
+			return appconfig.ValidateSandboxFlagCombination(cmd, appconfig.ParseConfig(cmd))
 		},
 	}
 
@@ -469,17 +472,17 @@ func runConfigValidationCommand(args ...string) error {
 }
 
 func TestDisplayContractFor(t *testing.T) {
-	if got := displayContractFor(outputCapabilities{surface: outputSurfaceManagedTUI}); got != richTerminalDisplayContract {
+	if got := engine.DisplayContractFor(turnui.OutputCapabilities{Surface: turnui.OutputSurfaceManagedTUI}); got != engine.RichTerminalDisplayContract {
 		t.Fatalf("managed REPL contract = %q, want the TUI contract", got)
 	}
-	if got := displayContractFor(outputCapabilities{surface: outputSurfaceLineANSI}); got != richTerminalDisplayContract {
+	if got := engine.DisplayContractFor(turnui.OutputCapabilities{Surface: turnui.OutputSurfaceLineANSI}); got != engine.RichTerminalDisplayContract {
 		t.Fatalf("ANSI line contract = %q, want the rich contract", got)
 	}
-	if got := displayContractFor(outputCapabilities{surface: outputSurfaceLineRaw}); got != markdownDisplayContract {
+	if got := engine.DisplayContractFor(turnui.OutputCapabilities{Surface: turnui.OutputSurfaceLineRaw}); got != engine.MarkdownDisplayContract {
 		t.Fatalf("raw line contract = %q, want the Markdown-capable contract", got)
 	}
-	if strings.Contains(strings.ToLower(markdownDisplayContract), "do not use markdown") {
-		t.Fatalf("raw contract still forbids Markdown: %q", markdownDisplayContract)
+	if strings.Contains(strings.ToLower(engine.MarkdownDisplayContract), "do not use markdown") {
+		t.Fatalf("raw contract still forbids Markdown: %q", engine.MarkdownDisplayContract)
 	}
 }
 
@@ -490,38 +493,38 @@ func TestApplyDisplayContract(t *testing.T) {
 	user := messages.ChatMessage{Role: messages.MessageRoleUser, Content: "hi"}
 
 	// Persona present: the contract is appended to the same system message.
-	got := applyDisplayContract([]messages.ChatMessage{system("be a pirate"), user}, richTerminalDisplayContract)
-	if len(got) != 2 || got[0].Content != "be a pirate\n\n"+richTerminalDisplayContract {
+	got := engine.ApplyDisplayContract([]messages.ChatMessage{system("be a pirate"), user}, engine.RichTerminalDisplayContract)
+	if len(got) != 2 || got[0].Content != "be a pirate\n\n"+engine.RichTerminalDisplayContract {
 		t.Fatalf("persona merge = %+v", got)
 	}
 
 	// No system message: one is prepended holding only the contract.
-	got = applyDisplayContract([]messages.ChatMessage{user}, markdownDisplayContract)
-	if len(got) != 2 || got[0].Role != messages.MessageRoleSystem || got[0].Content != markdownDisplayContract || got[1].Content != "hi" {
+	got = engine.ApplyDisplayContract([]messages.ChatMessage{user}, engine.MarkdownDisplayContract)
+	if len(got) != 2 || got[0].Role != messages.MessageRoleSystem || got[0].Content != engine.MarkdownDisplayContract || got[1].Content != "hi" {
 		t.Fatalf("prepend = %+v", got)
 	}
 
 	// Empty contract: untouched.
 	in := []messages.ChatMessage{system("be a pirate"), user}
-	got = applyDisplayContract(in, "")
+	got = engine.ApplyDisplayContract(in, "")
 	if len(got) != 2 || got[0].Content != "be a pirate" {
 		t.Fatalf("empty contract mutated messages: %+v", got)
 	}
 }
 
 func TestSendTimeContractsAppendContextMechanics(t *testing.T) {
-	joined := sendTimeContracts(richTerminalDisplayContract)
-	if joined != richTerminalDisplayContract+"\n\n"+contextMechanicsContract {
+	joined := engine.SendTimeContracts(engine.RichTerminalDisplayContract)
+	if joined != engine.RichTerminalDisplayContract+"\n\n"+engine.ContextMechanicsContract {
 		t.Fatalf("joined contracts = %q", joined)
 	}
-	if got := sendTimeContracts(""); got != contextMechanicsContract {
+	if got := engine.SendTimeContracts(""); got != engine.ContextMechanicsContract {
 		t.Fatalf("empty display contract composition = %q", got)
 	}
 }
 
 func TestLoadQwenCloudKey(t *testing.T) {
 	t.Setenv("POLLYTOOL_QWENCLOUDKEY", "qwen-fixture")
-	if got := loadAPIKeys()["qwencloud"]; got != "qwen-fixture" {
+	if got := appconfig.LoadAPIKeys()["qwencloud"]; got != "qwen-fixture" {
 		t.Fatalf("QwenCloud key = %q", got)
 	}
 }

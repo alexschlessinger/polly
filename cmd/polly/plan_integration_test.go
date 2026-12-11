@@ -5,6 +5,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/commands"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/engine"
 	"io"
 	"os"
 	"strings"
@@ -74,19 +77,19 @@ func TestPlanReviewAndImplementAcrossAgentTurns(t *testing.T) {
 	s := sess.(sessions.PlanSession)
 	agent := llm.NewAgent(model, reg, llm.AgentConfig{MaxIterations: 12, ArtifactStore: sess.ArtifactStore()})
 	defer agent.Close()
-	state := &conversationState{session: sess, sessionStore: store, artifactStore: sess.ArtifactStore(), agent: agent, toolRegistry: reg, settings: Settings{Model: "test/model", MaxIterations: 12, MaxTokens: 512, SystemPrompt: "Test"}}
+	state := &engine.ConversationState{Session: sess, SessionStore: store, ArtifactStore: sess.ArtifactStore(), Agent: agent, ToolRegistry: reg, Settings: appconfig.Settings{Model: "test/model", MaxIterations: 12, MaxTokens: 512, SystemPrompt: "Test"}}
 	var out bytes.Buffer
-	cfg := &Config{}
-	command := newWriterReplCommandContext(cfg, state, &out)
-	command.startTurn = func(_ string, msg messages.ChatMessage) error {
+	cfg := &appconfig.Config{}
+	command := commands.NewWriterReplCommandContext(cfg, state, &out)
+	command.StartTurn = func(_ string, msg messages.ChatMessage) error {
 		ui := newLineTurnUI(cfg, nil)
-		ui.writer, ui.errWriter, ui.interactive = io.Discard, &out, true
-		_, err := executeTurnWithUserMessage(ctx, cfg, state, msg, nil, nil, ui, false)
+		ui.Writer, ui.ErrWriter, ui.Interactive = io.Discard, &out, true
+		_, err := engine.ExecuteTurnWithUserMessage(ctx, cfg, state, msg, nil, nil, ui, false)
 		return err
 	}
 	run := func(line string) {
 		t.Helper()
-		handled, quit, err := defaultReplCommands.dispatch(line, command)
+		handled, quit, err := commands.DefaultReplCommands.Dispatch(line, command)
 		if !handled || quit || err != nil {
 			t.Fatalf("%q: handled=%v quit=%v err=%v notices=%q", line, handled, quit, err, out.String())
 		}
@@ -97,7 +100,7 @@ func TestPlanReviewAndImplementAcrossAgentTurns(t *testing.T) {
 		t.Fatalf("no draft: %+v err=%v notices=%q", p, err, out.String())
 	}
 	path = p.Path
-	if err := command.startTurn("", messages.ChatMessage{Role: messages.MessageRoleUser, Content: "Plan this change"}); err != nil {
+	if err := command.StartTurn("", messages.ChatMessage{Role: messages.MessageRoleUser, Content: "Plan this change"}); err != nil {
 		t.Fatal(err)
 	}
 	if text, err := os.ReadFile(path); err != nil || string(text) != draft || writes != 0 || phase != 4 {

@@ -1,0 +1,248 @@
+package tui
+
+import (
+	"image"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/headlessscreen"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/termimg"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnfmt"
+	"github.com/alexschlessinger/pollytool/messages"
+	ui "github.com/metaspartan/gotui/v5"
+)
+
+// hoverAt moves the pointer with a button-free motion event and repaints
+// when the REPL says a hover changed, as the event loop does.
+func hoverAt(t *testing.T, r *managedREPL, p image.Point) {
+	t.Helper()
+	ev := mouseEvent("<MouseRelease>", p)
+	r.handleEvent(ev)
+	if r.wantsRenderForEvent(ev) {
+		r.render()
+	}
+}
+
+// underlinedRun collects the underlined cells on a row. Every underlined
+// cell must carry the hover color, whatever its text's own style, so the mark
+// reads as one line across a check, a label, and muted metadata.
+func underlinedRun(t *testing.T, screen *headlessscreen.Screen, y int) string {
+	return frameUnderlinedRun(screenSnapshot(t, screen), y)
+}
+
+func frameUnderlinedRun(frame *headlessscreen.Frame, y int) string {
+	width, _ := frame.Size()
+	var b strings.Builder
+	for x := 0; x < width; x++ {
+		str, style, _ := frame.Get(x, y)
+		if style.HasUnderline() {
+			if style.GetUnderlineColor() != hoverUnderlineColor() {
+				return "underline color follows the text at " + str
+			}
+			b.WriteString(str)
+		}
+	}
+	return b.String()
+}
+
+func TestHoverUnderlinesTheTargetUnderThePointer(t *testing.T) {
+	withDisplayTTY(t)
+	r, screen := affordanceTestREPL(t)
+	m := r.model
+	m.affordances.inputAt = time.Now()
+	m.beginTurn("inspect")
+	tui := &gotuiTurnUI{repl: r, model: m, config: r.config, turnID: m.turnID}
+	call := messages.ChatMessageToolCall{ID: "read", Name: "read_file", Arguments: `{"path":"main.go"}`}
+	tui.AppendToolStart([]messages.ChatMessageToolCall{call})
+	tui.AppendToolEnd(call, "done", time.Second, nil)
+	r.render()
+	hits := m.disclosurePlacements[turnfmt.ActivityAll]
+	if len(hits) != 1 || hits[0].X != 0 || hits[0].Cols != len("> Read main.go") {
+		t.Fatalf("chunk hitboxes = %#v, want one header over its triangle and label", hits)
+	}
+	header := hits[0]
+	record := m.currentToolDisclosure()
+
+	// The whole header is one target; the mark sits under its label, from
+	// the triangle as from the label's last cell.
+	var frame *headlessscreen.Frame
+	for _, x := range []int{header.X, header.X + header.Cols - 1} {
+		hoverAt(t, r, image.Pt(x, header.Y))
+		frame = screenSnapshot(t, screen)
+		if got := frameUnderlinedRun(frame, header.Y); got != "Read main.go" {
+			t.Fatalf("header hovered at column %d underlined %q", x, got)
+		}
+	}
+	if m.lineOpenOf(record) {
+		t.Fatal("hover opened the chunk")
+	}
+	if str, style, _ := frame.Get(header.X+1, header.Y); style.HasUnderline() {
+		t.Fatalf("underline spilled onto %q before the label", str)
+	}
+
+	// Motion within the same target does not repaint; leaving it clears.
+	ev := mouseEvent("<MouseRelease>", image.Pt(header.X+3, header.Y))
+	r.handleEvent(ev)
+	if r.wantsRenderForEvent(ev) {
+		t.Fatal("motion inside one target asked for a repaint")
+	}
+	hoverAt(t, r, image.Pt(header.X, header.Y+1))
+	if got := underlinedRun(t, screen, header.Y); got != "" {
+		t.Fatalf("underline stayed after the pointer left: %q", got)
+	}
+
+	// Clicking the triangle opens the chunk; the pinned transcript shifts.
+	// Affordance ticks repaint cells between frames and must keep the mark.
+	hoverAt(t, r, image.Pt(header.X, header.Y))
+	at := time.Now()
+	r.handleEvent(mouseEvent("<MouseLeft>", image.Pt(header.X, header.Y)))
+	r.render()
+	if !m.lineOpenOf(record) {
+		t.Fatal("click did not open the chunk")
+	}
+	// The call's row is under the header. It mixes a green check, a bright
+	// label, and muted metadata; the mark stays one color across all three.
+	header = m.disclosurePlacements[turnfmt.ActivityAll][0]
+	point := image.Pt(header.X+2, header.Y+1)
+	hoverAt(t, r, point)
+	if r.hover.rect.Empty() || underlinedRun(t, screen, point.Y) == "" {
+		t.Fatal("open chunk's tool row lost its inline output click target")
+	}
+	r.tickAffordances(at.Add(500 * time.Millisecond))
+	r.tickAffordances(at.Add(2 * time.Second))
+	if r.hover.rect.Empty() {
+		t.Fatal("tick lost the tool output hover target")
+	}
+
+}
+
+func TestHoverNamesWordlessTargetsInTheStatusRow(t *testing.T) {
+	withDisplayTTY(t)
+	r, screen := affordanceTestREPL(t)
+	screen.SetSize(140, 40)
+	m := r.model
+	m.affordances.inputAt = time.Now()
+	call := messages.ChatMessageToolCall{ID: "scope", Name: "read_file"}
+	m.appendToolCallStart(call)
+	m.appendLine(strings.Repeat("result\n", 80))
+	r.inspect(tabViewTarget(r.visibleTab()))
+	waitInspector(t, r, 140)
+	r.render()
+	statusText := func() string {
+		frame := screenSnapshot(t, screen)
+		var b strings.Builder
+		for x := 0; x < 140; x++ {
+			str, _, _ := frame.Get(x, 39)
+			b.WriteString(str)
+		}
+		return strings.TrimSpace(b.String())
+	}
+	if !strings.HasPrefix(statusText(), "read_file") && strings.Contains(statusText(), "Drag") {
+		t.Fatalf("idle status already carried a hint: %q", statusText())
+	}
+	hoverAt(t, r, image.Pt(r.chrome.divider.Min.X, r.chrome.divider.Min.Y+3))
+	if got := statusText(); !strings.HasPrefix(got, hoverHintResize) {
+		t.Fatalf("divider hover status = %q", got)
+	}
+	if len(r.hoverCells) != 0 {
+		t.Fatalf("divider hover underlined cells: %v", r.hoverCells)
+	}
+	hoverAt(t, r, r.surface.scrollbar.thumb.Min)
+	if got := statusText(); !strings.HasPrefix(got, hoverHintScroll) {
+		t.Fatalf("thumb hover status = %q", got)
+	}
+	hoverAt(t, r, image.Pt(2, 2))
+	if got := statusText(); strings.HasPrefix(got, "Drag") {
+		t.Fatalf("hint stayed after the pointer left the chrome: %q", got)
+	}
+
+	// The frame's close button has no words, so it is underlined and named.
+	closeRect := r.chrome.close
+	if closeRect.Empty() {
+		t.Fatal("inspector frame has no close button")
+	}
+	hoverAt(t, r, closeRect.Min)
+	if got := underlinedRun(t, screen, closeRect.Min.Y); got != "×" {
+		t.Fatalf("close hover underline = %q", got)
+	}
+	if got := statusText(); !strings.HasPrefix(got, hoverHintClose) {
+		t.Fatalf("close hover status = %q", got)
+	}
+
+	// A thumbnail names its action and underlines its caption row.
+	m.mu.Lock()
+	m.imagePlacements = []termimg.Placement{{Key: "shot", Path: "/tmp/shot.png", X: 2, Y: 10, Cols: 8, Rows: 3}}
+	m.mu.Unlock()
+	m.mu.Lock()
+	got := r.hoverTargetAt(image.Pt(4, 11))
+	m.mu.Unlock()
+	if got.hint != hoverHintImage || got.rect.Min.Y != 9 || got.rect.Max.Y != 10 || got.rect.Min.X != 2 {
+		t.Fatalf("thumbnail hover = %+v", got)
+	}
+
+	// In a strip the caption row is shared, so each caption's underline
+	// stops at its neighbour's; the last one runs to the pane edge.
+	m.mu.Lock()
+	m.imagePlacements = append(m.imagePlacements,
+		termimg.Placement{Key: "b", Path: "/tmp/b.png", X: 20, Y: 10, Cols: 8, Rows: 2},
+		termimg.Placement{Key: "c", Path: "/tmp/c.png", X: 40, Y: 10, Cols: 8, Rows: 3})
+	first := r.hoverTargetAt(image.Pt(4, 11))
+	middle := r.hoverTargetAt(image.Pt(22, 11))
+	last := r.hoverTargetAt(image.Pt(42, 11))
+	m.mu.Unlock()
+	if first.rect.Max.X != 20 || middle.rect.Min.X != 20 || middle.rect.Max.X != 40 || last.rect.Min.X != 40 || last.rect.Max.X <= 48 {
+		t.Fatalf("strip hovers = %v, %v, %v", first.rect, middle.rect, last.rect)
+	}
+}
+
+func TestHoverHighlightsPickerRowsWithoutSelecting(t *testing.T) {
+	withDisplayTTY(t)
+	r, screen := affordanceTestREPL(t)
+	screen.SetSize(100, 30)
+	r.model.affordances.inputAt = time.Now()
+	r.openModal(&replModal{title: "Sessions", items: []replModalItem{{label: "first-work"}, {label: "second-work"}, {label: "third-work"}}})
+	r.render()
+	modal := r.model.modal
+	row := modal.listBounds.Min.Y + 1
+	hoverAt(t, r, image.Pt(modal.listBounds.Min.X+3, row))
+	if got := underlinedRun(t, screen, row); !strings.Contains(got, "second-work") || strings.HasPrefix(got, " ") {
+		t.Fatalf("picker row hover underline = %q, want the row text without its padding", got)
+	}
+	if modal.selected != 0 {
+		t.Fatalf("hover moved the keyboard selection to %d", modal.selected)
+	}
+	r.handleEvent(ui.Event{Type: ui.KeyboardEvent, ID: "<Down>"})
+	r.render()
+	if modal.selected != 1 {
+		t.Fatalf("arrow selection = %d after hover", modal.selected)
+	}
+	hoverAt(t, r, image.Pt(modal.listBounds.Min.X+3, modal.listBounds.Max.Y+2))
+	if got := underlinedRun(t, screen, row); got != "" {
+		t.Fatalf("underline stayed on the picker row: %q", got)
+	}
+}
+
+func TestHoverUnderlinesTheSessionNameInTheStatusRow(t *testing.T) {
+	withDisplayTTY(t)
+	r, screen := affordanceTestREPL(t)
+	m := r.model
+	m.affordances.inputAt = time.Now()
+	m.appendLine("hello")
+	r.render()
+	f := m.status.sessionField
+	if f.Cols == 0 {
+		t.Fatal("status row has no session field")
+	}
+	_, height := screen.Size()
+	hoverAt(t, r, image.Pt(f.X+1, height-1))
+	if got := underlinedRun(t, screen, height-1); got != m.status.contextName {
+		t.Fatalf("session hover underline = %q, want %q", got, m.status.contextName)
+	}
+	if m.modal != nil {
+		t.Fatal("hover opened the sessions picker")
+	}
+}
+
+// An open thought is one target however many rows it wraps to: hovering any
+// row underlines all of them.
