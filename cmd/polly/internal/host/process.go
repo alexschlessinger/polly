@@ -123,7 +123,7 @@ func stripShutdownSignal(err error) error {
 func SetupSignalHandling(ctx context.Context) (context.Context, context.CancelFunc) {
 	ctx, cancel := context.WithCancelCause(ctx)
 	signals := make(chan os.Signal, 1)
-	signal.Notify(signals, os.Interrupt, syscall.SIGTERM)
+	signal.Notify(signals, shutdownSignals()...)
 	go func() {
 		select {
 		case received := <-signals:

@@ -127,10 +127,17 @@ type paneHost struct {
 	// awaited holds the tokens of the relayed panes whose proxies have yet to
 	// connect, and execs the commands other panes are waiting to become, by
 	// token. The listener's goroutines read both.
-	mu      sync.Mutex
-	awaited map[string]bool
-	execs   map[string]pendingExec
+	mu            sync.Mutex
+	awaited       map[string]bool
+	execs         map[string]pendingExec
+	opCtx         context.Context
+	opCancel      context.CancelFunc
+	closing       bool
+	pendingBlocks map[string]bool
+	inFlight      sync.WaitGroup
 }
+
+const closePanesTimeout = 2 * time.Second
 
 type pendingExec struct {
 	exec  panes.Exec
@@ -341,35 +348,195 @@ func (r *managedREPL) installPaneHost(opener panes.Opener, block string, floatle
 	_ = r.listenPanes()
 }
 
+// closeWorkspaceSurfaces closes companion panels, the view pane, the agent
+// wall, and any host prompt owned by the workspace being closed.
+func (r *managedREPL) closeWorkspaceSurfaces(root *replTab, closed []*replTab, hadScreen bool) {
+	closedTabs := make(map[*replTab]bool, len(closed))
+	closedModels := make(map[*replModel]bool, len(closed))
+	for _, tab := range closed {
+		if tab == nil {
+			continue
+		}
+		closedTabs[tab] = true
+		if tab.model != nil {
+			closedModels[tab.model] = true
+		}
+	}
+	for _, p := range r.panes.modalPanels() {
+		if p.panel != nil && closedModels[p.panel.owner] {
+			r.closePanel(p.kind)
+		}
+	}
+	if hadScreen && r.panes.panelOf(floatView) != nil {
+		r.closePanel(floatView)
+		r.syncViewSurface()
+	}
+	if r.panes.wall != nil && (r.panes.wall.owner == root || closedTabs[r.panes.wall.owner]) {
+		r.closeWall()
+	}
+	if ask := r.panes.asked; ask != nil {
+		shouldCancel := closedTabs[ask.owner]
+		if !shouldCancel {
+			switch v := ask.about.(type) {
+			case approvalAsk:
+				shouldCancel = closedModels[v.model]
+			case questionAsk:
+				shouldCancel = closedModels[v.model]
+			}
+		}
+		if shouldCancel {
+			ask.cancel()
+			r.panes.asked = nil
+		}
+	}
+}
+
+func (r *managedREPL) beginPaneOp() (context.Context, context.CancelFunc, bool) {
+	h := &r.panes
+	h.mu.Lock()
+	if h.closing {
+		h.mu.Unlock()
+		return nil, nil, false
+	}
+	if h.opCtx == nil {
+		h.opCtx, h.opCancel = context.WithCancel(context.Background())
+	}
+	h.inFlight.Add(1)
+	parent := h.opCtx
+	h.mu.Unlock()
+
+	ctx, cancel := context.WithTimeout(parent, panes.OpenTimeout)
+	var stopWork func() bool
+	if r.work != nil {
+		stopWork = context.AfterFunc(r.work.ctx, cancel)
+	}
+	cleanup := func() {
+		if stopWork != nil {
+			stopWork()
+		}
+		cancel()
+	}
+	return ctx, cleanup, true
+}
+
+func (h *paneHost) notePendingBlock(ids ...string) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.closing {
+		return false
+	}
+	if h.pendingBlocks == nil {
+		h.pendingBlocks = map[string]bool{}
+	}
+	for _, id := range ids {
+		if id != "" {
+			h.pendingBlocks[id] = true
+		}
+	}
+	return true
+}
+
+func (h *paneHost) unnotePendingBlock(ids ...string) {
+	h.mu.Lock()
+	for _, id := range ids {
+		delete(h.pendingBlocks, id)
+	}
+	h.mu.Unlock()
+}
+
 // closePanes ends the panels, wall, and listener as the run ends.
 func (r *managedREPL) closePanes() {
-	r.closePanels()
-	r.closeWall()
-	if r.panes.asked != nil {
-		r.panes.asked.cancel()
-		r.panes.asked = nil
+	h := &r.panes
+	h.mu.Lock()
+	if h.opCtx == nil {
+		h.opCtx, h.opCancel = context.WithCancel(context.Background())
 	}
-	if timer := r.panes.waking; timer != nil {
-		timer.Stop()
-		r.panes.waking = nil
-		r.panes.wakingAt = time.Time{}
-	}
-	r.untitlePane()
-	if closer, ok := r.panes.opener.(interface{ CloseHost() error }); ok {
-		_ = closer.CloseHost()
-	}
-	r.panes.opener = nil
-	r.panes.mu.Lock()
-	for _, entry := range r.panes.execs {
+	h.closing = true
+	opCancel := h.opCancel
+	for _, entry := range h.execs {
 		if entry.timer != nil {
 			entry.timer.Stop()
 		}
 	}
-	r.panes.execs = nil
-	r.panes.mu.Unlock()
-	if r.panes.listener != nil {
-		_ = r.panes.listener.Close()
-		r.panes.listener = nil
+	h.execs = nil
+	h.mu.Unlock()
+	opCancel()
+
+	var ids []string
+	for _, kind := range panelOrder {
+		if p := h.panelOf(kind); p != nil && p.blockID != "" {
+			ids = append(ids, p.blockID)
+			p.blockID = ""
+		}
+	}
+	if h.wall != nil {
+		for _, p := range h.wall.panes {
+			if p.blockID != "" {
+				ids = append(ids, p.blockID)
+				p.blockID = ""
+			}
+		}
+	}
+
+	r.closePanels()
+	r.closeWall()
+	if h.asked != nil {
+		h.asked.cancel()
+		h.asked = nil
+	}
+	if timer := h.waking; timer != nil {
+		timer.Stop()
+		h.waking = nil
+		h.wakingAt = time.Time{}
+	}
+	if h.listener != nil {
+		_ = h.listener.Close()
+		h.listener = nil
+	}
+
+	opener := h.opener
+	if opener != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), closePanesTimeout)
+		var closeWG sync.WaitGroup
+		for _, id := range ids {
+			closeWG.Add(1)
+			go func(id string) {
+				defer closeWG.Done()
+				_ = opener.Close(ctx, id)
+			}(id)
+		}
+		done := make(chan struct{})
+		go func() {
+			h.inFlight.Wait()
+			h.mu.Lock()
+			var pending []string
+			for id := range h.pendingBlocks {
+				pending = append(pending, id)
+			}
+			h.pendingBlocks = nil
+			h.mu.Unlock()
+			for _, id := range pending {
+				closeWG.Add(1)
+				go func(id string) {
+					defer closeWG.Done()
+					_ = opener.Close(ctx, id)
+				}(id)
+			}
+			closeWG.Wait()
+			close(done)
+		}()
+		select {
+		case <-done:
+		case <-ctx.Done():
+		}
+		cancel()
+		r.untitlePane()
+		if closer, ok := opener.(interface{ CloseHost() error }); ok {
+			_ = closer.CloseHost()
+		}
+		h.opener = nil
+	} else {
+		r.untitlePane()
 	}
 }
 
@@ -757,22 +924,36 @@ func (r *managedREPL) endPane(p *satellitePane) {
 	close(p.done)
 	if p.native != nil {
 		p.native.Fini()
-	} else if p.blockID != "" {
-		r.closePaneBlock(p.blockID)
+	}
+	if p.blockID != "" {
+		id := p.blockID
+		p.blockID = ""
+		r.closePaneBlock(id)
 	}
 }
 
 func (r *managedREPL) closePaneBlock(id string) {
-	opener := r.panes.opener
-	if opener == nil {
+	h := &r.panes
+	opener := h.opener
+	if id == "" || opener == nil {
 		return
 	}
-	r.background(func() {
-		ctx, cancel := context.WithTimeout(r.work.ctx, panes.OpenTimeout)
+	h.mu.Lock()
+	if h.closing {
+		h.mu.Unlock()
+		return
+	}
+	h.inFlight.Add(1)
+	h.mu.Unlock()
+	if !r.background(func() {
+		defer h.inFlight.Done()
+		ctx, cancel := context.WithTimeout(context.Background(), closePanesTimeout)
 		defer cancel()
 		// The pane is usually gone already: its proxy exits when refused.
 		_ = opener.Close(ctx, id)
-	})
+	}) {
+		h.inFlight.Done()
+	}
 }
 
 // within runs fn with p's view as the inspected one. The view pane shows the
@@ -887,6 +1068,7 @@ func (r *managedREPL) handlePaneEvent(e paneEvent) bool {
 	}
 	if e.lost {
 		// The terminal is gone, usually closed in Rex: that closes the view.
+		p.blockID = ""
 		if p.view != nil {
 			r.dropWallPane(p)
 		} else {

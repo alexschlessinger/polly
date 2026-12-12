@@ -222,11 +222,38 @@ func (r *managedREPL) openWall() {
 		r.model.mu.Unlock()
 	}
 	wallPanes := slices.Clone(wall.panes)
+	baseOpener := h.opener
+	closeOrphans := func(ids []string) {
+		if baseOpener == nil {
+			return
+		}
+		for _, id := range ids {
+			if id == "" {
+				continue
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), closePanesTimeout)
+			_ = baseOpener.Close(ctx, id)
+			cancel()
+		}
+	}
+	opCtx, opCancel, ok := r.beginPaneOp()
+	if !ok {
+		r.closeWall()
+		return
+	}
 	if !r.background(func() {
-		ctx, cancel := context.WithTimeout(r.work.ctx, panes.OpenTimeout)
-		defer cancel()
-		ids, err := opener.Tile(ctx, "polly agents", argvs)
-		r.postUI(r.work.ctx, func() {
+		defer h.inFlight.Done()
+		defer opCancel()
+		ids, err := opener.Tile(opCtx, "polly agents", argvs)
+		created := err == nil || panes.IsBehind(err)
+		if created && !h.notePendingBlock(ids...) {
+			closeOrphans(ids)
+			return
+		}
+		if !r.postUI(opCtx, func() {
+			if created {
+				h.unnotePendingBlock(ids...)
+			}
 			if err != nil && !panes.IsBehind(err) {
 				if h.wall == wall {
 					r.closeWall()
@@ -243,8 +270,13 @@ func (r *managedREPL) openWall() {
 				r.noteBehindLocked("The agent wall opened in a "+host.Name+" "+host.Tab+" behind this one", err)
 				r.model.mu.Unlock()
 			}
-		})
+		}) && created {
+			h.unnotePendingBlock(ids...)
+			closeOrphans(ids)
+		}
 	}) {
+		opCancel()
+		h.inFlight.Done()
 		r.closeWall()
 	}
 }
@@ -307,11 +339,34 @@ func (r *managedREPL) growWall(a wallAgent) bool {
 	}
 	wall.panes, wall.growing = append(wall.panes, p), true
 	anchor := beside.blockID
+	baseOpener := h.opener
+	closeOrphan := func(id string) {
+		if id == "" || baseOpener == nil {
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), closePanesTimeout)
+		_ = baseOpener.Close(ctx, id)
+		cancel()
+	}
+	opCtx, opCancel, ok := r.beginPaneOp()
+	if !ok {
+		wall.growing = false
+		r.dropWallPane(p)
+		return false
+	}
 	if !r.background(func() {
-		ctx, cancel := context.WithTimeout(r.work.ctx, panes.OpenTimeout)
-		defer cancel()
-		id, err := opener.Grow(ctx, anchor, stacked, argv)
-		r.postUI(r.work.ctx, func() {
+		defer h.inFlight.Done()
+		defer opCancel()
+		id, err := opener.Grow(opCtx, anchor, stacked, argv)
+		created := err == nil && id != ""
+		if created && !h.notePendingBlock(id) {
+			closeOrphan(id)
+			return
+		}
+		if !r.postUI(opCtx, func() {
+			if created {
+				h.unnotePendingBlock(id)
+			}
 			wall.growing = false
 			if err != nil {
 				// The wall keeps the panes it has.
@@ -320,8 +375,13 @@ func (r *managedREPL) growWall(a wallAgent) bool {
 				return
 			}
 			r.wallPaneOpened(p, id)
-		})
+		}) && created {
+			h.unnotePendingBlock(id)
+			closeOrphan(id)
+		}
 	}) {
+		opCancel()
+		h.inFlight.Done()
 		wall.growing = false
 		r.dropWallPane(p)
 		return false

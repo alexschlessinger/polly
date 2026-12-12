@@ -242,8 +242,9 @@ func (r *managedREPL) Run(ctx context.Context, runTurn turnRunner) error {
 				r.render()
 			case ev, ok := <-events:
 				if !ok {
-					events = nil
-					continue
+					r.bench.stop()
+					r.cancelTurns()
+					return nil
 				}
 				r.bench.noteHumanInput(ev)
 				if handleEventLoop(ev) {
@@ -364,8 +365,11 @@ func (r *managedREPL) Run(ctx context.Context, runTurn turnRunner) error {
 			r.render()
 		case ev, ok := <-events:
 			if !ok {
-				events = nil
-				continue
+				if r.bench != nil {
+					r.bench.stop()
+				}
+				r.cancelTurns()
+				return nil
 			}
 			if r.bench != nil {
 				r.bench.noteHumanInput(ev)

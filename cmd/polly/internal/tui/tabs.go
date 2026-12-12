@@ -367,11 +367,16 @@ func (r *managedREPL) closeVisibleTab() {
 // request time. It returns the transcript notice. Runs on the event loop
 // with no model lock held.
 func (r *managedREPL) closeWorkspace(root *replTab) string {
+	return r.closeWorkspaceWithScreen(root, root.model == r.model)
+}
+
+func (r *managedREPL) closeWorkspaceWithScreen(root *replTab, hadScreen bool) string {
 	type member struct {
 		tab   *replTab
 		depth int
 	}
 	var descendants []member
+	closed := []*replTab{root}
 	for _, tab := range r.tabs {
 		if tab == root || r.rootTab(tab) != root {
 			continue
@@ -381,7 +386,9 @@ func (r *managedREPL) closeWorkspace(root *replTab) string {
 			depth++
 		}
 		descendants = append(descendants, member{tab, depth})
+		closed = append(closed, tab)
 	}
+	r.closeWorkspaceSurfaces(root, closed, hadScreen)
 	sort.SliceStable(descendants, func(i, j int) bool { return descendants[i].depth > descendants[j].depth })
 	for _, d := range descendants {
 		if i := r.tabIndexOfModel(d.tab.model); i >= 0 {
@@ -515,6 +522,7 @@ func (r *managedREPL) dropLostSessions() error {
 			i++
 			continue
 		}
+		r.closeWorkspaceSurfaces(tab, []*replTab{tab}, tab.model == r.model)
 		r.removeTab(i)
 		r.closeTabState(tab)
 		r.model.mu.Lock()
@@ -677,7 +685,7 @@ func (r *managedREPL) finishOpen(res OpenResult) {
 	if old := r.replacingTab; old != nil {
 		r.replacingTab = nil
 		if i := r.tabIndexOfModel(old.model); i >= 0 && old.model != r.model {
-			notice := r.closeWorkspace(old)
+			notice := r.closeWorkspaceWithScreen(old, true)
 			r.model.mu.Lock()
 			r.model.appendNoticeLine(notice)
 			r.model.mu.Unlock()

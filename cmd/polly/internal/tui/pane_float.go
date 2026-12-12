@@ -564,6 +564,7 @@ func (r *managedREPL) floatsNeedTick(now time.Time) bool {
 func (r *managedREPL) floatInput(p *satellitePane, e paneEvent) bool {
 	if e.lost {
 		// The window is gone, usually closed in the host.
+		p.blockID = ""
 		r.panes.noteTrace(p.kind, "lost")
 		r.closePanel(p.kind)
 		return true

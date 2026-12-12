@@ -29,6 +29,7 @@ import (
 	"github.com/alexschlessinger/pollytool/tools"
 	"github.com/alexschlessinger/pollytool/tools/sandbox"
 	tcell "github.com/gdamore/tcell/v3"
+	"github.com/gdamore/tcell/v3/vt"
 	ui "github.com/metaspartan/gotui/v5"
 )
 
@@ -233,6 +234,37 @@ func TestPollManagedEventsExitsWhenDoneClosed(t *testing.T) {
 	screen.EventQ() <- tcell.NewEventKey(tcell.KeyRune, "a", tcell.ModNone)
 	close(done)
 	for range ch {
+	}
+}
+
+func TestPollManagedEventsExitsOnEventError(t *testing.T) {
+	term := vt.NewMockTerm(vt.MockOptSize{X: 80, Y: 24}, vt.MockOptColors(256))
+	screen, err := tcell.NewTerminfoScreenFromTty(term, tcell.OptTerm("xterm-256color"))
+	if err != nil {
+		_ = term.Close()
+		t.Fatalf("NewTerminfoScreenFromTty: %v", err)
+	}
+	if err := screen.Init(); err != nil {
+		_ = term.Close()
+		t.Fatalf("init screen: %v", err)
+	}
+	defer screen.Fini()
+
+	done := make(chan struct{})
+	defer close(done)
+	ch := pollManagedEvents(screen, done)
+	screen.EventQ() <- tcell.NewEventError(errors.New("eof"))
+
+	closed := make(chan struct{})
+	go func() {
+		for range ch {
+		}
+		close(closed)
+	}()
+	select {
+	case <-closed:
+	case <-time.After(2 * time.Second):
+		t.Fatal("pollManagedEvents did not exit on EventError")
 	}
 }
 
