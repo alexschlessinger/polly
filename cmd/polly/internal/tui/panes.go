@@ -35,6 +35,27 @@ import (
 // exactly while that workspace's view is. The event loop owns every field
 // below except the token the listener checks.
 
+type panelState int
+
+const (
+	panelOpening panelState = iota
+	panelHosted
+	panelOwn
+)
+
+func (s panelState) String() string {
+	switch s {
+	case panelOpening:
+		return "opening"
+	case panelHosted:
+		return "hosted"
+	case panelOwn:
+		return "own"
+	default:
+		return "unknown"
+	}
+}
+
 type paneHost struct {
 	// opener is set by an interactive Run inside Rex, tmux, or Zellij; without
 	// one, panels and tabs stay on polly's own screen.
@@ -45,7 +66,6 @@ type paneHost struct {
 	wallless  bool
 	dockless  bool
 	floatless bool
-	popupless bool
 	listless  bool
 
 	listener net.Listener
@@ -53,16 +73,18 @@ type paneHost struct {
 	// block is the terminal polly itself runs in, and store the session
 	// database it reads: what another polly is told, and asked about.
 	block, store string
-	// pane shows the visible workspace's view; wall holds the panes of the
-	// agent wall, each with a view of its own (see repl_wall.go); floats
-	// are the windows of the panels that float (see repl_pane_float.go).
-	// focused is the own-screen panel that currently owns keyboard focus,
-	// distinct from blocking dialogs in r.model.modal.
-	pane    *satellitePane
+	// panels holds the open companion panels (Todo, View, Context) keyed by
+	// floatKind; wall holds the panes of the agent wall, each with a view of
+	// its own (see wall.go). focused is the own-screen panel that currently owns
+	// keyboard focus, distinct from blocking modals in r.model.modal.
+	panels  map[floatKind]*satellitePane
 	wall    *paneWall
-	floats  []*satellitePane
 	focused *satellitePane
 	events  chan paneEvent
+	// trace records the last 32 companion-panel lifecycle transitions for
+	// diagnosing host/proxy desyncs.
+	trace    [32]string
+	tracePos int
 	// titled is what polly last named its tab, and titling is set while the
 	// host is being asked to.
 	titled  string
@@ -142,23 +164,60 @@ func (h *paneHost) prompts() (panes.PromptHost, bool) {
 	return p, ok
 }
 
-// popups returns the host's transient focused overlay capability when available.
-func (h *paneHost) popups() (panes.PopupHost, bool) {
-	if h.opener == nil || h.popupless {
-		return nil, false
+func (h *paneHost) setPanel(kind floatKind, p *satellitePane) {
+	if h.panels == nil {
+		h.panels = make(map[floatKind]*satellitePane)
 	}
-	p, ok := h.opener.(panes.PopupHost)
-	return p, ok
+	h.panels[kind] = p
 }
 
-// hostsDialog reports whether the host can open a floating or popup dialog
-// window outside polly's own screen.
-func (h *paneHost) hostsDialog() bool {
-	if _, ok := h.windows(); ok && !h.floatless {
-		return true
+func (h *paneHost) deletePanel(kind floatKind) {
+	delete(h.panels, kind)
+}
+
+func (h *paneHost) noteTrace(kind floatKind, event string) {
+	label := fmt.Sprintf("kind=%d", kind)
+	if spec, ok := panelSpecs[kind]; ok {
+		label = spec.name
 	}
-	_, ok := h.popups()
-	return ok
+	h.trace[h.tracePos%len(h.trace)] = label + ": " + event
+	h.tracePos++
+}
+
+func (h *paneHost) traceLines() []string {
+	n := min(h.tracePos, len(h.trace))
+	out := make([]string, 0, n)
+	start := 0
+	if h.tracePos > len(h.trace) {
+		start = h.tracePos % len(h.trace)
+	}
+	for i := range n {
+		out = append(out, h.trace[(start+i)%len(h.trace)])
+	}
+	return out
+}
+
+func (h *paneHost) modalPanels() []*satellitePane {
+	var out []*satellitePane
+	for _, kind := range panelOrder {
+		if kind == floatView {
+			continue
+		}
+		if p := h.panelOf(kind); p != nil {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+func (h *paneHost) modalPanelCount() int {
+	n := 0
+	for _, kind := range panelOrder {
+		if kind != floatView && h.panelOf(kind) != nil {
+			n++
+		}
+	}
+	return n
 }
 
 // satellitePane is an open pane: screen is nil until its proxy connects.
@@ -184,7 +243,9 @@ type satellitePane struct {
 	surface viewSurface
 	drag    scrollDragState
 	member  string
-	// panel is set on a window a dialog floats in.
+	// panel is set on Todo and Context companion panels.
+	kind  floatKind
+	state panelState
 	panel *floatPanel
 	// A panel's window asks for the room in want. Floating, polly last put
 	// it at spot over its own pane. It is loose once the user has moved it,
@@ -192,20 +253,18 @@ type satellitePane struct {
 	want          floatWant
 	spot          [4]float64
 	loose, docked bool
-	// focus requests keyboard focus immediately on window creation (interactive
-	// dialogs); popup and popupCancel track a transient PopupHost overlay.
-	focus       bool
-	popup       bool
-	popupCancel context.CancelFunc
-	// own is a window polly draws on its own screen (see repl_pane_own.go):
-	// rect is where the last frame put it, closeAt the mark that closes it,
-	// and pinAt the word that docks it or floats it.
-	own                  bool
+	// rect, closeAt, pinAt are used when state == panelOwn (drawn on polly's
+	// own screen): rect is where the last frame put it, closeAt the mark that
+	// closes it, and pinAt the word that docks it or floats it.
 	rect, closeAt, pinAt image.Rectangle
 }
 
 func newSatellitePane(token string) *satellitePane {
 	return &satellitePane{token: token, done: make(chan struct{})}
+}
+
+func (p *satellitePane) isOwn() bool {
+	return p != nil && p.state == panelOwn
 }
 
 // paneLayer paints the view's surface and its scrollbar thumb, which the
@@ -278,29 +337,14 @@ func (r *managedREPL) installPaneHost(opener panes.Opener, block string, floatle
 	h.floatless = floatless
 	h.store, _ = engine.DefaultStorePath()
 	// Listening from the start lets another polly find the sessions open
-	// here (see askPanes). Panes are still tried without it.
+	// here (see pane_peers.go). Panes are still tried without it.
 	_ = r.listenPanes()
-	// If startup --setup opened an in-TUI setup form while an async tmux or
-	// Zellij probe was running and the user has not interacted with it yet,
-	// promote it into a floating dialog without losing its in-flight catalog.
-	if h.hostsDialog() && r.model != nil {
-		r.model.mu.Lock()
-		if m := r.model.modal; m != nil && m.modelForm != nil && m.modelForm.startupPending && !m.modelForm.interacted {
-			m.modelForm.startupPending = false
-			r.model.modal = nil
-			if !r.openDialogPanel(floatSetup, m, "polly setup", setupWant) {
-				r.model.modal = m
-			}
-		}
-		r.model.mu.Unlock()
-	}
 }
 
-// closePanes ends the pane and the listener as the run ends.
+// closePanes ends the panels, wall, and listener as the run ends.
 func (r *managedREPL) closePanes() {
-	r.closePane()
+	r.closePanels()
 	r.closeWall()
-	r.closeFloats()
 	if r.panes.asked != nil {
 		r.panes.asked.cancel()
 		r.panes.asked = nil
@@ -347,11 +391,8 @@ func (h *paneHost) forget(token string) {
 
 // byToken finds the open pane token names.
 func (h *paneHost) byToken(token string) *satellitePane {
-	if h.pane != nil && h.pane.token == token {
-		return h.pane
-	}
-	for _, p := range h.floats {
-		if p.token == token {
+	for _, kind := range panelOrder {
+		if p := h.panelOf(kind); p != nil && p.token == token {
 			return p
 		}
 	}
@@ -530,13 +571,10 @@ func (r *managedREPL) attachPane(token string, screen tcell.Screen, err error) {
 		p.connectTimer = nil
 	}
 	if err != nil {
-		switch {
-		case p.panel != nil:
-			r.failFloat(p, err)
-		case p.view != nil:
+		if p.view != nil {
 			r.dropWallPane(p)
-		default:
-			r.failPane(p, err)
+		} else {
+			r.failPanel(p, err)
 		}
 		return
 	}
@@ -546,13 +584,17 @@ func (r *managedREPL) attachPane(token string, screen tcell.Screen, err error) {
 	screen.EnablePaste()
 	p.native = screen
 	p.screen = themedScreen{p.painter.track(screen)}
-	if p == r.panes.pane {
-		r.syncViewPane()
+	if p.view == nil {
+		p.state = panelHosted
+		r.panes.noteTrace(p.kind, "attached")
 	}
-	if h := &r.panes; p.view == nil && h.kindOf(p) == h.keysFor && time.Now().Before(h.keysUntil) {
+	if p == r.panes.panelOf(floatView) {
+		r.syncViewSurface()
+	}
+	if h := &r.panes; p.view == nil && p.kind == h.keysFor && time.Now().Before(h.keysUntil) {
 		// Alt-P closed the window that had the keys to open this one.
 		h.keysUntil = time.Time{}
-		r.focusHostPane(p.blockID)
+		r.focusPanel(p)
 	}
 	go func() {
 		var held tcell.ButtonMask
@@ -611,22 +653,12 @@ func (r *managedREPL) launch(x panes.Exec, place panes.Place, label string, done
 	return true
 }
 
-// syncViewPane keeps the pane in step with the visible workspace's view: open
-// while the view is, on a screen of its own. Every render starts here, so a
-// view opened, closed or left behind by a tab switch is followed within the
-// frame. While a new pane is opening or connecting (including during Alt-P
-// dock/float transitions), framed() stays false so polly's own TUI frame does
-// not flash on the main screen; if opening or connecting fails with no host
-// window left, failPane clears the pane and hands the view back to the frame.
-func (r *managedREPL) syncViewPane() {
+// syncViewSurface updates r.viewDetached and r.surface for the hosted view
+// panel.
+func (r *managedREPL) syncViewSurface() {
 	h := &r.panes
-	want := h.hosts(floatView) && len(r.tabs) > 0 && r.workspace().inspector.open
-	if want && h.pane == nil {
-		r.openPane()
-	} else if !want && h.pane != nil {
-		r.closePane()
-	}
-	if detached := h.pane != nil && h.pane.screen != nil; detached != r.viewDetached {
+	p := h.panelOf(floatView)
+	if detached := p != nil && p.screen != nil; detached != r.viewDetached {
 		r.viewDetached = detached
 		// The frame's placement, hitboxes and focus mean nothing on the other
 		// screen, and the other screen's mean nothing in the frame.
@@ -636,7 +668,7 @@ func (r *managedREPL) syncViewPane() {
 			r.workspace().inspector.focused = false
 		}
 	}
-	if p := h.pane; p != nil && p.screen != nil {
+	if p != nil && p.screen != nil {
 		// Placed before the view is projected, so it wraps for this size.
 		r.surface.fill(p.screen)
 	}
@@ -673,88 +705,28 @@ func (r *managedREPL) paneProxyArgv(token string) ([]string, error) {
 	return []string{exe, "pane", r.panes.socket, token}, nil
 }
 
-// openPane asks the host for a terminal running the proxy. The answer and the
-// proxy's connection both land later, on the event loop.
-func (r *managedREPL) openPane() {
+// openViewPanel opens the Agents/Inspector view in a host window.
+func (r *managedREPL) openViewPanel() {
 	h := &r.panes
 	token, err := newPaneToken()
-	var argv []string
-	if err == nil {
-		argv, err = r.paneProxyArgv(token)
-	}
 	if err != nil {
-		r.failPane(nil, err)
+		r.failPanel(nil, err)
 		return
 	}
 	p := newSatellitePane(token)
+	p.kind = floatView
 	p.want = viewWant
-	h.pane = p
-	h.await(p.token)
-	if !r.hostWindow(p, argv, panelSpecs[floatView].label, func(id string, err error) {
-		if err != nil {
-			r.failPane(p, err)
-			return
-		}
-		p.blockID = id
-		if r.panes.pane != p && p.native == nil {
-			// Closed before its proxy connected: nothing else ends it.
-			r.closePaneBlock(id)
-			return
-		}
-		r.watchPaneConnect(p)
-	}) {
-		r.closePane()
+	h.setPanel(floatView, p)
+	if !r.startHostPanel(p) {
+		r.closePanel(floatView)
 	}
-}
-
-// failPane gives up on the host's panes of the kind that failed for this run,
-// docked ones or floating ones: when a docked pane fails while floating windows
-// remain available, it retries as a floating window; otherwise the next frame
-// shows the view on polly's own screen, where it stays. p is the pane that
-// failed, nil when none got as far as existing; a pane already replaced is not
-// the run's failure.
-func (r *managedREPL) failPane(p *satellitePane, err error) {
-	h := &r.panes
-	if p != nil && h.pane != p {
-		return
-	}
-	wasDocked := p != nil && p.docked
-	what := "pane"
-	switch {
-	case p == nil:
-		h.dockless, h.floatless = true, true
-	case !p.docked:
-		h.floatless, what = true, "floating window"
-	default:
-		h.dockless = true
-	}
-	name := h.opener.Words().Name
-	r.closePane()
-	if wasDocked && h.hosts(floatView) && len(r.tabs) > 0 && r.workspace().inspector.open {
-		r.openPane()
-		return
-	}
-	r.model.mu.Lock()
-	r.model.appendNoticeLine(name + " " + what + " unavailable, showing the view here · " + err.Error())
-	r.model.mu.Unlock()
-}
-
-// closePane ends the pane. Finishing its screen restores the terminal and
-// closes the connection; the proxy then exits and Rex closes its block.
-func (r *managedREPL) closePane() {
-	p := r.panes.pane
-	if p == nil {
-		return
-	}
-	r.panes.pane = nil
-	r.endPane(p)
 }
 
 // watchPaneConnect starts a timeout for p's proxy to attach once the host has
 // created its terminal; expiry retires the unclaimed token, closes the block,
 // and falls back to polly's own screen.
 func (r *managedREPL) watchPaneConnect(p *satellitePane) {
-	if p == nil || p.screen != nil || p.own || !r.panes.has(p) || r.work == nil {
+	if p == nil || p.screen != nil || p.isOwn() || !r.panes.has(p) || r.work == nil {
 		return
 	}
 	if p.connectTimer != nil {
@@ -763,16 +735,13 @@ func (r *managedREPL) watchPaneConnect(p *satellitePane) {
 	p.connectTimer = time.AfterFunc(panes.ConnectTimeout, func() {
 		r.postUI(r.work.ctx, func() {
 			p.connectTimer = nil
-			if !r.panes.has(p) || p.screen != nil || p.own {
+			if !r.panes.has(p) || p.screen != nil || p.isOwn() {
 				return
 			}
-			switch {
-			case p.panel != nil:
-				r.failFloat(p, panes.ErrConnectTimeout)
-			case p.view != nil:
+			if p.view != nil {
 				r.dropWallPane(p)
-			default:
-				r.failPane(p, panes.ErrConnectTimeout)
+			} else {
+				r.failPanel(p, panes.ErrConnectTimeout)
 			}
 		})
 	})
@@ -788,8 +757,6 @@ func (r *managedREPL) endPane(p *satellitePane) {
 	close(p.done)
 	if p.native != nil {
 		p.native.Fini()
-	} else if p.popupCancel != nil {
-		p.popupCancel()
 	} else if p.blockID != "" {
 		r.closePaneBlock(p.blockID)
 	}
@@ -843,7 +810,7 @@ func (r *managedREPL) viewScope() func(fn func()) {
 // renderPanes paints each pane's view on its screen, after the main frame and
 // from the same state. The surfaces were placed as the frame began.
 func (r *managedREPL) renderPanes() {
-	if p := r.panes.pane; p != nil {
+	if p := r.panes.panelOf(floatView); p != nil {
 		r.renderPane(p)
 	}
 	r.renderFloats()
@@ -904,7 +871,7 @@ func (r *managedREPL) handlePaneEvent(e paneEvent) bool {
 	if !r.panes.has(p) || p.screen == nil {
 		return false
 	}
-	if e.ev.Type == ui.ResizeEvent && p.view == nil && !p.popup && (p.panel == nil || !p.panel.dialog || p.panel.kind == floatSessions) {
+	if e.ev.Type == ui.ResizeEvent && p.view == nil {
 		// Docking a window, or floating one, is what resizes it most.
 		r.locateWindows()
 	}
@@ -923,7 +890,8 @@ func (r *managedREPL) handlePaneEvent(e paneEvent) bool {
 		if p.view != nil {
 			r.dropWallPane(p)
 		} else {
-			r.closePane()
+			r.panes.noteTrace(floatView, "lost")
+			r.closePanel(floatView)
 			r.closeInspector()
 		}
 		return true
@@ -953,12 +921,12 @@ func (r *managedREPL) paneInput(p *satellitePane, ev ui.Event) bool {
 		case "<C-o>":
 			r.toggleViewDisclosures()
 		case "<Tab>":
-			if p != r.panes.pane {
+			if p != r.panes.panelOf(floatView) {
 				return r.navigateView(ev) // A pane of the wall is no panel's.
 			}
 			r.tabToNextPanel(floatView, true)
 		case "<M-p>":
-			if p != r.panes.pane {
+			if p != r.panes.panelOf(floatView) {
 				return r.navigateView(ev)
 			}
 			r.redockHostPanel(p)

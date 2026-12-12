@@ -81,7 +81,7 @@ func TestDetachedViewLeavesTheMainScreenAlone(t *testing.T) {
 	}
 
 	// Back in the frame, the main screen makes room again.
-	r.failPane(r.panes.pane, errors.New("gone"))
+	r.failPanel(r.panes.panelOf(floatView), errors.New("gone"))
 	r.render()
 	if !r.framed() || r.chrome.frame != framed.frame || r.surface.inner != framed.inner {
 		t.Fatalf("the frame did not return: chrome=%+v surface=%v", r.chrome, r.surface.inner)

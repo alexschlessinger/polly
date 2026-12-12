@@ -175,7 +175,7 @@ func (u *benchUserInput) ensureCleanState(ctx context.Context, r *managedREPL) e
 				if r.giveKeys(own[0]) {
 					sendEsc = true
 				} else {
-					r.endFloat(own[0], true)
+					r.endPanel(own[0], true)
 					retry = true
 				}
 			}

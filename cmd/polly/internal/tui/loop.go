@@ -140,9 +140,6 @@ func (r *managedREPL) Run(ctx context.Context, runTurn turnRunner) error {
 	r.appendPendingSandboxWarningsLocked()
 	if r.config.Setup {
 		r.OpenSetupForm()
-		if m := r.model.modal; m != nil && m.modelForm != nil && r.panes.opener == nil {
-			m.modelForm.startupPending = true
-		}
 	}
 	r.model.mu.Unlock()
 	r.render()

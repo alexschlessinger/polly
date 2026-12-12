@@ -66,7 +66,7 @@ func TestZellijFloatsAPinnedPaneOverPollysOwn(t *testing.T) {
 	host, fake := testZellij()
 	fake.panes = append(fake.panes, ZellijPane{ID: 11, Floating: true, X: 150, Y: 6, Columns: 50, Rows: 10, TabID: 2})
 	argv := []string{"/bin/polly", "pane", "sock", "token"}
-	id, err := host.Float(context.Background(), argv, "polly todo", [4]float64{0.5, 0.1, 0.5, 0.2}, false)
+	id, err := host.Float(context.Background(), argv, "polly todo", [4]float64{0.5, 0.1, 0.5, 0.2})
 	if err != nil || id != "terminal_11" {
 		t.Fatalf("Float = %q, %v", id, err)
 	}
@@ -74,16 +74,6 @@ func TestZellijFloatsAPinnedPaneOverPollysOwn(t *testing.T) {
 	want := append([]string{"new-pane", "--close-on-exit", "--no-focus", "--floating", "--pinned", "true", "--name=polly todo", "--x", "150", "--y", "6", "--width", "50", "--height", "10", "--"}, argv...)
 	if got := fake.ran("new-pane"); len(got) != 1 || !reflect.DeepEqual(got[0], want) {
 		t.Fatalf("zellij was asked for %v\nwant %v", got, want)
-	}
-	// With focus=true, --no-focus is omitted while staying floating and pinned.
-	fake.panes = append(fake.panes, ZellijPane{ID: 12, Floating: true, X: 110, Y: 11, Columns: 80, Rows: 20, TabID: 2})
-	id, err = host.Float(context.Background(), argv, "polly setup", [4]float64{0.1, 0.2, 0.8, 0.4}, true)
-	if err != nil || id != "terminal_12" {
-		t.Fatalf("Float(focus=true) = %q, %v", id, err)
-	}
-	wantFocused := append([]string{"new-pane", "--close-on-exit", "--floating", "--pinned", "true", "--name=polly setup", "--x", "110", "--y", "11", "--width", "80", "--height", "20", "--"}, argv...)
-	if got := fake.ran("new-pane"); len(got) != 2 || !reflect.DeepEqual(got[1], wantFocused) {
-		t.Fatalf("zellij focused float = %v\nwant %v", got[1], wantFocused)
 	}
 	if host.Anchor != "terminal_3" || host.Block() != "zellij:work:terminal_3" {
 		t.Fatalf("polly names its pane %q, and %q to others", host.Anchor, host.Block())
@@ -101,7 +91,7 @@ func TestZellijMovesOnlyThePanesPollyPlaced(t *testing.T) {
 	ctx := context.Background()
 	fake.panes = append(fake.panes, ZellijPane{ID: 11, Floating: true, X: 150, Y: 6, Columns: 50, Rows: 10, TabID: 2})
 	float := &fake.panes[2]
-	id, _ := host.Float(ctx, []string{"/bin/polly"}, "polly todo", [4]float64{0.5, 0.1, 0.5, 0.2}, false)
+	id, _ := host.Float(ctx, []string{"/bin/polly"}, "polly todo", [4]float64{0.5, 0.1, 0.5, 0.2})
 	move := []Move{{ID: id, To: [4]float64{0, 0.5, 0.5, 0.2}}}
 	moves := func() int { return len(fake.ran("change-floating-pane-coordinates")) }
 

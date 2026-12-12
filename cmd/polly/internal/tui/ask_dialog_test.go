@@ -384,38 +384,3 @@ func TestAskDialogDropsTheDetailPaneOnATightBudget(t *testing.T) {
 		t.Fatal("the tight dialog did not answer")
 	}
 }
-
-// A dialog the host shows in a window over the tab leaves the tab's own
-// modal empty and keeps the keys, so a question opened then would sit under
-// it, unanswerable. It is refused as busy; a docked Sessions sidebar, which
-// stays beside the session, is not in the way.
-func TestAskUserRefusesAQuestionUnderAHostedDialog(t *testing.T) {
-	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
-	tui := &gotuiTurnUI{repl: r, model: r.model}
-	hosted := &satellitePane{panel: &floatPanel{kind: floatSetup, modal: &replModal{}, owner: r.model, dialog: true}}
-	r.panes.floats = []*satellitePane{hosted}
-	refused := make(chan engine.AskAnswer, 1)
-	go func() { refused <- tui.AskUser(context.Background(), askTestRequest()) }()
-	runUITask(t, r)
-	select {
-	case answer := <-refused:
-		if answer.Outcome != engine.AskOutcomeBusy {
-			t.Fatalf("answer under a hosted dialog = %+v, want busy", answer)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("the question under a hosted dialog was not refused")
-	}
-	if r.model.modal != nil {
-		t.Fatal("the question opened under the hosted dialog")
-	}
-
-	hosted.panel.kind, hosted.docked = floatSessions, true
-	_, answers := openAskDialog(t, r, tui, context.Background(), askTestRequest())
-	r.model.modal.text(30, 100)
-	askKey(r, "<Escape>")
-	select {
-	case <-answers:
-	case <-time.After(time.Second):
-		t.Fatal("the question beside a docked Sessions sidebar did not answer")
-	}
-}

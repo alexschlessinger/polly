@@ -108,10 +108,11 @@ type fakePanes struct {
 	answer    func(context.Context, panes.Question) (panes.Answer, error)
 	choose    func([]panes.Choice) (string, error)
 	// floats are the windows floated, by the place in the tab each was given,
-	// alongside whether each requested immediate focus and its label.
+	// alongside its label.
 	floats      [][4]float64
-	floatFocus  []bool
 	floatLabels []string
+	// focusErr overrides Focus's return error for specific block IDs.
+	focusErr map[string]error
 	// moves are the windows moved since, and held the ones the user has
 	// taken hold of, by id: the fake leaves those where they are.
 	moves []panes.Move
@@ -164,12 +165,11 @@ func (f *fakePanes) asked() panes.Question {
 }
 
 // The fake's own terms for a place are polly's: a window is where it was put.
-func (f *fakePanes) Float(_ context.Context, argv []string, label string, spot [4]float64, focus bool) (string, error) {
+func (f *fakePanes) Float(_ context.Context, argv []string, label string, spot [4]float64) (string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.opened = append(f.opened, argv)
 	f.floats = append(f.floats, spot)
-	f.floatFocus = append(f.floatFocus, focus)
 	f.floatLabels = append(f.floatLabels, label)
 	id := fmt.Sprintf("pane-%d", len(f.opened))
 	if f.err == nil {
@@ -179,12 +179,6 @@ func (f *fakePanes) Float(_ context.Context, argv []string, label string, spot [
 		f.panes[id] = panes.DockFloating
 	}
 	return id, f.err
-}
-
-func (f *fakePanes) getFloatFocus() []bool {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return slices.Clone(f.floatFocus)
 }
 
 func (f *fakePanes) getFloatLabels() []string {
@@ -275,7 +269,23 @@ func (f *fakePanes) Focus(_ context.Context, id string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.focused = append(f.focused, id)
+	if err, ok := f.focusErr[id]; ok {
+		return err
+	}
 	return f.err
+}
+
+func (f *fakePanes) setFocusErr(id string, err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.focusErr == nil {
+		f.focusErr = map[string]error{}
+	}
+	if err == nil {
+		delete(f.focusErr, id)
+	} else {
+		f.focusErr[id] = err
+	}
 }
 
 func (f *fakePanes) Title(_ context.Context, was, now string) error {
@@ -474,7 +484,7 @@ func openTestPane(t *testing.T, r *managedREPL, fake *fakePanes) (*satellitePane
 	t.Helper()
 	r.openAttention()
 	r.render()
-	p := r.panes.pane
+	p := r.panes.panelOf(floatView)
 	if p == nil {
 		t.Fatal("opening the view asked for no pane")
 	}
@@ -537,7 +547,7 @@ func TestViewOpensInAPaneAndTakesItsInput(t *testing.T) {
 		t.Fatalf("Enter opened %+v, want %s in the same pane", i.target, ids[0])
 	}
 	paneKey(r, p, "<Backspace>")
-	if i.target.kind != agentsViewKind || r.panes.pane != p || fake.opens() != 1 {
+	if i.target.kind != agentsViewKind || r.panes.panelOf(floatView) != p || fake.opens() != 1 {
 		t.Fatalf("Backspace did not return to the list in the same pane: %+v", i.target)
 	}
 
@@ -553,8 +563,8 @@ func TestViewOpensInAPaneAndTakesItsInput(t *testing.T) {
 
 	// Escape closes the view, and the pane goes with it.
 	paneKey(r, p, "<Escape>")
-	if i.open || r.panes.pane != nil || r.viewDetached {
-		t.Fatalf("Escape left open=%v pane=%v detached=%v", i.open, r.panes.pane != nil, r.viewDetached)
+	if i.open || r.panes.panelOf(floatView) != nil || r.viewDetached {
+		t.Fatalf("Escape left open=%v pane=%v detached=%v", i.open, r.panes.panelOf(floatView) != nil, r.viewDetached)
 	}
 	// Events still queued for the closed pane are dropped.
 	if r.handlePaneEvent(paneEvent{pane: p, ev: ui.Event{Type: ui.KeyboardEvent, ID: "<Enter>"}}) || i.open {
@@ -568,7 +578,7 @@ func TestPaneFollowsTheView(t *testing.T) {
 	// The badge closes the view; nothing is left for the pane to show.
 	r.openAttention()
 	r.render()
-	if r.panes.pane != nil || r.viewDetached {
+	if r.panes.panelOf(floatView) != nil || r.viewDetached {
 		t.Fatal("the pane outlived its view")
 	}
 
@@ -578,8 +588,8 @@ func TestPaneFollowsTheView(t *testing.T) {
 		t.Fatal("losing the pane must repaint")
 	}
 	r.render()
-	if r.workspace().inspector.open || r.panes.pane != nil || fake.opens() != 2 {
-		t.Fatalf("a lost pane left open=%v pane=%v opens=%d", r.workspace().inspector.open, r.panes.pane != nil, fake.opens())
+	if r.workspace().inspector.open || r.panes.panelOf(floatView) != nil || fake.opens() != 2 {
+		t.Fatalf("a lost pane left open=%v pane=%v opens=%d", r.workspace().inspector.open, r.panes.panelOf(floatView) != nil, fake.opens())
 	}
 }
 
@@ -618,7 +628,7 @@ func TestAHostWithoutFloatingWindowsStillDocks(t *testing.T) {
 	r.model.mu.Lock()
 	r.OpenTodoPanel()
 	r.model.mu.Unlock()
-	if p := r.panes.floatOf(floatChecklist); p == nil || !p.own || fake.floated() != 0 || strings.Contains(notices(r), "unavailable") {
+	if p := r.panes.floatOf(floatChecklist); p == nil || !p.isOwn() || fake.floated() != 0 || strings.Contains(notices(r), "unavailable") {
 		t.Fatalf("the checklist did not float on polly's own screen: %v\n%s", p, notices(r))
 	}
 	r.model.mu.Lock()
@@ -631,7 +641,7 @@ func TestAHostWithoutFloatingWindowsStillDocks(t *testing.T) {
 	r.OpenTodoPanel()
 	r.model.mu.Unlock()
 	pumpUI(t, r, func() bool { return len(fake.docksOpened()) == 1 })
-	if p := r.panes.floatOf(floatChecklist); p == nil || p.own || !p.docked {
+	if p := r.panes.floatOf(floatChecklist); p == nil || p.isOwn() || !p.docked {
 		t.Fatalf("the docked checklist is not a pane of the host's: %+v", p)
 	}
 }

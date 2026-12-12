@@ -66,12 +66,12 @@ type contextPopover struct {
 // repl_pane_float.go), which opening it again closes. Caller holds the
 // visible model's lock.
 func (r *managedREPL) OpenContextPopover() {
-	if r.closeFloat(floatContext) {
+	if r.closePanel(floatContext) {
 		return
 	}
 	m := r.newContextModal()
 	// Above the status row it is opened from, at the tab's right.
-	r.floatModal(floatContext, m, panelSpecs[floatContext].label, contextWant)
+	r.openModalPanel(floatContext, m, contextWant)
 }
 
 func (r *managedREPL) newContextModal() *replModal {

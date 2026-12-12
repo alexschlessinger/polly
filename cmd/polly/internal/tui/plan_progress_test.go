@@ -163,7 +163,7 @@ func TestTodoDividerClearsOnCompletion(t *testing.T) {
 	if r.focusedPanelModal() != panel || !strings.Contains(title, "TODO · 3/3 done") || strings.Contains(plainStyledText(panelPage(r, floatChecklist).Text), "3/3 done") {
 		t.Fatalf("completion should stay in the open panel's header: %q", title)
 	}
-	r.closeFloats()
+	r.closePanels()
 	plan.Mode = sessions.PlanDraft
 	tui.TodoProgress(plan, plan.Todos)
 	r.render()
@@ -248,7 +248,7 @@ func TestTodoDividerSharedWithInspector(t *testing.T) {
 		if p := r.focusedPanelModal(); p == nil || p.todo == nil || r.inspectorFocused() || !r.workspace().inspector.open {
 			t.Fatalf("width %d: inspector intercepted the task control", width)
 		}
-		r.closeFloats()
+		r.closePanels()
 	}
 }
 
@@ -280,7 +280,7 @@ func TestPlanProgressWidthsAndDraftActions(t *testing.T) {
 	if !strings.Contains(strings.ReplaceAll(details.String(), " ", ""), strings.ReplaceAll(path, " ", "")) {
 		t.Fatalf("full path unreachable: %q", details.String())
 	}
-	r.closeFloats()
+	r.closePanels()
 	plan := progressFixture()
 	plan.Todos[1].Text = "改善 [rank] " + strings.Repeat("終", 20)
 	m.setPlanProgress(plan, plan.Todos)
@@ -297,7 +297,7 @@ func TestPlanProgressWidthsAndDraftActions(t *testing.T) {
 			t.Fatalf("wide row: %q", item.label)
 		}
 	}
-	r.closeFloats()
+	r.closePanels()
 	m.setPlanProgress(&sessions.Plan{Mode: sessions.PlanExited, Path: path}, nil)
 	r.render()
 	if !m.todoLink.Empty() || plainStyledText(r.dividerW.Text) != strings.Repeat("─", 21) {
@@ -386,7 +386,7 @@ func TestTodoPanelShowsOnlyApplicablePlanDetails(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			r.model.setPlanProgress(tc.plan, tc.todos)
 			r.OpenTodoPanel()
-			defer r.closeFloats()
+			defer r.closePanels()
 			r.render()
 			title := screenRow(screenSnapshot(t, screen), r.focusedPanelModal().bounds.Min.Y)
 			if !strings.Contains(title, "╭─"+tc.title) || !strings.HasSuffix(title, "╮") {

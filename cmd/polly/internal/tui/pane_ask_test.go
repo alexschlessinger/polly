@@ -67,35 +67,34 @@ func TestHelpListsTheCommandsInTheHost(t *testing.T) {
 		t.Fatalf("running /new from the list left the draft at %q", r.model.ed.Text())
 	}
 
-	// The last row leads to polly's help page (hosted in a floating dialog on a
-	// WindowHost), and a host that cannot ask opens the command list in a
-	// floating dialog too (falling back to polly's own screen when floatless).
+	// The last row leads to polly's help page (in polly's own modal), and a
+	// host that cannot ask opens the command list in polly's own modal too.
 	answering(fake, pickHelpPage)
 	hostCommand(t, r, "/help")
-	if p := r.panes.floatOf(floatHelp); p == nil || p.panel.modal.title != "Help" {
+	if r.model.modal == nil || r.model.modal.title != "Help" {
 		t.Fatal("the full help did not open from the list")
 	}
 	r.model.mu.Lock()
-	r.closeFloat(floatHelp)
+	r.closeModal()
 	r.model.mu.Unlock()
 	fake.setChoose(nil)
 	hostCommand(t, r, "/help")
-	if p := r.panes.floatOf(floatAsk); p == nil || p.panel.modal.title != "Polly commands" || !strings.Contains(listLabels(p.panel.modal), "/new") || r.panes.listless {
-		t.Fatal("a busy host did not open the command list in a floating dialog")
+	if r.model.modal == nil || r.model.modal.title != "Polly commands" || !strings.Contains(listLabels(r.model.modal), "/new") || r.panes.listless {
+		t.Fatal("a busy host did not open the command list in polly's modal")
 	}
 
 	// Help for one command is a page to read, not a list.
 	asked := fake.listed()
 	r.model.mu.Lock()
-	r.closeFloat(floatAsk)
+	r.closeModal()
 	r.runCommand("/help /spawn")
-	helpPane := r.panes.floatOf(floatHelp)
+	helpModal := r.model.modal
 	r.model.mu.Unlock()
-	if helpPane == nil || fake.listed() != asked {
+	if helpModal == nil || fake.listed() != asked {
 		t.Fatal("help for one command went to the host")
 	}
 	r.model.mu.Lock()
-	r.closeFloat(floatHelp)
+	r.closeModal()
 	r.model.mu.Unlock()
 }
 
@@ -122,19 +121,17 @@ func TestTitleIsAskedForInTheHost(t *testing.T) {
 		t.Fatalf("a closed question left title %q", r.model.status.title)
 	}
 
-	// A host that cannot ask opens the title field in a floating dialog (and on
-	// polly's own screen when floatless).
+	// A host that cannot ask opens the title field in polly's own modal.
 	fake.setAnswer(nil)
 	hostCommand(t, r, "/title")
-	p := r.panes.floatOf(floatAsk)
-	if p == nil || !p.panel.modal.inputMode || p.panel.modal.input.Text() != "Ranking fixes" {
-		t.Fatal("floating title field did not open")
+	m := r.model.modal
+	if m == nil || !m.inputMode || m.input.Text() != "Ranking fixes" {
+		t.Fatal("title modal did not open")
 	}
-	m := p.panel.modal
 	m.input.SetText("Typed here")
 	r.model.mu.Lock()
 	m.onSubmit(m.input.Text())
-	r.closeFloat(floatAsk)
+	r.closeModal()
 	r.model.mu.Unlock()
 	if r.model.status.title != "Typed here" {
 		t.Fatalf("the field saved %q", r.model.status.title)
@@ -359,15 +356,12 @@ func TestAHostNotSetUpToAskIsLeftAloneForAWhile(t *testing.T) {
 	if started, _ := ask(); started || fake.listed() != 1 {
 		t.Fatalf("a host not set up was asked again at once (%d questions)", fake.listed())
 	}
-	// Meanwhile a command's list opens without a wait (in a floating dialog on
-	// a WindowHost), and an approval is not marked as taken to the host.
+	// Meanwhile a command's list opens without a wait (in polly's own modal),
+	// and an approval is not marked as taken to the host.
 	r.model.mu.Lock()
 	r.runCommand("/help")
-	var list *replModal
-	if p := r.panes.floatOf(floatAsk); p != nil {
-		list = p.panel.modal
-	}
-	r.closeFloat(floatAsk)
+	list := r.model.modal
+	r.closeModal()
 	r.model.mu.Unlock()
 	if list == nil || list.title != "Polly commands" || fake.listed() != 1 {
 		t.Fatalf("/help did not list the commands here: %v after %d questions", list, fake.listed())

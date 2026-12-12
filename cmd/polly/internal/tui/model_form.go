@@ -97,11 +97,6 @@ type modelForm struct {
 	// this launch (a one-off --baseurl or --sandbox) is not a default anyone
 	// chose. Without a file, Apply is the first setup and saves all it shows.
 	configured bool
-	// startupPending is set when startup --setup opened in-TUI while an async
-	// tmux/Zellij probe was still running; interacted prevents promoting the
-	// form once the user has started editing it.
-	startupPending bool
-	interacted     bool
 }
 
 const (
@@ -137,13 +132,6 @@ func (r *managedREPL) OpenKeyManager() { r.openSetupFormAt(formFieldKey) }
 
 func (r *managedREPL) openSetupFormAt(focus int) {
 	clamped := max(formFieldProvider, min(formFieldSandbox, focus))
-	if p := r.panes.floatOf(floatSetup); p != nil && p.panel != nil && p.panel.modal.modelForm != nil {
-		r.focusModelForm(p.panel.modal.modelForm, clamped)
-		if !p.popup && p.blockID != "" {
-			r.focusHostPane(p.blockID)
-		}
-		return
-	}
 	provider, name, _ := strings.Cut(r.currentModel(), "/")
 	if !slices.Contains(appconfig.ValidModelProviders, provider) {
 		provider = appconfig.ValidModelProviders[0]
@@ -191,9 +179,7 @@ func (r *managedREPL) openSetupFormAt(focus int) {
 		},
 	}
 	r.modelFormKeySource(f)
-	if !r.openDialogPanel(floatSetup, f.modal, "polly setup", setupWant) {
-		r.openModal(f.modal)
-	}
+	r.openModal(f.modal)
 	r.fetchFormCatalog(f, false)
 }
 
@@ -485,7 +471,7 @@ func (r *managedREPL) fetchFormCatalog(f *modelForm, force bool) {
 			r.postUI(ctx, func() {
 				r.model.mu.Lock()
 				defer r.model.mu.Unlock()
-				if ctx.Err() != nil || r.state != state || !r.modalActive(f.modal) || f.revision != revision || state.Agent != agent || agent.ModelMetadataIdentity(target) != identity {
+				if ctx.Err() != nil || r.state != state || r.model.modal != f.modal || f.revision != revision || state.Agent != agent || agent.ModelMetadataIdentity(target) != identity {
 					return
 				}
 				f.setCatalog(cat)
@@ -552,7 +538,7 @@ func (r *managedREPL) fetchFormDetails(f *modelForm, force bool) {
 			r.postUI(ctx, func() {
 				r.model.mu.Lock()
 				defer r.model.mu.Unlock()
-				if ctx.Err() != nil || r.state != state || !r.modalActive(f.modal) || revision != f.revision || state.Agent != agent || agent.ModelMetadataIdentity(target) != identity {
+				if ctx.Err() != nil || r.state != state || r.model.modal != f.modal || revision != f.revision || state.Agent != agent || agent.ModelMetadataIdentity(target) != identity {
 					return
 				}
 				if err == nil && len(cat.Models) > 0 {
@@ -565,7 +551,7 @@ func (r *managedREPL) fetchFormDetails(f *modelForm, force bool) {
 	}
 }
 
-func (r *managedREPL) handleModelFormEventFor(f *modelForm, e ui.Event, hosted bool) bool {
+func (r *managedREPL) handleModelFormEvent(f *modelForm, e ui.Event) bool {
 	// gotui does not name legacy Backtab events; advanced terminals report Shift-Tab.
 	if key, ok := e.Payload.(*tcell.EventKey); ok && (key.Key() == tcell.KeyBacktab || key.Key() == tcell.KeyTab && key.Modifiers()&tcell.ModShift != 0) {
 		e.ID = "<S-Tab>"
@@ -573,7 +559,6 @@ func (r *managedREPL) handleModelFormEventFor(f *modelForm, e ui.Event, hosted b
 
 	if e.ID == pasteStartID {
 		f.pasting = true
-		f.interacted = true
 		return true
 	}
 	if e.ID == pasteEndID {
@@ -591,32 +576,29 @@ func (r *managedREPL) handleModelFormEventFor(f *modelForm, e ui.Event, hosted b
 		p := image.Pt(mouse.X, mouse.Y)
 		if !p.In(f.modal.bounds) {
 			// Like Escape, a click outside the painted form closes it.
-			if !hosted && e.ID == "<MouseLeft>" && !f.modal.bounds.Empty() {
-				r.dismissDialog(f.modal, false)
+			if e.ID == "<MouseLeft>" && !f.modal.bounds.Empty() {
+				r.dismissModal()
 			}
 			return true
 		}
 		// The docked/hosted form has no border: its cells start at its bounds.
 		local := p.Sub(f.modal.bounds.Min)
 		if e.ID == "<MouseLeft>" {
-			f.interacted = true
 			if hit, ok := f.hitAt(local); ok {
-				r.clickModelForm(f, hit, hosted)
+				r.clickModelForm(f, hit)
 			}
 		} else if e.ID == "<MouseWheelDown>" || e.ID == "<MouseWheelUp>" {
-			f.interacted = true
 			id := "<Down>"
 			if e.ID == "<MouseWheelUp>" {
 				id = "<Up>"
 			}
-			return r.handleModelFormEventFor(f, ui.Event{Type: ui.KeyboardEvent, ID: id}, hosted)
+			return r.handleModelFormEvent(f, ui.Event{Type: ui.KeyboardEvent, ID: id})
 		}
 		return true
 	}
-	f.interacted = true
 	switch e.ID {
 	case "<Escape>":
-		r.dismissDialog(f.modal, hosted)
+		r.dismissModal()
 	case "<Tab>", "<Backtab>", "<S-Tab>":
 		if f.focus == formFieldModel {
 			if !f.completing {
@@ -723,7 +705,7 @@ func (r *managedREPL) handleModelFormEventFor(f *modelForm, e ui.Event, hosted b
 }
 
 // clickModelForm acts on a click target from the last paint.
-func (r *managedREPL) clickModelForm(f *modelForm, hit formHit, hosted bool) {
+func (r *managedREPL) clickModelForm(f *modelForm, hit formHit) {
 	switch hit.kind {
 	case hitField:
 		r.focusModelForm(f, hit.n)
@@ -732,7 +714,7 @@ func (r *managedREPL) clickModelForm(f *modelForm, hit formHit, hosted bool) {
 		if hit.n > 0 {
 			key = "<Right>"
 		}
-		r.handleModelFormEventFor(f, ui.Event{Type: ui.KeyboardEvent, ID: key}, hosted)
+		r.handleModelFormEvent(f, ui.Event{Type: ui.KeyboardEvent, ID: key})
 	case hitApply:
 		r.applyModelForm(f)
 	}
@@ -922,7 +904,7 @@ func (r *managedREPL) applyModelForm(f *modelForm) {
 		r.model.appendNoticeLine(line)
 	}
 	r.saveSetupTheme(f)
-	r.closeDialog(f.modal, true)
+	r.closeModal()
 	r.prefetchSelectedModel(model, host)
 }
 

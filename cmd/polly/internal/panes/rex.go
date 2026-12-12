@@ -351,7 +351,7 @@ func relayTerminal(argv []string) *rex.TerminalOptions {
 	}
 }
 
-func (h *Rex) Float(ctx context.Context, argv []string, label string, spot [4]float64, focus bool) (string, error) {
+func (h *Rex) Float(ctx context.Context, argv []string, label string, spot [4]float64) (string, error) {
 	c := h.cli()
 	window, rect, err := h.home(ctx, c)
 	if err != nil {
@@ -362,7 +362,6 @@ func (h *Rex) Float(ctx context.Context, argv []string, label string, spot [4]fl
 		SessionID: h.Anchor,
 		WindowID:  window.WindowID,
 		Bounds:    at,
-		Focus:     focus,
 		Layout:    rex.ShellLayout(label, relayTerminal(argv)),
 	})
 	if err != nil {

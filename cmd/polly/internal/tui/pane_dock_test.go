@@ -59,11 +59,11 @@ func TestAPanelTheUserDockedOpensDocked(t *testing.T) {
 	}
 	r.openAttention()
 	r.render()
-	if r.panes.pane == nil || r.panes.pane.docked {
+	if r.panes.panelOf(floatView) == nil || r.panes.panelOf(floatView).docked {
 		t.Fatal("the view opened docked, or asked for no window")
 	}
 	// The host opens the window off the event loop: count it once it answered.
-	pumpUI(t, r, func() bool { return r.panes.pane.blockID != "" })
+	pumpUI(t, r, func() bool { return r.panes.panelOf(floatView).blockID != "" })
 	if fake.floated() != 2 {
 		t.Fatalf("the view opened in no window of its own (%d floating)", fake.floated())
 	}
@@ -71,10 +71,10 @@ func TestAPanelTheUserDockedOpensDocked(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r.attachPane(r.panes.pane.token, screen, nil)
+	r.attachPane(r.panes.panelOf(floatView).token, screen, nil)
 
 	// A second docked panel goes under the first.
-	userDocks(t, r, fake, r.panes.pane, true)
+	userDocks(t, r, fake, r.panes.panelOf(floatView), true)
 	if saved() != "agents,todo" {
 		t.Fatalf("docking the view saved %q", saved())
 	}
@@ -82,8 +82,8 @@ func TestAPanelTheUserDockedOpensDocked(t *testing.T) {
 	r.render()
 	r.openAttention()
 	r.render()
-	pumpUI(t, r, func() bool { return r.panes.pane.blockID != "" })
-	if docks := fake.docksOpened(); len(docks) != 2 || docks[1].under != p.blockID || !r.panes.pane.docked {
+	pumpUI(t, r, func() bool { return r.panes.panelOf(floatView).blockID != "" })
+	if docks := fake.docksOpened(); len(docks) != 2 || docks[1].under != p.blockID || !r.panes.panelOf(floatView).docked {
 		t.Fatalf("the view reopened in panes %+v, want under the checklist's %s", docks, p.blockID)
 	}
 
@@ -188,8 +188,8 @@ func TestDockedPanelsFallBackToFloatWhenDockless(t *testing.T) {
 			t.Fatal("checklist did not start opening")
 		}
 		pumpUI(t, r, func() bool { return r.panes.dockless && p.blockID != "" && !p.docked })
-		if p.own || p.docked || fake.floated() != 1 || len(fake.docksOpened()) != 1 {
-			t.Fatalf("dock failure did not fall back to Float: own=%v docked=%v floats=%d docks=%d", p.own, p.docked, fake.floated(), len(fake.docksOpened()))
+		if p.isOwn() || p.docked || fake.floated() != 1 || len(fake.docksOpened()) != 1 {
+			t.Fatalf("dock failure did not fall back to Float: own=%v docked=%v floats=%d docks=%d", p.isOwn(), p.docked, fake.floated(), len(fake.docksOpened()))
 		}
 		if strings.Contains(notices(r), "showing it here") {
 			t.Fatalf("unexpected own-screen fallback notice: %s", notices(r))
@@ -204,8 +204,8 @@ func TestDockedPanelsFallBackToFloatWhenDockless(t *testing.T) {
 		openTodo()
 		openTodo()
 		p2, _ := floatScreen(t, r, floatChecklist, 44, 10)
-		if p2.own || p2.docked || fake.floated() != 2 || len(fake.docksOpened()) != 1 {
-			t.Fatalf("dockless reopen did not use Float directly: own=%v docked=%v floats=%d docks=%d", p2.own, p2.docked, fake.floated(), len(fake.docksOpened()))
+		if p2.isOwn() || p2.docked || fake.floated() != 2 || len(fake.docksOpened()) != 1 {
+			t.Fatalf("dockless reopen did not use Float directly: own=%v docked=%v floats=%d docks=%d", p2.isOwn(), p2.docked, fake.floated(), len(fake.docksOpened()))
 		}
 
 		// When Float also fails, it degrades cleanly to polly's own screen.
@@ -213,7 +213,7 @@ func TestDockedPanelsFallBackToFloatWhenDockless(t *testing.T) {
 		fake.setErr(errors.New("no floats either"))
 		openTodo()
 		pumpUI(t, r, func() bool { return r.panes.floatless })
-		if own := r.panes.floatOf(floatChecklist); own == nil || !own.own {
+		if own := r.panes.floatOf(floatChecklist); own == nil || !own.isOwn() {
 			t.Fatalf("checklist did not fall back to own screen after both Dock and Float failed: %+v", own)
 		}
 	})
@@ -231,10 +231,10 @@ func TestDockedPanelsFallBackToFloatWhenDockless(t *testing.T) {
 			t.Fatalf("docked view flashed own frame while opening: framed=%v chrome=%+v", r.framed(), r.chrome)
 		}
 		pumpUI(t, r, func() bool {
-			return r.panes.dockless && r.panes.pane != nil && !r.panes.pane.docked && r.panes.pane.blockID != ""
+			return r.panes.dockless && r.panes.panelOf(floatView) != nil && !r.panes.panelOf(floatView).docked && r.panes.panelOf(floatView).blockID != ""
 		})
 		r.render()
-		p := r.panes.pane
+		p := r.panes.panelOf(floatView)
 		if p == nil || p.docked || fake.floated() != 1 || len(fake.docksOpened()) != 1 || r.framed() || !r.chrome.frame.Empty() {
 			t.Fatalf("view dock failure did not fall back cleanly to Float: pane=%+v floats=%d docks=%d framed=%v", p, fake.floated(), len(fake.docksOpened()), r.framed())
 		}
@@ -256,9 +256,9 @@ func TestDockedPanelsFallBackToFloatWhenDockless(t *testing.T) {
 		r.render()
 		r.openAttention()
 		r.render()
-		pumpUI(t, r, func() bool { return r.panes.pane != nil && r.panes.pane.blockID != "" })
-		if r.panes.pane.docked || fake.floated() != 2 || len(fake.docksOpened()) != 1 || r.framed() {
-			t.Fatalf("dockless view reopen did not go directly to Float: docked=%v floats=%d docks=%d framed=%v", r.panes.pane.docked, fake.floated(), len(fake.docksOpened()), r.framed())
+		pumpUI(t, r, func() bool { return r.panes.panelOf(floatView) != nil && r.panes.panelOf(floatView).blockID != "" })
+		if r.panes.panelOf(floatView).docked || fake.floated() != 2 || len(fake.docksOpened()) != 1 || r.framed() {
+			t.Fatalf("dockless view reopen did not go directly to Float: docked=%v floats=%d docks=%d framed=%v", r.panes.panelOf(floatView).docked, fake.floated(), len(fake.docksOpened()), r.framed())
 		}
 
 		// When Float also fails, it falls back cleanly to polly's own frame.
@@ -269,8 +269,8 @@ func TestDockedPanelsFallBackToFloatWhenDockless(t *testing.T) {
 		r.render()
 		pumpUI(t, r, func() bool { return r.panes.floatless })
 		r.render()
-		if !r.framed() || r.chrome.frame.Empty() || r.panes.pane != nil {
-			t.Fatalf("view did not fall back to own frame after both Dock and Float failed: framed=%v pane=%v", r.framed(), r.panes.pane != nil)
+		if !r.framed() || r.chrome.frame.Empty() || r.panes.panelOf(floatView) != nil {
+			t.Fatalf("view did not fall back to own frame after both Dock and Float failed: framed=%v pane=%v", r.framed(), r.panes.panelOf(floatView) != nil)
 		}
 	})
 }

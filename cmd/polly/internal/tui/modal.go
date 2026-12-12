@@ -75,12 +75,6 @@ type replModal struct {
 	helpCacheEpoch    uint64
 	helpCacheNeedle   string
 	helpCacheLines    []string
-	// noReturnFocus suppresses returning host focus to polly on Enter submit
-	// (for example, when picking a session that focuses another tab).
-	// keepHostOnClose keeps the surrounding host window open across Enter/Esc
-	// so in-place sub-dialogs (F2 title edit) swap back without flicker.
-	noReturnFocus   bool
-	keepHostOnClose bool
 	// expanded holds the values of parent items whose children are listed.
 	// Sharing the map across openings keeps the choice for the process.
 	expanded    map[string]bool
@@ -485,10 +479,6 @@ func (r *managedREPL) openModal(modal *replModal) {
 	// A review a turn waits on waits again for the new dialog to close.
 	// A non-modal panel that had the keys yields them and stays up behind it.
 	r.yieldPanelKeys()
-	if modal != nil && modal.sessions != nil {
-		modal.sessions.external = false
-		modal.sessions.width = 0
-	}
 	if current := r.model.modal; current != nil && current != modal && current.awaited() {
 		r.model.pendingModal = current
 	}
@@ -508,19 +498,11 @@ func (m *replModal) awaited() bool {
 	return m.sandboxTry != nil && m.sandboxTry.review != nil && !m.sandboxTry.answered
 }
 
-// removeModalLocked removes modal from m wherever it lives: open on screen or
-// in a hosted dialog panel, parked in m.pendingModal, or sitting on a
-// background tab. It reports whether modal was found and removed. Caller holds
-// m.mu.
-func (r *managedREPL) removeModalLocked(m *replModel, modal *replModal, returnFocus bool) bool {
-	if modal == nil {
-		return false
-	}
-	if r.modalActive(modal) {
-		r.closeDialog(modal, returnFocus)
-		return true
-	}
-	if m == nil {
+// removeModalLocked removes modal from m wherever it lives: open on screen,
+// parked in m.pendingModal, or sitting on a background tab. It reports whether
+// modal was found and removed. Caller holds m.mu.
+func (r *managedREPL) removeModalLocked(m *replModel, modal *replModal) bool {
+	if modal == nil || m == nil {
 		return false
 	}
 	switch {
@@ -591,73 +573,11 @@ func formatCompactDuration(d time.Duration) string {
 	return fmt.Sprintf("%dd", int(d.Hours()/24))
 }
 
-// hostedDialogPane returns the open dialog satellitePane currently presenting
-// m, if any.
-func (r *managedREPL) hostedDialogPane(m *replModal) *satellitePane {
-	if m == nil {
-		return nil
-	}
-	for _, p := range r.panes.floats {
-		if p.panel != nil && p.panel.dialog && p.panel.modal == m {
-			return p
-		}
-	}
-	return nil
-}
-
-// modalActive reports whether m is currently open either as the visible in-TUI
-// modal or inside an open dialog panel.
-func (r *managedREPL) modalActive(m *replModal) bool {
-	return m != nil && (r.model != nil && r.model.modal == m || r.hostedDialogPane(m) != nil)
-}
-
-// modalActiveForModel reports whether m is active on owner (as its in-TUI
-// modal) or inside an open dialog panel.
-func (r *managedREPL) modalActiveForModel(owner *replModel, m *replModal) bool {
-	if m == nil {
-		return false
-	}
-	if owner != nil && owner.modal == m {
-		return true
-	}
-	return r.hostedDialogPane(m) != nil
-}
-
-// hasActiveHostedDialog reports whether any transient external floating/popup
-// dialog is currently open.
-func (r *managedREPL) hasActiveHostedDialog() bool {
-	for _, p := range r.panes.floats {
-		if p.panel != nil && p.panel.dialog && !p.own && !p.docked {
-			return true
-		}
-	}
-	return false
-}
-
-// closeDialog closes m whether it is hosted in a dialog panel or open as
-// r.model.modal. When returnFocus is true and m was hosted in an external
-// non-popup window, keyboard focus returns to polly's own pane. Caller holds
-// the relevant model lock.
-func (r *managedREPL) closeDialog(m *replModal, returnFocus bool) {
-	if m == nil {
-		return
-	}
-	if p := r.hostedDialogPane(m); p != nil {
-		shouldFocus := returnFocus && !p.popup && !p.own
-		r.endFloat(p, true)
-		if shouldFocus {
-			r.focusHostPane(r.panes.block)
-		}
-		return
-	}
-	if r.model != nil && r.model.modal == m {
-		r.closeModal()
-	}
-}
-
-// dismissDialog is Escape / window close for m: preserves any typed draft,
-// closes m, and invokes its cancel hook.
-func (r *managedREPL) dismissDialog(m *replModal, returnFocus bool) {
+// dismissModal is Escape: the dialog keeps its typed draft, closes, and runs
+// its cancel hook. A click outside the painted dialog dismisses it the same
+// way.
+func (r *managedREPL) dismissModal() {
+	m := r.model.modal
 	if m == nil {
 		return
 	}
@@ -665,47 +585,21 @@ func (r *managedREPL) dismissDialog(m *replModal, returnFocus bool) {
 	if m.onDraft != nil {
 		m.onDraft(m.input.Text())
 	}
-	if m.keepHostOnClose {
-		if p := r.hostedDialogPane(m); p != nil {
-			if !returnFocus {
-				// The host window itself disappeared: close without reopening.
-				r.endFloat(p, true)
-				return
-			}
-			if cancel != nil {
-				cancel()
-			}
-			if r.hostedDialogPane(m) != nil {
-				r.closeDialog(m, returnFocus)
-			}
-			return
-		}
-	}
-	r.closeDialog(m, returnFocus)
+	r.closeModal()
 	if cancel != nil {
 		cancel()
 	}
 }
 
-// dismissModal is Escape: the dialog keeps its typed draft, closes, and runs
-// its cancel hook. A click outside the painted dialog dismisses it the same
-// way.
-func (r *managedREPL) dismissModal() {
-	r.dismissDialog(r.model.modal, false)
-}
-
 func (r *managedREPL) handleModalEvent(e ui.Event) bool {
-	return r.handleModalEventFor(r.model.modal, e, false)
-}
-
-func (r *managedREPL) handleModalEventFor(m *replModal, e ui.Event, hosted bool) bool {
+	m := r.model.modal
 	if m == nil || m.onSelect == nil {
-		return r.handleModalKeyFor(m, e, hosted)
+		return r.handleModalKey(e)
 	}
 	before := m.selectedValue()
-	handled := r.handleModalKeyFor(m, e, hosted)
+	handled := r.handleModalKey(e)
 	// Still open and on another row: Enter and Escape closed it instead.
-	if r.modalActive(m) {
+	if r.model.modal == m {
 		if after := m.selectedValue(); after != "" && after != before {
 			m.onSelect(after)
 		}
@@ -713,7 +607,8 @@ func (r *managedREPL) handleModalEventFor(m *replModal, e ui.Event, hosted bool)
 	return handled
 }
 
-func (r *managedREPL) handleModalKeyFor(m *replModal, e ui.Event, hosted bool) bool {
+func (r *managedREPL) handleModalKey(e ui.Event) bool {
+	m := r.model.modal
 	if m == nil {
 		return false
 	}
@@ -724,11 +619,11 @@ func (r *managedREPL) handleModalKeyFor(m *replModal, e ui.Event, hosted bool) b
 	if e.ID == "<C-c>" {
 		// Ctrl-C dismisses like Escape: the cancel hook runs, so a picker
 		// that previews on the whole screen puts the previous look back.
-		r.dismissDialog(m, hosted)
+		r.dismissModal()
 		return true
 	}
 	if m.modelForm != nil {
-		return r.handleModelFormEventFor(m.modelForm, e, hosted)
+		return r.handleModelFormEvent(m.modelForm, e)
 	}
 	if m.ask != nil {
 		return r.handleAskEvent(m.ask, e)
@@ -737,7 +632,7 @@ func (r *managedREPL) handleModalKeyFor(m *replModal, e ui.Event, hosted bool) b
 		return r.handleSandboxTryEvent(m.sandboxTry, e)
 	}
 	if m.login != nil {
-		return r.handleLoginEventFor(m.login, e, hosted)
+		return r.handleLoginEvent(m.login, e)
 	}
 	if m.helpLines != nil && m.scrollHelp(e.ID) {
 		return true
@@ -748,10 +643,10 @@ func (r *managedREPL) handleModalKeyFor(m *replModal, e ui.Event, hosted bool) b
 			return true
 		}
 		point := image.Pt(mouse.X, mouse.Y)
-		if !hosted && e.ID == "<MouseLeft>" && !m.bounds.Empty() && !point.In(m.bounds) {
+		if e.ID == "<MouseLeft>" && !m.bounds.Empty() && !point.In(m.bounds) {
 			// A click outside the painted dialog dismisses it and does nothing
 			// else.
-			r.dismissDialog(m, false)
+			r.dismissModal()
 			return true
 		}
 		if m.inputMode {
@@ -771,7 +666,7 @@ func (r *managedREPL) handleModalKeyFor(m *replModal, e ui.Event, hosted bool) b
 			index := m.top + mouse.Y - m.listBounds.Min.Y
 			if index >= 0 && index < len(m.filteredItems()) {
 				m.selected = index
-				return r.handleModalEventFor(m, ui.Event{Type: ui.KeyboardEvent, ID: "<Enter>"}, hosted)
+				return r.handleModalEvent(ui.Event{Type: ui.KeyboardEvent, ID: "<Enter>"})
 			}
 		}
 		return true
@@ -781,7 +676,7 @@ func (r *managedREPL) handleModalKeyFor(m *replModal, e ui.Event, hosted bool) b
 		// the displayed values. Only navigation and dismissal are meaningful.
 		switch e.ID {
 		case "<Enter>":
-			r.closeDialog(m, hosted)
+			r.closeModal()
 			return true
 		case "<Escape>", "<Up>", "<Down>", "<PageUp>", "<PageDown>", "<Home>", "<End>", "<C-r>":
 		default:
@@ -794,20 +689,6 @@ func (r *managedREPL) handleModalKeyFor(m *replModal, e ui.Event, hosted bool) b
 		return true
 	}
 	switch e.ID {
-	case "<M-p>":
-		if !hosted && m.sessions != nil && r.panes.docks != nil {
-			width, height := ui.TerminalDimensions()
-			if width >= splitThreshold && height >= 2*ownWindowMinRows {
-				r.toggleDock(floatSessions)
-				r.model.modal, r.model.pendingModal = r.model.pendingModal, nil
-				r.modalScrollbar = scrollbar{}
-				if r.scrollDrag.pane == "modal" {
-					r.scrollDrag = scrollDragState{}
-				}
-				r.reopenSessionsAfterDockToggle(m)
-				return true
-			}
-		}
 	case "<PageUp>", "<PageDown>", "<Home>", "<End>":
 		if !m.inputMode {
 			switch e.ID {
@@ -823,12 +704,7 @@ func (r *managedREPL) handleModalKeyFor(m *replModal, e ui.Event, hosted bool) b
 			m.selected = max(0, min(m.selected, len(m.filteredItems())-1))
 		}
 	case "<Escape>":
-		if p := r.hostedDialogPane(m); p != nil && p.docked && m.sessions != nil && m.input.Text() != "" {
-			m.input.Clear()
-			m.selected = 0
-			return true
-		}
-		r.dismissDialog(m, hosted)
+		r.dismissModal()
 	case "<Up>":
 		if !m.inputMode {
 			m.selected = max(0, m.selected-1)
@@ -855,31 +731,9 @@ func (r *managedREPL) handleModalKeyFor(m *replModal, e ui.Event, hosted bool) b
 			return true
 		}
 		submit := m.onSubmit
-		p := r.hostedDialogPane(m)
-		if p != nil && p.docked && m.sessions != nil {
-			// A docked Sessions sidebar stays open when switching sessions.
-			m.input.Clear()
-			if submit != nil {
-				submit(value)
-			}
-			return true
-		}
-		if p != nil && m.keepHostOnClose {
-			if submit != nil {
-				submit(value)
-			}
-			if r.hostedDialogPane(m) != nil {
-				r.closeDialog(m, hosted && !m.noReturnFocus)
-			}
-			return true
-		}
-		shouldFocus := hosted && !m.noReturnFocus && p != nil && !p.popup && !p.own
-		r.closeDialog(m, false)
+		r.closeModal()
 		if submit != nil {
 			submit(value)
-		}
-		if shouldFocus && !r.hasActiveHostedDialog() && r.panes.asked == nil {
-			r.focusHostPane(r.panes.block)
 		}
 	case "<Right>", "<Left>":
 		if !m.inputMode {
@@ -896,9 +750,7 @@ func (r *managedREPL) handleModalKeyFor(m *replModal, e ui.Event, hosted bool) b
 		m.selected = max(0, min(m.selected, len(items)-1))
 		editTitle := m.onEditTitle
 		value := items[m.selected].value
-		if !hosted {
-			r.closeModal()
-		}
+		r.closeModal()
 		editTitle(value)
 	case "<C-j>":
 		if m.inputMode && m.onDraft != nil {

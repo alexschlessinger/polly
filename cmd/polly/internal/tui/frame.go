@@ -347,7 +347,6 @@ func (r *managedREPL) render() {
 	ui.DefaultBackend.Screen = r.painter.track(ui.DefaultBackend.Screen)
 	r.relayTabSignals()
 	r.refreshSwarmActivities()
-	r.syncViewPane()
 	r.syncPanels()
 	r.syncFloatLayout()
 	r.syncHostAsks()

@@ -39,7 +39,7 @@ func contextDashboardREPL(t *testing.T, native bool) *managedREPL {
 		t.Cleanup(r.images.Shutdown)
 	}
 	r.OpenContextPopover()
-	t.Cleanup(r.closeFloats)
+	t.Cleanup(r.closePanels)
 	r.render()
 	return r
 }
@@ -115,7 +115,7 @@ func TestContextDashboardRefreshAndAnimation(t *testing.T) {
 	if !strings.Contains(strings.Join(m.details, "\n"), "request: 50.0k") {
 		t.Fatalf("request readout did not refresh: %v", m.details)
 	}
-	r.closeFloats()
+	r.closePanels()
 	select {
 	case <-d.ctx.Done():
 	default:
@@ -168,7 +168,7 @@ func TestContextDashboardNativeChartClipsAndClears(t *testing.T) {
 	if got := d.placement(m, image.Rect(10, 10, 60, 16), 8, 16); len(got) != 0 {
 		t.Fatalf("offscreen chart retained a placement: %+v", got)
 	}
-	r.closeFloats()
+	r.closePanels()
 	r.render()
 	if got := r.images.Placements(); len(got) != 0 {
 		t.Fatalf("closed dashboard retained native images: %+v", got)

@@ -216,12 +216,12 @@ I checked the release materials.
 Live panels — **TODO** (`/todo`), **Agents** (status bar), and **Context**
 (`/context`) — stack on the right above the composer. At ≥ 120 columns they
 float over the transcript; press `Alt-P` (or click the border toggle) to dock
-any panel — or `/sessions` (`Ctrl-G`) — as a persistent split (saved in
-`POLLYTOOL_PANES`, e.g. `agents,todo,context,sessions`). `Tab` cycles focus,
-`Shift-Tab` picks panel actions, typing or clicking outside returns to the
-composer, and `Esc` closes the focused panel. Interactive dialogs (`/setup`,
-`/sessions`, `/theme`, `/help`, `/model`, `/title`, `/login`) open centered;
-approvals and model questions stay in Polly's TUI.
+any panel as a persistent split (saved in `POLLYTOOL_PANES`, e.g.
+`agents,todo,context`). `Tab` cycles focus, `Shift-Tab` picks panel actions,
+typing or clicking outside returns to the composer, and `Esc` closes the focused
+panel. Interactive dialogs (`/setup`, `/sessions`, `/theme`, `/help`,
+`/model`, `/title`, `/login`), approvals, and model questions stay in Polly's
+TUI (or Rex's command palette when `polly_ask` is configured).
 
 - **Context (`/context`):** Live input budget gauge, role breakdown, 32-request
   history chart (Kitty/Sixel or Unicode fallback), cache-hit rate, last-turn
@@ -243,7 +243,7 @@ approvals and model questions stay in Polly's TUI.
 
 On macOS and Linux, Polly auto-detects **Rex**, **tmux**, and **Zellij**
 (innermost when nested) and degrades cleanly to in-TUI panels if a feature is
-unsupported. Across all three, Polly delegates hosted panels and dialogs
+unsupported. Across all three, Polly delegates hosted panels
 (hosted Context renders its chart in text; moving/resizing a float pins it),
 opens sessions as tabs/windows (switching to already-open peers), mirrors
 session titles, runs `/plan edit` in a split pane, and opens `/wall` in a
@@ -277,10 +277,10 @@ dedicated tab/window.
   }
   ```
 
-- **tmux:** 3.8+ uses native floating panes (`new-pane`) for panels and dialogs;
-  3.2–3.7 uses `display-popup` for dialogs and in-TUI floating panels, with
-  native docked splits, windows, `/plan edit`, and `/wall`. Dock/float via
-  `Alt-P`, `join-pane`, or `break-pane -W`.
+- **tmux:** 3.8+ uses native floating panes (`new-pane`) for panels; earlier
+  versions use in-TUI floating panels, with native docked splits, windows,
+  `/plan edit`, and `/wall`. Dock/float via `Alt-P`, `join-pane`, or
+  `break-pane -W`.
 - **Zellij:** Requires `zellij action list-panes`. Panels open as pinned floats
   or side-by-side embedded splits (use Zellij's float/embed key if it binds
   `Alt-P`). `/plan edit` always opens a split pane, including for GUI editors.

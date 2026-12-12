@@ -93,11 +93,11 @@ func TestModalEmptyListSelectionNeverGoesNegative(t *testing.T) {
 	m.visible = 5
 	r.openModal(m)
 
-	r.handleModalEventFor(m, ui.Event{Type: ui.KeyboardEvent, ID: "<Down>"}, false)
+	r.handleModalEvent(ui.Event{Type: ui.KeyboardEvent, ID: "<Down>"})
 	if m.selected < 0 || m.top < 0 {
 		t.Fatalf("after <Down> on empty filter: selected=%d top=%d", m.selected, m.top)
 	}
-	r.handleModalEventFor(m, ui.Event{Type: ui.MouseEvent, ID: "<MouseWheelDown>", Payload: ui.Mouse{X: 1, Y: 1}}, false)
+	r.handleModalEvent(ui.Event{Type: ui.MouseEvent, ID: "<MouseWheelDown>", Payload: ui.Mouse{X: 1, Y: 1}})
 	if m.selected < 0 || m.top < 0 {
 		t.Fatalf("after <MouseWheelDown> on empty filter: selected=%d top=%d", m.selected, m.top)
 	}
@@ -109,10 +109,10 @@ func TestModalEmptyListSelectionNeverGoesNegative(t *testing.T) {
 	if m.toggle(true) {
 		t.Fatal("toggle on leaf item should return false")
 	}
-	r.handleModalEventFor(m, ui.Event{Type: ui.KeyboardEvent, ID: "<F2>"}, false)
+	r.handleModalEvent(ui.Event{Type: ui.KeyboardEvent, ID: "<F2>"})
 	m.selected = -1
 	r.openModal(m)
-	r.handleModalEventFor(m, ui.Event{Type: ui.KeyboardEvent, ID: "<Enter>"}, false)
+	r.handleModalEvent(ui.Event{Type: ui.KeyboardEvent, ID: "<Enter>"})
 }
 
 func TestClearDisplayClearsReferenceAndImagePlacements(t *testing.T) {

@@ -23,7 +23,7 @@ func (r *managedREPL) refreshContextPopover(now time.Time) {
 
 // panelPage is the page of the window polly draws for kind, as last painted.
 func panelPage(r *managedREPL, kind floatKind) *modalParagraph {
-	if p := r.panes.floatOf(kind); p != nil && p.own {
+	if p := r.panes.floatOf(kind); p != nil && p.isOwn() {
 		return p.panel.page
 	}
 	return newModalParagraph() // No such window: an empty page fails the caller's check.
@@ -69,7 +69,7 @@ func TestPanelsStandBesideTheConversationOnPollysOwnScreen(t *testing.T) {
 	r.model.mu.Unlock()
 	r.render()
 	todo, usage := r.panes.floatOf(floatChecklist), r.panes.floatOf(floatContext)
-	if todo == nil || usage == nil || !todo.own || !usage.own {
+	if todo == nil || usage == nil || !todo.isOwn() || !usage.isOwn() {
 		t.Fatalf("the panels are not windows of polly's own screen: %v %v", todo, usage)
 	}
 	rows := r.frameLayoutFor(140, 40).transcriptHeight
@@ -89,8 +89,8 @@ func TestPanelsStandBesideTheConversationOnPollysOwnScreen(t *testing.T) {
 		t.Fatal("the window opened last did not take the keys")
 	}
 	ownKey(r, "!")
-	if r.focusedOwnWindow() != nil || r.model.ed.Text() != "half a thought!" || len(r.panes.floats) != 2 {
-		t.Fatalf("typing beside the windows left the draft at %q with %d windows", r.model.ed.Text(), len(r.panes.floats))
+	if r.focusedOwnWindow() != nil || r.model.ed.Text() != "half a thought!" || r.panes.modalPanelCount() != 2 {
+		t.Fatalf("typing beside the windows left the draft at %q with %d windows", r.model.ed.Text(), r.panes.modalPanelCount())
 	}
 	r.handleEvent(mouseEvent("<MouseLeft>", todo.rect.Min.Add(image.Pt(2, 1))))
 	if r.focusedOwnWindow() != todo {
@@ -106,7 +106,7 @@ func TestPanelsStandBesideTheConversationOnPollysOwnScreen(t *testing.T) {
 	r.render()
 	reading := usage.panel.modal.context.ctx
 	r.handleEvent(mouseEvent("<MouseLeft>", usage.closeAt.Min))
-	if len(r.panes.floats) != 0 || r.focusedOwnWindow() != nil || reading.Err() == nil {
+	if r.panes.modalPanelCount() != 0 || r.focusedOwnWindow() != nil || reading.Err() == nil {
 		t.Fatal("the mark on the window's border did not close it")
 	}
 	if r.model.ed.Text() != "half a thought!" {
@@ -326,7 +326,7 @@ func ownPanels(t *testing.T, width, height int) (r *managedREPL, screen *headles
 	r.model.mu.Unlock()
 	r.render()
 	todo, usage = r.panes.floatOf(floatChecklist), r.panes.floatOf(floatContext)
-	if todo == nil || usage == nil || !todo.own || !usage.own || !r.framed() {
+	if todo == nil || usage == nil || !todo.isOwn() || !usage.isOwn() || !r.framed() {
 		t.Fatal("the three panels are not all on polly's own screen")
 	}
 	return r, screen, todo, usage
@@ -367,14 +367,14 @@ func TestTabGoesRoundTheWindowsOfPollysOwnScreen(t *testing.T) {
 	if todo.panel.modal.selectedValue() != planViewAction {
 		t.Fatal("Tab passed the checklist by without choosing its action")
 	}
-	if r.model.ed.Text() != "half a thought" || len(r.panes.floats) != 2 || !r.workspace().inspector.open {
+	if r.model.ed.Text() != "half a thought" || r.panes.modalPanelCount() != 2 || !r.workspace().inspector.open {
 		t.Fatalf("going round changed the draft to %q, or closed a window", r.model.ed.Text())
 	}
 
 	// A window alone keeps Tab for its own action, as it always has.
 	r.model.mu.Lock()
 	r.closeInspector()
-	r.endFloat(todo, true)
+	r.endPanel(todo, true)
 	r.model.mu.Unlock()
 	r.render()
 	for press := range 4 {
