@@ -57,9 +57,15 @@ func PrepareCapabilities(req *CompletionRequest, c ModelCapabilities, requireToo
 	target := targetForRequest(req)
 	spec := providerFor(target.Provider)
 	// A model refuses an output limit over its own as an invalid request, not
-	// an overflow a rejection could teach.
-	if c.OutputTokens != nil && *c.OutputTokens > 0 && out.MaxTokens > *c.OutputTokens {
-		out.MaxTokens = *c.OutputTokens
+	// an overflow a rejection could teach. Providers whose API requires an
+	// explicit max_tokens also fill zero MaxTokens from advertised OutputTokens
+	// before windowFit clamps both to the window.
+	if c.OutputTokens != nil && *c.OutputTokens > 0 {
+		if out.MaxTokens > *c.OutputTokens {
+			out.MaxTokens = *c.OutputTokens
+		} else if out.MaxTokens <= 0 && spec.requiresMaxTokens {
+			out.MaxTokens = *c.OutputTokens
+		}
 	}
 	if window := c.ContextWindow(); window > 0 {
 		var budget int

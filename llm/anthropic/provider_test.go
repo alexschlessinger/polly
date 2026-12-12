@@ -525,6 +525,17 @@ func TestMaxTokensZeroUsesDefault(t *testing.T) {
 	if explicit.MaxTokens != 4096 {
 		t.Fatalf("explicit max_tokens = %d, want 4096", explicit.MaxTokens)
 	}
+
+	out64k := 64000
+	fromCatalog := client.BuildRequest(&contract.CompletionRequest{
+		Model:        "claude-sonnet-4-5",
+		Messages:     messages.User("hi"),
+		MaxTokens:    0,
+		Capabilities: &contract.ModelCapabilities{OutputTokens: &out64k},
+	})
+	if fromCatalog.MaxTokens != 64000 {
+		t.Fatalf("catalog max_tokens = %d, want 64000", fromCatalog.MaxTokens)
+	}
 }
 
 // top_p and top_k ride with temperature: sent where the model accepts

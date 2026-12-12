@@ -114,6 +114,23 @@ func TestCapabilitiesHoldTheOutputLimitToTheModels(t *testing.T) {
 	if err != nil || out.MaxTokens != 32_000 || out.MaxContextTokens != window {
 		t.Fatalf("on an input window: max tokens %d, budget %d, %v; want 32000 and %d", out.MaxTokens, out.MaxContextTokens, err, window)
 	}
+
+	// Providers requiring explicit max_tokens fill zero MaxTokens from OutputTokens, clamped by windowFit.
+	out64k := 64_000
+	win200k := 200_000
+	out, _, err = PrepareCapabilities(&CompletionRequest{Model: "anthropic/m", MaxTokens: 0, MaxContextTokens: 256_000}, ModelCapabilities{ContextTokens: &win200k, OutputTokens: &out64k}, false)
+	if err != nil || out.MaxTokens != 50_000 || out.MaxContextTokens != 150_000 {
+		t.Fatalf("anthropic 200k window: max tokens %d, budget %d, %v; want 50000 and 150000", out.MaxTokens, out.MaxContextTokens, err)
+	}
+	win1m := 1_000_000
+	out, _, err = PrepareCapabilities(&CompletionRequest{Model: "anthropic/m", MaxTokens: 0, MaxContextTokens: 256_000}, ModelCapabilities{ContextTokens: &win1m, OutputTokens: &out64k}, false)
+	if err != nil || out.MaxTokens != 64_000 || out.MaxContextTokens != 256_000 {
+		t.Fatalf("anthropic 1M window: max tokens %d, budget %d, %v; want 64000 and 256000", out.MaxTokens, out.MaxContextTokens, err)
+	}
+	out, _, err = PrepareCapabilities(&CompletionRequest{Model: "anthropic/m", MaxTokens: 0, MaxContextTokens: 256_000}, ModelCapabilities{ContextTokens: &win200k}, false)
+	if err != nil || out.MaxTokens != 0 {
+		t.Fatalf("anthropic unknown OutputTokens: max tokens %d, %v; want 0", out.MaxTokens, err)
+	}
 }
 
 func TestCapabilityContractsAndUnknowns(t *testing.T) {

@@ -75,6 +75,7 @@ type MultiPass struct {
 	clients        atomic.Pointer[map[providerClientKey]LLM]
 	providers      map[string]providerSpec
 	metadata       *modelMetadataService
+	limits         routeLimits
 }
 
 // NewMultiPass creates a new multi-provider router using a snapshot of the
@@ -94,6 +95,8 @@ func newMultiPass(apiKeys map[string]string, providers map[string]providerSpec) 
 		metadata:       newModelMetadataService(),
 	}
 }
+
+func (m *MultiPass) routeLimits() *routeLimits { return &m.limits }
 
 // SetAPIKey installs a process-local credential override. Runtime keys are
 // deliberately kept out of configuration, environment variables, and session

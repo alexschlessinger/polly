@@ -112,6 +112,10 @@ type providerSpec struct {
 	// input alone, their output having a limit of its own: requests keep no
 	// room in the window for the reply.
 	inputWindow bool
+	// requiresMaxTokens marks a provider whose wire API requires an explicit
+	// max_tokens field, so zero MaxTokens is filled from advertised
+	// OutputTokens before windowFit.
+	requiresMaxTokens bool
 	// replaysReasoning marks a provider that sends an assistant message's
 	// plain reasoning text back on later requests (as reasoning_content),
 	// so the projection charges it. Others replay only the signed or
@@ -481,11 +485,12 @@ func defaultProviderEntries(deps providerDeps) []providerEntry {
 		{
 			name: "anthropic",
 			spec: providerSpec{
-				controlBackend: true,
-				metadata:       anthropic.ListModels,
-				defaultBaseURL: "https://api.anthropic.com/v1",
-				nativeEndpoint: true,
-				schemaViaTool:  true,
+				controlBackend:    true,
+				metadata:          anthropic.ListModels,
+				defaultBaseURL:    "https://api.anthropic.com/v1",
+				nativeEndpoint:    true,
+				schemaViaTool:     true,
+				requiresMaxTokens: true,
 				adaptSampling: func(req *CompletionRequest, target ModelTarget) []RequestAdaptation {
 					return anthropic.AdaptSampling(req, target.Model)
 				},
