@@ -80,8 +80,8 @@ type Agent struct {
 
 	// limits are what providers' rejections showed each route's requests
 	// must keep within (see learnOverflow), for every run of the agent.
-	limitsMu sync.Mutex
-	limits   map[ModelTarget]contextLimit
+	limits       routeLimits
+	sharedLimits *routeLimits
 
 	// noted holds the preparation notes already reported, keyed by model and
 	// message, for every run of the agent: a model that drops the same

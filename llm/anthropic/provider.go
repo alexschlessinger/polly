@@ -147,11 +147,7 @@ func AdaptSampling(req *contract.CompletionRequest, model string) []contract.Req
 
 // thinks reports whether BuildRequest sends a thinking block for req.
 func thinks(req *contract.CompletionRequest, model string) bool {
-	maxTokens := req.MaxTokens
-	if maxTokens <= 0 {
-		maxTokens = defaultMaxTokens
-	}
-	return req.ThinkingEffort.IsEnabled() && thinkingConfig(req.ThinkingEffort, model, maxTokens) != nil
+	return req.ThinkingEffort.IsEnabled() && thinkingConfig(req.ThinkingEffort, model, effectiveMaxTokens(req)) != nil
 }
 
 // mapEffort converts a ThinkingEffort to the Anthropic output_config effort
@@ -240,8 +236,19 @@ func thinkingConfig(effort contract.ThinkingEffort, model string, maxTokens int)
 const minThinkingBudget = 1024
 
 // defaultMaxTokens stands in when a request carries no max_tokens (the CLI's
-// "0 = provider default"): a limit every current Claude model accepts.
+// "0 = provider default") and the model's output limit is unknown: a limit
+// every current Claude model accepts.
 const defaultMaxTokens = 8192
+
+func effectiveMaxTokens(req *contract.CompletionRequest) int {
+	if req.MaxTokens > 0 {
+		return req.MaxTokens
+	}
+	if req.Capabilities != nil && req.Capabilities.OutputTokens != nil && *req.Capabilities.OutputTokens > 0 {
+		return *req.Capabilities.OutputTokens
+	}
+	return defaultMaxTokens
+}
 
 // clampThinkingBudget keeps a legacy thinking budget within Anthropic's limits:
 // at least minThinkingBudget tokens, and strictly less than max_tokens (the API
@@ -285,13 +292,10 @@ func (p *Provider) BuildRequest(req *contract.CompletionRequest) *MessageRequest
 }
 
 func buildMessageRequestShell(req *contract.CompletionRequest, systemPrompt string) *MessageRequest {
-	maxTokens := req.MaxTokens
-	if maxTokens <= 0 {
-		// The Messages API has no provider default: max_tokens is required,
-		// and zero means "populate the prompt cache without generating",
-		// which would return no reply at all.
-		maxTokens = defaultMaxTokens
-	}
+	// The Messages API has no provider default: max_tokens is required,
+	// and zero means "populate the prompt cache without generating",
+	// which would return no reply at all.
+	maxTokens := effectiveMaxTokens(req)
 	params := &MessageRequest{
 		Model:     req.Model,
 		MaxTokens: int64(maxTokens),

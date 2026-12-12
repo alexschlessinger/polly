@@ -89,7 +89,11 @@ func (a *Agent) WithToolRegistry(registry *tools.ToolRegistry, builtins []string
 			}
 		}
 	}
-	return NewAgent(a.client, registry, config)
+	derived := NewAgent(a.client, registry, config)
+	if a.router() == nil {
+		derived.sharedLimits = a.routeLimitStore()
+	}
+	return derived
 }
 
 // ToolRegistry returns the agent's effective tools, including its private

@@ -18,6 +18,7 @@ type providerRouter interface {
 	LookupModel(ctx context.Context, t ModelTarget, refresh bool) (ModelCatalog, error)
 	cachedModelInfo(t ModelTarget) *ModelInfo
 	modelMetadataIdentity(t ModelTarget) string
+	routeLimits() *routeLimits
 }
 
 var _ providerRouter = (*MultiPass)(nil)

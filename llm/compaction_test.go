@@ -1317,3 +1317,83 @@ func TestAgentTriesAFailingSummaryOncePerRun(t *testing.T) {
 		t.Fatalf("summaries attempted = %d, want 1", summaries)
 	}
 }
+
+func TestMultiPassSharesLearnedLimitsAcrossAgents(t *testing.T) {
+	var seenBudgets []int
+	mockProvider := &compactionLLM{reply: func(req *CompletionRequest, call int) (messages.ChatMessage, error) {
+		if isSummaryRequest(req) {
+			return reply("summary", 0), nil
+		}
+		seenBudgets = append(seenBudgets, req.MaxContextTokens)
+		if req.MaxContextTokens > 8_400 {
+			return messages.ChatMessage{}, errors.New("This model's maximum context length is 8400 tokens. However, your messages resulted in 10080 tokens.")
+		}
+		return reply("answer", 0), nil
+	}}
+	mp := newMultiPass(map[string]string{"custom": "k"}, map[string]providerSpec{
+		"custom": {new: func(string, string) (LLM, error) { return mockProvider, nil }},
+	})
+
+	agent1 := NewAgent(mp, nil, AgentConfig{})
+	defer agent1.Close()
+	history := []messages.ChatMessage{
+		{Role: messages.MessageRoleUser, Content: "go"},
+		callTool("read", "fetch", 0), resultOf("read", "fetch", strings.Repeat("a", 20_000)),
+		callTool("new", "fetch", 0), resultOf("new", "fetch", strings.Repeat("b", 20_000)),
+	}
+	if _, err := agent1.Run(context.Background(), &CompletionRequest{Model: "custom/m", Messages: history, MaxContextTokens: 100_000}, nil); err != nil {
+		t.Fatalf("agent1 run = %v", err)
+	}
+
+	agent2 := NewAgent(mp, nil, AgentConfig{})
+	defer agent2.Close()
+	before := len(seenBudgets)
+	if _, err := agent2.Run(context.Background(), &CompletionRequest{Model: "custom/m", Messages: messages.User("next"), MaxContextTokens: 100_000}, nil); err != nil {
+		t.Fatalf("agent2 run = %v", err)
+	}
+	if len(seenBudgets) != before+1 {
+		t.Fatalf("agent2 made %d model calls, want 1 (should not overflow again); budgets=%v", len(seenBudgets)-before, seenBudgets)
+	}
+	limit := clampContextBudget(8_400, 8_400, 0)
+	if seenBudgets[before] != limit {
+		t.Fatalf("agent2 started with budget %d, want %d", seenBudgets[before], limit)
+	}
+}
+
+func TestWithToolRegistrySharesLearnedLimitsOnCustomClient(t *testing.T) {
+	var seenBudgets []int
+	model := &compactionLLM{reply: func(req *CompletionRequest, call int) (messages.ChatMessage, error) {
+		if isSummaryRequest(req) {
+			return reply("summary", 0), nil
+		}
+		seenBudgets = append(seenBudgets, req.MaxContextTokens)
+		if req.MaxContextTokens > 8_400 {
+			return messages.ChatMessage{}, errors.New("This model's maximum context length is 8400 tokens. However, your messages resulted in 10080 tokens.")
+		}
+		return reply("answer", 0), nil
+	}}
+	parent := NewAgent(model, tools.NewToolRegistry(nil), AgentConfig{})
+	defer parent.Close()
+	history := []messages.ChatMessage{
+		{Role: messages.MessageRoleUser, Content: "go"},
+		callTool("read", "fetch", 0), resultOf("read", "fetch", strings.Repeat("a", 20_000)),
+		callTool("new", "fetch", 0), resultOf("new", "fetch", strings.Repeat("b", 20_000)),
+	}
+	if _, err := parent.Run(context.Background(), &CompletionRequest{Model: "custom/m", Messages: history, MaxContextTokens: 100_000}, nil); err != nil {
+		t.Fatalf("parent run = %v", err)
+	}
+
+	child := parent.WithToolRegistry(tools.NewToolRegistry(nil), nil)
+	defer child.Close()
+	before := len(seenBudgets)
+	if _, err := child.Run(context.Background(), &CompletionRequest{Model: "custom/m", Messages: messages.User("next"), MaxContextTokens: 100_000}, nil); err != nil {
+		t.Fatalf("child run = %v", err)
+	}
+	if len(seenBudgets) != before+1 {
+		t.Fatalf("child made %d model calls, want 1; budgets=%v", len(seenBudgets)-before, seenBudgets)
+	}
+	limit := clampContextBudget(8_400, 8_400, 0)
+	if seenBudgets[before] != limit {
+		t.Fatalf("child started with budget %d, want %d", seenBudgets[before], limit)
+	}
+}
