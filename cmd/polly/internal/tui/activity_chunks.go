@@ -11,8 +11,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/alexschlessinger/pollytool/artifacts"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/style"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnfmt"
+	"github.com/alexschlessinger/pollytool/llm"
 )
 
 // Chunks: a line's activity as the runs a reader folds.
@@ -59,23 +61,37 @@ func isTestCommand(command string) bool {
 type callAction string
 
 const (
-	actionRead  callAction = "read"
-	actionEdit  callAction = "edit"
-	actionView  callAction = "image view"
-	actionTest  callAction = "test run"
-	actionShell callAction = "command"
-	actionTool  callAction = "tool"
-	actionAgent callAction = "agent"
+	actionRead          callAction = "read"
+	actionArtifact      callAction = "artifact read"
+	actionTranscript    callAction = "transcript read"
+	actionListArtifacts callAction = "artifact list"
+	actionRestore       callAction = "restore"
+	actionEdit          callAction = "edit"
+	actionView          callAction = "image view"
+	actionTest          callAction = "test run"
+	actionShell         callAction = "command"
+	actionTool          callAction = "tool"
+	actionAgent         callAction = "agent"
 )
 
 func callActionOf(r *toolDisclosureRow) callAction {
 	switch {
 	case r.isAgent():
 		return actionAgent
-	case len(r.inspectionImages) > 0 || r.toolName == "view_image":
+	case len(r.inspectionImages) > 0 || r.toolName == "view_image" || (r.toolName == llm.BuiltinReadArtifact && r.recall != nil && r.recall.kind == artifacts.KindImage):
 		return actionView
 	case r.testCommand:
 		return actionTest
+	}
+	switch r.toolName {
+	case llm.BuiltinReadArtifact:
+		return actionArtifact
+	case llm.BuiltinReadTranscript:
+		return actionTranscript
+	case llm.BuiltinListArtifacts:
+		return actionListArtifacts
+	case llm.BuiltinRestoreArtifact:
+		return actionRestore
 	}
 	switch compactToolName(r.toolName) {
 	case "read":
@@ -93,7 +109,7 @@ type chunkGroup uint8
 
 const (
 	chunkShared  chunkGroup = iota // reads, commands, viewed images, every other tool
-	chunkEdit                      // edits and writes, and what was asked with them
+	chunkEdit                      // edits, writes, and artifact restores, and what was asked with them
 	chunkTest                      // test runs asked on their own
 	chunkAgent                     // agent launches, and what was asked with them
 	chunkThought                   // a thought with no run to join
@@ -101,7 +117,7 @@ const (
 
 func chunkGroupOf(a callAction) chunkGroup {
 	switch a {
-	case actionEdit:
+	case actionEdit, actionRestore:
 		return chunkEdit
 	case actionTest:
 		return chunkTest
@@ -631,8 +647,8 @@ func (m *replModel) describeChunk(c *activityChunk) {
 // sharedActionOrder is the order a header counts its kinds in; editActionOrder
 // is the same with the edits first.
 var (
-	sharedActionOrder = []callAction{actionRead, actionView, actionEdit, actionShell, actionTool}
-	editActionOrder   = []callAction{actionEdit, actionRead, actionView, actionShell, actionTool}
+	sharedActionOrder = []callAction{actionRead, actionArtifact, actionTranscript, actionListArtifacts, actionView, actionEdit, actionRestore, actionShell, actionTool}
+	editActionOrder   = []callAction{actionEdit, actionRestore, actionRead, actionArtifact, actionTranscript, actionListArtifacts, actionView, actionShell, actionTool}
 )
 
 // actionOrder is the order this chunk's header counts its kinds in. It is
@@ -768,6 +784,12 @@ func actionLabel(a callAction, rows []*toolDisclosureRow, tense labelTense) stri
 	switch a {
 	case actionTest:
 		return tense.pick("tests passed", "running tests…", "tests")
+	case actionArtifact:
+		return artifactActionLabel(rows, tense)
+	case actionTranscript:
+		return transcriptActionLabel(rows, tense)
+	case actionListArtifacts:
+		return tense.pick("listed", "listing", "list") + " artifacts"
 	case actionShell, actionTool:
 		noun := string(a)
 		object := "a " + noun
@@ -814,10 +836,12 @@ func actionLabel(a callAction, rows []*toolDisclosureRow, tense labelTense) stri
 		}
 	}
 	word, noun := tense.pick("read", "reading", "read"), "file"
-	if a == actionEdit {
+	switch a {
+	case actionEdit:
 		word = tense.pick("edited", "editing", "edit")
-	}
-	if a == actionView {
+	case actionRestore:
+		word = tense.pick("restored", "restoring", "restore")
+	case actionView:
 		word, noun = tense.pick("viewed", "viewing", "view"), "image"
 	}
 	object := "a " + noun
@@ -844,6 +868,123 @@ func actionLabel(a callAction, rows []*toolDisclosureRow, tense labelTense) stri
 		text += fmt.Sprintf(" −%d", dels)
 	}
 	return text
+}
+
+func artifactActionLabel(rows []*toolDisclosureRow, tense labelTense) string {
+	if len(rows) == 1 {
+		s := rows[0].recall
+		target := s.artifactTarget()
+		if target == "" {
+			target = "an artifact"
+		}
+		if s != nil && s.query != "" {
+			q := style.Truncate(turnfmt.BashSummaryLine(s.query), 30)
+			return fmt.Sprintf("%s %s for %q", tense.pick("searched", "searching", "search"), target, q)
+		}
+		if s != nil && s.hasByte && s.byteOffset > 0 {
+			return fmt.Sprintf("%s %s (from byte %d)", tense.pick("read", "reading", "read"), target, s.byteOffset)
+		}
+		if s != nil && s.offset > 0 {
+			if s.limit > 0 {
+				return fmt.Sprintf("%s %s:%d–%d", tense.pick("read", "reading", "read"), target, s.offset, s.offset+s.limit-1)
+			}
+			if s.offset > 1 {
+				return fmt.Sprintf("%s %s (from line %d)", tense.pick("read", "reading", "read"), target, s.offset)
+			}
+		}
+		return tense.pick("read", "reading", "read") + " " + target
+	}
+	targets := map[string]string{}
+	missing := 0
+	allSearch, sameQuery := true, true
+	commonQuery := ""
+	for i, r := range rows {
+		s := r.recall
+		if s == nil || s.query == "" {
+			allSearch = false
+		} else if i == 0 {
+			commonQuery = s.query
+		} else if s.query != commonQuery {
+			sameQuery = false
+		}
+		key := ""
+		if s != nil {
+			key = cmp.Or(s.id, s.target)
+		}
+		if key == "" {
+			missing++
+			continue
+		}
+		if target := s.artifactTarget(); targets[key] == "" {
+			targets[key] = target
+		}
+	}
+	switch {
+	case missing == 0 && len(targets) == 1:
+		target := "an artifact"
+		for _, t := range targets {
+			if t != "" {
+				target = t
+			}
+		}
+		if allSearch {
+			if sameQuery && commonQuery != "" {
+				return fmt.Sprintf("%s %s for %q", tense.pick("searched", "searching", "search"), target, style.Truncate(turnfmt.BashSummaryLine(commonQuery), 30))
+			}
+			return tense.pick("searched", "searching", "search") + " " + target
+		}
+		return tense.pick("read", "reading", "read") + " " + target
+	case missing == 0:
+		if allSearch {
+			return tense.pick("searched", "searching", "search") + " " + countNoun(len(targets), "artifact")
+		}
+		return tense.pick("read", "reading", "read") + " " + countNoun(len(targets), "artifact")
+	default:
+		return countNoun(len(rows), string(actionArtifact)+" call")
+	}
+}
+
+func transcriptActionLabel(rows []*toolDisclosureRow, tense labelTense) string {
+	if len(rows) == 1 {
+		s := rows[0].recall
+		if s != nil && s.query != "" {
+			q := style.Truncate(turnfmt.BashSummaryLine(s.query), 30)
+			return fmt.Sprintf("%s transcript for %q", tense.pick("searched", "searching", "search"), q)
+		}
+		if s != nil && s.hasByte && s.byteOffset > 0 {
+			return fmt.Sprintf("%s transcript (from byte %d)", tense.pick("read", "reading", "read"), s.byteOffset)
+		}
+		if s != nil && s.offset > 0 {
+			if s.limit > 0 {
+				return fmt.Sprintf("%s transcript (lines %d–%d)", tense.pick("read", "reading", "read"), s.offset, s.offset+s.limit-1)
+			}
+			if s.offset > 1 {
+				return fmt.Sprintf("%s transcript (from line %d)", tense.pick("read", "reading", "read"), s.offset)
+			}
+		}
+		return tense.pick("read", "reading", "read") + " transcript"
+	}
+	allSearch, sameQuery := true, true
+	commonQuery := ""
+	for i, r := range rows {
+		s := r.recall
+		if s == nil || s.query == "" {
+			allSearch = false
+			break
+		}
+		if i == 0 {
+			commonQuery = s.query
+		} else if s.query != commonQuery {
+			sameQuery = false
+		}
+	}
+	if allSearch {
+		if sameQuery && commonQuery != "" {
+			return fmt.Sprintf("%s transcript for %q", tense.pick("searched", "searching", "search"), style.Truncate(turnfmt.BashSummaryLine(commonQuery), 30))
+		}
+		return tense.pick("searched", "searching", "search") + " transcript"
+	}
+	return tense.pick("read", "reading", "read") + " transcript"
 }
 
 func labelBasename(s string) string {

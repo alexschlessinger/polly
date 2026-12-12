@@ -11,6 +11,7 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/alexschlessinger/pollytool/artifacts"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/style"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnfmt"
 	"github.com/alexschlessinger/pollytool/llm"
@@ -88,6 +89,14 @@ func SummarizeToolArgs(toolName, argsJSON string) string {
 		return style.Truncate(args.String("name"), 120)
 	case "read_skill_file":
 		return summarizeReadSkillFileArgs(args)
+	case llm.BuiltinReadArtifact:
+		return summarizeReadArtifactArgs(args)
+	case llm.BuiltinRestoreArtifact:
+		return summarizeRestoreArtifactArgs(args)
+	case llm.BuiltinReadTranscript:
+		return summarizeReadTranscriptArgs(args)
+	case llm.BuiltinListArtifacts:
+		return summarizeListArtifactsArgs(args)
 	case "spawn_agent":
 		return summarizeSpawnArgs(args)
 	default:
@@ -282,16 +291,85 @@ func summarizeReadArgs(args tools.Args) string {
 
 func summarizeReadFileArgs(args tools.Args) string {
 	summary := style.Truncate(args.String("path"), 120)
-	if query := args.String("query"); query != "" {
-		summary += fmt.Sprintf(" (query %q)", style.Truncate(query, 40))
-	} else if offset := args.Int("offset", 0); offset > 0 {
-		if limit := args.Int("limit", 0); limit > 0 {
-			summary += fmt.Sprintf(" (lines %d-%d)", offset, offset+limit-1)
-		} else {
-			summary += fmt.Sprintf(" (from line %d)", offset)
-		}
+	if detail := summarizePageArgs(args); detail != "" {
+		summary += " " + detail
 	}
 	return summary
+}
+
+func summarizePageArgs(args tools.Args) string {
+	if query := args.String("query"); query != "" {
+		return fmt.Sprintf("(query %q)", style.Truncate(query, 40))
+	}
+	if _, hasByte := args["byte_offset"]; hasByte {
+		if byteOffset := args.Int("byte_offset", 0); byteOffset > 0 {
+			return fmt.Sprintf("(from byte %d)", byteOffset)
+		}
+	}
+	if offset := args.Int("offset", 0); offset > 0 {
+		if limit := args.Int("limit", 0); limit > 0 {
+			return fmt.Sprintf("(lines %d-%d)", offset, offset+limit-1)
+		}
+		if offset > 1 {
+			return fmt.Sprintf("(from line %d)", offset)
+		}
+	}
+	return ""
+}
+
+const shortArtifactHexLen = 8
+
+// ShortArtifactID shortens a canonical sha256:<64-hex> artifact ID to its
+// first 8 hex characters. Returns "" for anything that is not a valid ID.
+func ShortArtifactID(id string) string {
+	id = strings.TrimSpace(id)
+	if !artifacts.ValidID(id) {
+		return ""
+	}
+	digest := strings.TrimPrefix(id, "sha256:")
+	return digest[:shortArtifactHexLen]
+}
+
+func summarizeReadArtifactArgs(args tools.Args) string {
+	id := strings.TrimSpace(args.String("id"))
+	target := ShortArtifactID(id)
+	if target == "" {
+		target = style.Truncate(id, 24)
+	}
+	detail := summarizePageArgs(args)
+	if target != "" && detail != "" {
+		return target + " " + detail
+	}
+	if target != "" {
+		return target
+	}
+	return detail
+}
+
+func summarizeRestoreArtifactArgs(args tools.Args) string {
+	path := style.Truncate(args.String("path"), 120)
+	short := ShortArtifactID(args.String("id"))
+	switch {
+	case path != "" && short != "":
+		return path + " (from " + short + ")"
+	case path != "":
+		return path
+	case short != "":
+		return "from " + short
+	default:
+		return ""
+	}
+}
+
+func summarizeReadTranscriptArgs(args tools.Args) string {
+	return summarizePageArgs(args)
+}
+
+func summarizeListArtifactsArgs(args tools.Args) string {
+	if offset := args.Int("offset", 0); offset > 1 {
+		return fmt.Sprintf("from #%d", offset)
+	}
+	return ""
 }
 
 func summarizeReadSkillFileArgs(args tools.Args) string {

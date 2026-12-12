@@ -306,6 +306,7 @@ func (t *gotuiTurnUI) AppendToolResult(call messages.ChatMessageToolCall, result
 		return
 	}
 	m := t.model
+	m.recordToolResultArtifacts(call, result)
 	m.displayCatalog.setResult(call, result)
 	if !t.toolDisplayEnabled() || !t.acceptingLocked() {
 		return
@@ -325,6 +326,7 @@ func (t *gotuiTurnUI) AppendToolResult(call messages.ChatMessageToolCall, result
 		if next.Changes != nil {
 			row.setPresentation(pres)
 		}
+		row.resolveArtifactOrigin(m.artifactOrigins)
 		row.output, row.outputLoading = output, false
 		m.visual.invalidateRecords(nil, []int64{record.id})
 		m.refreshToolDisclosureWithAnchor(record, false)

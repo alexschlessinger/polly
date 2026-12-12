@@ -87,6 +87,7 @@ func (row *toolDisclosureRow) setCall(call messages.ChatMessageToolCall) {
 		row.arguments = call.Arguments
 		row.file = fileSummaryOf(call)
 	}
+	row.recall = recallSummaryOf(call)
 	if call.Name != subagent.ToolName || row.agent != nil {
 		return
 	}

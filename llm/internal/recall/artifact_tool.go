@@ -169,10 +169,14 @@ func (t *ReadArtifactTool) ExecuteOutput(ctx context.Context, raw map[string]any
 		return tools.ToolOutput{
 			Text:  tools.CapPageText(ctx, fmt.Sprintf("Attached %s artifact %s (%s, reference %s, %d bytes).", ref.Kind, ref.ID, ref.Name, ref.ImageToken, ref.Bytes)),
 			Media: []tools.ToolMedia{{Data: data, MIMEType: ref.MIMEType, Name: ref.Name, Reference: ref.ImageToken}},
+			Data:  ref,
 		}, nil
 	}
 	if ref.Kind != artifacts.KindText {
-		return tools.ToolOutput{Text: tools.CapPageText(ctx, fmt.Sprintf("Artifact %s is %s (%s, %d bytes); binary payloads are not inserted into model context.", ref.ID, ref.Kind, ref.MIMEType, ref.Bytes))}, nil
+		return tools.ToolOutput{
+			Text: tools.CapPageText(ctx, fmt.Sprintf("Artifact %s is %s (%s, %d bytes); binary payloads are not inserted into model context.", ref.ID, ref.Kind, ref.MIMEType, ref.Bytes)),
+			Data: ref,
+		}, nil
 	}
 
 	page, err := parsePageReadArgs(raw)
@@ -181,13 +185,13 @@ func (t *ReadArtifactTool) ExecuteOutput(ctx context.Context, raw map[string]any
 	}
 	if page.hasByteOffset {
 		if page.byteOffset >= ref.Bytes {
-			return tools.ToolOutput{Text: fmt.Sprintf("Artifact has no content at or after byte %d.", page.byteOffset)}, nil
+			return tools.ToolOutput{Text: fmt.Sprintf("Artifact has no content at or after byte %d.", page.byteOffset), Data: ref}, nil
 		}
 		text, err := byteWindowArtifactText(ctx, r, ref, page.byteOffset)
-		return tools.ToolOutput{Text: text}, err
+		return tools.ToolOutput{Text: text, Data: ref}, err
 	}
 	text, err := tools.PageLines(ctx, r, "artifact", page.offset, page.limit, page.query)
-	return tools.ToolOutput{Text: tools.CapPageText(ctx, text)}, err
+	return tools.ToolOutput{Text: tools.CapPageText(ctx, text), Data: ref}, err
 }
 
 func (t *ReadArtifactTool) openArtifact(ctx context.Context, id string) (artifacts.Ref, io.ReadCloser, error) {

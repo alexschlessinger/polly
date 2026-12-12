@@ -38,6 +38,7 @@ func (m *replModel) hydrateHistory(history []messages.ChatMessage, contextName s
 	for _, msg := range history {
 		m.rememberArtifactAttachments(msg)
 	}
+	m.recordHistoryArtifacts(history)
 	start, totalTurns, _ := resumedHistoryWindow(history)
 	m.unshownCallIDs = unshownCallIDs(history[:start])
 	if totalTurns == 0 {
@@ -283,6 +284,7 @@ func (h *historyHydrator) assistant(msg messages.ChatMessage) {
 		// live: the tool name plus its argument summary.
 		row := toolDisclosureRow{callID: call.ID, label: turnui.ToolLabel(call), step: h.step}
 		row.setCall(call)
+		row.resolveArtifactOrigin(m.artifactOrigins)
 		if row.agent != nil {
 			row.agent.setLocal("unknown", false)
 		}
@@ -377,6 +379,12 @@ func (h *historyHydrator) tool(msg messages.ChatMessage) {
 			row.agent.background = true
 		}
 	}
+	if ref, ok := readArtifactRefFromResult(msg); ok {
+		if origin, ok := artifactOriginFromRef(ref); ok {
+			h.m.recordArtifactOrigin(ref.ID, origin)
+		}
+	}
+	row.resolveArtifactOrigin(h.m.artifactOrigins)
 	row.hydrateAgentResult(msg)
 	row.setPresentation(turnui.NewToolPresentation(turnui.ToolPresentationInput{Call: messages.ChatMessageToolCall{ID: msg.ToolCallID, DisplayID: msg.DisplayID(), Name: msg.ToolName}, Result: msg, Complete: true}))
 	row.inspectionImages = turnui.InspectionTranscriptImages(msg, h.m.artifactStore)
