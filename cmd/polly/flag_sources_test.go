@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/engine"
 	"os"
 	"path/filepath"
 	"slices"
@@ -14,13 +16,13 @@ import (
 
 // parseEnvTestConfig parses args with the environment left as it is, unlike
 // parseStorageTestConfig, which clears the POLLYTOOL_* variables first.
-func parseEnvTestConfig(t *testing.T, args ...string) (*Config, *cli.Command) {
+func parseEnvTestConfig(t *testing.T, args ...string) (*appconfig.Config, *cli.Command) {
 	t.Helper()
-	var config *Config
+	var config *appconfig.Config
 	var parsed *cli.Command
 	cmd := getCommand()
 	cmd.Action = func(_ context.Context, cmd *cli.Command) error {
-		config, parsed = parseConfig(cmd), cmd
+		config, parsed = appconfig.ParseConfig(cmd), cmd
 		return nil
 	}
 	if err := cmd.Run(context.Background(), append([]string{"polly"}, args...)); err != nil {
@@ -35,7 +37,7 @@ func parseWith(t *testing.T, name string, args ...string) (given, isSet bool, va
 	t.Helper()
 	cmd := getCommand()
 	cmd.Action = func(ctx context.Context, cmd *cli.Command) error {
-		given, isSet, value = flagGiven(cmd, name), cmd.IsSet(name), cmd.String(name)
+		given, isSet, value = appconfig.FlagGiven(cmd, name), cmd.IsSet(name), cmd.String(name)
 		return nil
 	}
 	if err := cmd.Run(context.Background(), append([]string{"polly"}, args...)); err != nil {
@@ -75,14 +77,14 @@ func TestFlagTrackerIsolatesInterleavedParses(t *testing.T) {
 	cfgEnv, cmdEnv := parseEnvTestConfig(t)
 	cfgCLI, cmdCLI := parseEnvTestConfig(t, "--model", "openai/from-arg")
 
-	if cfgEnv.flagTracker == nil || cfgCLI.flagTracker == nil || cfgEnv.flagTracker == cfgCLI.flagTracker {
+	if cfgEnv.FlagTracker == nil || cfgCLI.FlagTracker == nil || cfgEnv.FlagTracker == cfgCLI.FlagTracker {
 		t.Fatal("interleaved parses did not receive distinct per-parse flagTrackers")
 	}
-	if flagGiven(cmdEnv, "model") {
-		t.Fatal("first parse's env default was clobbered into flagGiven=true by second parse")
+	if appconfig.FlagGiven(cmdEnv, "model") {
+		t.Fatal("first parse's env default was clobbered into appconfig.FlagGiven=true by second parse")
 	}
-	if !flagGiven(cmdCLI, "model") {
-		t.Fatal("second parse's CLI argument was not reported as flagGiven=true")
+	if !appconfig.FlagGiven(cmdCLI, "model") {
+		t.Fatal("second parse's CLI argument was not reported as appconfig.FlagGiven=true")
 	}
 }
 
@@ -93,39 +95,39 @@ func TestEffortKeepsItsFormerSpellings(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
-	themeTestUnsetEnv(t, envVarEffort)
-	themeTestUnsetEnv(t, envVarThinking)
+	themeTestUnsetEnv(t, appconfig.EnvVarEffort)
+	themeTestUnsetEnv(t, appconfig.EnvVarThinking)
 	if given, _, value := parseWith(t, "effort", "--thinking", "high"); !given || value != "high" {
 		t.Fatalf("former flag: given=%v value=%q", given, value)
 	}
-	t.Setenv(envVarThinking, "low")
+	t.Setenv(appconfig.EnvVarThinking, "low")
 	given, isSet, value := parseWith(t, "effort")
 	if given || !isSet || value != "low" {
 		t.Fatalf("former variable: given=%v isSet=%v value=%q", given, isSet, value)
 	}
-	t.Setenv(envVarEffort, "xhigh")
+	t.Setenv(appconfig.EnvVarEffort, "xhigh")
 	if _, _, value := parseWith(t, "effort"); value != "xhigh" {
 		t.Fatalf("current variable lost to the former one: %q", value)
 	}
 	// The same pairing in the configuration file, where saving replaces the
 	// former line instead of leaving both.
-	themeTestUnsetEnv(t, envVarEffort)
-	themeTestUnsetEnv(t, envVarThinking)
-	path := filepath.Join(home, userConfigDirName, userConfigFileName)
-	if err := writeUserConfig(path, map[string]string{envVarThinking: "medium"}); err != nil {
+	themeTestUnsetEnv(t, appconfig.EnvVarEffort)
+	themeTestUnsetEnv(t, appconfig.EnvVarThinking)
+	path := filepath.Join(home, appconfig.UserConfigDirName, appconfig.UserConfigFileName)
+	if err := appconfig.WriteUserConfig(path, map[string]string{appconfig.EnvVarThinking: "medium"}); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, value := parseWith(t, "effort"); value != "medium" {
 		t.Fatalf("former configuration line: %q", value)
 	}
-	if err := writeUserConfig(path, map[string]string{envVarEffort: "high", envVarThinking: ""}); err != nil {
+	if err := appconfig.WriteUserConfig(path, map[string]string{appconfig.EnvVarEffort: "high", appconfig.EnvVarThinking: ""}); err != nil {
 		t.Fatal(err)
 	}
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(string(raw), envVarThinking) {
+	if strings.Contains(string(raw), appconfig.EnvVarThinking) {
 		t.Fatalf("former line outlived its replacement:\n%s", raw)
 	}
 	if _, _, value := parseWith(t, "effort"); value != "high" {
@@ -143,19 +145,19 @@ func TestEnvironmentDefaultsDoNotOverrideStoredSession(t *testing.T) {
 	if config.Launch.Model != "openai/from-env" || config.Launch.ThinkingEffort != "high" {
 		t.Fatalf("launch settings ignore the environment: %+v", config.Launch)
 	}
-	store, err := setupSessionStore(config, "stored", false)
+	store, err := engine.SetupSessionStore(config, "stored", false)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = store.Close() })
 	session := testAcquireSession(t, store, "stored")
-	if err := updateMetadata(context.Background(), session, func(md *sessions.Metadata) {
+	if err := engine.UpdateMetadata(context.Background(), session, func(md *sessions.Metadata) {
 		md.Model, md.ThinkingEffort = "anthropic/stored", "off"
 	}); err != nil {
 		t.Fatal(err)
 	}
-	opener := &conversationOpener{config: config, sessionStore: store, cmd: cmd}
-	_, settings, err := opener.prepare(context.Background(), "stored", notifyStderr)
+	opener := &engine.ConversationOpener{Config: config, SessionStore: store, Cmd: cmd}
+	_, settings, err := opener.Prepare(context.Background(), "stored", engine.NotifyStderr)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -163,15 +165,15 @@ func TestEnvironmentDefaultsDoNotOverrideStoredSession(t *testing.T) {
 		t.Fatalf("environment default overrode the stored session: %+v", settings)
 	}
 	md := &sessions.Metadata{Model: "anthropic/stored", ThinkingEffort: "off"}
-	applyFlagSettings(md, &settings, cmd)
+	engine.ApplyFlagSettings(md, &settings, cmd)
 	if md.Model != "anthropic/stored" || md.ThinkingEffort != "off" {
 		t.Fatalf("environment default reached metadata: %+v", md)
 	}
 
 	// The same values on the command line still override and persist.
 	config, cmd = parseEnvTestConfig(t, "--model", "openai/from-arg")
-	opener = &conversationOpener{config: config, sessionStore: store, cmd: cmd}
-	_, settings, err = opener.prepare(context.Background(), "stored", notifyStderr)
+	opener = &engine.ConversationOpener{Config: config, SessionStore: store, Cmd: cmd}
+	_, settings, err = opener.Prepare(context.Background(), "stored", engine.NotifyStderr)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -192,7 +194,7 @@ func openExtraReadDirSession(t *testing.T, args []string, stored []string, name 
 		setup(home)
 	}
 	config, cmd := parseEnvTestConfig(t, args...)
-	store, err := setupSessionStore(config, name, false)
+	store, err := engine.SetupSessionStore(config, name, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -204,7 +206,7 @@ func openExtraReadDirSession(t *testing.T, args []string, stored []string, name 
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := updateMetadata(context.Background(), session, func(md *sessions.Metadata) {
+		if err := engine.UpdateMetadata(context.Background(), session, func(md *sessions.Metadata) {
 			md.ExtraReadDirs = stored
 		}); err != nil {
 			_ = session.Close()
@@ -214,8 +216,8 @@ func openExtraReadDirSession(t *testing.T, args []string, stored []string, name 
 			t.Fatal(err)
 		}
 	}
-	opener := &conversationOpener{config: config, sessionStore: store, cmd: cmd}
-	_, err = opener.open(context.Background(), name, Settings{}, false)
+	opener := &engine.ConversationOpener{Config: config, SessionStore: store, Cmd: cmd}
+	_, err = opener.Open(context.Background(), name, appconfig.Settings{}, false)
 	return store, err
 }
 

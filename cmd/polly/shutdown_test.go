@@ -5,6 +5,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/engine"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/host"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnui"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -24,7 +28,7 @@ func TestSetupSignalHandlingUnwindsInsteadOfExiting(t *testing.T) {
 	const helperEnv = "POLLY_SIGNAL_UNWIND_HELPER"
 	const markerEnv = "POLLY_SIGNAL_UNWIND_MARKER"
 	if os.Getenv(helperEnv) == "1" {
-		ctx, stop := setupSignalHandling(context.Background())
+		ctx, stop := host.SetupSignalHandling(context.Background())
 		defer stop()
 		marker := os.Getenv(markerEnv)
 		defer func() {
@@ -159,8 +163,8 @@ func TestCLISignalExitStatusAndStderr(t *testing.T) {
 
 func TestSplitSignalErrorPreservesCleanupFailures(t *testing.T) {
 	cleanupErr := errors.New("close session failed")
-	code, remaining, ok := splitSignalError(errors.Join(
-		&exitError{code: 1, err: &shutdownSignal{signal: os.Interrupt}},
+	code, remaining, ok := host.SplitSignalError(errors.Join(
+		&turnui.ExitError{Code: 1, Err: &host.ShutdownSignal{Signal: os.Interrupt}},
 		fmt.Errorf("cleanup: %w", cleanupErr),
 	))
 	if !ok || code != 130 {
@@ -169,7 +173,7 @@ func TestSplitSignalErrorPreservesCleanupFailures(t *testing.T) {
 	if !errors.Is(remaining, cleanupErr) {
 		t.Fatalf("remaining error = %v, want cleanup failure", remaining)
 	}
-	var shutdown *shutdownSignal
+	var shutdown *host.ShutdownSignal
 	if errors.As(remaining, &shutdown) {
 		t.Fatalf("remaining error still contains shutdown signal: %v", remaining)
 	}
@@ -179,9 +183,9 @@ func TestTurnPersistencePreservesShutdownSignalCause(t *testing.T) {
 	store := testOpenMemoryStore(t, nil)
 	session := testAcquireSession(t, store, "signal-persistence")
 	ctx, cancel := context.WithCancelCause(context.Background())
-	cancel(&shutdownSignal{signal: os.Interrupt})
+	cancel(&host.ShutdownSignal{Signal: os.Interrupt})
 
-	code, err := executeTurnWithUserMessage(ctx, &Config{}, &conversationState{session: session},
+	code, err := engine.ExecuteTurnWithUserMessage(ctx, &appconfig.Config{}, &engine.ConversationState{Session: session},
 		messages.ChatMessage{Role: messages.MessageRoleUser, Content: "hello"}, nil, nil, nil, false)
 	if code != 1 {
 		t.Fatalf("turn exit code = %d, want hard-error code 1 before process mapping", code)

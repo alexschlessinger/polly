@@ -4,6 +4,10 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/commands"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/engine"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/lineui"
 	"strings"
 	"testing"
 
@@ -12,8 +16,8 @@ import (
 
 func TestLinePlanResumeIsDisplayOnly(t *testing.T) {
 	store := testOpenMemoryStore(t, nil)
-	state := &conversationState{session: testAcquireSession(t, store, "line-plan")}
-	s := state.session.(sessions.PlanSession)
+	state := &engine.ConversationState{Session: testAcquireSession(t, store, "line-plan")}
+	s := state.Session.(sessions.PlanSession)
 	ctx := context.Background()
 	const path = "/private/path/draft.md"
 	if err := s.StartPlan(ctx, path, "test"); err != nil {
@@ -22,8 +26,8 @@ func TestLinePlanResumeIsDisplayOnly(t *testing.T) {
 	run := func(input string) string {
 		t.Helper()
 		var out bytes.Buffer
-		command := newWriterReplCommandContext(&Config{}, state, &out)
-		if err := runREPLLoopWithCommands(ctx, bufio.NewReader(strings.NewReader(input)), &out, command, func(string) error {
+		command := commands.NewWriterReplCommandContext(&appconfig.Config{}, state, &out)
+		if err := lineui.RunREPLLoopWithCommands(ctx, bufio.NewReader(strings.NewReader(input)), &out, command, func(string) error {
 			t.Fatal("merely reopening a plan or asking for todos started a turn")
 			return nil
 		}); err != nil {
@@ -39,7 +43,7 @@ func TestLinePlanResumeIsDisplayOnly(t *testing.T) {
 	if started, err := s.AcceptPlan(ctx, rev, text); err != nil || !started {
 		t.Fatalf("accept plan: started=%v err=%v", started, err)
 	}
-	todos := state.session.(sessions.TodoSession)
+	todos := state.Session.(sessions.TodoSession)
 	if out := run("/todo\n/exit\n"); !strings.Contains(out, "checklist hasn’t been started") {
 		t.Fatal(out)
 	}
@@ -82,16 +86,16 @@ func TestLinePlanResumeIsDisplayOnly(t *testing.T) {
 
 func TestLinePlanProgressUsesStderr(t *testing.T) {
 	var output, status bytes.Buffer
-	ui := newLineTurnUI(&Config{}, nil)
-	ui.interactive = true
-	ui.writer, ui.errWriter = &output, &status
+	ui := newLineTurnUI(&appconfig.Config{}, nil)
+	ui.Interactive = true
+	ui.Writer, ui.ErrWriter = &output, &status
 	items := []sessions.PlanTodo{{Number: 1, State: sessions.TodoActive, Text: "Check results"}}
 	ui.TodoProgress(nil, items)
 	if output.Len() != 0 || !strings.Contains(status.String(), "TODO 0/1 done · Active: Check results") {
 		t.Fatalf("output=%q status=%q", output.String(), status.String())
 	}
 	status.Reset()
-	ui.config.Quiet = true
+	ui.Config.Quiet = true
 	ui.TodoProgress(nil, items)
 	if status.Len() != 0 {
 		t.Fatalf("quiet progress produced %q", status.String())

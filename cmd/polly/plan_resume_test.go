@@ -2,6 +2,9 @@ package main
 
 import (
 	"bytes"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/commands"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/engine"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -25,7 +28,7 @@ func TestResumePlanDefersExecutionRuntime(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			path := testDraft(t)
-			base, err := planWorkspace()
+			base, err := engine.PlanWorkspace()
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -56,37 +59,37 @@ func TestResumePlanDefersExecutionRuntime(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			config := &Config{NoSandbox: true, NoSkills: !tc.skill}
-			opener := &conversationOpener{config: config, sessionStore: store}
-			state, err := opener.open(ctx, session, Settings{}, false)
+			config := &appconfig.Config{NoSandbox: true, NoSkills: !tc.skill}
+			opener := &engine.ConversationOpener{Config: config, SessionStore: store}
+			state, err := opener.Open(ctx, session, appconfig.Settings{}, false)
 			if err != nil {
 				t.Fatalf("draft resume: %v", err)
 			}
 			defer state.Close()
-			if _, ok := state.toolRegistry.Get("bash"); ok || state.skillRuntime != nil || state.swarm != nil {
+			if _, ok := state.ToolRegistry.Get("bash"); ok || state.SkillRuntime != nil || state.Swarm != nil {
 				t.Fatal("draft opened with execution tools, skills, or swarm")
 			}
-			if _, ok := state.toolRegistry.Get("list_dir"); !ok {
+			if _, ok := state.ToolRegistry.Get("list_dir"); !ok {
 				t.Fatal("draft lost its selected native reader")
 			}
-			md, err := state.session.GetMetadata(ctx)
+			md, err := state.Session.GetMetadata(ctx)
 			if err != nil || !slices.Equal(md.ActiveTools, loaders) || !slices.Equal(md.SkillSources, sources) {
 				t.Fatalf("draft erased deferred settings: %+v %v", md, err)
 			}
 
 			var out bytes.Buffer
-			command := newWriterReplCommandContext(config, state, &out)
+			command := commands.NewWriterReplCommandContext(config, state, &out)
 			turns := 0
-			command.startTurn = func(_ string, _ messages.ChatMessage) error {
+			command.StartTurn = func(_ string, _ messages.ChatMessage) error {
 				turns++
-				if _, ok := state.toolRegistry.Get("bash"); !ok || state.resumeExecution != nil || state.swarm == nil {
+				if _, ok := state.ToolRegistry.Get("bash"); !ok || state.ResumeExecution != nil || state.Swarm == nil {
 					t.Fatal("implementation started before the execution runtime was restored")
 				}
 				return nil
 			}
 			dispatch := func(input string) {
 				t.Helper()
-				if handled, _, err := defaultReplCommands.dispatch(input, command); !handled || err != nil {
+				if handled, _, err := commands.DefaultReplCommands.Dispatch(input, command); !handled || err != nil {
 					t.Fatalf("%s: handled=%v err=%v", input, handled, err)
 				}
 			}
@@ -101,7 +104,7 @@ func TestResumePlanDefersExecutionRuntime(t *testing.T) {
 			} else {
 				dispatch("/plan exit")
 			}
-			p, err := currentPlan(ctx, state)
+			p, err := engine.CurrentPlan(ctx, state)
 			if err != nil || p == nil || p.Mode != want {
 				t.Fatalf("explicit transition was not persisted: %+v %v", p, err)
 			}
@@ -110,7 +113,7 @@ func TestResumePlanDefersExecutionRuntime(t *testing.T) {
 					t.Fatalf("failed startup: turns=%d notice=%q", turns, out.String())
 				}
 				msg := messages.ChatMessage{Role: messages.MessageRoleUser, Content: "Proceed"}
-				if _, err := executeTurnWithUserMessage(ctx, config, state, msg, nil, nil, nil, false); err == nil || !strings.Contains(err.Error(), "execution tools are unavailable") {
+				if _, err := engine.ExecuteTurnWithUserMessage(ctx, config, state, msg, nil, nil, nil, false); err == nil || !strings.Contains(err.Error(), "execution tools are unavailable") {
 					t.Fatalf("prompt was not refused after failed startup: %v", err)
 				}
 			} else if turns != 1 {
