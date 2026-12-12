@@ -522,3 +522,39 @@ func TestReadArtifactCapCutPreservesRuneBoundary(t *testing.T) {
 		t.Fatalf("continuation page does not start with the split rune: %q", body[:min(40, len(body))])
 	}
 }
+
+func TestReadArtifactToolReturnsRefMetadata(t *testing.T) {
+	store := newTestArtifactStore()
+	textRef := putTestArtifact(t, store, artifacts.Blob{
+		Kind: artifacts.KindText, MIMEType: "text/plain", Name: "results.json", Data: []byte("one\ntwo\n"),
+	})
+	imgRef := putTestArtifact(t, store, artifacts.Blob{
+		Kind: artifacts.KindImage, MIMEType: "image/png", Name: "shot.png", ImageToken: "[image #1]", Data: []byte("png"),
+	})
+	tool := testReadArtifactTool(store, textRef, imgRef)
+
+	for _, tc := range []struct {
+		name string
+		args map[string]any
+		want artifacts.Ref
+	}{
+		{"text lines", map[string]any{"id": textRef.ID}, textRef},
+		{"text byte window", map[string]any{"id": textRef.ID, "byte_offset": 0}, textRef},
+		{"text past eof", map[string]any{"id": textRef.ID, "byte_offset": 999}, textRef},
+		{"image media", map[string]any{"id": imgRef.ID}, imgRef},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out, err := tool.ExecuteOutput(context.Background(), tc.args)
+			if err != nil {
+				t.Fatalf("ExecuteOutput error = %v", err)
+			}
+			got, ok := out.Data.(artifacts.Ref)
+			if !ok {
+				t.Fatalf("output.Data = %T (%#v), want artifacts.Ref", out.Data, out.Data)
+			}
+			if got != tc.want {
+				t.Fatalf("output.Data = %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+}

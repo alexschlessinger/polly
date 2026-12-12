@@ -175,6 +175,7 @@ func childDisplayCopy(src *replModel) *replModel {
 	// Keep their numbering without retaining unsubmitted local attachments.
 	m.attachmentSeq = src.attachmentSeq
 	m.ambiguousAttachments = maps.Clone(src.ambiguousAttachments)
+	m.artifactOrigins = maps.Clone(src.artifactOrigins)
 	for id, attachment := range src.attachments {
 		if attachment.Artifact == nil {
 			continue

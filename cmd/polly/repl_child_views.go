@@ -234,6 +234,9 @@ func mergeChildAttachments(m, next *replModel) {
 		}
 	}
 	m.attachmentSeq = max(m.attachmentSeq, next.attachmentSeq)
+	for id, origin := range next.artifactOrigins {
+		m.recordArtifactOrigin(id, origin)
+	}
 }
 
 func (r *managedREPL) admitChildDisplay(view *cachedChildView) {

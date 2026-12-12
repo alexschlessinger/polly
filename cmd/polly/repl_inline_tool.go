@@ -181,6 +181,8 @@ func (row toolDisclosureRow) inlineLineLayout(width int, root string, right stri
 		name, subject = "$", row.bash.Fit(width)
 	} else if row.file != nil {
 		subject, detail = relativeToolPath(row.file.path, root), row.file.detail
+	} else if row.recall != nil {
+		subject, detail = row.recall.inlineSubjectDetail()
 	}
 	label := strings.TrimSpace(name+" "+subject) + detail
 	// Output counts are the first thing to go. Failure/denial information and
@@ -225,18 +227,24 @@ func (row toolDisclosureRow) inlineLineLayout(width int, root string, right stri
 	if budget <= nameWidth+1 {
 		return finish(d.render(rw.Truncate(label, budget, "…")))
 	}
-	available := budget - nameWidth - 1
-	if rw.StringWidth(detail) >= available {
-		detail = rw.Truncate(detail, max(0, available/2), "…")
-	}
-	available -= rw.StringWidth(detail)
-	switch {
-	case row.bash != nil:
-		subject = row.bash.Fit(available)
-	case row.file != nil:
-		subject = fitToolPath(subject, available)
-	default:
-		subject = rw.Truncate(turnfmt.BashSummaryLine(subject), available, "…")
+	if subject == "" {
+		if detail != "" {
+			detail = rw.Truncate(detail, max(0, budget-nameWidth), "…")
+		}
+	} else {
+		available := budget - nameWidth - 1
+		if rw.StringWidth(detail) >= available {
+			detail = rw.Truncate(detail, max(0, available/2), "…")
+		}
+		available -= rw.StringWidth(detail)
+		switch {
+		case row.bash != nil:
+			subject = row.bash.Fit(available)
+		case row.file != nil:
+			subject = fitToolPath(subject, available)
+		default:
+			subject = rw.Truncate(turnfmt.BashSummaryLine(subject), available, "…")
+		}
 	}
 	line := "  " + style.Styled(d.glyph, d.tone, d.modifier) + " " + styledToolText(name)
 	if subject != "" {

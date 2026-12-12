@@ -139,6 +139,7 @@ type replTranscriptState struct {
 	imageToolDisclosureIDs map[int64]struct{}
 	lastImageRefresh       time.Time
 	artifactStore          artifacts.Store
+	artifactOrigins        map[string]artifactOrigin
 
 	visual transcriptVisualCache
 
@@ -549,6 +550,7 @@ type toolDisclosureRow struct {
 	testCommand      bool   // conservative classification of the original, unfitted command
 	imageSource      string // original view_image source, before an inspection receipt exists
 	file             *inlineFileSummary
+	recall           *inlineRecallSummary
 	inspectionImages []style.Image
 	settled          bool
 	output           *inlineToolOutput

@@ -90,6 +90,7 @@ func (m *replModel) appendSettledToolRow(call messages.ChatMessageToolCall) (*to
 	})
 	row := &record.rows[len(record.rows)-1]
 	row.setCall(call)
+	row.resolveArtifactOrigin(m.artifactOrigins)
 	row.sectionKey = m.displayCatalog.ensureTool(call).key
 	return record, row
 }
@@ -99,6 +100,7 @@ func (m *replModel) appendToolCallStart(call messages.ChatMessageToolCall) *tool
 	row := &record.rows[len(record.rows)-1]
 	row.sectionKey = m.displayCatalog.startTool(call)
 	row.setCall(call)
+	row.resolveArtifactOrigin(m.artifactOrigins)
 	if row.isAgent() {
 		// Agent-only batches leave the canonical Tools text unchanged. Their
 		// count and expanded rows still need a fresh layout before launch ends.
@@ -399,13 +401,21 @@ func compactToolName(name string) string {
 		return "edit"
 	case "list_dir":
 		return "list"
+	case "read_artifact":
+		return "read artifact"
+	case "restore_artifact":
+		return "restore"
+	case "read_transcript":
+		return "read transcript"
+	case "list_artifacts":
+		return "list artifacts"
 	}
 	return name
 }
 
 func fileSummaryOf(call messages.ChatMessageToolCall) *inlineFileSummary {
 	switch call.Name {
-	case "read_file", "write_file", "edit_file", "list_dir", "read", "write", "edit":
+	case "read_file", "write_file", "edit_file", "list_dir", "restore_artifact", "read", "write", "edit":
 	default:
 		return nil
 	}

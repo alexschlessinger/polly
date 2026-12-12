@@ -143,6 +143,7 @@ func (m *replModel) restoreQueuedImagesAfterReset(ctx context.Context, queue []q
 	m.queue = queue
 	m.attachments = make(map[int]composerAttachment)
 	m.ambiguousAttachments = make(map[int]bool)
+	m.artifactOrigins = nil
 	// attachmentSeq stays monotonic across the reset: input-recall history and
 	// unsubmitted drafts survive it carrying old tokens, and reusing a number
 	// would silently rebind such a token to a different file. A cleared token

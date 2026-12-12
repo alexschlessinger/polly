@@ -50,6 +50,7 @@ func prepareLiveDisplay(saved *replModel, tail []messages.ChatMessage) *replMode
 	m.restoredDraft, m.restoredPersistence = nil, nil
 	m.ed.SetText("")
 	m.clearTurnDock()
+	m.recordHistoryArtifacts(tail)
 	for _, msg := range tail {
 		m.rememberArtifactAttachments(msg)
 		h.replay(msg)
@@ -182,6 +183,7 @@ func (m *replModel) adoptLiveTools(live []swarm.LiveToolActivity) {
 				step: step, batchStart: len(record.rows) == 0, runtimeOnly: true,
 			}
 			row.setCall(call)
+			row.resolveArtifactOrigin(m.artifactOrigins)
 			row.sectionKey = displayToolKey(call, ordinal)
 			record.rows = append(record.rows, row)
 			index = len(record.rows) - 1

@@ -60,6 +60,9 @@ func (m *replModel) rememberArtifactAttachments(msg messages.ChatMessage) {
 	if m.ambiguousAttachments == nil {
 		m.ambiguousAttachments = make(map[int]bool)
 	}
+	if msg.Role != messages.MessageRoleTool {
+		m.recordMessageArtifacts(msg)
+	}
 	for _, part := range msg.Parts {
 		var imageRef *artifacts.Ref
 		if part.Artifact != nil && part.Artifact.Kind == artifacts.KindImage {
