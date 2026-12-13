@@ -358,7 +358,7 @@ func TestAgentCompactWithdrawsOversizeAndNonShrinkingSummaries(t *testing.T) {
 			defer agent.Close()
 			req := &CompletionRequest{Model: "main/model", Messages: messages.User(strings.Repeat("history ", 100)), MaxContextTokens: tc.budget, MaxTokens: 128, Capabilities: tc.caps}
 			if tc.learned > 0 {
-				agent.limits = map[ModelTarget]contextLimit{routeOf(req): {budget: tc.learned}}
+				agent.limits.merge(routeOf(req), contextLimit{budget: tc.learned})
 			}
 			response, err := agent.Compact(context.Background(), req, &AgentCallbacks{
 				OnRequestProjection: func(int, ProjectionStats) { t.Fatal("withdrawn summary reported an accepted projection") },

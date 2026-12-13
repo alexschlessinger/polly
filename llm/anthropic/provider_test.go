@@ -342,7 +342,7 @@ func TestToolChoiceWithThinking(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			params := client.BuildRequest(&contract.CompletionRequest{
-				Model:          "claude-haiku-4-5",
+				Model:          "claude-sonnet-4-0",
 				MaxTokens:      1024,
 				ResponseSchema: responseSchema,
 				ThinkingEffort: tc.effort,
@@ -524,6 +524,17 @@ func TestMaxTokensZeroUsesDefault(t *testing.T) {
 	explicit := client.BuildRequest(&contract.CompletionRequest{Model: "claude-sonnet-4-5", Messages: messages.User("hi"), MaxTokens: 4096})
 	if explicit.MaxTokens != 4096 {
 		t.Fatalf("explicit max_tokens = %d, want 4096", explicit.MaxTokens)
+	}
+
+	out64k := 64000
+	fromCatalog := client.BuildRequest(&contract.CompletionRequest{
+		Model:        "claude-sonnet-4-5",
+		Messages:     messages.User("hi"),
+		MaxTokens:    0,
+		Capabilities: &contract.ModelCapabilities{OutputTokens: &out64k},
+	})
+	if fromCatalog.MaxTokens != 64000 {
+		t.Fatalf("catalog max_tokens = %d, want 64000", fromCatalog.MaxTokens)
 	}
 }
 

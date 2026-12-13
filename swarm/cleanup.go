@@ -482,10 +482,34 @@ func (r *Runtime) finishRelease(contexts []*ExecutionContext, trees map[string]s
 		}
 	}
 	unlockCheckouts()
+	if len(removed) > 0 && dirErr == nil {
+		// The records are gone, so nothing can re-run these releases: the
+		// names their scratches kept out of reuse are free again.
+		gone := make(map[string]bool, len(removed))
+		for _, id := range removed {
+			gone[id] = true
+		}
+		for _, c := range contexts {
+			if gone[c.ID] {
+				dropRetiredScratch(dir, roSuffix, c)
+			}
+		}
+	}
 	for _, id := range wake {
 		r.wake(id)
 	}
 	return removed, errors.Join(errs...)
+}
+
+// dropRetiredScratch frees the name of a live or read-only scratch whose
+// release retired it, once c's record is gone. A failure leaves the ownership
+// record for startup pruning, which frees every name no record references.
+func dropRetiredScratch(dir, suffix string, c *ExecutionContext) {
+	logical, ok := strings.CutSuffix(filepath.Base(c.Scratch), suffix)
+	if c.Scratch == "" || !ok || !isCanonicalLiveScratch(logical) && !isCanonicalROScratch(logical) {
+		return
+	}
+	_ = scratch.ReleaseOwned(c.Scratch, filepath.Join(dir, logical))
 }
 
 func (r *Runtime) isSharedCheckoutContext(roSuffix string, c *ExecutionContext) bool {
@@ -506,7 +530,8 @@ func (r *Runtime) releaseReadOnlyScratch(dir, roSuffix string, c *ExecutionConte
 	if logical == "" {
 		return fmt.Errorf("not a runtime-owned read-only scratch: %s", c.Scratch)
 	}
-	return scratch.ReleaseOwned(c.Scratch, filepath.Join(dir, logical))
+	// Retired, not released: c's record keeps the name until pruning.
+	return scratch.RetireOwned(c.Scratch, filepath.Join(dir, logical))
 }
 
 func (r *Runtime) removeContextFiles(ctx context.Context, c *ExecutionContext, tree string) error {
@@ -543,10 +568,15 @@ func (r *Runtime) removeContextFiles(ctx context.Context, c *ExecutionContext, t
 	if strings.HasSuffix(name, suffix) {
 		logical := strings.TrimSuffix(name, suffix)
 		if isCanonicalLiveScratch(logical) {
-			if prefix := strings.TrimPrefix(logical, "live-"); isScratchIDPrefix(prefix) && !strings.HasPrefix(c.ID, prefix) {
-				return fmt.Errorf("live scratch %s belongs to another context than %s", c.Scratch, c.ID)
+			owner := filepath.Join(dir, logical)
+			if prefix := strings.TrimPrefix(logical, "live-"); isScratchIDPrefix(prefix) {
+				if !strings.HasPrefix(c.ID, prefix) {
+					return fmt.Errorf("live scratch %s belongs to another context than %s", c.Scratch, c.ID)
+				}
+				// Retired, not released: c's record keeps the name until pruning.
+				return scratch.RetireOwned(c.Scratch, owner)
 			}
-			return scratch.ReleaseOwned(c.Scratch, filepath.Join(dir, logical))
+			return scratch.ReleaseOwned(c.Scratch, owner)
 		}
 	}
 	// Before the separate root, live scratches were immediate children of

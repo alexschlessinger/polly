@@ -5,6 +5,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/commands"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/engine"
 	"io"
 	"os"
 	"strings"
@@ -18,24 +21,24 @@ import (
 
 type testPlanTurnUI struct {
 	collectingTurnUI
-	askAnswers []askAnswer
-	askReqs    []askRequest
-	actions    []planAction
+	askAnswers []engine.AskAnswer
+	askReqs    []engine.AskRequest
+	actions    []engine.PlanAction
 	lastPath   string
 	lastText   string
 }
 
-func (u *testPlanTurnUI) AskUser(_ context.Context, req askRequest) askAnswer {
+func (u *testPlanTurnUI) AskUser(_ context.Context, req engine.AskRequest) engine.AskAnswer {
 	u.askReqs = append(u.askReqs, req)
 	if len(u.askAnswers) == 0 {
-		return askAnswer{Outcome: askOutcomeDismissed}
+		return engine.AskAnswer{Outcome: engine.AskOutcomeDismissed}
 	}
 	ans := u.askAnswers[0]
 	u.askAnswers = u.askAnswers[1:]
 	return ans
 }
 
-func (u *testPlanTurnUI) HandlePlanAction(action planAction, path, text string) {
+func (u *testPlanTurnUI) HandlePlanAction(action engine.PlanAction, path, text string) {
 	u.actions = append(u.actions, action)
 	u.lastPath, u.lastText = path, text
 }
@@ -64,12 +67,12 @@ func TestPlanDraftProposeAndImplementAcrossAgentTurns(t *testing.T) {
 		case 2:
 			return messages.ChatMessage{Role: messages.MessageRoleAssistant, StopReason: messages.StopReasonToolUse, ToolCalls: []messages.ChatMessageToolCall{
 				{ID: "inspect-dir", Name: "list_dir", Arguments: `{"path":".","limit":1}`},
-				{ID: "inspect-plan", Name: planToolRead, Arguments: `{}`},
+				{ID: "inspect-plan", Name: engine.PlanToolRead, Arguments: `{}`},
 			}}, nil
 		case 3:
-			return call(planToolWrite, map[string]string{"text": draft})
+			return call(engine.PlanToolWrite, map[string]string{"text": draft})
 		case 4:
-			return call(planToolPropose, map[string]any{})
+			return call(engine.PlanToolPropose, map[string]any{})
 		case 6:
 			return call("update_todos", map[string]any{"operation": "add", "text": "Rank exact matches"})
 		case 7:
@@ -90,19 +93,19 @@ func TestPlanDraftProposeAndImplementAcrossAgentTurns(t *testing.T) {
 	s := sess.(sessions.PlanSession)
 	agent := llm.NewAgent(model, reg, llm.AgentConfig{MaxIterations: 12, ArtifactStore: sess.ArtifactStore()})
 	defer agent.Close()
-	state := &conversationState{session: sess, sessionStore: store, artifactStore: sess.ArtifactStore(), agent: agent, toolRegistry: reg, settings: Settings{Model: "test/model", MaxIterations: 12, MaxTokens: 512, SystemPrompt: "Test"}}
+	state := &engine.ConversationState{Session: sess, SessionStore: store, ArtifactStore: sess.ArtifactStore(), Agent: agent, ToolRegistry: reg, Settings: appconfig.Settings{Model: "test/model", MaxIterations: 12, MaxTokens: 512, SystemPrompt: "Test"}}
 	var out bytes.Buffer
-	cfg := &Config{}
-	command := newWriterReplCommandContext(cfg, state, &out)
-	command.startTurn = func(_ string, msg messages.ChatMessage) error {
+	cfg := &appconfig.Config{}
+	command := commands.NewWriterReplCommandContext(cfg, state, &out)
+	command.StartTurn = func(_ string, msg messages.ChatMessage) error {
 		ui := newLineTurnUI(cfg, nil)
-		ui.writer, ui.errWriter, ui.interactive = io.Discard, &out, true
-		_, err := executeTurnWithUserMessage(ctx, cfg, state, msg, nil, nil, ui, false)
+		ui.Writer, ui.ErrWriter, ui.Interactive = io.Discard, &out, true
+		_, err := engine.ExecuteTurnWithUserMessage(ctx, cfg, state, msg, nil, nil, ui, false)
 		return err
 	}
 	run := func(line string) {
 		t.Helper()
-		handled, quit, err := defaultReplCommands.dispatch(line, command)
+		handled, quit, err := commands.DefaultReplCommands.Dispatch(line, command)
 		if !handled || quit || err != nil {
 			t.Fatalf("%q: handled=%v quit=%v err=%v notices=%q", line, handled, quit, err, out.String())
 		}
@@ -112,7 +115,7 @@ func TestPlanDraftProposeAndImplementAcrossAgentTurns(t *testing.T) {
 	if err != nil || p == nil || !p.Active {
 		t.Fatalf("no active plan: %+v err=%v notices=%q", p, err, out.String())
 	}
-	if err := command.startTurn("", messages.ChatMessage{Role: messages.MessageRoleUser, Content: "Plan this change"}); err != nil {
+	if err := command.StartTurn("", messages.ChatMessage{Role: messages.MessageRoleUser, Content: "Plan this change"}); err != nil {
 		t.Fatal(err)
 	}
 	if text, err := os.ReadFile(p.Path); err != nil || string(text) != draft || writes != 0 || phase != 5 {
@@ -146,19 +149,19 @@ func TestProposePlanTUIDialogOutcomes(t *testing.T) {
 		}
 		switch step {
 		case 1:
-			return call(planToolWrite, map[string]string{"text": "# Initial Plan\n\nDo step one.\n"})
+			return call(engine.PlanToolWrite, map[string]string{"text": "# Initial Plan\n\nDo step one.\n"})
 		case 2:
-			return call(planToolPropose, map[string]any{})
+			return call(engine.PlanToolPropose, map[string]any{})
 		case 3:
 			// After "Grill me", update and re-propose.
-			return call(planToolWrite, map[string]string{"text": "# Grilled Plan\n\nClarified details.\n"})
+			return call(engine.PlanToolWrite, map[string]string{"text": "# Grilled Plan\n\nClarified details.\n"})
 		case 4:
-			return call(planToolPropose, map[string]any{})
+			return call(engine.PlanToolPropose, map[string]any{})
 		case 5:
 			// After "Revise", update and re-propose.
-			return call(planToolWrite, map[string]string{"text": "# Final Plan\n\nIncluded revision.\n"})
+			return call(engine.PlanToolWrite, map[string]string{"text": "# Final Plan\n\nIncluded revision.\n"})
 		case 6:
-			return call(planToolPropose, map[string]any{})
+			return call(engine.PlanToolPropose, map[string]any{})
 		default:
 			return messages.ChatMessage{Role: messages.MessageRoleAssistant, StopReason: messages.StopReasonEndTurn, Content: "Approved."}, nil
 		}
@@ -169,7 +172,7 @@ func TestProposePlanTUIDialogOutcomes(t *testing.T) {
 	store := testOpenMemoryStore(t, nil)
 	sess := testAcquireSession(t, store, "plan-propose")
 	ps := sess.(sessions.PlanSession)
-	path, err := newPlanPath(generateContextName)
+	path, err := engine.NewPlanPath(engine.GenerateContextName)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -178,23 +181,23 @@ func TestProposePlanTUIDialogOutcomes(t *testing.T) {
 	}
 	agent := llm.NewAgent(model, reg, llm.AgentConfig{MaxIterations: 10, ArtifactStore: sess.ArtifactStore()})
 	defer agent.Close()
-	state := &conversationState{session: sess, sessionStore: store, artifactStore: sess.ArtifactStore(), agent: agent, toolRegistry: reg, settings: Settings{Model: "test/model", MaxIterations: 10, MaxTokens: 512}}
+	state := &engine.ConversationState{Session: sess, SessionStore: store, ArtifactStore: sess.ArtifactStore(), Agent: agent, ToolRegistry: reg, Settings: appconfig.Settings{Model: "test/model", MaxIterations: 10, MaxTokens: 512}}
 
 	ui := &testPlanTurnUI{
-		askAnswers: []askAnswer{
-			{Outcome: askOutcomeAnswered, Index: 1, Choice: planOptionGrill},
-			{Outcome: askOutcomeAnswered, Index: 4, Choice: "Revise…", Text: "Add rollback section"},
-			{Outcome: askOutcomeAnswered, Index: 0, Choice: planOptionImplement},
+		askAnswers: []engine.AskAnswer{
+			{Outcome: engine.AskOutcomeAnswered, Index: 1, Choice: engine.PlanOptionGrill},
+			{Outcome: engine.AskOutcomeAnswered, Index: 4, Choice: "Revise…", Text: "Add rollback section"},
+			{Outcome: engine.AskOutcomeAnswered, Index: 0, Choice: engine.PlanOptionImplement},
 		},
 	}
-	code, err := executeTurnWithUserMessage(ctx, &Config{}, state, messages.ChatMessage{Role: messages.MessageRoleUser, Content: "Plan it"}, nil, nil, ui, false)
+	code, err := engine.ExecuteTurnWithUserMessage(ctx, &appconfig.Config{}, state, messages.ChatMessage{Role: messages.MessageRoleUser, Content: "Plan it"}, nil, nil, ui, false)
 	if code != 0 || err != nil {
 		t.Fatalf("turn failed: code=%d err=%v", code, err)
 	}
 	if len(ui.askReqs) != 3 {
 		t.Fatalf("propose_plan opened %d dialogs, want 3", len(ui.askReqs))
 	}
-	if len(ui.actions) != 1 || ui.actions[0] != planActionImplement || !strings.Contains(ui.lastText, "Final Plan") {
+	if len(ui.actions) != 1 || ui.actions[0] != engine.PlanActionImplement || !strings.Contains(ui.lastText, "Final Plan") {
 		t.Fatalf("actions=%v lastText=%q", ui.actions, ui.lastText)
 	}
 	p, err := ps.GetPlan(ctx)

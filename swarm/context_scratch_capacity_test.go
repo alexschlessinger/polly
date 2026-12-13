@@ -145,10 +145,14 @@ func TestLiveScratchCleanupRequiresCanonicalRuntimeSlot(t *testing.T) {
 				if err != nil {
 					t.Fatalf("valid canonical slot refused: %v", err)
 				}
-				for _, path := range []string{owned, owned + ".owner"} {
-					if _, err := os.Lstat(path); !os.IsNotExist(err) {
-						t.Fatalf("release kept %s: %v", path, err)
-					}
+				if _, err := os.Lstat(owned); !os.IsNotExist(err) {
+					t.Fatalf("release kept %s: %v", owned, err)
+				}
+				// An ID-prefix name is retired: its record keeps the name until
+				// the context's own record is gone. A legacy index goes outright.
+				_, err := os.Lstat(owned + ".owner")
+				if retired := isScratchIDPrefix(strings.TrimPrefix(tc.slot, "live-")); retired != (err == nil) {
+					t.Fatalf("ownership record after release: retired=%v, %v", retired, err)
 				}
 				return
 			}
@@ -172,11 +176,11 @@ func TestLiveScratchCapCountsFormerRoots(t *testing.T) {
 	t.Setenv("TMPDIR", temp)
 	t.Setenv(scratch.RootEnv, scratch.RootUnder(temp)) // one of the private roots
 	r := &Runtime{config: Config{Directory: t.TempDir(), MaxWorktrees: 1}}
-	if _, err := r.liveScratch(t.TempDir(), ids.New(), nil); err != nil {
+	if _, err := r.liveScratch(t.TempDir(), ids.New()); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv(scratch.RootEnv, filepath.Join(t.TempDir(), "relocated"))
-	if _, err := r.liveScratch(t.TempDir(), ids.New(), nil); err == nil || !strings.Contains(err.Error(), "capacity") {
+	if _, err := r.liveScratch(t.TempDir(), ids.New()); err == nil || !strings.Contains(err.Error(), "capacity") {
 		t.Fatalf("relocated root ignored the former root's scratch: %v", err)
 	}
 }
@@ -188,10 +192,10 @@ func TestLiveScratchTakesALongerPrefixWhenOneIsHeld(t *testing.T) {
 	r := &Runtime{config: Config{Directory: t.TempDir()}}
 	first := ids.New()
 	second := first[:8] + ids.New()[8:]
-	if _, err := r.liveScratch(t.TempDir(), first, nil); err != nil {
+	if _, err := r.liveScratch(t.TempDir(), first); err != nil {
 		t.Fatal(err)
 	}
-	held, err := r.liveScratch(t.TempDir(), second, nil)
+	held, err := r.liveScratch(t.TempDir(), second)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -206,58 +210,62 @@ func TestLiveScratchTakesALongerPrefixWhenOneIsHeld(t *testing.T) {
 	}
 }
 
-// A released scratch's name stays with its record: a later context whose ID
-// shares the prefix never takes a name a record still points at, so re-running
-// that record's release cannot reach the newcomer's scratch.
-func TestContextScratchNeverTakesANameARecordReferences(t *testing.T) {
+// A released scratch's name stays out of reuse while a record may still name
+// it: release retires the directory but keeps its ownership record, so a later
+// context sharing the ID prefix takes a longer one, and re-running the old
+// record's release cannot reach the newcomer's scratch. Pruning a name no
+// record references frees it again.
+func TestReleasedScratchNameIsNotReusedWhileReferenced(t *testing.T) {
 	t.Setenv(scratch.RootEnv, filepath.Join(t.TempDir(), "root"))
 	r := &Runtime{config: Config{Directory: t.TempDir()}}
-	for kind, reserve := range map[string]func(root, id string, referenced map[string]bool) (string, error){
-		"live-": r.liveScratch,
-		"ro-":   r.readOnlyCheckoutScratch,
-	} {
-		first := ids.New()
-		second := first[:8] + ids.New()[8:]
-		released, err := reserve(t.TempDir(), first, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := scratch.Release(released); err != nil {
-			t.Fatal(err)
-		}
-		got, err := reserve(t.TempDir(), second, map[string]bool{filepath.Base(released): true})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !strings.HasPrefix(filepath.Base(got), kind+second[:16]+"-") {
-			t.Fatalf("%s scratch = %s, want the 16-hex prefix of %s past the referenced %s", kind, got, second, released)
-		}
+	dir, err := r.runtimeDirectory()
+	if err != nil {
+		t.Fatal(err)
 	}
-}
-
-// Preparing a context reads every record's scratch as referenced.
-func TestReferencedScratchesNamesEveryRecord(t *testing.T) {
-	t.Setenv(scratch.RootEnv, filepath.Join(t.TempDir(), "root"))
-	r := scratchRuntime(t, doneModel(), false)
-	suspendAutoRelease(t, r)
 	ctx := context.Background()
-	if _, err := r.Agent(ctx, "", AgentRequest{Label: "first", Task: "inspect", ReadOnly: true, Tools: []string{}}); err != nil {
-		t.Fatal(err)
-	}
-	s, err := r.State(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(s.Contexts) == 0 {
-		t.Fatal("no context prepared")
-	}
-	referenced, err := r.referencedScratches(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, c := range s.Contexts {
-		if c.Scratch == "" || !referenced[filepath.Base(c.Scratch)] {
-			t.Fatalf("context %s scratch %q not referenced in %v", c.ID, c.Scratch, referenced)
+	for _, tc := range []struct {
+		kind    string
+		reserve func(root, id string) (string, error)
+		release func(c *ExecutionContext) error
+	}{
+		{"live-", r.liveScratch, func(c *ExecutionContext) error { return r.removeContextFiles(ctx, c, "") }},
+		{"ro-", r.readOnlyCheckoutScratch, func(c *ExecutionContext) error {
+			return r.releaseReadOnlyScratch(dir, runtimeScratchSuffix(dir), c)
+		}},
+	} {
+		first := &ExecutionContext{ID: ids.New()}
+		if first.Scratch, err = tc.reserve(t.TempDir(), first.ID); err != nil {
+			t.Fatal(err)
+		}
+		for range 2 { // a re-run release is a no-op
+			if err := tc.release(first); err != nil {
+				t.Fatalf("%s release: %v", tc.kind, err)
+			}
+		}
+		if _, err := os.Lstat(first.Scratch); !os.IsNotExist(err) {
+			t.Fatalf("%s release kept the directory: %v", tc.kind, err)
+		}
+		second := &ExecutionContext{ID: first.ID[:8] + ids.New()[8:]}
+		if second.Scratch, err = tc.reserve(t.TempDir(), second.ID); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.HasPrefix(filepath.Base(second.Scratch), tc.kind+second.ID[:16]+"-") {
+			t.Fatalf("%s scratch = %s, want the 16-hex prefix of %s past the released %s", tc.kind, second.Scratch, second.ID, first.Scratch)
+		}
+		if err := tc.release(first); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Stat(second.Scratch); err != nil {
+			t.Fatalf("%s re-run release reached a sibling's scratch: %v", tc.kind, err)
+		}
+		// Once no record names it, startup pruning frees the name.
+		r.pruneLiveScratch(map[string]bool{second.Scratch: true})
+		third, err := tc.reserve(t.TempDir(), first.ID[:8]+ids.New()[8:])
+		if err != nil {
+			t.Fatal(err)
+		}
+		if filepath.Base(third) != filepath.Base(first.Scratch) {
+			t.Fatalf("%s pruned name not reused: got %s, want %s", tc.kind, third, first.Scratch)
 		}
 	}
 }

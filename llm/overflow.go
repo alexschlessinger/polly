@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 )
 
 // ContextOverflowError is a provider's refusal of a request too long for the
@@ -122,11 +123,50 @@ func routeOf(req *CompletionRequest) ModelTarget {
 	return route
 }
 
+// routeLimits stores learned context limits per route across turns and agents.
+type routeLimits struct {
+	mu     sync.Mutex
+	limits map[ModelTarget]contextLimit
+}
+
+func (l *routeLimits) get(route ModelTarget) contextLimit {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.limits[route]
+}
+
+func (l *routeLimits) merge(route ModelTarget, learned contextLimit) contextLimit {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	known := l.limits[route]
+	if known.budget == 0 || learned.budget < known.budget {
+		known.budget = learned.budget
+	}
+	if learned.output > 0 && (known.output == 0 || learned.output < known.output) {
+		known.output = learned.output
+	}
+	if l.limits == nil {
+		l.limits = map[ModelTarget]contextLimit{}
+	}
+	l.limits[route] = known
+	return known
+}
+
+func (a *Agent) routeLimitStore() *routeLimits {
+	if r := a.router(); r != nil {
+		if s := r.routeLimits(); s != nil {
+			return s
+		}
+	}
+	if a.sharedLimits != nil {
+		return a.sharedLimits
+	}
+	return &a.limits
+}
+
 // limit is what the agent has learned route's requests must keep within.
 func (a *Agent) limit(route ModelTarget) contextLimit {
-	a.limitsMu.Lock()
-	defer a.limitsMu.Unlock()
-	return a.limits[route]
+	return a.routeLimitStore().get(route)
 }
 
 // learnOverflow keeps what a provider's rejection of req showed, for every
@@ -151,21 +191,7 @@ func (r *agentRun) learnOverflow(overflow *ContextOverflowError, req *Completion
 			learned.output = output
 		}
 	}
-	a := r.agent
-	a.limitsMu.Lock()
-	defer a.limitsMu.Unlock()
-	route := routeOf(req)
-	known := a.limits[route]
-	if known.budget == 0 || learned.budget < known.budget {
-		known.budget = learned.budget
-	}
-	if learned.output > 0 && (known.output == 0 || learned.output < known.output) {
-		known.output = learned.output
-	}
-	if a.limits == nil {
-		a.limits = map[ModelTarget]contextLimit{}
-	}
-	a.limits[route] = known
+	known := r.agent.routeLimitStore().merge(routeOf(req), learned)
 	if learned.output > 0 && r.rejected <= known.budget {
 		return known.output
 	}

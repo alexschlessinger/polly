@@ -57,9 +57,15 @@ func PrepareCapabilities(req *CompletionRequest, c ModelCapabilities, requireToo
 	target := targetForRequest(req)
 	spec := providerFor(target.Provider)
 	// A model refuses an output limit over its own as an invalid request, not
-	// an overflow a rejection could teach.
-	if c.OutputTokens != nil && *c.OutputTokens > 0 && out.MaxTokens > *c.OutputTokens {
-		out.MaxTokens = *c.OutputTokens
+	// an overflow a rejection could teach. Providers whose API requires an
+	// explicit max_tokens also fill zero MaxTokens from advertised OutputTokens
+	// before windowFit clamps both to the window.
+	if c.OutputTokens != nil && *c.OutputTokens > 0 {
+		if out.MaxTokens > *c.OutputTokens {
+			out.MaxTokens = *c.OutputTokens
+		} else if out.MaxTokens <= 0 && spec.requiresMaxTokens {
+			out.MaxTokens = *c.OutputTokens
+		}
 	}
 	if window := c.ContextWindow(); window > 0 {
 		var budget int
@@ -72,9 +78,9 @@ func PrepareCapabilities(req *CompletionRequest, c ModelCapabilities, requireToo
 	if unsupportedTools && requireTools {
 		return nil, nil, fmt.Errorf("model %s does not support required tool calling", req.Model)
 	}
-	// A provider that carries response schemas in a tool accepts them
-	// independently of native structured-output support advertised by model
-	// discovery.
+	// A provider that can carry response schemas in a tool accepts them
+	// even when native structured-output support is advertised as false by
+	// model discovery.
 	schemaTool := spec.schemaViaTool && !unsupportedTools
 	if c.StructuredOutput != nil && !*c.StructuredOutput && req.ResponseSchema != nil && !schemaTool {
 		return nil, nil, fmt.Errorf("model %s does not support the requested structured output", req.Model)

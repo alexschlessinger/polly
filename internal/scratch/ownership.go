@@ -13,7 +13,16 @@ import (
 // ownership record identify slot. The recorded root may predate Root's current
 // location. This is cleanup authority only, never a sandbox grant. Callers must
 // still prove ownership of slot and stop its users before releasing it.
-func ReleaseOwned(dir, slot string) error {
+func ReleaseOwned(dir, slot string) error { return releaseOwned(dir, slot, false) }
+
+// RetireOwned is ReleaseOwned that keeps the ownership record: the directory
+// goes, and Reserve refuses the name until a later ReleaseOwned, or a Sweep
+// once slot's directory is gone, drops the record. A caller whose released
+// owner may still be named by a durable record retires rather than releases,
+// so the name cannot pass to a new owner that record's release would reach.
+func RetireOwned(dir, slot string) error { return releaseOwned(dir, slot, true) }
+
+func releaseOwned(dir, slot string, retire bool) error {
 	if !filepath.IsAbs(dir) || filepath.Clean(dir) != dir || !filepath.IsAbs(slot) || filepath.Clean(slot) != slot || filepath.Base(dir) != filepath.Base(DirFor(slot)) {
 		return fmt.Errorf("not scratch for slot %s: %s", slot, dir)
 	}
@@ -37,6 +46,9 @@ func ReleaseOwned(dir, slot string) error {
 	}
 	if owner != slot {
 		return fmt.Errorf("scratch %s belongs to %s, not %s", dir, owner, slot)
+	}
+	if retire {
+		return removeAllAt(root, name)
 	}
 	return releaseAt(root, name)
 }

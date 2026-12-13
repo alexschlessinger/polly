@@ -56,9 +56,9 @@ type providerSpec struct {
 	// nativeEndpoint marks a provider served only by its own API: a global
 	// OpenAI-compatible base URL never applies to it.
 	nativeEndpoint bool
-	// schemaViaTool marks a provider that carries a response schema in a tool
-	// rather than through native structured output, so a model advertising
-	// none still accepts the request.
+	// schemaViaTool marks a provider that can carry a response schema in a
+	// tool when a model lacks native structured output, so a model
+	// advertising none still accepts the request.
 	schemaViaTool bool
 	// keyless reports whether a request with the given (undefaulted) base
 	// URL may proceed without an API key. nil means a key is always required.
@@ -112,6 +112,10 @@ type providerSpec struct {
 	// input alone, their output having a limit of its own: requests keep no
 	// room in the window for the reply.
 	inputWindow bool
+	// requiresMaxTokens marks a provider whose wire API requires an explicit
+	// max_tokens field, so zero MaxTokens is filled from advertised
+	// OutputTokens before windowFit.
+	requiresMaxTokens bool
 	// replaysReasoning marks a provider that sends an assistant message's
 	// plain reasoning text back on later requests (as reasoning_content),
 	// so the projection charges it. Others replay only the signed or
@@ -481,11 +485,12 @@ func defaultProviderEntries(deps providerDeps) []providerEntry {
 		{
 			name: "anthropic",
 			spec: providerSpec{
-				controlBackend: true,
-				metadata:       anthropic.ListModels,
-				defaultBaseURL: "https://api.anthropic.com/v1",
-				nativeEndpoint: true,
-				schemaViaTool:  true,
+				controlBackend:    true,
+				metadata:          anthropic.ListModels,
+				defaultBaseURL:    "https://api.anthropic.com/v1",
+				nativeEndpoint:    true,
+				schemaViaTool:     true,
+				requiresMaxTokens: true,
 				adaptSampling: func(req *CompletionRequest, target ModelTarget) []RequestAdaptation {
 					return anthropic.AdaptSampling(req, target.Model)
 				},

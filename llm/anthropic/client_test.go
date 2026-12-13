@@ -61,10 +61,16 @@ func TestCreateMessageGoldenRequest(t *testing.T) {
 					Content: []*ContentBlock{{Type: "text", Text: "y"}}, IsError: &isError},
 			}},
 		},
-		System:       []*ContentBlock{{Type: "text", Text: "be brief"}},
-		Temperature:  &temp,
-		Thinking:     &ThinkingConfig{Type: ThinkingTypeAdaptive, Display: DisplaySummarized},
-		OutputConfig: &OutputConfig{Effort: EffortHigh},
+		System:      []*ContentBlock{{Type: "text", Text: "be brief"}},
+		Temperature: &temp,
+		Thinking:    &ThinkingConfig{Type: ThinkingTypeAdaptive, Display: DisplaySummarized},
+		OutputConfig: &OutputConfig{
+			Effort: EffortHigh,
+			Format: &OutputFormat{
+				Type:   OutputFormatJSONSchema,
+				Schema: map[string]any{"type": "object", "additionalProperties": false},
+			},
+		},
 		Tools: []*Tool{{
 			Name:        "lookup",
 			Description: "finds things",
@@ -100,10 +106,16 @@ func TestCreateMessageGoldenRequest(t *testing.T) {
 					"content": []any{map[string]any{"type": "text", "text": "y"}}, "is_error": false},
 			}},
 		},
-		"system":        []any{map[string]any{"type": "text", "text": "be brief"}},
-		"temperature":   float64(0.5),
-		"thinking":      map[string]any{"type": "adaptive", "display": "summarized"},
-		"output_config": map[string]any{"effort": "high"},
+		"system":      []any{map[string]any{"type": "text", "text": "be brief"}},
+		"temperature": float64(0.5),
+		"thinking":    map[string]any{"type": "adaptive", "display": "summarized"},
+		"output_config": map[string]any{
+			"effort": "high",
+			"format": map[string]any{
+				"type":   "json_schema",
+				"schema": map[string]any{"type": "object", "additionalProperties": false},
+			},
+		},
 		"tools": []any{map[string]any{
 			"name":        "lookup",
 			"description": "finds things",

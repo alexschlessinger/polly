@@ -139,3 +139,43 @@ func TestSweepFormerRootKeepsLiveOwnersAndUntrustedRecords(t *testing.T) {
 		}
 	}
 }
+
+// A retired scratch keeps its name out of reuse: its directory goes, its
+// ownership record stays, and Reserve refuses the name until a full release
+// drops the record.
+func TestRetireOwnedKeepsTheNameUntilReleased(t *testing.T) {
+	isolateRoot(t)
+	slot := filepath.Join(t.TempDir(), "live-0123abcd")
+	dir, err := Reserve(slot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "note"), []byte("x"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 { // retiring again is a no-op
+		if err := RetireOwned(dir, slot); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := os.Lstat(dir); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("retire kept the directory: %v", err)
+	}
+	if _, err := os.Lstat(dir + ownerSuffix); err != nil {
+		t.Fatalf("retire dropped the ownership record: %v", err)
+	}
+	if _, err := Reserve(slot); !errors.Is(err, fs.ErrExist) {
+		t.Fatalf("Reserve of a retired name = %v, want fs.ErrExist", err)
+	}
+	if err := RetireOwned(dir, filepath.Join(t.TempDir(), "live-0123abcd")); err == nil {
+		t.Fatal("retired a scratch for another owner")
+	}
+	if err := ReleaseOwned(dir, slot); err != nil {
+		t.Fatal(err)
+	}
+	again, err := Reserve(slot)
+	if err != nil {
+		t.Fatalf("Reserve after release: %v", err)
+	}
+	Release(again)
+}

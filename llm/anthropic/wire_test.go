@@ -111,4 +111,12 @@ func TestAnthropicUnifiedWireParityAndInvalidation(t *testing.T) {
 		Metadata: map[string]any{thinkingResetKey: true},
 	})
 	check("thinking reset drops prior thinking")
+
+	// ResponseSchema keeps prepared wire JSON identical to BuildRequest in both
+	// native output_config.format and legacy extract_structured_data modes.
+	req.ResponseSchema = schema.MustSchemaFromJSON(`{"type":"object","properties":{"answer":{"type":"string"}},"required":["answer"]}`)
+	check("native structured output")
+
+	req.Model = "claude-sonnet-4-0"
+	check("legacy structured output fallback")
 }

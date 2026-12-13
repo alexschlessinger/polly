@@ -187,7 +187,7 @@ type Usage struct {
 	live                          bool
 	LiveIn                        int
 	LiveInReported                bool
-	LiveOutReported, liveOutGuess int
+	LiveOutReported, liveOutBytes int
 	LiveCacheRead, liveCacheWrite int
 
 	Rates, CompactRates Rates
@@ -208,7 +208,7 @@ func (u *Usage) BeginAttempt() {
 	u.Used, u.Estimated = u.requestIn, u.requestEstimated
 	u.live = true
 	u.LiveIn, u.LiveInReported = u.requestIn, false
-	u.LiveOutReported, u.liveOutGuess = 0, 0
+	u.LiveOutReported, u.liveOutBytes = 0, 0
 	u.LiveCacheRead, u.liveCacheWrite = 0, 0
 	u.LiveReportedCost, u.liveCostReported = 0, false
 }
@@ -229,11 +229,21 @@ func (u *Usage) AbortAttempt() {
 	u.Record(in, u.LiveOutReported)
 }
 
+// EstimatedStreamedTokens converts accumulated streamed bytes into an
+// estimated token count using the conventional 4-bytes-per-token prose ratio.
+// Accumulating bytes across chunks avoids rounding up on every small SSE delta.
+func EstimatedStreamedTokens(bytes int) int {
+	if bytes <= 0 {
+		return 0
+	}
+	return (bytes + 3) / 4
+}
+
 // Streamed counts text the in-flight iteration produced toward its estimated
 // output.
 func (u *Usage) Streamed(text string) {
 	if u.live {
-		u.liveOutGuess += messages.EstimatedStringTokens(text)
+		u.liveOutBytes += len(text)
 	}
 }
 
@@ -309,8 +319,12 @@ func (u *Usage) Settle(response *llm.AgentResponse) {
 	}
 }
 
+func (u *Usage) liveOutGuess() int {
+	return EstimatedStreamedTokens(u.liveOutBytes)
+}
+
 func (u *Usage) LiveOut() int {
-	return max(u.LiveOutReported, u.liveOutGuess)
+	return max(u.LiveOutReported, u.liveOutGuess())
 }
 
 // Tokens returns the status row's peak input and total output, and whether
@@ -320,7 +334,7 @@ func (u *Usage) Tokens() (in, out int, estimated bool) {
 	if u.live {
 		in = max(in, u.LiveIn)
 		out += u.LiveOut()
-		estimated = !u.LiveInReported || u.liveOutGuess > u.LiveOutReported
+		estimated = !u.LiveInReported || u.liveOutGuess() > u.LiveOutReported
 	}
 	return in, out, estimated
 }
@@ -338,7 +352,7 @@ func (u *Usage) TotalTokens() (in, out, genOut int, inEstimated, outEstimated bo
 		out += liveOut
 		genOut += liveOut
 		inEstimated = !u.LiveInReported
-		outEstimated = u.liveOutGuess > u.LiveOutReported
+		outEstimated = u.liveOutGuess() > u.LiveOutReported
 	}
 	return in, out, genOut, inEstimated, outEstimated
 }
@@ -419,20 +433,26 @@ type memberAggregate struct {
 	missingCost                                bool
 
 	live            bool
+	inAttempt       bool
 	liveIn          int
 	liveInReported  bool
 	liveOutReported int
-	liveOutGuess    int
+	liveOutBytes    int
 	liveCost        Cost
 	liveCostMissing bool
 	generating      bool
 }
 
+func (m *memberAggregate) liveOutGuess() int {
+	return EstimatedStreamedTokens(m.liveOutBytes)
+}
+
 // Aggregate rolls up live and settled consumption across the parent turn and
-// every child agent running within it. Active generation time is tracked as
-// the union of active generator intervals so tool execution, approvals, and
-// retry waits never depress tok/s, while parallel workers naturally combine
-// into aggregate output throughput.
+// every child agent running within it. Active model-call time (from request
+// send through completion, including TTFT, hidden reasoning, and tool-call
+// generation) is tracked as the union of active intervals so tool execution,
+// approvals, compaction, and retry waits never depress tok/s, while parallel
+// workers naturally combine into aggregate output throughput.
 type Aggregate struct {
 	mu  sync.Mutex
 	Now func() time.Time
@@ -440,6 +460,7 @@ type Aggregate struct {
 	parentIn, parentOut, parentGenOut int
 	parentInEst, parentOutEst         bool
 	parentCost                        Cost
+	parentInAttempt                   bool
 	parentGenerating                  bool
 
 	members map[string]*memberAggregate
@@ -515,7 +536,29 @@ func (a *Aggregate) ParentBeginAttempt() {
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	a.parentInAttempt = true
+	a.setGeneratingLocked(&a.parentGenerating, true)
+}
+
+func (a *Aggregate) ParentEndAttempt() {
+	if a == nil {
+		return
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.parentInAttempt = false
 	a.setGeneratingLocked(&a.parentGenerating, false)
+}
+
+func (a *Aggregate) ParentResumeAttempt() {
+	if a == nil {
+		return
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.parentInAttempt {
+		a.setGeneratingLocked(&a.parentGenerating, true)
+	}
 }
 
 func (a *Aggregate) ParentGeneratingStart() {
@@ -543,11 +586,35 @@ func (a *Aggregate) MemberBeginAttempt(id string) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	m := a.memberLocked(id)
-	a.setGeneratingLocked(&m.generating, false)
 	m.live = true
+	m.inAttempt = true
 	m.liveIn, m.liveInReported = 0, false
-	m.liveOutReported, m.liveOutGuess = 0, 0
+	m.liveOutReported, m.liveOutBytes = 0, 0
 	m.liveCost, m.liveCostMissing = Cost{}, false
+	a.setGeneratingLocked(&m.generating, true)
+}
+
+func (a *Aggregate) MemberEndAttempt(id string) {
+	if a == nil || id == "" {
+		return
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if m := a.members[id]; m != nil {
+		m.inAttempt = false
+		a.setGeneratingLocked(&m.generating, false)
+	}
+}
+
+func (a *Aggregate) MemberResumeAttempt(id string) {
+	if a == nil || id == "" {
+		return
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if m := a.members[id]; m != nil && m.inAttempt {
+		a.setGeneratingLocked(&m.generating, true)
+	}
 }
 
 func (a *Aggregate) MemberStreamed(id, text string) {
@@ -558,7 +625,7 @@ func (a *Aggregate) MemberStreamed(id, text string) {
 	defer a.mu.Unlock()
 	m := a.memberLocked(id)
 	m.live = true
-	m.liveOutGuess += messages.EstimatedStringTokens(text)
+	m.liveOutBytes += len(text)
 	a.setGeneratingLocked(&m.generating, true)
 }
 
@@ -602,6 +669,7 @@ func (a *Aggregate) MemberAbortAttempt(id string, in, out int, cost Cost, missin
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	m := a.memberLocked(id)
+	m.inAttempt = false
 	a.setGeneratingLocked(&m.generating, false)
 	m.committedIn += in
 	m.committedOut += out
@@ -613,7 +681,7 @@ func (a *Aggregate) MemberAbortAttempt(id string, in, out int, cost Cost, missin
 	}
 	m.live = false
 	m.liveIn, m.liveInReported = 0, false
-	m.liveOutReported, m.liveOutGuess = 0, 0
+	m.liveOutReported, m.liveOutBytes = 0, 0
 	m.liveCost, m.liveCostMissing = Cost{}, false
 }
 
@@ -654,7 +722,7 @@ func (a *Aggregate) ReconcileMembers(in, out int) {
 		out -= m.committedOut
 		if m.live {
 			in -= m.liveIn
-			out -= max(m.liveOutReported, m.liveOutGuess)
+			out -= max(m.liveOutReported, m.liveOutGuess())
 		}
 	}
 	in, out = max(in, 0), max(out, 0)
@@ -680,7 +748,7 @@ func (a *Aggregate) MemberTokens(id string) (in, out int) {
 	in, out = m.committedIn, m.committedOut
 	if m.live {
 		in += m.liveIn
-		out += max(m.liveOutReported, m.liveOutGuess)
+		out += max(m.liveOutReported, m.liveOutGuess())
 	}
 	return in, out
 }
@@ -691,8 +759,10 @@ func (a *Aggregate) Finish() {
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	a.parentInAttempt = false
 	a.setGeneratingLocked(&a.parentGenerating, false)
 	for _, m := range a.members {
+		m.inAttempt = false
 		a.setGeneratingLocked(&m.generating, false)
 	}
 	a.finished = true
@@ -716,14 +786,15 @@ func (a *Aggregate) Snapshot() AggregateSnapshot {
 		cost = cost.Plus(m.committedCost)
 		missingCost = missingCost || m.missingCost
 		if m.live {
-			liveOut := max(m.liveOutReported, m.liveOutGuess)
+			guess := m.liveOutGuess()
+			liveOut := max(m.liveOutReported, guess)
 			in += m.liveIn
 			out += liveOut
 			genOut += liveOut
 			if m.liveIn > 0 && !m.liveInReported {
 				inEst = true
 			}
-			if m.liveOutGuess > m.liveOutReported {
+			if guess > m.liveOutReported {
 				outEst = true
 			}
 			cost = cost.Plus(m.liveCost)

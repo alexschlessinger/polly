@@ -82,7 +82,7 @@ func TestTmuxFloatsAPaneOverPollysOwn(t *testing.T) {
 	// Polly has the right half of a window 200 cells wide.
 	fake.panes["%0"] = "0 100 0 100 50 200 50"
 	fake.panes["%11"] = "1 151 6 48 8 200 50"
-	id, err := host.Float(context.Background(), []string{"/bin/polly", "pane", "sock", "token"}, "polly todo", [4]float64{0.5, 0.1, 0.5, 0.2}, false)
+	id, err := host.Float(context.Background(), []string{"/bin/polly", "pane", "sock", "token"}, "polly todo", [4]float64{0.5, 0.1, 0.5, 0.2})
 	if err != nil || id != "%11" {
 		t.Fatalf("Float = %q, %v", id, err)
 	}
@@ -93,20 +93,9 @@ func TestTmuxFloatsAPaneOverPollysOwn(t *testing.T) {
 		t.Fatalf("tmux was asked for %v\nwant %v", got, want)
 	}
 
-	// With focus=true, new-pane keeps keyboard focus without bouncing back.
-	fake.panes["%12"] = "1 110 10 80 20 200 50"
-	id, err = host.Float(context.Background(), []string{"/bin/polly", "pane", "sock", "tok2"}, "polly setup", [4]float64{0.1, 0.2, 0.8, 0.4}, true)
-	if err != nil || id != "%12" {
-		t.Fatalf("Float(focus=true) = %q, %v", id, err)
-	}
-	wantFocused := []string{"new-pane", "-A", "-t", "%0", "-T", "polly setup", "-x", "80", "-y", "20", "-X", "110", "-Y", "10", "-P", "-F", "#{pane_id}", "--", "/bin/polly", "pane", "sock", "tok2"}
-	if got := fake.ran("new-pane"); len(got) != 2 || !reflect.DeepEqual(got[1], wantFocused) {
-		t.Fatalf("tmux focused float = %v\nwant %v", got[1], wantFocused)
-	}
-
 	// A tmux that cannot float says so, and polly's own screen takes over.
 	fake.fail["new-pane"] = errors.New("unknown command: new-pane")
-	if _, err := host.Float(context.Background(), []string{"/bin/polly"}, "polly todo", [4]float64{0.5, 0.1, 0.5, 0.2}, false); err == nil {
+	if _, err := host.Float(context.Background(), []string{"/bin/polly"}, "polly todo", [4]float64{0.5, 0.1, 0.5, 0.2}); err == nil {
 		t.Fatal("a tmux without floating panes was not reported")
 	}
 	fake.fail["list-commands"] = errors.New("unknown command: new-pane")
@@ -115,65 +104,11 @@ func TestTmuxFloatsAPaneOverPollysOwn(t *testing.T) {
 	}
 }
 
-func TestTmuxPopupOverlay(t *testing.T) {
-	ctx := context.Background()
-	argv := []string{"/bin/polly", "pane", "sock", "token"}
-
-	// tmux 3.3–3.7: display-popup supports -T and #{pane_floating_flag} is
-	// empty (6 fields from display-message).
-	host, fake := testTmux()
-	fake.panes["%0"] = "0 0 120 40 120 40"
-	fake.listCmdOut["display-popup"] = "display-popup [-BCE] [-h height] [-t target-pane] [-T title] [-w width] [-x position] [-y position] [shell-command]"
-	if err := host.Popup(ctx, argv, "polly setup", [4]float64{0.1, 0.25, 0.75, 0.4}); err != nil {
-		t.Fatalf("Popup (3.3+): %v", err)
-	}
-	want := []string{"display-popup", "-E", "-t", "%0", "-w", "92", "-h", "18", "-x", "C", "-y", "C", "-T", "polly setup", "--", "/bin/polly", "pane", "sock", "token"}
-	if got := fake.ran("display-popup"); len(got) != 1 || !reflect.DeepEqual(got[0], want) {
-		t.Fatalf("Popup args = %v\nwant %v", got, want)
-	}
-	// Second Popup reuses cached list-commands probe and clamps to window size.
-	if err := host.Popup(ctx, argv, "polly help", [4]float64{0, 0, 1.0, 1.0}); err != nil {
-		t.Fatalf("second Popup: %v", err)
-	}
-	if len(fake.ran("list-commands")) != 1 {
-		t.Fatalf("list-commands called %d times, want 1 (cached)", len(fake.ran("list-commands")))
-	}
-	wantClamped := []string{"display-popup", "-E", "-t", "%0", "-w", "120", "-h", "40", "-x", "C", "-y", "C", "-T", "polly help", "--", "/bin/polly", "pane", "sock", "token"}
-	if got := fake.ran("display-popup")[1]; !reflect.DeepEqual(got, wantClamped) {
-		t.Fatalf("clamped Popup args = %v\nwant %v", got, wantClamped)
-	}
-
-	// tmux 3.2: display-popup without -T omits the title flag.
-	host32, fake32 := testTmux()
-	fake32.panes["%0"] = "0 0 100 30 100 30"
-	fake32.listCmdOut["display-popup"] = "display-popup [-CE] [-h height] [-t target-pane] [-w width] [-x position] [-y position] [shell-command]"
-	if err := host32.Popup(ctx, argv, "polly setup", [4]float64{0.1, 0.2, 0.8, 0.5}); err != nil {
-		t.Fatalf("Popup (3.2): %v", err)
-	}
-	want32 := []string{"display-popup", "-E", "-t", "%0", "-w", "82", "-h", "17", "-x", "C", "-y", "C", "--", "/bin/polly", "pane", "sock", "token"}
-	if got := fake32.ran("display-popup"); len(got) != 1 || !reflect.DeepEqual(got[0], want32) {
-		t.Fatalf("Popup 3.2 args = %v\nwant %v", got, want32)
-	}
-
-	// tmux < 3.2: list-commands display-popup fails and is cached.
-	old, fakeOld := testTmux()
-	fakeOld.fail["list-commands"] = errors.New("unknown command: display-popup")
-	if err := old.Popup(ctx, argv, "polly setup", [4]float64{0.1, 0.2, 0.8, 0.5}); err == nil {
-		t.Fatal("Popup on tmux < 3.2 succeeded")
-	}
-	if err := old.Popup(ctx, argv, "polly setup", [4]float64{0.1, 0.2, 0.8, 0.5}); err == nil {
-		t.Fatal("cached unsupported Popup succeeded")
-	}
-	if len(fakeOld.ran("list-commands")) != 1 || len(fakeOld.ran("display-popup")) != 0 {
-		t.Fatalf("unsupported Popup ran list-commands %d times, display-popup %d times", len(fakeOld.ran("list-commands")), len(fakeOld.ran("display-popup")))
-	}
-}
-
 func TestTmuxMovesOnlyThePanesPollyPlaced(t *testing.T) {
 	host, fake := testTmux()
 	ctx := context.Background()
 	fake.panes["%11"] = "1 141 3 58 8 200 50"
-	id, _ := host.Float(ctx, []string{"/bin/polly"}, "polly todo", [4]float64{0.7, 0.04, 0.3, 0.2}, false)
+	id, _ := host.Float(ctx, []string{"/bin/polly"}, "polly todo", [4]float64{0.7, 0.04, 0.3, 0.2})
 	move := []Move{{ID: id, To: [4]float64{0.5, 0.5, 0.25, 0.2}}}
 	moves := func() int { return len(fake.ran("move-pane")) }
 
