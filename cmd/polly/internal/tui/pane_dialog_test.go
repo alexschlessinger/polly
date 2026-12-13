@@ -130,8 +130,8 @@ func TestTransientDialogsStayInTUIUnderWindowHost(t *testing.T) {
 	// 4. Opening /help while a hosted Todo side panel is open does not disturb
 	// the Todo panel, and switching workspaces leaves the modal scoped to its
 	// tab while keeping the Todo side panel open.
-	plan := progressFixture()
-	r.model.setPlanProgress(plan, plan.Todos)
+	plan, todos := progressFixture()
+	r.model.setPlanProgress(plan, todos)
 	r.model.mu.Lock()
 	r.OpenTodoPanel()
 	r.model.mu.Unlock()
@@ -237,8 +237,8 @@ func TestReviewAgentApprovalFromDetachedViewBringsPollyForward(t *testing.T) {
 func TestGonePanelEvictedOnFocusAndReopensCleanly(t *testing.T) {
 	r, fake, _ := paneTestREPL(t)
 	r.panes.block = "block-of-polly"
-	plan := progressFixture()
-	r.model.setPlanProgress(plan, plan.Todos)
+	plan, todos := progressFixture()
+	r.model.setPlanProgress(plan, todos)
 
 	r.model.mu.Lock()
 	r.OpenTodoPanel()

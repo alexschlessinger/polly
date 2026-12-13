@@ -92,8 +92,8 @@ func TestClosingWorkspaceClosesOwnedSurfaces(t *testing.T) {
 			"m1": {ID: "m1", Owner: "m1", Status: "running", Execution: "m1"},
 		},
 	}
-	plan := progressFixture()
-	r.model.setPlanProgress(plan, plan.Todos)
+	plan, todos := progressFixture()
+	r.model.setPlanProgress(plan, todos)
 
 	// Open Todo, Context, View, Wall, and a pending host Ask on the second workspace.
 	r.model.mu.Lock()
@@ -151,8 +151,8 @@ func TestClosingWorkspaceClosesOwnScreenPanels(t *testing.T) {
 	store := testOpenMemoryStore(t, nil)
 	r := newTabTestREPL(t, store, "first", "second")
 	r.setupWidgets()
-	plan := progressFixture()
-	r.model.setPlanProgress(plan, plan.Todos)
+	plan, todos := progressFixture()
+	r.model.setPlanProgress(plan, todos)
 
 	r.model.mu.Lock()
 	r.OpenTodoPanel()
@@ -187,8 +187,8 @@ func TestClosingLastWorkspaceClosesReplacedSurfaces(t *testing.T) {
 	host := &closeOrderHost{fakePanes: hostPanes(t, r)}
 	r.panes.opener = host
 
-	plan := progressFixture()
-	r.model.setPlanProgress(plan, plan.Todos)
+	plan, todos := progressFixture()
+	r.model.setPlanProgress(plan, todos)
 	r.model.mu.Lock()
 	r.OpenTodoPanel()
 	r.model.mu.Unlock()
@@ -213,8 +213,8 @@ func TestClosePanesClosesConnectedAndUnconnectedBlocksBeforeCloseHost(t *testing
 	host := &closeOrderHost{fakePanes: fake}
 	r.panes.opener = host
 
-	plan := progressFixture()
-	r.model.setPlanProgress(plan, plan.Todos)
+	plan, todos := progressFixture()
+	r.model.setPlanProgress(plan, todos)
 	r.model.mu.Lock()
 	r.OpenTodoPanel() // connected
 	r.OpenContextPopover()
@@ -253,8 +253,8 @@ func TestClosePanesClosesInFlightOpenBeforeCloseHost(t *testing.T) {
 	}
 	r.panes.opener = host
 
-	plan := progressFixture()
-	r.model.setPlanProgress(plan, plan.Todos)
+	plan, todos := progressFixture()
+	r.model.setPlanProgress(plan, todos)
 	r.model.mu.Lock()
 	r.OpenTodoPanel()
 	r.model.mu.Unlock()
@@ -301,8 +301,8 @@ func TestHostLostPaneDoesNotSendCloseRPC(t *testing.T) {
 		t.Fatalf("lost wall pane sent redundant Close RPC for %s", wallID)
 	}
 
-	plan := progressFixture()
-	r.model.setPlanProgress(plan, plan.Todos)
+	plan, todos := progressFixture()
+	r.model.setPlanProgress(plan, todos)
 	r.model.mu.Lock()
 	r.OpenTodoPanel()
 	r.model.mu.Unlock()

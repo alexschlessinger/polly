@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -25,6 +26,9 @@ const (
 	AskOutcomeDismissed = "dismissed"
 	SandboxTrialTool    = "sandbox_trial"
 	SandboxProposeTool  = "sandbox_propose"
+	PlanToolRead        = "read_plan"
+	PlanToolWrite       = "write_plan"
+	PlanToolPropose     = "propose_plan"
 )
 
 // ToolWasDenied reports whether a tool result represents a user denial rather
@@ -75,6 +79,10 @@ func SummarizeToolArgs(toolName, argsJSON string) string {
 		return SummarizeAskUserArgs(args)
 	case "update_todos":
 		return summarizeTodoArgs(args)
+	case PlanToolWrite:
+		return summarizeWritePlanArgs(args)
+	case PlanToolRead, PlanToolPropose:
+		return ""
 	case "read":
 		return summarizeReadArgs(args)
 	case "read_file":
@@ -120,8 +128,6 @@ func summarizeTodoArgs(args tools.Args) string {
 		if reason := args.String("reason"); reason != "" {
 			label += " · " + reason
 		}
-	case "init_plan":
-		label = "track approved outcomes"
 	case "list":
 		label = "view checklist"
 		if after := args.Int("after", 0); after > 0 {
@@ -131,6 +137,24 @@ func summarizeTodoArgs(args tools.Args) string {
 		return summarizeGenericToolArgs(args)
 	}
 	return style.Truncate(turnfmt.CleanActivityText(label), genericToolSummaryWidth)
+}
+
+func PlanHeading(text, path string) string {
+	for line := range strings.SplitSeq(text, "\n") {
+		line = strings.TrimSpace(strings.TrimLeft(strings.TrimSpace(line), "#"))
+		if line != "" {
+			return line
+		}
+	}
+	return strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))
+}
+
+func summarizeWritePlanArgs(args tools.Args) string {
+	text := args.String("text")
+	if heading := PlanHeading(text, ""); heading != "" {
+		return style.Truncate(turnfmt.CleanActivityText(heading), genericToolSummaryWidth)
+	}
+	return fmt.Sprintf("%d bytes", len(text))
 }
 
 // summarizeSandboxProposeArgs names a proposal by how many items it holds

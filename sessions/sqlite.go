@@ -23,7 +23,7 @@ import (
 )
 
 const (
-	schemaVersion     = 11
+	schemaVersion     = 12
 	artifactChunkSize = 1 << 20
 	journalSizeLimit  = 64 << 20
 	// pageCacheKiB is how much of the database a connection may keep in

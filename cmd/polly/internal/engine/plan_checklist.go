@@ -1,7 +1,11 @@
 package engine
 
 import (
+	"context"
 	"fmt"
+	"slices"
+	"strings"
+	"unicode"
 
 	"github.com/alexschlessinger/pollytool/sessions"
 )
@@ -11,43 +15,110 @@ const (
 	PlanReviewAction = "/plan review"
 )
 
+// ReadChecklist reads the session's plan state and standalone todos for UI projection.
+func ReadChecklist(ctx context.Context, state *ConversationState) (*sessions.Plan, []sessions.PlanTodo, error) {
+	plan, err := CurrentPlan(ctx, state)
+	if err != nil || state == nil {
+		return nil, nil, err
+	}
+	store, ok := state.Session.(sessions.TodoSession)
+	if !ok {
+		return plan, nil, nil
+	}
+	todos, err := store.GetTodos(ctx)
+	if err != nil {
+		return nil, nil, fmt.Errorf("read session todos: %w", err)
+	}
+	return plan, todos, nil
+}
+
+type PlanProgress struct {
+	Active, Accepted bool
+	Path             string
+	Todos            []sessions.PlanTodo
+	Count, Current   string
+	Done             int
+}
+
+func ProjectChecklist(plan *sessions.Plan, todos []sessions.PlanTodo) *PlanProgress {
+	p := &PlanProgress{Todos: slices.Clone(todos)}
+	if plan != nil {
+		p.Active, p.Accepted, p.Path = plan.Active, plan.Accepted, plan.Path
+	}
+	priority := 0
+	for _, step := range todos {
+		_, label, _, rank := TodoAppearance(step.State)
+		if step.State == sessions.TodoDone {
+			p.Done++
+		}
+		if rank > priority {
+			priority = rank
+			p.Current = label + ": " + PlanLabel(step.Text)
+			if step.State == sessions.TodoBlocked && step.Reason != "" {
+				p.Current = label + ": " + PlanLabel(step.Reason) + " — " + PlanLabel(step.Text)
+			}
+		}
+	}
+	p.Count = fmt.Sprintf("%d/%d done", p.Done, len(todos))
+	if p.Done == len(todos) && p.Done > 0 {
+		p.Current = "Complete"
+	}
+	return p
+}
+
+func PlanLabel(s string) string { return PlanDisplayText(strings.Join(strings.Fields(s), " ")) }
+
+func TodoAppearance(s sessions.TodoState) (mark, label, role string, priority int) {
+	switch s {
+	case sessions.TodoBlocked:
+		return "!", "Blocked", "err", 4
+	case sessions.TodoActive:
+		return "▶", "Active", "accent", 3
+	case sessions.TodoPending:
+		return "○", "Pending", "muted", 2
+	case sessions.TodoDone:
+		return "✓", "Done", "ok", 0
+	default:
+		return "?", "Unknown", "muted", 1
+	}
+}
+
+func PlanDraftNotice(path string) string {
+	return "PLAN · Draft: " + PlanDisplayText(path) + " · /plan review"
+}
+
+func PlanDisplayText(s string) string {
+	return strings.Map(func(r rune) rune {
+		if r != '\t' && (unicode.IsControl(r) || unicode.Is(unicode.Cf, r)) {
+			return '\uFFFD'
+		}
+		return r
+	}, s)
+}
+
 // ChecklistRow shares checklist order and plan details across frontends without
 // prescribing task formatting.
 type ChecklistRow struct {
 	Text, Action string
-	Heading      bool
 	Todo         *sessions.PlanTodo
 }
 
 func PlanChecklistRows(p *PlanProgress) []ChecklistRow {
 	var rows []ChecklistRow
-	if len(p.Todos) == 0 && p.Mode != sessions.PlanAccepted {
+	if len(p.Todos) == 0 && p.Path == "" {
 		rows = append(rows, ChecklistRow{Text: "No todos yet. Ask Polly to track a task here."})
 	}
-	for _, linked := range []bool{true, false} {
-		if linked && p.Linked == 0 || !linked && len(p.Todos) == p.Linked {
-			continue
-		}
-		heading := "Session tasks"
-		if linked {
-			heading = "Approved outcomes"
-		}
-		rows = append(rows, ChecklistRow{Text: heading, Heading: true})
-		for i := range p.Todos {
-			step := &p.Todos[i]
-			if (step.PlanStep > 0) == linked {
-				rows = append(rows, ChecklistRow{Todo: step})
-			}
-		}
+	for i := range p.Todos {
+		rows = append(rows, ChecklistRow{Todo: &p.Todos[i]})
 	}
-	switch p.Mode {
-	case sessions.PlanAccepted:
-		if p.Linked == 0 {
-			rows = append(rows, ChecklistRow{Text: "Plan accepted. Its checklist hasn’t been started yet."})
-		}
-		rows = append(rows, ChecklistRow{Text: "View accepted plan (read-only)", Action: PlanViewAction})
-	case sessions.PlanDraft:
-		rows = append(rows, ChecklistRow{Text: "Draft: " + PlanLabel(p.Path)}, ChecklistRow{Text: "Review draft", Action: PlanReviewAction})
+	switch {
+	case p.Active && p.Path != "":
+		rows = append(rows,
+			ChecklistRow{Text: "Draft: " + PlanLabel(p.Path)},
+			ChecklistRow{Text: "Review draft", Action: PlanReviewAction},
+		)
+	case !p.Active && p.Path != "":
+		rows = append(rows, ChecklistRow{Text: "View plan", Action: PlanViewAction})
 	}
 	return rows
 }
@@ -60,11 +131,7 @@ func PlanChecklistLines(p *PlanProgress) []string {
 	for _, row := range PlanChecklistRows(p) {
 		if step := row.Todo; step != nil {
 			mark, label, _, _ := TodoAppearance(step.State)
-			text := fmt.Sprintf("%s #%d  %s · %s", mark, step.Number, label, PlanLabel(step.Text))
-			if step.PlanStep > 0 {
-				text += fmt.Sprintf(" (step %d)", step.PlanStep)
-			}
-			lines = append(lines, text)
+			lines = append(lines, fmt.Sprintf("%s #%d  %s · %s", mark, step.Number, label, PlanLabel(step.Text)))
 			if step.Reason != "" {
 				lines = append(lines, "    Reason: "+PlanLabel(step.Reason))
 			}

@@ -10,7 +10,6 @@ import (
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/engine"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/host"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/lineui"
-	"github.com/alexschlessinger/pollytool/cmd/polly/internal/plandraft"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/sandboxprofile"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/testutil"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnfmt"
@@ -380,7 +379,7 @@ func testDraft(t *testing.T) string {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
-	path, err := plandraft.NewPath(engine.GenerateContextName)
+	path, err := engine.NewPlanPath(engine.GenerateContextName)
 	if err != nil {
 		t.Fatal(err)
 	}

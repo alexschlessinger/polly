@@ -113,7 +113,7 @@ func newTabModelContextWithConfig(ctx context.Context, cfg *appconfig.Config, st
 		return "", nil, fmt.Errorf("restore checklist: %w", err)
 	}
 	m.setPlanProgress(plan, todos)
-	if plan != nil && plan.Mode == sessions.PlanDraft {
+	if plan != nil && plan.Active {
 		m.appendNoticeLine(engine.PlanDraftNotice(plan.Path))
 	}
 	if m.hasAgentRows() && state.SessionStore != nil {

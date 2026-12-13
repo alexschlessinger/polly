@@ -38,6 +38,7 @@ type ManagedCommandUI interface {
 	ThemeCommand(name string) []string
 	PlanChanged(plan *sessions.Plan, todos []sessions.PlanTodo)
 	PlanBusy() bool
+	OpenPlanDialog(req engine.AskRequest, onAnswer func(engine.AskAnswer))
 	OpenTodoPanel()
 	OpenContextPopover()
 	OpenHelp(lines []string, title string)

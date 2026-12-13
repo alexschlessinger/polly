@@ -2,13 +2,10 @@ package sessions
 
 import (
 	"context"
-	"errors"
-	"path/filepath"
+	"database/sql"
 	"reflect"
 	"testing"
 )
-
-const samplePlan = "# Plan\r\n\r\n## Steps\r\n- [x] Ship it\r\n- Verify it\r\n\r\n## Notes\r\nKeep this exactly.\r\n"
 
 func mustGetPlan(t *testing.T, s PlanSession) *Plan {
 	t.Helper()
@@ -19,7 +16,7 @@ func mustGetPlan(t *testing.T, s PlanSession) *Plan {
 	return p
 }
 
-func TestPlanDurabilityAndCutoff(t *testing.T) {
+func TestPlanDurabilityToggleAndRepeat(t *testing.T) {
 	ctx := context.Background()
 	store, path := openTestStore(t, ModeDisk, nil, 0)
 	s, err := store.Acquire(ctx, "auto", AcquireOptions{Auto: true})
@@ -30,7 +27,15 @@ func TestPlanDurabilityAndCutoff(t *testing.T) {
 	if p := mustGetPlan(t, ps); p != nil {
 		t.Fatalf("new session already has a plan: %+v", p)
 	}
-	if err := ps.StartPlan(ctx, "/draft/plan.md", "/base"); err != nil {
+	if err := ps.SetPlan(ctx, Plan{Active: true, Path: ""}); err == nil {
+		t.Fatal("accepted empty plan path")
+	}
+	if err := ps.SetPlan(ctx, Plan{Active: true, Path: "/plans/a.md", Accepted: true}); err == nil {
+		t.Fatal("accepted plan that is both active and accepted")
+	}
+
+	first := Plan{Active: true, Path: "/plans/a.md"}
+	if err := ps.SetPlan(ctx, first); err != nil {
 		t.Fatal(err)
 	}
 	// No messages yet: this automatic session still has useful state.
@@ -42,67 +47,36 @@ func TestPlanDurabilityAndCutoff(t *testing.T) {
 		t.Fatal(err)
 	}
 	ps = s.(PlanSession)
-	wantDraft := &Plan{Mode: PlanDraft, Path: "/draft/plan.md", Base: "/base"}
-	if got := mustGetPlan(t, ps); !reflect.DeepEqual(got, wantDraft) {
-		t.Fatalf("resumed draft = %+v", got)
+	if got := mustGetPlan(t, ps); !reflect.DeepEqual(got, &first) {
+		t.Fatalf("resumed draft = %+v, want %+v", got, &first)
 	}
-	if err := ps.StartPlan(ctx, "/other", "/base"); err == nil {
-		t.Fatal("changed draft path")
-	}
-	if err := ps.ExitPlan(ctx); err != nil {
+
+	// Toggle off without accepting keeps the draft path.
+	exited := Plan{Active: false, Path: "/plans/a.md"}
+	if err := ps.SetPlan(ctx, exited); err != nil {
 		t.Fatal(err)
 	}
-	if got := mustGetPlan(t, ps); got.Mode != PlanExited || got.Path != wantDraft.Path {
-		t.Fatalf("exited plan = %+v", got)
+	if got := mustGetPlan(t, ps); !reflect.DeepEqual(got, &exited) {
+		t.Fatalf("exited = %+v, want %+v", got, &exited)
 	}
-	rev := PlanRevision(samplePlan)
-	if start, err := ps.AcceptPlan(ctx, rev, samplePlan); start || err == nil {
-		t.Fatalf("accepted while exited: %v, %v", start, err)
-	}
-	if err := ps.StartPlan(ctx, wantDraft.Path, wantDraft.Base); err != nil {
+
+	// Accept plan A, then start a second plan B in the same session.
+	accepted := Plan{Active: false, Path: "/plans/a.md", Accepted: true}
+	if err := ps.SetPlan(ctx, accepted); err != nil {
 		t.Fatal(err)
 	}
-	if start, err := ps.AcceptPlan(ctx, rev, samplePlan+"\n"); start || !errors.Is(err, ErrPlanRevision) {
-		t.Fatalf("accepted stale review: %v, %v", start, err)
+	if got := mustGetPlan(t, ps); !reflect.DeepEqual(got, &accepted) {
+		t.Fatalf("accepted = %+v, want %+v", got, &accepted)
 	}
-	if got := mustGetPlan(t, ps); !reflect.DeepEqual(got, wantDraft) {
-		t.Fatalf("failed acceptance changed draft: %+v", got)
-	}
-	if start, err := ps.AcceptPlan(ctx, rev, samplePlan); !start || err != nil {
-		t.Fatalf("first acceptance: %v, %v", start, err)
-	}
-	want := &Plan{Mode: PlanAccepted, Path: wantDraft.Path, Base: wantDraft.Base, Revision: rev, Snapshot: samplePlan}
-	if got := mustGetPlan(t, ps); !reflect.DeepEqual(got, want) {
-		t.Fatalf("accepted plan = %+v, want %+v", got, want)
-	}
-	if err := ps.StartPlan(ctx, want.Path, want.Base); err == nil {
-		t.Fatal("reopened a sealed plan")
-	}
-	if err := ps.ExitPlan(ctx); err == nil {
-		t.Fatal("exited a sealed plan")
-	}
-	changed := samplePlan + "Changed after acceptance."
-	if start, err := ps.AcceptPlan(ctx, PlanRevision(changed), changed); start || !errors.Is(err, ErrPlanRevision) {
-		t.Fatalf("accepted replacement: %v, %v", start, err)
-	}
-	todos := s.(TodoSession)
-	if err := todos.InitPlanTodos(ctx, rev); err != nil {
+
+	second := Plan{Active: true, Path: "/plans/b.md"}
+	if err := ps.SetPlan(ctx, second); err != nil {
 		t.Fatal(err)
 	}
-	want.Todos = []PlanTodo{{1, "Ship it", TodoPending, "", 1}, {2, "Verify it", TodoPending, "", 2}}
-	if got := mustGetPlan(t, ps); !reflect.DeepEqual(got, want) {
-		t.Fatalf("initialized plan = %+v, want %+v", got, want)
+	if got := mustGetPlan(t, ps); !reflect.DeepEqual(got, &second) {
+		t.Fatalf("second plan = %+v, want %+v", got, &second)
 	}
-	for _, update := range []PlanTodo{{Number: 1, State: TodoActive}, {Number: 1, State: TodoDone}, {Number: 2, State: TodoActive}, {Number: 2, State: TodoBlocked, Reason: "check failed"}} {
-		if err := todos.SetTodoState(ctx, update.Number, update.State, update.Reason); err != nil {
-			t.Fatal(err)
-		}
-		want.Todos[update.Number-1].State = update.State
-		want.Todos[update.Number-1].Reason = update.Reason
-	}
-	if start, err := ps.AcceptPlan(ctx, rev, samplePlan); start || err != nil {
-		t.Fatalf("duplicate acceptance: %v, %v", start, err)
-	}
+
 	if err := s.Clear(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -115,14 +89,15 @@ func TestPlanDurabilityAndCutoff(t *testing.T) {
 	if err := store.Close(); err != nil {
 		t.Fatal(err)
 	}
+
 	store, err = OpenStore(StoreConfig{Mode: ModeDisk, Path: path})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer store.Close()
 	s = acquireNamed(t, store, "renamed")
-	if got := mustGetPlan(t, s.(PlanSession)); !reflect.DeepEqual(got, want) {
-		t.Fatalf("reopened plan = %+v; want %+v", got, want)
+	if got := mustGetPlan(t, s.(PlanSession)); !reflect.DeepEqual(got, &second) {
+		t.Fatalf("reopened plan = %+v, want %+v", got, &second)
 	}
 	if err := s.Close(); err != nil {
 		t.Fatal(err)
@@ -130,156 +105,90 @@ func TestPlanDurabilityAndCutoff(t *testing.T) {
 	if err := store.Delete(ctx, "renamed"); err != nil {
 		t.Fatal(err)
 	}
-	for _, table := range []string{"session_plans", "session_todos"} {
-		var count int
-		if err := store.db.QueryRow("SELECT count(*) FROM " + table).Scan(&count); err != nil || count != 0 {
-			t.Fatalf("%s count = %d, %v", table, count, err)
-		}
+	var count int
+	if err := store.db.QueryRow("SELECT count(*) FROM session_plans").Scan(&count); err != nil || count != 0 {
+		t.Fatalf("session_plans count = %d, %v", count, err)
 	}
 	if got := mustGetPlan(t, acquireNamed(t, store, "renamed").(PlanSession)); got != nil {
 		t.Fatalf("name reuse inherited plan: %+v", got)
 	}
 }
 
-func TestPlanConcurrentAcceptanceAndProgress(t *testing.T) {
+func TestMigratePlanAndTodosV10AndV11ToV12(t *testing.T) {
 	ctx := context.Background()
-	store, _ := openTestStore(t, ModeDisk, nil, 0)
-	p := acquireNamed(t, store, "plan").(PlanSession)
-	if err := p.StartPlan(ctx, "draft.md", ""); err != nil {
-		t.Fatal(err)
-	}
-	rev := PlanRevision(samplePlan)
-	type result struct {
-		start bool
-		err   error
-	}
-	gate := make(chan struct{})
-	results := make(chan result, 16)
-	for range cap(results) {
-		go func() { <-gate; start, err := p.AcceptPlan(ctx, rev, samplePlan); results <- result{start, err} }()
-	}
-	close(gate)
-	starts := 0
-	for range cap(results) {
-		r := <-results
-		if r.err != nil {
-			t.Fatal(r.err)
-		}
-		if r.start {
-			starts++
+	store, path := openTestStore(t, ModeDisk, nil, 0)
+	s1 := acquireNamed(t, store, "draft-sess")
+	s2 := acquireNamed(t, store, "accepted-sess")
+	s3 := acquireNamed(t, store, "exited-sess")
+	for _, s := range []Session{s1, s2, s3} {
+		if err := s.Close(); err != nil {
+			t.Fatal(err)
 		}
 	}
-	if starts != 1 {
-		t.Fatalf("authorized starts = %d, want exactly one", starts)
-	}
-	todos := p.(TodoSession)
-	if err := todos.InitPlanTodos(ctx, "stale"); !errors.Is(err, ErrPlanRevision) {
-		t.Fatalf("stale initialization: %v", err)
-	}
-	if err := todos.InitPlanTodos(ctx, rev); err != nil {
+	if err := store.Close(); err != nil {
 		t.Fatal(err)
 	}
-	for _, tc := range []struct {
-		n      int
-		state  TodoState
-		reason string
+
+	// Simulate a legacy v10 database with session_plans + plan_todos.
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := execAll(ctx, conn,
+		`DROP TABLE session_plans`,
+		`DROP TABLE session_todos`,
+	); err != nil {
+		t.Fatal(err)
+	}
+	if err := applySchemaV10(ctx, conn); err != nil {
+		t.Fatal(err)
+	}
+	rev := "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	if err := execAll(ctx, conn,
+		`INSERT INTO session_plans SELECT id,'draft','/plans/d.md','/wd','','' FROM sessions WHERE name='draft-sess'`,
+		`INSERT INTO session_plans SELECT id,'accepted','/plans/a.md','/wd','`+rev+`','# Plan' FROM sessions WHERE name='accepted-sess'`,
+		`INSERT INTO session_plans SELECT id,'exited','/plans/e.md','/wd','','' FROM sessions WHERE name='exited-sess'`,
+		`INSERT INTO plan_todos SELECT id,1,'Ship it','done','' FROM sessions WHERE name='accepted-sess'`,
+		`INSERT INTO plan_todos SELECT id,2,'Verify it','blocked','review needed' FROM sessions WHERE name='accepted-sess'`,
+		`PRAGMA user_version=10`,
+	); err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	store, err = OpenStore(StoreConfig{Mode: ModeDisk, Path: path})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	checks := []struct {
+		name string
+		want Plan
 	}{
-		{1, TodoDone, ""}, {1, TodoBlocked, "reason"}, {1, TodoActive, "spurious"}, {1, "skipped", ""}, {3, TodoActive, ""},
-	} {
-		if err := todos.SetTodoState(ctx, tc.n, tc.state, tc.reason); err == nil {
-			t.Fatalf("accepted invalid update: %+v", tc)
+		{"draft-sess", Plan{Active: true, Path: "/plans/d.md", Accepted: false}},
+		{"accepted-sess", Plan{Active: false, Path: "/plans/a.md", Accepted: true}},
+		{"exited-sess", Plan{Active: false, Path: "/plans/e.md", Accepted: false}},
+	}
+	for _, tc := range checks {
+		s := acquireNamed(t, store, tc.name)
+		if got := mustGetPlan(t, s.(PlanSession)); !reflect.DeepEqual(got, &tc.want) {
+			t.Fatalf("%s migrated plan = %+v, want %+v", tc.name, got, &tc.want)
 		}
-	}
-	if err := todos.SetTodoState(ctx, 1, TodoActive, ""); err != nil {
-		t.Fatal(err)
-	}
-	if err := todos.SetTodoState(ctx, 1, TodoBlocked, "   "); err == nil {
-		t.Fatal("blocked with blank reason")
-	}
-	// Two competing reports from active: only one may win. A lost race
-	// cannot overwrite done, or silently complete a blocked step.
-	done := make(chan error, 2)
-	go func() { done <- todos.SetTodoState(ctx, 1, TodoDone, "") }()
-	go func() { done <- todos.SetTodoState(ctx, 1, TodoBlocked, "test failed") }()
-	a, b := <-done, <-done
-	if (a == nil) == (b == nil) {
-		t.Fatalf("competing updates: %v / %v", a, b)
-	}
-	if got := mustGetPlan(t, p).Todos[0]; got.State == TodoBlocked {
-		if got.Reason != "test failed" {
-			t.Fatalf("reason lost: %+v", got)
+		if tc.name == "accepted-sess" {
+			wantTodos := []PlanTodo{{1, "Ship it", TodoDone, ""}, {2, "Verify it", TodoBlocked, "review needed"}}
+			if got := mustGetTodos(t, s.(TodoSession)); !reflect.DeepEqual(got, wantTodos) {
+				t.Fatalf("migrated todos = %+v, want %+v", got, wantTodos)
+			}
 		}
-		if err := todos.SetTodoState(ctx, 1, TodoActive, ""); err != nil {
-			t.Fatal(err)
-		}
-		if got := mustGetPlan(t, p).Todos[0]; got.Reason != "" {
-			t.Fatalf("retry kept reason: %+v", got)
-		}
-		if err := todos.SetTodoState(ctx, 1, TodoDone, ""); err != nil {
-			t.Fatal(err)
-		}
-	} else if got.State != TodoDone {
-		t.Fatalf("unexpected winning update: %+v", got)
-	}
-	if err := todos.SetTodoState(ctx, 1, TodoActive, ""); err == nil {
-		t.Fatal("reopened completed step")
-	}
-}
-
-func TestPlanPromotesWithProgress(t *testing.T) {
-	ctx := context.Background()
-	store, _ := openTestStore(t, ModeMemory, nil, 0)
-	p := acquireNamed(t, store, "promoted").(PlanSession)
-	todos := p.(TodoSession)
-	if err := todos.AddTodo(ctx, "ordinary"); err != nil {
-		t.Fatal(err)
-	}
-	if err := p.StartPlan(ctx, "draft.md", ""); err != nil {
-		t.Fatal(err)
-	}
-	rev := PlanRevision(samplePlan)
-	if started, err := p.AcceptPlan(ctx, rev, samplePlan); !started || err != nil {
-		t.Fatalf("accept: %v, %v", started, err)
-	}
-	if err := todos.InitPlanTodos(ctx, rev); err != nil {
-		t.Fatal(err)
-	}
-	if err := todos.SetTodoState(ctx, 2, TodoActive, ""); err != nil {
-		t.Fatal(err)
-	}
-	before := mustGetPlan(t, p)
-	items := mustGetTodos(t, todos)
-	if err := store.Promote(ctx, filepath.Join(t.TempDir(), "sessions.db")); err != nil {
-		t.Fatal(err)
-	}
-	if got := mustGetPlan(t, p); !reflect.DeepEqual(got, before) {
-		t.Fatalf("promotion changed plan: %+v, want %+v", got, before)
-	}
-	if got := mustGetTodos(t, todos); !reflect.DeepEqual(got, items) {
-		t.Fatalf("promotion changed todos: %+v, want %+v", got, items)
-	}
-}
-
-func TestPlanAcceptanceRollback(t *testing.T) {
-	ctx := context.Background()
-	store, _ := openTestStore(t, ModeMemory, nil, 0)
-	p := acquireNamed(t, store, "rollback").(PlanSession)
-	if err := p.StartPlan(ctx, "draft.md", ""); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := store.db.Exec(`CREATE TRIGGER fail_accept BEFORE UPDATE OF mode ON session_plans WHEN NEW.mode='accepted' BEGIN SELECT RAISE(ABORT,'injected'); END`); err != nil {
-		t.Fatal(err)
-	}
-	if start, err := p.AcceptPlan(ctx, PlanRevision(samplePlan), samplePlan); start || err == nil {
-		t.Fatalf("failed commit authorized a start: %v, %v", start, err)
-	}
-	if got := mustGetPlan(t, p); got.Mode != PlanDraft || len(got.Todos) != 0 || got.Snapshot != "" {
-		t.Fatalf("failed acceptance left partial state: %+v", got)
-	}
-	if _, err := store.db.Exec(`DROP TRIGGER fail_accept`); err != nil {
-		t.Fatal(err)
-	}
-	if start, err := p.AcceptPlan(ctx, PlanRevision(samplePlan), samplePlan); !start || err != nil {
-		t.Fatalf("retry after rollback: %v, %v", start, err)
 	}
 }

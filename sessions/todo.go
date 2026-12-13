@@ -10,22 +10,20 @@ import (
 	"unicode/utf8"
 )
 
-// TodoSession is the optional capability of a leased session that owns a todo
-// list. Ordinary items need no plan. Only InitPlanTodos creates linked items.
+// TodoSession is the optional capability of a leased session that owns a
+// standalone todo checklist.
 type TodoSession interface {
 	GetTodos(context.Context) ([]PlanTodo, error)
 	AddTodo(ctx context.Context, text string) error
 	RenameTodo(ctx context.Context, number int, text string) error
 	SetTodoState(ctx context.Context, number int, state TodoState, reason string) error
-	InitPlanTodos(ctx context.Context, revision string) error
 }
 
 type PlanTodo struct {
-	Number   int // Stable one-based ID within this session.
-	Text     string
-	State    TodoState
-	Reason   string // Nonempty only while blocked.
-	PlanStep int    // One-based step in the frozen snapshot; zero for ordinary items.
+	Number int // Stable one-based ID within this session.
+	Text   string
+	State  TodoState
+	Reason string // Nonempty only while blocked.
 }
 
 type TodoState string
@@ -37,9 +35,16 @@ const (
 	TodoDone    TodoState = "done"
 )
 
-// In v10 a todo's number was both its ID and its ordinal in the plan. Keep
-// both identities (and progress) across the move to session ownership.
+// applySchemaV11 moved plan_todos to session_todos; schema v12 drops plan_step,
+// so v11 only runs when legacy plan_todos still exists.
 func applySchemaV11(ctx context.Context, conn *sql.Conn) error {
+	var hasLegacy int
+	if err := conn.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_master WHERE type='table' AND name='plan_todos'`).Scan(&hasLegacy); err != nil {
+		return err
+	}
+	if hasLegacy == 0 {
+		return nil
+	}
 	return execAll(ctx, conn,
 		`CREATE TABLE IF NOT EXISTS session_todos (
 			session_id BLOB NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
@@ -57,31 +62,17 @@ func applySchemaV11(ctx context.Context, conn *sql.Conn) error {
 	)
 }
 
-func (s *sqliteSession) readTodos(ctx context.Context, conn *sql.Conn, linkedOnly bool) ([]PlanTodo, error) {
-	query := `SELECT number,text,state,reason,plan_step FROM session_todos WHERE session_id=?`
-	if linkedOnly {
-		query += ` AND plan_step>0 ORDER BY plan_step`
-	} else {
-		query += ` ORDER BY number`
-	}
-	var todos []PlanTodo
-	err := queryEach(ctx, conn, query, []any{s.id}, func(rows *sql.Rows) error {
-		var todo PlanTodo
-		if err := rows.Scan(&todo.Number, &todo.Text, &todo.State, &todo.Reason, &todo.PlanStep); err != nil {
-			return err
-		}
-		todos = append(todos, todo)
-		return nil
-	})
-	return todos, err
-}
-
 func (s *sqliteSession) GetTodos(ctx context.Context) ([]PlanTodo, error) {
 	var todos []PlanTodo
 	err := s.leasedRead(ctx, func(ctx context.Context, conn *sql.Conn) error {
-		var err error
-		todos, err = s.readTodos(ctx, conn, false)
-		return err
+		return queryEach(ctx, conn, `SELECT number,text,state,reason FROM session_todos WHERE session_id=? ORDER BY number`, []any{s.id}, func(rows *sql.Rows) error {
+			var todo PlanTodo
+			if err := rows.Scan(&todo.Number, &todo.Text, &todo.State, &todo.Reason); err != nil {
+				return err
+			}
+			todos = append(todos, todo)
+			return nil
+		})
 	})
 	if err != nil {
 		return nil, err
@@ -89,31 +80,44 @@ func (s *sqliteSession) GetTodos(ctx context.Context) ([]PlanTodo, error) {
 	return todos, nil
 }
 
+func validTodoReason(text string) bool {
+	return utf8.ValidString(text) && !strings.ContainsFunc(text, func(r rune) bool {
+		return unicode.IsControl(r) && r != '\t' && r != '\r' && r != '\n'
+	})
+}
+
 func todoTitle(text string) (string, error) {
-	const maxTitleBytes = 4096
+	const maxTitleBytes = 120
 	text = strings.TrimSpace(text)
 	if text == "" || !utf8.ValidString(text) || strings.ContainsFunc(text, unicode.IsControl) {
 		return "", fmt.Errorf("todo title must be a nonempty line of text without control characters")
 	}
 	if len(text) > maxTitleBytes {
-		return "", fmt.Errorf("todo title exceeds %d bytes", maxTitleBytes)
+		return "", fmt.Errorf("todo title exceeds %d bytes; keep it terse", maxTitleBytes)
 	}
 	return text, nil
 }
 
 // Numbers are never reassigned: items can be renamed or completed but not
 // removed. Allocation and insertion share the leased write transaction.
-const insertTodoSQL = `INSERT INTO session_todos(session_id,number,text,state,reason,plan_step)
-	SELECT ?,COALESCE(MAX(number),0)+1,?,'pending','',? FROM session_todos WHERE session_id=?`
-
 func (s *sqliteSession) AddTodo(ctx context.Context, text string) error {
 	text, err := todoTitle(text)
 	if err != nil {
 		return err
 	}
 	return s.leasedMeta(ctx, func(ctx context.Context, conn *sql.Conn) error {
-		if n, err := execAffected(ctx, conn, insertTodoSQL+` ON CONFLICT(session_id,text) WHERE plan_step=0 DO NOTHING`, s.id, text, 0, s.id); err != nil || n == 0 {
-			return err // A retry is not a new session mutation.
+		var exists int
+		if err := conn.QueryRowContext(ctx, `SELECT count(*) FROM session_todos WHERE session_id=? AND text=?`, s.id, text).Scan(&exists); err != nil {
+			return err
+		}
+		if exists > 0 {
+			return nil // A retry is not a new session mutation.
+		}
+		if _, err := conn.ExecContext(ctx,
+			`INSERT INTO session_todos(session_id,number,text,state,reason)
+			 SELECT ?,COALESCE(MAX(number),0)+1,?,'pending','' FROM session_todos WHERE session_id=?`,
+			s.id, text, s.id); err != nil {
+			return err
 		}
 		return s.touchSession(ctx, conn)
 	})
@@ -125,12 +129,19 @@ func (s *sqliteSession) RenameTodo(ctx context.Context, number int, text string)
 		return err
 	}
 	return s.leasedMeta(ctx, func(ctx context.Context, conn *sql.Conn) error {
-		n, err := execAffected(ctx, conn, `UPDATE session_todos SET text=? WHERE session_id=? AND number=? AND plan_step=0`, text, s.id, number)
+		var duplicate int
+		if err := conn.QueryRowContext(ctx, `SELECT count(*) FROM session_todos WHERE session_id=? AND text=? AND number!=?`, s.id, text, number).Scan(&duplicate); err != nil {
+			return err
+		}
+		if duplicate > 0 {
+			return fmt.Errorf("todo %q already exists", text)
+		}
+		n, err := execAffected(ctx, conn, `UPDATE session_todos SET text=? WHERE session_id=? AND number=?`, text, s.id, number)
 		if err != nil {
 			return err
 		}
 		if n == 0 {
-			return fmt.Errorf("no ordinary todo %d to rename", number)
+			return fmt.Errorf("no todo %d to rename", number)
 		}
 		return s.touchSession(ctx, conn)
 	})
@@ -140,7 +151,7 @@ func (s *sqliteSession) RenameTodo(ctx context.Context, number int, text string)
 // completed or blocked; resuming a blocked item clears its reason. Done is terminal.
 func (s *sqliteSession) SetTodoState(ctx context.Context, number int, state TodoState, reason string) error {
 	reason = strings.TrimSpace(reason)
-	if (state == TodoBlocked) != (reason != "") || !validPlanText(reason) {
+	if (state == TodoBlocked) != (reason != "") || !validTodoReason(reason) {
 		return fmt.Errorf("provide a nonempty text reason only for blocked todos")
 	}
 	return s.leasedMeta(ctx, func(ctx context.Context, conn *sql.Conn) error {
@@ -159,52 +170,6 @@ func (s *sqliteSession) SetTodoState(ctx context.Context, number int, state Todo
 		}
 		if _, err := conn.ExecContext(ctx, `UPDATE session_todos SET state=?,reason=? WHERE session_id=? AND number=?`, state, reason, s.id, number); err != nil {
 			return err
-		}
-		return s.touchSession(ctx, conn)
-	})
-}
-
-// InitPlanTodos reads only the reviewed, frozen bytes. A retry inserts no
-// duplicates and never changes progress, including progress migrated from v10.
-func (s *sqliteSession) InitPlanTodos(ctx context.Context, revision string) error {
-	return s.leasedMeta(ctx, func(ctx context.Context, conn *sql.Conn) error {
-		var actualRevision, snapshot string
-		err := conn.QueryRowContext(ctx, `SELECT revision,snapshot FROM session_plans WHERE session_id=? AND mode='accepted'`, s.id).Scan(&actualRevision, &snapshot)
-		if errors.Is(err, sql.ErrNoRows) {
-			return fmt.Errorf("no accepted plan to initialize")
-		}
-		if err != nil {
-			return err
-		}
-		if revision != actualRevision {
-			return ErrPlanRevision
-		}
-		steps, err := ParsePlanSteps(snapshot)
-		if err != nil {
-			return err
-		}
-		linked, err := s.readTodos(ctx, conn, true)
-		if err != nil {
-			return err
-		}
-		present := make([]bool, len(steps))
-		for _, todo := range linked {
-			i := todo.PlanStep - 1
-			if i >= len(steps) || todo.Text != steps[i] {
-				return fmt.Errorf("todo %d does not match frozen plan step %d", todo.Number, todo.PlanStep)
-			}
-			present[i] = true
-		}
-		if len(linked) == len(steps) {
-			return nil
-		}
-		for i, step := range steps {
-			if present[i] {
-				continue
-			}
-			if _, err := conn.ExecContext(ctx, insertTodoSQL, s.id, step, i+1, s.id); err != nil {
-				return err
-			}
 		}
 		return s.touchSession(ctx, conn)
 	})

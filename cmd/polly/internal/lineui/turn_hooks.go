@@ -73,7 +73,7 @@ func LinePlanPrompt(ctx context.Context, c *commands.ReplCommandContext, first b
 	if first {
 		var todos []sessions.PlanTodo
 		p, todos, err = engine.ReadChecklist(ctx, state)
-		if err == nil && (len(todos) > 0 || p != nil && p.Mode == sessions.PlanAccepted) {
+		if err == nil && len(todos) > 0 {
 			err = c.ReplyLine(lineTodoStatus(p, todos) + " · /todo for checklist")
 		}
 	} else {
@@ -82,7 +82,7 @@ func LinePlanPrompt(ctx context.Context, c *commands.ReplCommandContext, first b
 	if err != nil {
 		return "", err
 	}
-	if p != nil && p.Mode == sessions.PlanDraft {
+	if p != nil && p.Active {
 		if first {
 			if err := c.ReplyLine(engine.PlanDraftNotice(p.Path)); err != nil {
 				return "", err
@@ -95,9 +95,6 @@ func LinePlanPrompt(ctx context.Context, c *commands.ReplCommandContext, first b
 
 func lineTodoStatus(plan *sessions.Plan, todos []sessions.PlanTodo) string {
 	if len(todos) == 0 {
-		if plan != nil && plan.Mode == sessions.PlanAccepted {
-			return "PLAN · Accepted · checklist not started"
-		}
 		return "No todos yet."
 	}
 	p := engine.ProjectChecklist(plan, todos)
@@ -106,7 +103,7 @@ func lineTodoStatus(plan *sessions.Plan, todos []sessions.PlanTodo) string {
 
 // Keep progress off stdout and out of interactive approval prompts.
 func (ui *LineTurnUI) TodoProgress(p *sessions.Plan, todos []sessions.PlanTodo) {
-	if !ui.Config.Quiet && (len(todos) > 0 || p != nil && p.Mode == sessions.PlanAccepted) {
+	if !ui.Config.Quiet && len(todos) > 0 {
 		ui.AppendNotice(lineTodoStatus(p, todos))
 	}
 }

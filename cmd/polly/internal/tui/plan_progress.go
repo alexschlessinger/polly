@@ -2,11 +2,11 @@ package tui
 
 import (
 	"fmt"
-	"github.com/alexschlessinger/pollytool/cmd/polly/internal/engine"
 	"image"
 	"slices"
 	"strings"
 
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/engine"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/style"
 	"github.com/alexschlessinger/pollytool/sessions"
 	rw "github.com/mattn/go-runewidth"
@@ -16,12 +16,12 @@ import (
 // Caller holds m.mu. Preserve panel layout on repeated snapshots. In
 // particular, neither a committed update nor a resize should open a panel.
 func (m *replModel) setPlanProgress(plan *sessions.Plan, todos []sessions.PlanTodo) {
-	var mode sessions.PlanMode
+	var active, accepted bool
 	var path string
 	if plan != nil {
-		mode, path = plan.Mode, plan.Path
+		active, accepted, path = plan.Active, plan.Accepted, plan.Path
 	}
-	if p := m.planProgress; p != nil && p.Mode == mode && p.Path == path && slices.Equal(p.Todos, todos) {
+	if p := m.planProgress; p != nil && p.Active == active && p.Accepted == accepted && p.Path == path && slices.Equal(p.Todos, todos) {
 		return
 	}
 	m.planProgress = engine.ProjectChecklist(plan, todos)
@@ -42,14 +42,14 @@ func (t *gotuiTurnUI) TodoProgress(p *sessions.Plan, todos []sessions.PlanTodo) 
 
 const todoDividerMarkLimit = 10
 
-// dividerLabel keeps the collapsed control to completion marks. The checklist
-// panel carries the task names, states, counts, and blocker reasons.
+// planDividerLabel keeps the collapsed control to completion marks and the PLAN badge.
+// The checklist panel carries the task names, states, counts, and blocker reasons.
 func planDividerLabel(p *engine.PlanProgress, width int) string {
 	if p == nil || width <= 0 {
 		return ""
 	}
 	label := ""
-	if p.Mode == sessions.PlanDraft {
+	if p.Active {
 		label = "PLAN"
 		if width < len(label) {
 			return ""
@@ -96,8 +96,6 @@ func planChecklistLines(p *engine.PlanProgress) []string {
 
 // todoPanel is the checklist's read-only dialog. Its wrapped rows are rebuilt
 // only when the projection or width changes, not on every activity tick.
-// plain leaves the letter keys out of its rows: where the panel has no
-// terminal of its own, letters are the composer's.
 type todoPanel struct {
 	model   *replModel
 	painted *engine.PlanProgress
@@ -116,7 +114,7 @@ func (r *managedREPL) checklistWantLocked() floatWant {
 	return want
 }
 
-// openTodoPanel shows the checklist in a window (see repl_pane_float.go),
+// OpenTodoPanel shows the checklist in a window (see pane_float.go),
 // which opening it again closes. Caller holds the visible model's lock.
 func (r *managedREPL) OpenTodoPanel() {
 	if r.closePanel(floatChecklist) {
@@ -151,8 +149,6 @@ func appendTodoPanelTask(items []replModalItem, todo *sessions.PlanTodo, width i
 	indent := strings.Repeat(" ", rw.StringWidth(badge)+2)
 	prefix, styledPrefix := badge+"  ", styledBadge+"  "
 	if width-len(indent) < 8 {
-		// On a very narrow terminal, put the badge above the task rather
-		// than squeezing all its text into a thin hanging column.
 		if rw.StringWidth(badge) <= width {
 			items = append(items, replModalItem{label: badge, display: styledBadge, identity: id})
 		} else {
@@ -194,7 +190,7 @@ func (d *todoPanel) refreshItems(m *replModal, width int) {
 	}
 	m.items = nil
 	m.title = "TODO"
-	if p.Mode == sessions.PlanDraft && len(p.Todos) == 0 {
+	if p.Active && len(p.Todos) == 0 {
 		m.title = "PLAN"
 	}
 	m.title = rw.Truncate(m.title, max(0, width-3), "")
@@ -208,20 +204,13 @@ func (d *todoPanel) refreshItems(m *replModal, width int) {
 		}
 	}
 	bodyWidth := max(1, width-2)
-	mixed := p.Linked > 0 && p.Linked < len(p.Todos)
 	for _, row := range planChecklistRows(p) {
 		if row.Todo != nil {
 			m.items = appendTodoPanelTask(m.items, row.Todo, bodyWidth)
 			continue
 		}
-		if row.Heading && !mixed {
-			continue
-		}
 		text, role, id := row.Text, "muted", row.Text
 		if row.Action != "" {
-			if row.Action == planViewAction {
-				text = "View plan"
-			}
 			if !d.plain {
 				text += " · v"
 			}
@@ -232,7 +221,6 @@ func (d *todoPanel) refreshItems(m *replModal, width int) {
 	}
 	selected := todoPanelItemIndex(m.items, selectedID, offset)
 	if taskID, reason := strings.CutSuffix(selectedID, "/reason"); selected < 0 && reason {
-		// Clearing a blocker returns the reading position to its task.
 		selected = todoPanelItemIndex(m.items, taskID, 0)
 	}
 	if selected >= 0 {
@@ -254,23 +242,20 @@ func todoPanelItemIndex(items []replModalItem, identity string, offset int) int 
 
 func planViewActionCommand(p *engine.PlanProgress) string {
 	if p != nil {
-		switch p.Mode {
-		case sessions.PlanDraft:
+		if p.Active && p.Path != "" {
 			return planReviewAction
-		case sessions.PlanAccepted:
+		}
+		if !p.Active && p.Path != "" {
 			return planViewAction
 		}
 	}
 	return ""
 }
 
-// A shortcut or painted action goes through the same command as typed input,
-// without touching the draft. Re-check mode in case acceptance just landed.
 func (r *managedREPL) activatePlanAction(action string) bool {
 	if action == "" || action != planViewActionCommand(r.model.planProgress) {
 		return false
 	}
-	// A window the action was chosen in stays up; a dialog closes.
 	if r.focusedOwnWindow() != nil {
 		r.yieldPanelKeys()
 	} else if r.model.modal != nil {

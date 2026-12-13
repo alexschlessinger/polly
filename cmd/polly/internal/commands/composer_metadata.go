@@ -8,7 +8,6 @@ import (
 
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/engine"
 	"github.com/alexschlessinger/pollytool/messages"
-	"github.com/alexschlessinger/pollytool/sessions"
 )
 
 const composerMetadataKey = "polly_composer_v1"
@@ -60,7 +59,7 @@ func ActivateComposerSkills(ctx context.Context, state *engine.ConversationState
 	if err != nil {
 		return msg, err
 	}
-	if plan != nil && plan.Mode == sessions.PlanDraft {
+	if plan != nil && plan.Active {
 		return msg, fmt.Errorf("skills cannot be activated in plan mode")
 	}
 	var guidance []messages.ContentPart

@@ -4,29 +4,62 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/alexschlessinger/pollytool/cmd/polly/internal/engine"
 	"strings"
 
-	"github.com/alexschlessinger/pollytool/cmd/polly/internal/plandraft"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/engine"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/style"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/turnui"
 	"github.com/alexschlessinger/pollytool/messages"
 	"github.com/alexschlessinger/pollytool/sessions"
+	"github.com/alexschlessinger/pollytool/subagent"
 )
 
+func ImplementPlanMessage(text, path string) messages.ChatMessage {
+	content := fmt.Sprintf("Implement the approved plan below (saved at %s):\n\n%s", path, text)
+	msg := messages.ChatMessage{Role: messages.MessageRoleUser, Content: content}
+	WriteComposerMetadata(&msg, ComposerMetadata{Version: 1, Draft: "/plan accept"})
+	return msg
+}
+
+func GrillPlanMessage(path, text, topic string) messages.ChatMessage {
+	var b strings.Builder
+	b.WriteString("Stress-test this plan by interviewing me one question at a time using ask_user (when available) to resolve open design decisions, assumptions, and edge cases. Put your recommended option first in each question. Once we reach shared understanding, update the plan with write_plan and call propose_plan.")
+	if topic != "" {
+		b.WriteString("\n\nFocus area: ")
+		b.WriteString(topic)
+	}
+	if strings.TrimSpace(text) != "" {
+		fmt.Fprintf(&b, "\n\nCurrent plan (%s):\n\n%s", path, text)
+	}
+	msg := messages.ChatMessage{Role: messages.MessageRoleUser, Content: b.String()}
+	WriteComposerMetadata(&msg, ComposerMetadata{Version: 1, Draft: "/plan grill"})
+	return msg
+}
+
 func registerPlanCommands(r *replCommandRegistry) {
-	r.Register(ReplCommand{Name: "/plan", Usage: "/plan [goal | review | accept | exit | edit | view | continue]", Summary: "draft, review, and implement a plan",
-		// Dispatch immediately to refuse unsafe transitions, never queue an approval.
-		busySafe: true, Run: replPlanCommand, Complete: func(_ *ReplCommandContext, fields []string, prefix string) []string {
+	r.Register(ReplCommand{
+		Name:    "/plan",
+		Usage:   "/plan [goal | review | accept | grill | edit | view | exit]",
+		Summary: "toggle plan mode, or draft, review, and grill a plan",
+		// Dispatch immediately to refuse unsafe transitions, never queue them.
+		busySafe: true,
+		Run:      replPlanCommand,
+		Complete: func(_ *ReplCommandContext, fields []string, prefix string) []string {
 			if completionArgPos(fields, prefix) != 1 {
 				return nil
 			}
-			return matchingWords([]string{"review", "accept", "exit", "edit", "view", "continue"}, prefix)
-		}})
-	r.Register(ReplCommand{Name: "/todo", Usage: "/todo", Summary: "inspect this session’s checklist (read-only)", busySafe: true, Run: replTodoCommand})
+			return matchingWords([]string{"review", "accept", "grill", "edit", "view", "exit"}, prefix)
+		},
+	})
+	r.Register(ReplCommand{
+		Name:     "/todo",
+		Usage:    "/todo",
+		Summary:  "inspect this session’s checklist (read-only)",
+		busySafe: true,
+		Run:      replTodoCommand,
+	})
 }
 
-// A review belongs to the frontend which actually displayed it, not the session
-// database: reopening a session never restores permission to implement it.
 func (c *ReplCommandContext) planSession() (sessions.PlanSession, error) {
 	if c.State != nil {
 		if s, ok := c.State.Session.(sessions.PlanSession); ok {
@@ -56,11 +89,8 @@ func WritablePlanAction(ctx context.Context, s *engine.ConversationState) error 
 	if err != nil {
 		return err
 	}
-	if p != nil && p.Mode == sessions.PlanDraft {
-		return errors.New("write-capable actions are disabled while planning; use /plan exit first")
-	}
-	if s != nil && s.ResumeExecution != nil {
-		return errors.New("execution tools are unavailable; reopen the session or use /plan continue for an accepted plan")
+	if p != nil && p.Active {
+		return errors.New("write-capable actions are disabled while in plan mode; exit with /plan first")
 	}
 	return nil
 }
@@ -84,9 +114,10 @@ func planTextLines(s string) []string {
 	}
 	return lines
 }
+
 func replTodoCommand(c *ReplCommandContext, args []string) ReplCommandResult {
 	if len(args) != 1 {
-		return ReplCommandResult{Err: c.replyLine("usage: /todo (read-only)")}
+		return ReplCommandResult{Err: c.ReplyLine("usage: /todo (read-only)")}
 	}
 	p, todos, err := engine.ReadChecklist(c.operationContext(), c.State)
 	if err != nil {
@@ -98,18 +129,20 @@ func replTodoCommand(c *ReplCommandContext, args []string) ReplCommandResult {
 		return ReplCommandResult{}
 	}
 	for _, line := range engine.PlanChecklistLines(engine.ProjectChecklist(p, todos)) {
-		if err := c.replyLine(line); err != nil {
+		if err := c.ReplyLine(line); err != nil {
 			return ReplCommandResult{Err: err}
 		}
 	}
 	return ReplCommandResult{}
 }
+
 func (c *ReplCommandContext) planError(err error) ReplCommandResult {
 	if err == nil || engine.TerminalSessionError(err) || context.Cause(c.operationContext()) != nil {
 		return ReplCommandResult{Err: err}
 	}
-	return ReplCommandResult{Err: c.replyLine("Plan: " + err.Error())}
+	return ReplCommandResult{Err: c.ReplyLine("Plan: " + err.Error())}
 }
+
 func replPlanCommand(c *ReplCommandContext, args []string) ReplCommandResult {
 	return c.planError(c.planCommand(args))
 }
@@ -124,156 +157,238 @@ func (c *ReplCommandContext) planCommand(args []string) error {
 	if err != nil {
 		return err
 	}
-	action := ""
-	if len(args) > 1 {
-		action = strings.ToLower(args[1])
-	}
-	switch action {
-	case "review", "accept", "exit", "edit", "view", "continue":
-		if len(args) != 2 {
-			return fmt.Errorf("usage: /plan %s", action)
+
+	// Only match subcommands on exact 1-word arguments so multi-word goals
+	// starting with a keyword (e.g. "/plan review the auth flow") work as goals.
+	action := "goal"
+	if len(args) == 1 {
+		action = "toggle"
+	} else if len(args) == 2 {
+		switch strings.ToLower(args[1]) {
+		case "review", "accept", "grill", "edit", "view", "exit":
+			action = strings.ToLower(args[1])
 		}
-	default:
-		action = "draft"
 	}
+
 	if action == "view" {
-		if p == nil || p.Mode != sessions.PlanAccepted {
-			return errors.New("no accepted plan to view; use /plan review for a draft")
+		if p == nil || p.Path == "" {
+			return errors.New("no plan to view; start one with /plan")
 		}
-		return c.replyLines(append([]string{"Accepted plan (read-only) · " + p.Revision}, planTextLines(p.Snapshot)...))
+		text, err := engine.ReadPlanFile(p.Path)
+		if err != nil {
+			return fmt.Errorf("cannot read plan %s: %w", p.Path, err)
+		}
+		if strings.TrimSpace(text) == "" {
+			return fmt.Errorf("plan %s is empty", p.Path)
+		}
+		if c.Managed != nil {
+			c.Managed.OpenPlanDialog(engine.PlanViewRequest(p.Path, text), nil)
+			return nil
+		}
+		return c.replyLines(append([]string{"Plan · " + p.Path}, planTextLines(text)...))
 	}
-	if p != nil && p.Mode == sessions.PlanAccepted && action != "continue" {
-		return c.replyLine("This session already has an accepted, read-only plan. View it with /plan view, see progress with /todo, or explicitly continue with /plan continue. Use /new for another plan.")
-	}
+
 	if action == "edit" {
-		if p == nil || p.Mode != sessions.PlanDraft {
-			return errors.New("open a draft with /plan first")
-		}
-		// Validate the managed path again; never substitute an arbitrary user path.
-		if _, _, err := plandraft.Read(p.Path); err != nil {
-			return fmt.Errorf("cannot open draft %s: %w", p.Path, err)
+		if p == nil || !p.Active {
+			return errors.New("enter plan mode with /plan first")
 		}
 		if c.OpenPlanEditor == nil {
-			return c.replyLine("Open this draft in your editor: " + p.Path)
+			return c.ReplyLine("Open this plan in your editor: " + p.Path)
 		}
 		if err := c.OpenPlanEditor(p.Path); err != nil {
 			return fmt.Errorf("could not open an editor: %w. Open %s manually", err, p.Path)
 		}
-		return c.replyLine("Requested an editor for " + p.Path + ". If none opened, open that path manually; edits are used until acceptance.")
+		return c.ReplyLine("Opened " + p.Path + " in editor.")
 	}
-	if p != nil && p.Mode == sessions.PlanDraft && action == "draft" && len(args) == 1 {
-		return c.replyLine(engine.PlanDraftNotice(p.Path))
-	}
-	if p != nil && (action == "accept" || action == "continue" || action == "draft") {
-		if err := engine.VerifyPlanWorkspace(p.Base); err != nil {
-			return err
-		}
-	}
+
 	if c.Managed != nil && c.Managed.PlanBusy() || c.State.PlanWork.Load() > 0 || c.State.WorkspaceChangesPending() || c.State.Swarm != nil && c.State.Swarm.HasActive() {
 		return errors.New("work is still running; wait for the turn and workers to finish, then retry (nothing queued)")
 	}
+
 	switch action {
-	case "draft":
-		return c.enterPlan(ctx, ps, p, commandArgument(c.line, 1))
-	case "continue":
-		if p == nil || p.Mode != sessions.PlanAccepted {
-			return errors.New("no accepted plan to continue")
+	case "toggle":
+		if p != nil && p.Active {
+			return c.exitPlan(ctx, ps, p)
 		}
-		if len(p.Todos) > 0 && allPlanOutcomesDone(p.Todos) {
-			return c.replyLine("All approved outcomes are done; no turn started.")
+		_, err := c.enterPlan(ctx, ps, p, "")
+		return err
+	case "exit":
+		if p == nil || !p.Active {
+			return c.ReplyLine("Not in plan mode.")
 		}
-		if err := c.State.RestoreExecutionTools(ctx); err != nil {
-			return err
-		}
-		return c.startPlanTurn("/plan continue", "Continue the accepted plan from recorded progress. Inspect existing work and blocked reasons before acting; do not replay completed actions.")
+		return c.exitPlan(ctx, ps, p)
+	case "goal":
+		_, err := c.enterPlan(ctx, ps, p, commandArgument(c.line, 1))
+		return err
+	case "grill":
+		return c.grillPlan(ctx, ps, p)
+	case "review":
+		return c.reviewPlan(ctx, ps, p)
+	case "accept":
+		return c.acceptPlan(ctx, ps, p)
 	}
-	if p == nil || p.Mode != sessions.PlanDraft {
-		return errors.New("no active draft; use /plan first")
-	}
-	if action == "exit" {
-		if err := ps.ExitPlan(ctx); err != nil {
-			return err
-		}
-		c.State.PlanReview = ""
-		if err := c.refreshChecklist(ctx); err != nil {
-			return err
-		}
-		if err := c.replyLine("Left plan mode without starting a turn. Return to the draft with /plan."); err != nil {
-			return err
-		}
-		if err := c.State.RestoreExecutionTools(ctx); err != nil {
-			return fmt.Errorf("%w; reopen the session after fixing the tool configuration", err)
-		}
-		return nil
-	}
-	return c.reviewOrAcceptPlan(ctx, ps, p, action == "accept")
+	return nil
 }
 
-func (c *ReplCommandContext) enterPlan(ctx context.Context, ps sessions.PlanSession, p *sessions.Plan, goal string) error {
+func (c *ReplCommandContext) exitPlan(ctx context.Context, ps sessions.PlanSession, p *sessions.Plan) error {
+	if err := ps.SetPlan(ctx, sessions.Plan{Active: false, Path: p.Path, Accepted: false}); err != nil {
+		return err
+	}
+	if err := c.refreshChecklist(ctx); err != nil {
+		return err
+	}
+	return c.ReplyLine("Left plan mode without starting a turn. Return to the draft with /plan.")
+}
+
+func (c *ReplCommandContext) enterPlan(ctx context.Context, ps sessions.PlanSession, p *sessions.Plan, goal string) (*sessions.Plan, error) {
 	if goal != "" && c.StartTurn == nil {
+		return nil, errors.New("this frontend cannot start a planning turn")
+	}
+	if p == nil || !p.Active {
+		md, err := c.State.Session.GetMetadata(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if md != nil && md.Parent != "" {
+			return nil, errors.New("enter planning in the parent session, not a delegated agent")
+		}
+		var path string
+		if p != nil && !p.Accepted && p.Path != "" {
+			path = p.Path
+		} else {
+			if promote := c.State.Storage.Promote; promote != nil {
+				if err := promote(ctx); err != nil {
+					return nil, fmt.Errorf("persist plan session: %w", err)
+				}
+			}
+			path, err = engine.NewPlanPath(engine.GenerateContextName)
+			if err != nil {
+				return nil, err
+			}
+		}
+		next := sessions.Plan{Active: true, Path: path, Accepted: false}
+		if err := ps.SetPlan(ctx, next); err != nil {
+			return nil, fmt.Errorf("save plan %s: %w", path, err)
+		}
+		p = &next
+		if err := c.refreshChecklist(ctx); err != nil {
+			return nil, err
+		}
+	}
+	if err := c.ReplyLine(engine.PlanDraftNotice(p.Path)); err != nil {
+		return p, err
+	}
+	if goal == "" {
+		return p, nil
+	}
+	return p, c.startPlanTurn(c.line, goal)
+}
+
+func (c *ReplCommandContext) grillPlan(ctx context.Context, ps sessions.PlanSession, p *sessions.Plan) error {
+	if c.StartTurn == nil {
 		return errors.New("this frontend cannot start a planning turn")
 	}
-	if p == nil || p.Mode == sessions.PlanExited {
-		md, err := c.State.Session.GetMetadata(ctx)
+	if p == nil || !p.Active {
+		var err error
+		p, err = c.enterPlan(ctx, ps, p, "")
 		if err != nil {
 			return err
 		}
-		if md != nil && md.Parent != "" {
-			return errors.New("enter planning in the parent session, not a delegated agent")
-		}
-		if p == nil {
-			base, err := engine.PlanWorkspace()
-			if err != nil {
-				return err
-			}
-			if promote := c.State.Storage.Promote; promote != nil {
-				if err := promote(ctx); err != nil {
-					return fmt.Errorf("persist plan session: %w", err)
-				}
-			}
-			path, err := plandraft.NewPath(engine.GenerateContextName)
-			if err != nil {
-				return err
-			}
-			p = &sessions.Plan{Path: path, Base: base}
-		}
-		if err := ps.StartPlan(ctx, p.Path, p.Base); err != nil {
-			return fmt.Errorf("record draft %s: %w", p.Path, err)
-		}
-		if err := c.refreshChecklist(ctx); err != nil {
-			return err
-		}
 	}
-	c.State.PlanReview = ""
-	if err := c.replyLine(engine.PlanDraftNotice(p.Path)); err != nil {
-		return err
+	text, _ := engine.ReadPlanFile(p.Path)
+	return c.StartTurn("/plan grill", GrillPlanMessage(p.Path, text, ""))
+}
+
+func (c *ReplCommandContext) reviewPlan(ctx context.Context, ps sessions.PlanSession, p *sessions.Plan) error {
+	if p == nil || !p.Active {
+		return errors.New("no active plan draft; enter plan mode with /plan first")
 	}
-	if goal == "" {
+	text, err := engine.ReadPlanFile(p.Path)
+	if err != nil {
+		return fmt.Errorf("cannot read plan %s: %w", p.Path, err)
+	}
+	if strings.TrimSpace(text) == "" {
+		return fmt.Errorf("plan %s is empty; ask Polly to draft it or run /plan edit", p.Path)
+	}
+	if c.Managed != nil {
+		req := engine.PlanReviewRequest(p.Path, text, c.State.Swarm != nil)
+		planCopy := *p
+		c.Managed.OpenPlanDialog(req, func(answer engine.AskAnswer) {
+			c.handleReviewDialogAnswer(planCopy, text, len(req.Options), answer)
+		})
 		return nil
 	}
-	return c.startPlanTurn(c.line, goal)
+	return c.displayPlanReviewText(p.Path, text)
 }
 
-func allPlanOutcomesDone(items []sessions.PlanTodo) bool {
-	for _, item := range items {
-		if item.State != sessions.TodoDone {
-			return false
+func (c *ReplCommandContext) handleReviewDialogAnswer(p sessions.Plan, text string, optionCount int, answer engine.AskAnswer) {
+	if answer.Outcome != engine.AskOutcomeAnswered {
+		return
+	}
+	ctx := c.operationContext()
+	ps, err := c.planSession()
+	if err != nil {
+		_ = c.ReplyLine("Plan: " + err.Error())
+		return
+	}
+	if answer.Index >= optionCount {
+		feedback := strings.TrimSpace(answer.Text)
+		if feedback == "" {
+			return
+		}
+		if err := c.startPlanTurn(feedback, feedback); err != nil {
+			_ = c.ReplyLine("Plan: " + err.Error())
+		}
+		return
+	}
+	switch answer.Choice {
+	case engine.PlanOptionImplement:
+		if err := c.commitAndImplement(ctx, ps, &p, text); err != nil {
+			_ = c.ReplyLine("Plan: " + err.Error())
+		}
+	case engine.PlanOptionSubagent:
+		if err := ps.SetPlan(ctx, sessions.Plan{Active: false, Path: p.Path, Accepted: true}); err != nil {
+			_ = c.ReplyLine("Plan: " + err.Error())
+			return
+		}
+		_ = c.refreshChecklist(ctx)
+		if c.Managed != nil {
+			c.Managed.RequestSpawnLocked(subagent.Request{
+				Task:  engine.ImplementPlanBrief(text, p.Path),
+				Label: turnui.SpawnLabel("", engine.PlanHeading(text, p.Path)),
+			})
+		}
+		_ = c.ReplyLine("Accepted plan and spawned background subagent to implement it.")
+	case engine.PlanOptionGrill:
+		if err := c.StartTurn("/plan grill", GrillPlanMessage(p.Path, text, "")); err != nil {
+			_ = c.ReplyLine("Plan: " + err.Error())
+		}
+	case engine.PlanOptionEdit:
+		if c.OpenPlanEditor == nil {
+			_ = c.ReplyLine("Open this plan in your editor: " + p.Path)
+			return
+		}
+		if err := c.OpenPlanEditor(p.Path); err != nil {
+			_ = c.ReplyLine(fmt.Sprintf("Plan: could not open editor: %v. Open %s manually", err, p.Path))
+			return
+		}
+		_ = c.ReplyLine("Opened " + p.Path + " in editor.")
+	case engine.PlanOptionExit:
+		if err := c.exitPlan(ctx, ps, &p); err != nil {
+			_ = c.ReplyLine("Plan: " + err.Error())
 		}
 	}
-	return true
 }
 
-// Keep the literal document intact and visually distinct from the controls.
-// No table, fixed-width rule or horizontal button bar is needed on small TTYs.
-func (c *ReplCommandContext) displayPlanReview(text, revision string, steps []string) error {
-	line := func(text, role, modifier string) error {
+func (c *ReplCommandContext) displayPlanReviewText(path, text string) error {
+	line := func(s, role, modifier string) error {
 		if c.Managed != nil {
-			c.Managed.ReplyMarkup(style.Styled(text, role, modifier))
+			c.Managed.ReplyMarkup(style.Styled(s, role, modifier))
 			return nil
 		}
-		return c.replyLine(text)
+		return c.ReplyLine(s)
 	}
-	if err := line("Plan review · "+revision[:12], "accent", "bold"); err != nil {
+	if err := line("Plan review · "+path, "accent", "bold"); err != nil {
 		return err
 	}
 	for _, raw := range planTextLines(text) {
@@ -281,73 +396,51 @@ func (c *ReplCommandContext) displayPlanReview(text, revision string, steps []st
 			return err
 		}
 	}
-	noun := "outcomes"
-	if len(steps) == 1 {
-		noun = "outcome"
-	}
-	if err := line(fmt.Sprintf("For approval · %d %s", len(steps), noun), "accent", "bold"); err != nil {
-		return err
-	}
-	for i, step := range steps {
-		if err := line(fmt.Sprintf("  %d. %s", i+1, engine.PlanDisplayText(step)), "", ""); err != nil {
-			return err
-		}
-	}
 	if err := line("/plan accept · Start implementation", "accent", "bold"); err != nil {
 		return err
 	}
-	if err := line("/plan exit · Leave without starting", "", ""); err != nil {
+	if err := line("/plan grill  · Stress-test this plan with questions", "", ""); err != nil {
 		return err
 	}
-	return line("Or send a message to revise the draft.", "muted", "")
+	if err := line("/plan edit   · Open in your editor", "", ""); err != nil {
+		return err
+	}
+	if err := line("/plan exit   · Leave plan mode without starting", "", ""); err != nil {
+		return err
+	}
+	return line("Or send a message to revise the plan.", "muted", "")
 }
 
-func (c *ReplCommandContext) reviewOrAcceptPlan(ctx context.Context, ps sessions.PlanSession, p *sessions.Plan, accept bool) error {
-	text, revision, err := plandraft.Read(p.Path)
+func (c *ReplCommandContext) acceptPlan(ctx context.Context, ps sessions.PlanSession, p *sessions.Plan) error {
+	if p == nil || !p.Active {
+		return errors.New("no active plan draft; enter plan mode with /plan first")
+	}
+	text, err := engine.ReadPlanFile(p.Path)
 	if err != nil {
-		c.State.PlanReview = ""
-		return fmt.Errorf("cannot read draft %s: %w (restore the file to review it)", p.Path, err)
+		return fmt.Errorf("cannot read plan %s: %w", p.Path, err)
 	}
-	if !accept || c.State.PlanReview != revision {
-		changed := accept && c.State.PlanReview != ""
-		c.State.PlanReview = ""
-		if changed {
-			if err := c.replyLine("Draft changed since review. Nothing started; review this revision and accept again."); err != nil {
-				return err
-			}
-		}
-		steps, err := sessions.ParsePlanSteps(text)
-		if err != nil {
-			return fmt.Errorf("draft not ready for review: %w. Edit %s or ask Polly to revise it", err, p.Path)
-		}
-		if err := c.displayPlanReview(text, revision, steps); err != nil {
-			return err
-		}
-		c.State.PlanReview = revision
-		return nil
+	if strings.TrimSpace(text) == "" {
+		return fmt.Errorf("plan %s is empty; write a plan before accepting", p.Path)
 	}
+	return c.commitAndImplement(ctx, ps, p, text)
+}
+
+func (c *ReplCommandContext) commitAndImplement(ctx context.Context, ps sessions.PlanSession, p *sessions.Plan, text string) error {
 	if c.StartTurn == nil {
 		return errors.New("this frontend cannot start implementation")
 	}
-	started, err := ps.AcceptPlan(ctx, c.State.PlanReview, text)
-	if err != nil {
+	if err := ps.SetPlan(ctx, sessions.Plan{Active: false, Path: p.Path, Accepted: true}); err != nil {
 		return err
 	}
-	c.State.PlanReview = ""
 	if err := c.refreshChecklist(ctx); err != nil {
 		return err
 	}
-	if !started {
-		return c.replyLine("Already accepted; no new turn started.")
-	}
-	if err := c.replyLine("Accepted the reviewed plan. Its outcomes are fixed; progress is in /todo."); err != nil {
+	if err := c.ReplyLine("Accepted plan. Starting implementation."); err != nil {
 		return err
 	}
-	if err := c.State.RestoreExecutionTools(ctx); err != nil {
-		return fmt.Errorf("%w; approval was saved, use /plan continue to retry", err)
-	}
-	return c.startPlanTurn("/plan accept", "Implement the accepted plan. Work through the approved outcomes in order and record truthful progress.")
+	return c.StartTurn("/plan accept", ImplementPlanMessage(text, p.Path))
 }
+
 func (c *ReplCommandContext) startPlanTurn(display, text string) error {
 	if c.StartTurn == nil {
 		return errors.New("this frontend cannot start a turn")

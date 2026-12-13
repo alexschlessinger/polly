@@ -98,7 +98,6 @@ func (r *managedREPL) resetConversation() error {
 		r.model.discardQueuedInputs()
 		return err
 	}
-	r.state.PlanReview = ""
 	plan, todos, err := engine.ReadChecklist(r.state.Session.Context(), r.state)
 	if err != nil {
 		return err
