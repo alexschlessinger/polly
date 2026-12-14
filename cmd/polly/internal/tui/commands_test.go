@@ -717,7 +717,7 @@ func TestDispatchIsCaseInsensitive(t *testing.T) {
 	if err != nil || !handled || quit {
 		t.Fatalf("dispatch(/HELP) handled=%v quit=%v err=%v", handled, quit, err)
 	}
-	if len(replies) == 0 || !strings.HasPrefix(replies[0], "  /add-dir") {
+	if len(replies) == 0 || !strings.HasPrefix(replies[0], "  /account") {
 		t.Fatalf("dispatch(/HELP) replies = %v", replies)
 	}
 }

@@ -193,11 +193,11 @@ func TestAgentDisplayIdentityFreshForSameAttemptCounters(t *testing.T) {
 	defer agent.Close()
 	var starts []string
 	cb := &AgentCallbacks{OnMessageStart: func(id string) { starts = append(starts, id) }}
-	first, _, _, err := agent.processAttempt(context.Background(), &CompletionRequest{}, cb, 0, 0)
+	first, _, _, err := agent.processAttempt(context.Background(), agent.client, &CompletionRequest{}, cb, 0, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, _, _, err := agent.processAttempt(context.Background(), &CompletionRequest{}, cb, 0, 0)
+	second, _, _, err := agent.processAttempt(context.Background(), agent.client, &CompletionRequest{}, cb, 0, 0)
 	if err != nil {
 		t.Fatal(err)
 	}

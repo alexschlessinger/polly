@@ -213,7 +213,7 @@ func (r *agentRun) build(ctx context.Context, admitted []messages.ChatMessage) (
 		return CompletionRequest{}, 0, err
 	}
 	list := r.loopTools()
-	caps := resolveRequestCapabilities(ctx, a.client, &r.loopReq)
+	caps := resolveRequestCapabilities(ctx, r.client, &r.loopReq)
 	viewTools := list
 	if disablesTools(caps) {
 		// The model takes no tools: the view's notes must not recommend one.

@@ -218,6 +218,7 @@ var RemoteUnsupportedCommands = map[string]string{
 	"/workflow":     "workflows run on polly's own engine",
 	"/fast":         "service tiers are polly's own providers'",
 	"/speed":        "service tiers are polly's own providers'",
+	"/account":      "the backend holds its own provider keys",
 	"/login":        "the backend holds its own provider keys",
 	"/logout":       "the backend holds its own provider keys",
 	"/setup":        "the backend's setup comes from this launch",

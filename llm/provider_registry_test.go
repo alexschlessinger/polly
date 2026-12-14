@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -128,26 +127,22 @@ func TestLoginRegistry(t *testing.T) {
 	if got := LoginProviderLabel("custom"); got != "custom" {
 		t.Fatalf("LoginProviderLabel(custom) = %q, want custom", got)
 	}
-	if _, err := OpenLoginStore("openai", filepath.Join(t.TempDir(), "auth.json")); err == nil {
-		t.Fatal("OpenLoginStore(openai) succeeded, want error")
+	if _, err := OpenAccounts(AccountConfig{DataDir: t.TempDir()}); err == nil {
+		t.Fatal("missing application accepted")
 	}
-	if _, err := OpenLoginStore("unknown", filepath.Join(t.TempDir(), "auth.json")); err == nil {
-		t.Fatal("OpenLoginStore(unknown) succeeded, want error")
-	}
-
-	store, err := OpenLoginStore("codex", filepath.Join(t.TempDir(), "auth.json"))
+	store, err := OpenAccounts(AccountConfig{AppName: "Registry test", DataDir: t.TempDir()})
 	if err != nil {
-		t.Fatalf("OpenLoginStore(codex) error = %v", err)
+		t.Fatal(err)
 	}
-	if _, ok := store.Account(); ok {
-		t.Fatal("fresh store reported signed-in account")
+	if list, err := store.List(); err != nil || len(list) != 0 {
+		t.Fatalf("fresh accounts %v, %v", list, err)
 	}
-	browser, err := store.StartBrowserLogin()
+	browser, err := store.StartLogin(t.Context(), "", false)
 	if err != nil {
-		t.Fatalf("StartBrowserLogin() error = %v", err)
+		t.Fatalf("StartLogin() error = %v", err)
 	}
 	if browser.URL() == "" {
-		t.Fatal("StartBrowserLogin() returned empty URL")
+		t.Fatal("StartLogin() returned empty URL")
 	}
 	browser.Close()
 	if _, err := browser.Wait(context.Background()); !errors.Is(err, ErrLoginClosed) {

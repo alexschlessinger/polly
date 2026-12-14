@@ -14,9 +14,9 @@ import (
 	"github.com/alexschlessinger/pollytool/messages"
 )
 
-// DefaultBaseURL is the Codex backend; its Responses endpoint is
+// DefaultBaseURL is the public resource for ChatGPT plan grants. Its endpoint is
 // {base}/responses.
-const DefaultBaseURL = "https://chatgpt.com/backend-api/codex"
+const DefaultBaseURL = "https://api.openai.com/v1"
 
 // Option configures a Provider.
 type Option func(*Provider)
@@ -28,7 +28,7 @@ func WithHTTPClient(client *http.Client) Option {
 
 var _ contract.LLM = (*Provider)(nil)
 
-// Provider sends completions to the Codex backend on a signed-in ChatGPT
+// Provider sends completions to the public Responses API on a signed-in ChatGPT
 // account. It speaks the stateless Responses dialect through llm/openai's
 // transport, signs each request with the account's current token, and
 // refreshes the sign-in once when the backend rejects it.
@@ -38,11 +38,11 @@ type Provider struct {
 	httpClient *http.Client
 }
 
-// NewProvider returns a provider for the backend at baseURL, or the public
-// one when empty, drawing its credential from login.
+// NewProvider binds managed sign-ins to the public resource. A custom Login
+// may select another baseURL for a test service.
 func NewProvider(login contract.Login, baseURL string, opts ...Option) *Provider {
 	trimmed := strings.TrimSpace(baseURL)
-	if trimmed == "" {
+	if _, managed := login.(*binding); managed || trimmed == "" {
 		trimmed = DefaultBaseURL
 	}
 	p := &Provider{login: login, baseURL: trimmed}
@@ -57,8 +57,13 @@ func NewProvider(login contract.Login, baseURL string, opts ...Option) *Provider
 
 // ChatCompletionStream implements the event-based streaming interface.
 func (p *Provider) ChatCompletionStream(ctx context.Context, req *contract.CompletionRequest, processor contract.EventStreamProcessor) <-chan *messages.StreamEvent {
-	return contract.RunStream(ctx, req.Timeout, req.Deadline, processor, newAdapter(req.Model), func(ctx context.Context, core *streaming.StreamingCore) {
-		if err := p.stream(ctx, req, core); err != nil {
+	var account contract.Account
+	if p.login != nil {
+		account, _ = p.login.Account()
+	}
+	scope := account.ID + "/" + req.Model
+	return contract.RunStream(ctx, req.Timeout, req.Deadline, processor, newAdapter(scope), func(ctx context.Context, core *streaming.StreamingCore) {
+		if err := p.stream(ctx, req, core, scope); err != nil {
 			core.EmitError(err)
 		}
 	})
@@ -67,7 +72,7 @@ func (p *Provider) ChatCompletionStream(ctx context.Context, req *contract.Compl
 // stream sends one completion. The backend answers only streams, so a
 // buffered request streams too and the consumer collects it. A missing
 // sign-in fails here, before any request is built.
-func (p *Provider) stream(ctx context.Context, req *contract.CompletionRequest, core *streaming.StreamingCore) error {
+func (p *Provider) stream(ctx context.Context, req *contract.CompletionRequest, core *streaming.StreamingCore, scope string) error {
 	if p.login == nil {
 		return errors.New("codex: no sign-in is configured")
 	}
@@ -76,7 +81,8 @@ func (p *Provider) stream(ctx context.Context, req *contract.CompletionRequest, 
 	}
 	call := &callState{onUsage: func(u Usage) { core.GetState().SetMetadata(usageStateKey, u) }}
 	body := prepareRequest(req)
-	client := openai.NewClient("", p.baseURL, openai.WithHTTPClient(p.signing(body, req.CacheSessionID, call)), openai.WithTerminalError(isTerminal))
+	body.scope = scope
+	client := openai.NewClient("", p.baseURL, openai.WithHTTPClient(p.signing("text/event-stream", call)), openai.WithTerminalError(isTerminal))
 	slog.Debug("codex_responses_started", "base_url", p.baseURL, "model", body.Model, "service_tier", body.ServiceTier)
 	if err := openai.StreamResponses(ctx, client, body, core); err != nil {
 		return describe(err, call)
@@ -86,12 +92,13 @@ func (p *Provider) stream(ctx context.Context, req *contract.CompletionRequest, 
 
 // signing returns a copy of the provider's client whose transport signs
 // requests for this call; the provider's client is never mutated.
-func (p *Provider) signing(body *request, sessionID string, call *callState) *http.Client {
+func (p *Provider) signing(accept string, call *callState) *http.Client {
 	client := *p.httpClient
 	base := client.Transport
 	if base == nil {
 		base = http.DefaultTransport
 	}
-	client.Transport = &transport{base: base, login: p.login, sessionID: sessionID, routingHint: routingHint(body.Model, body.ServiceTier), call: call}
+	client.CheckRedirect = refuseRedirect
+	client.Transport = &transport{base: base, login: p.login, accept: accept, call: call}
 	return &client
 }

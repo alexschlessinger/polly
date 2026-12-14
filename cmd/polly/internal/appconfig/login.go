@@ -1,58 +1,48 @@
 package appconfig
 
 import (
-	"bufio"
-	"cmp"
 	"context"
+	"errors"
 	"fmt"
-	"github.com/alexschlessinger/pollytool/cmd/polly/internal/host"
-	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/host"
 	"github.com/alexschlessinger/pollytool/llm"
 	"github.com/urfave/cli/v3"
 )
 
-// A sign-in is the one credential polly keeps on disk. API keys never
-// persist (see userconfig.go): they live in the environment, which is
-// where the user keeps them. A sign-in's refresh token is minted for polly
-// and replaced on every use, so there is nowhere else for it to live; it
-// sits beside the configuration file, readable by its owner alone, and
-// inside the sandbox's private root so sandboxed tools cannot read it.
-const authFileName = "auth.json"
-
-// authStorePath is ~/.pollytool/auth.json.
-func authStorePath() (string, error) {
+func OpenAccounts() (*llm.Accounts, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
-		return "", fmt.Errorf("resolve home directory: %w", err)
+		return nil, fmt.Errorf("resolve account directory: %w", err)
 	}
-	return filepath.Join(home, UserConfigDirName, authFileName), nil
+	return llm.OpenAccounts(llm.AccountConfig{AppName: "Polly", Remote: RemoteShell(), DataDir: filepath.Join(home, UserConfigDirName, "accounts")})
 }
 
-// openAuthStore opens provider's sign-in store. Every store on the path reads
-// the same file, so the router's and a /login's agree.
-func openAuthStore(provider string) (llm.LoginStore, error) {
-	path, err := authStorePath()
+func DefaultAccountID() string {
+	store, err := OpenAccounts()
 	if err != nil {
-		return nil, err
+		return ""
 	}
-	return llm.OpenLoginStore(provider, path)
+	list, err := store.List()
+	if err != nil {
+		return ""
+	}
+	for _, a := range list {
+		if a.Default {
+			return a.ID
+		}
+	}
+	return ""
 }
 
-// newLLMRouter builds the provider router on the environment's keys and
-// the sign-ins on disk.
 func NewLLMRouter() *llm.MultiPass {
 	var opts []llm.ClientOption
-	for _, provider := range llm.LoginProviders() {
-		if store, err := openAuthStore(provider); err == nil {
-			opts = append(opts, llm.WithLogin(provider, store))
-		} else {
-			slog.Debug("auth_store_unavailable", "provider", provider, "error", err)
-		}
+	if store, err := OpenAccounts(); err == nil {
+		opts = append(opts, llm.WithAccounts(store, DefaultAccountID()))
 	}
 	return llm.NewMultiPass(LoadAPIKeys(), opts...)
 }
@@ -87,48 +77,132 @@ func SignedInNotice(provider string, acct llm.Account) string {
 	if acct.Plan != "" {
 		line += " (" + acct.Plan + " plan)"
 	}
+	if acct.ID != "" && acct.Email != "" {
+		line += " [" + acct.ID + "]"
+	}
+	if acct.SignedIn && !acct.PlanAccess {
+		line += " · plan access off. Use --login " + provider + " --account " + acct.ID + " --enable-plan to grant access"
+	}
 	return line
 }
 
-// The sign-in flags run instead of a conversation, like the context
-// management flags: --login signs in to a provider served on a
-// subscription and --logout forgets the sign-in. --device makes --login
-// hand out a code to type on a web page instead of opening a browser
-// here, for a shell with no browser beside it.
+const DeviceMigration = "Device codes have been retired. Run polly --login codex --ssh HOST on your laptop or polly --login codex in your SSH session."
+
 func newLoginFlag() *cli.StringFlag {
-	return newPromptAndFileFreeStringFlag("login", "Sign in to a provider on a subscription instead of an API key (codex: a ChatGPT plan), then exit")
+	return newPromptAndFileFreeStringFlag("login", "Sign in with ChatGPT (--login codex), manage accounts or connect over SSH")
 }
-
 func newLogoutFlag() *cli.StringFlag {
-	return newPromptAndFileFreeStringFlag("logout", "Forget a provider's sign-in, then exit")
+	return newPromptAndFileFreeStringFlag("logout", "Sign out of the selected account (--account ID, otherwise the default)")
 }
-
 func loginConfigFlags() []cli.Flag {
 	return []cli.Flag{
-		&cli.BoolFlag{Name: "device", Usage: "With --login, sign in by entering a code on a web page instead of opening a browser here"},
+		&cli.BoolFlag{Name: "device", Usage: DeviceMigration},
+		&cli.StringFlag{Name: "ssh", Usage: "With --login, open a browser on this laptop for a self-hosted SSH destination"},
+		&cli.IntFlag{Name: "ssh-port", Hidden: true},
+		&cli.StringFlag{Name: "account", Usage: "ChatGPT account ID for this conversation, sign-in or sign-out"},
+		&cli.BoolFlag{Name: "list-accounts", Usage: "With --login, list ChatGPT registrations and plan access"},
+		&cli.StringFlag{Name: "default-account", Usage: "With --login, set the default account ID for new chats"},
+		&cli.BoolFlag{Name: "enable-plan", Usage: "With --login --account ID, explicitly request plan access again"},
 	}
 }
 
-// handleLoginFlag is --login: the text sign-in on this terminal.
-func HandleLoginFlag(ctx context.Context, name string, device bool) error {
+func ValidateLoginFlags(cmd *cli.Command, config *Config) error {
+	if cmd.Bool("device") {
+		return errors.New(DeviceMigration)
+	}
+	if config.Backend.Enabled() && (cmd.IsSet("account") || cmd.IsSet("login") || cmd.IsSet("logout")) {
+		return errors.New("ChatGPT accounts are unavailable in managed backend mode")
+	}
+	actions := 0
+	for _, key := range []string{"ssh", "ssh-port", "list-accounts", "default-account"} {
+		if cmd.IsSet(key) {
+			actions++
+		}
+	}
+	if (actions > 0 || cmd.Bool("enable-plan")) && !cmd.IsSet("login") {
+		return errors.New("account management requires --login codex")
+	}
+	if actions > 1 || actions > 0 && cmd.IsSet("account") && !cmd.IsSet("ssh") && !cmd.IsSet("ssh-port") {
+		return errors.New("choose one account action")
+	}
+	if cmd.Bool("enable-plan") && cmd.String("account") == "" {
+		return errors.New("--enable-plan requires --account ID")
+	}
+	if cmd.IsSet("account") && !validAccountID(cmd.String("account")) {
+		return errors.New("use a registration ID from --login codex --list-accounts")
+	}
+	return nil
+}
+
+func validAccountID(id string) bool {
+	if len(id) != 12 {
+		return false
+	}
+	for _, r := range id {
+		if !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9') {
+			return false
+		}
+	}
+	return true
+}
+
+func AccountLabel(a llm.Account, current string) string {
+	label := strings.TrimSpace(a.ID + " " + a.Email)
+	if a.Default {
+		label += " · default"
+	}
+	if a.ID == current {
+		label += " · this chat"
+	}
+	switch {
+	case !a.SignedIn:
+		label += " · signed out"
+	case !a.PlanAccess:
+		label += " · plan access off"
+	default:
+		label += " · plan access on"
+	}
+	return label
+}
+
+func HandleLoginFlag(ctx context.Context, name string, cmd *cli.Command) error {
 	provider, err := LoginProvider(name)
 	if err != nil {
 		return err
+	}
+	id, enable := cmd.String("account"), cmd.Bool("enable-plan")
+	if target := cmd.String("ssh"); target != "" {
+		return LoginSSH(ctx, target, provider, id, enable, host.BrowserOpener)
 	}
 	flow, err := NewLoginFlow(provider)
 	if err != nil {
 		return err
 	}
-	var readInput func(string) (string, error)
-	if host.CanPromptOnStdin() {
-		reader := bufio.NewReader(os.Stdin)
-		readInput = func(prompt string) (string, error) {
-			fmt.Fprint(os.Stderr, prompt)
-			return host.ReadLine(reader)
-		}
-	}
 	say := func(line string) { fmt.Fprintln(os.Stderr, line) }
-	acct, err := RunTextLogin(ctx, flow, device, readInput, say, host.BrowserOpener)
+	if cmd.Bool("list-accounts") {
+		list, err := flow.List()
+		if err != nil {
+			return err
+		}
+		if len(list) == 0 {
+			say("No ChatGPT accounts. Sign in with polly --login " + provider)
+		}
+		for _, a := range list {
+			say(AccountLabel(a, ""))
+		}
+		return nil
+	}
+	if next := cmd.String("default-account"); next != "" {
+		if err := flow.SetDefault(ctx, next); err != nil {
+			return err
+		}
+		say("Default for new conversations is " + next)
+		return nil
+	}
+	if cmd.IsSet("ssh-port") {
+		return serveSSHLogin(ctx, flow, cmd.Int("ssh-port"), id, enable, os.Stdin, os.Stdout)
+	}
+	acct, err := RunTextLogin(ctx, flow, id, enable, say, host.BrowserOpener)
 	if err != nil {
 		return err
 	}
@@ -136,8 +210,7 @@ func HandleLoginFlag(ctx context.Context, name string, device bool) error {
 	return nil
 }
 
-// handleLogoutFlag is --logout.
-func HandleLogoutFlag(name string) error {
+func HandleLogoutFlag(ctx context.Context, name, id string) error {
 	provider, err := LoginProvider(name)
 	if err != nil {
 		return err
@@ -146,102 +219,63 @@ func HandleLogoutFlag(name string) error {
 	if err != nil {
 		return err
 	}
-	if _, ok := flow.Account(); !ok {
-		fmt.Fprintf(os.Stderr, "not signed in to %s\n", provider)
-		return nil
+	if id == "" {
+		id = DefaultAccountID()
 	}
-	if err := flow.SignOut(); err != nil {
-		return err
+	line, err := flow.Logout(ctx, provider, id)
+	if err == nil {
+		fmt.Fprintln(os.Stderr, line)
 	}
-	fmt.Fprintf(os.Stderr, "signed out of %s\n", provider)
-	return nil
+	return err
 }
 
-// browserLogin is a browser sign-in in progress.
 type BrowserLogin = llm.BrowserLogin
 
-// deviceLogin is a device sign-in in progress.
-type DeviceLogin = llm.DeviceLogin
-
-// loginFlow is what a sign-in command does with a provider's store: start
-// a sign-in either way, describe the current one, and forget it.
 type LoginFlow struct {
-	Label   string
-	Browser func() (BrowserLogin, error)
-	Device  func(context.Context) (DeviceLogin, error)
-	Account func() (llm.Account, bool)
-	SignOut func() error
+	Label      string
+	Browser    func(context.Context, string, bool, int) (BrowserLogin, error)
+	List       func() ([]llm.Account, error)
+	SetDefault func(context.Context, string) error
+	SignOut    func(context.Context, string) error
 }
 
-// storeLoginFlow builds a loginFlow backed by a provider's persistent sign-in store.
-func storeLoginFlow(provider string, store llm.LoginStore) LoginFlow {
-	return LoginFlow{
-		Label:   llm.LoginProviderLabel(provider),
-		Browser: store.StartBrowserLogin,
-		Device:  store.StartDeviceLogin,
-		Account: store.Account,
-		SignOut: store.Clear,
+func (flow LoginFlow) Logout(ctx context.Context, provider, id string) (string, error) {
+	list, err := flow.List()
+	if err != nil {
+		return "", err
 	}
+	for _, a := range list {
+		if (a.ID == id || id == "" && a.Default) && a.SignedIn {
+			if err := flow.SignOut(ctx, a.ID); err != nil {
+				return "", err
+			}
+			return "signed out of " + provider + " [" + a.ID + "]. Older Polly and Penfield logins remain active.", nil
+		}
+	}
+	return "not signed in to " + provider, nil
 }
 
-// newLoginFlow opens the flow for a provider; tests substitute one.
 var NewLoginFlow = func(provider string) (LoginFlow, error) {
-	store, err := openAuthStore(provider)
+	store, err := OpenAccounts()
 	if err != nil {
 		return LoginFlow{}, err
 	}
-	return storeLoginFlow(provider, store), nil
+	return LoginFlow{Label: llm.LoginProviderLabel(provider), Browser: func(ctx context.Context, id string, enable bool, port int) (BrowserLogin, error) {
+		return store.StartLoginOnPort(ctx, id, enable, port)
+	}, List: store.List, SetDefault: store.SetDefault, SignOut: store.SignOut}, nil
 }
 
-// runTextLogin signs in from a plain terminal. A browser sign-in prints
-// the page, opens it when it can, and then asks: Enter alone once the
-// browser has come back on its own, or the address it landed on when it
-// could not. A device sign-in prints the code and waits. say prints a
-// line; readInput is nil where nothing can be asked, and the sign-in then
-// waits for the callback alone.
-func RunTextLogin(ctx context.Context, flow LoginFlow, device bool, readInput func(prompt string) (string, error), say func(string), open func(string) error) (llm.Account, error) {
-	if device {
-		d, err := flow.Device(ctx)
-		if err != nil {
-			return llm.Account{}, err
-		}
-		say(fmt.Sprintf("Open %s and enter the code %s", d.VerifyURL(), d.UserCode()))
-		say("Waiting for the code to be approved…")
-		return d.Wait(ctx)
-	}
-	l, err := flow.Browser()
+func RunTextLogin(ctx context.Context, flow LoginFlow, id string, enable bool, say func(string), open func(string) error) (llm.Account, error) {
+	l, err := flow.Browser(ctx, id, enable, 0)
 	if err != nil {
 		return llm.Account{}, err
 	}
 	defer l.Close()
-	say(fmt.Sprintf("Sign in to %s at:", cmp.Or(flow.Label, "your account")))
-	say("  " + l.URL())
-	if open != nil && open(l.URL()) == nil {
-		say("The browser is opening that page.")
+	if RemoteShell() {
+		say(ForwardInstructions(l.Callback()))
+	} else if open != nil && open(l.URL()) == nil {
+		say("Opening " + flow.Label + " in your browser…")
 	}
-	if cb := l.Callback(); cb != "" {
-		say(fmt.Sprintf("The browser comes back to %s when the sign-in is done.", cb))
-	} else {
-		say("No sign-in callback port is free, so the browser cannot come back here on its own.")
-	}
-	if readInput == nil {
-		say("Waiting for the sign-in…")
-		return l.Wait(ctx)
-	}
-	for {
-		line, err := readInput("Press Enter once the browser has come back, or paste the address it landed on: ")
-		if err != nil {
-			return llm.Account{}, err
-		}
-		if strings.TrimSpace(line) == "" {
-			break
-		}
-		if err := l.Submit(line); err != nil {
-			say(err.Error())
-			continue
-		}
-		break
-	}
-	say("Waiting for the sign-in…")
+	say("Open " + l.URL() + " to authorize this app. The link expires in 10 minutes.")
 	return l.Wait(ctx)
 }

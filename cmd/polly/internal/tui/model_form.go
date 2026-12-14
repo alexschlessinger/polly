@@ -224,6 +224,9 @@ func (r *managedREPL) modelFormKeySource(f *modelForm) {
 	if f.login {
 		if acct, ok := r.state.Agent.ProviderAccount(f.provider); ok {
 			f.signedIn, f.account, f.plan = true, cmp.Or(acct.Email, acct.ID), acct.Plan
+			if acct.SignedIn && acct.Email != "" {
+				f.account += " [" + acct.ID + "]"
+			}
 		}
 		return
 	}

@@ -6,6 +6,7 @@ import (
 	"io"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/alexschlessinger/pollytool/artifacts"
@@ -65,6 +66,7 @@ var ErrInvalidToolApproval = errors.New("invalid tool approval decisions")
 // It executes completions with automatic tool call handling.
 type Agent struct {
 	client        LLM
+	selected      atomic.Pointer[MultiPass]
 	tools         *tools.ToolRegistry
 	sourceTools   *tools.ToolRegistry
 	config        AgentConfig

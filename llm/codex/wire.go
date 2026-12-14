@@ -7,7 +7,17 @@ import (
 
 	"github.com/alexschlessinger/pollytool/llm/internal/contract"
 	"github.com/alexschlessinger/pollytool/llm/openai"
+	"github.com/alexschlessinger/pollytool/messages"
 )
+
+const toolNamespace = "polly"
+
+type namespace struct {
+	Type        string                 `json:"type"`
+	Name        string                 `json:"name"`
+	Description string                 `json:"description"`
+	Tools       []openai.ResponsesTool `json:"tools"`
+}
 
 // request is the backend's Responses body: OpenAI's stateless shape plus
 // the tool-routing and text controls the Codex client sends. Text shadows
@@ -21,6 +31,8 @@ type request struct {
 	// sourceReq links a prepared streaming request to req.Messages and
 	// req.Replay so EncodeWire splices cached input fragments directly.
 	sourceReq *contract.CompletionRequest
+	scope     string
+	Tools     []namespace `json:"tools,omitempty"`
 }
 
 // EncodeWire implements httpx.WireEncoder for prepared streaming requests,
@@ -37,10 +49,12 @@ func (r *request) EncodeWire(dst *bytes.Buffer) error {
 		return nil
 	}
 	type outer request
-	return openai.EncodeResponsesWire(dst, &struct {
+	return openai.EncodeNamespacedResponsesWire(dst, &struct {
 		*outer
 		Input []openai.ResponseInputItem `json:"input,omitempty"`
-	}{outer: (*outer)(r)}, r.sourceReq, replayScope(r.Model), ReplayReasoningItems)
+	}{outer: (*outer)(r)}, r.sourceReq, replayScope(r.scope), func(m messages.ChatMessage, _ string) []openai.ResponseInputItem {
+		return ReplayReasoningItems(m, r.scope)
+	}, toolNamespace)
 }
 
 // textConfig is the backend's text block.
@@ -85,7 +99,6 @@ func AdaptSampling(req *contract.CompletionRequest) []contract.RequestAdaptation
 // output-length knobs ("Unsupported parameter"); it expects a reasoning
 // block on every request, and its models reason at levels up to max, so
 // that level goes through where api.openai.com would fold it into xhigh.
-// The selected tier is also used by the transport's routing hint.
 func buildRequest(req *contract.CompletionRequest) *request {
 	return applyCodexRequest(openai.BuildResponsesRequestWith(req, ReplayReasoningItems), req, nil)
 }
@@ -95,7 +108,7 @@ func prepareRequest(req *contract.CompletionRequest) *request {
 }
 
 func applyCodexRequest(base *openai.ResponsesRequest, req *contract.CompletionRequest, sourceReq *contract.CompletionRequest) *request {
-	out := &request{ResponsesRequest: *base, sourceReq: sourceReq}
+	out := &request{ResponsesRequest: *base, sourceReq: sourceReq, scope: req.Model}
 	out.ServiceTier = ""
 	if tier := req.RequestedServiceTier(); SupportsServiceTier(tier, req.KnownCapabilities()) {
 		out.ServiceTier = tier
@@ -114,10 +127,17 @@ func applyCodexRequest(base *openai.ResponsesRequest, req *contract.CompletionRe
 	// output, so a schema's enforcement stays with the caller's own
 	// validation, which polly's structured results already carry.
 	loose := false
-	for i := range out.Tools {
-		out.Tools[i].Strict = &loose
+	for i := range out.Input {
+		if out.Input[i].Type == "function_call" {
+			out.Input[i].Namespace = toolNamespace
+		}
 	}
-	if len(out.Tools) > 0 {
+	for i := range base.Tools {
+		base.Tools[i].Strict = &loose
+	}
+	if len(base.Tools) > 0 {
+		out.Tools = []namespace{{Type: "namespace", Name: toolNamespace, Description: "Local coding tools", Tools: base.Tools}}
+		out.ResponsesRequest.Tools = nil
 		parallel := true
 		out.ToolChoice, out.ParallelToolCalls = "auto", &parallel
 	}

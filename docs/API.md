@@ -110,11 +110,49 @@ Direct provider packages accept bare model names (`openai.NewProvider`,
 `NewMultiPass`, `llm.Embed(ctx, req, opts...)`, or `<pkg>.WithHTTPClient` to
 supply a custom transport.
 
-**Sign-ins (`codex/`).** Wire a shared file-locked login store via
-`llm.WithLogin("codex", codex.NewStore(authPath))`. Use `StartLogin()` /
-`StartDeviceLogin(ctx)` / `Clear()`, check `client.LoginRequired(model)` and
-`client.Account(provider)`, and read plan meters via `codex.UsageFrom`. Unauthed
-calls fail with `llm.ErrNotSignedIn`.
+**Sign in with ChatGPT (`codex/`).** Breaking change for embedders.
+Replace `llm.OpenLoginStore(provider, path)` and `codex.NewStore` with
+`llm.OpenAccounts`. Use your app's actual name, an absolute private
+directory on this machine and fresh authorization. Each app has its own
+registrations. Never import another app's tokens or copy them across hosts.
+See [OpenAI's registration guide](https://developers.openai.com/siwc/token-sharing-open-source/sign-in)
+and the [CLI migration notes](CLI.md#chatgpt-accounts).
+
+```go
+func connect(ctx context.Context, dir string, open func(string) error) (*llm.MultiPass, string, error) {
+    accounts, err := llm.OpenAccounts(llm.AccountConfig{
+        AppName: "Example Editor", DataDir: dir,
+    })
+    if err != nil { return nil, "", err }
+    login, err := accounts.StartLogin(ctx, "", false)
+    if err != nil { return nil, "", err }
+    defer login.Close()
+    if err := open(login.URL()); err != nil { return nil, "", err }
+    account, err := login.Wait(ctx)
+    if err != nil { return nil, "", err }
+    if !account.PlanAccess { return nil, account.ID, errors.New("plan access is off") }
+    router := llm.NewMultiPass(nil, llm.WithAccounts(accounts, account.ID))
+    return router, account.ID, nil
+}
+```
+
+Save only `account.ID` with the conversation. On restart, open the same
+directory, call `accounts.List()` for safe labels and build the router
+with the saved ID. For new chats use the entry marked `Default`.
+`accounts.SetDefault(ctx, id)` affects future choices. `router.ForAccount(id)`
+creates an independent router and `agent.SelectAccount(id)` selects a
+registration for subsequent turns. Refresh the picker with
+`router.ListModels(ctx, llm.ModelTarget{Provider: "codex"}, true)` after a
+switch. Use the returned slug with the `codex/` prefix. The signed-in
+route uses [public Responses](https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference)
+with stateless history and namespaced functions.
+
+Pass the saved ID to `StartLogin(ctx, id, false)` to reconnect. Only set the
+last argument to `true` when the user explicitly requests plan consent.
+`accounts.SignOut(ctx, id)` attempts revocation and clears local credentials.
+Show the caller any warning about unconfirmed revocation. Set
+`AccountConfig.Remote` for a self-hosted machine and see the
+[SSH limitations and release hold](CLI.md#experimental-ssh-sign-in).
 
 **Discovery and `Prepare`.** `ListModels(ctx, target, refresh)` and
 `LookupModel` discover catalogs (cached 1 hour via optional

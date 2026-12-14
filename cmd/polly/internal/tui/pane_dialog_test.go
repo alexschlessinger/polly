@@ -110,7 +110,7 @@ func TestTransientDialogsStayInTUIUnderWindowHost(t *testing.T) {
 	}
 
 	browser := newFakeBrowserLogin("localhost:1455")
-	flow, _ := fakeLoginFlow(browser, nil)
+	flow, _ := fakeLoginFlow(browser)
 	useFakeLoginFlow(t, flow)
 	r.openURL = func(string) error { return nil }
 	r.model.mu.Lock()

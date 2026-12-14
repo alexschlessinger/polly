@@ -97,6 +97,9 @@ type conversationInput struct {
 
 func newCommandRunner(ctx context.Context, cmd *cli.Command) (*commandRunner, error) {
 	config := appconfig.ParseConfig(cmd)
+	if err := appconfig.ValidateLoginFlags(cmd, config); err != nil {
+		return nil, err
+	}
 
 	log.InitLogger(config.Debug)
 
@@ -196,8 +199,12 @@ func (r *commandRunner) openNew(ctx context.Context, contextID string, autoConte
 	if err := appconfig.MissingKeyError(r.LlmClient, state.Settings.Model, r.Config.BaseURL); err != nil {
 		return nil, errors.Join(err, state.Close())
 	}
-	if err := appconfig.LoginRequiredError(r.LlmClient, state.Settings.Model); err != nil {
-		return nil, errors.Join(err, state.Close())
+	if state.LoginRequired(state.Settings.Model) {
+		msg := appconfig.MissingLoginNotice(state.Settings.Model)
+		if id := state.Settings.ChatGPTAccount; id != "" {
+			msg = fmt.Sprintf("ChatGPT account %s is unavailable. Reconnect with polly --login codex --account %s or explicitly switch with --account ID", id, id)
+		}
+		return nil, errors.Join(errors.New(msg), state.Close())
 	}
 	return state, nil
 }
@@ -271,9 +278,9 @@ func (r *commandRunner) runManagement(op *appconfig.ManagementFlag, name string)
 	case "export":
 		return engine.HandleExportContext(r.ctx, r.SessionStore, name, r.Cmd.Bool("artifacts"))
 	case "login":
-		return appconfig.HandleLoginFlag(r.ctx, name, r.Cmd.Bool("device"))
+		return appconfig.HandleLoginFlag(r.ctx, name, r.Cmd)
 	case "logout":
-		return appconfig.HandleLogoutFlag(name)
+		return appconfig.HandleLogoutFlag(r.ctx, name, r.Cmd.String("account"))
 	default:
 		return fmt.Errorf("unknown management command: %s", op.Name)
 	}

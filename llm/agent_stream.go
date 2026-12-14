@@ -89,7 +89,7 @@ func (r *agentRun) stream(ctx context.Context, iterReq *CompletionRequest, itera
 		if r.cb != nil && r.cb.OnModelRequest != nil {
 			r.cb.OnModelRequest(iteration, attempt)
 		}
-		reply, shown, usage, err := r.agent.processAttempt(ctx, iterReq, r.cb, iteration, attempt)
+		reply, shown, usage, err := r.agent.processAttempt(ctx, r.client, iterReq, r.cb, iteration, attempt)
 		if err == nil {
 			response = reply
 			break
@@ -154,7 +154,8 @@ func (r *agentRun) stream(ctx context.Context, iterReq *CompletionRequest, itera
 // again after a transport failure as stream sends a conversation's request.
 func (a *Agent) complete(ctx context.Context, req *CompletionRequest, failed func(messages.ChatMessage)) (*messages.ChatMessage, error) {
 	ctx = context.WithValue(ctx, modelAttemptPurposeKey{}, "compaction")
-	prepared, _, err := Prepare(ctx, a.client, req, false)
+	client := a.currentClient()
+	prepared, _, err := Prepare(ctx, client, req, false)
 	if err != nil {
 		return nil, err
 	}
@@ -164,7 +165,7 @@ func (a *Agent) complete(ctx context.Context, req *CompletionRequest, failed fun
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		reply, _, usage, err := a.processAttempt(ctx, prepared, nil, 0, attempt)
+		reply, _, usage, err := a.processAttempt(ctx, client, prepared, nil, 0, attempt)
 		if err == nil {
 			return reply, nil
 		}
@@ -191,7 +192,7 @@ func (a *Agent) complete(ctx context.Context, req *CompletionRequest, failed fun
 // Canceling it before the next send prevents abandoned producers from retaining
 // a connection or delivering stale output. Only processEvents invokes display
 // callbacks; draining a failed stream never forwards its remaining events.
-func (a *Agent) processAttempt(ctx context.Context, req *CompletionRequest, cb *AgentCallbacks, iteration, attempt int) (*messages.ChatMessage, bool, messages.ChatMessage, error) {
+func (a *Agent) processAttempt(ctx context.Context, client LLM, req *CompletionRequest, cb *AgentCallbacks, iteration, attempt int) (*messages.ChatMessage, bool, messages.ChatMessage, error) {
 	attemptCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	if cb != nil && cb.OnStreamActivity != nil {
@@ -225,7 +226,7 @@ func (a *Agent) processAttempt(ctx context.Context, req *CompletionRequest, cb *
 	if callbacks.OnMessageStart != nil {
 		callbacks.OnMessageStart(displayID)
 	}
-	events := a.client.ChatCompletionStream(attemptCtx, req, messages.NewStreamProcessor())
+	events := client.ChatCompletionStream(attemptCtx, req, messages.NewStreamProcessor())
 	reply, shown, err := a.processEvents(ctx, events, &callbacks)
 	finishAttempt(reply, err)
 	if err == nil && reply != nil {

@@ -89,7 +89,7 @@ func (a *Agent) WithToolRegistry(registry *tools.ToolRegistry, builtins []string
 			}
 		}
 	}
-	derived := NewAgent(a.client, registry, config)
+	derived := NewAgent(a.currentClient(), registry, config)
 	if a.router() == nil {
 		derived.sharedLimits = a.routeLimitStore()
 	}
@@ -200,6 +200,7 @@ type runState struct {
 // agentRun is the loop-carried state of one Agent.Run. Its methods are the
 // phases of an iteration, in order: prepare, stream, dispatch.
 type agentRun struct {
+	client        LLM
 	maxIterations int
 	// began is set once the first request has been cleared to send.
 	began bool
@@ -269,7 +270,8 @@ func (a *Agent) newRun(req *CompletionRequest, cb *AgentCallbacks) *agentRun {
 		loopReq.Replay = a.replay
 	}
 	return &agentRun{
-		agent: a, cb: cb, loopReq: loopReq, msgs: msgs, maxIterations: a.config.MaxIterations,
+		client: a.currentClient(),
+		agent:  a, cb: cb, loopReq: loopReq, msgs: msgs, maxIterations: a.config.MaxIterations,
 		state: &runState{shape: newRequestShapeCache(msgs), images: &imgproj.Cache{}, notes: map[clearedKey]string{}},
 	}
 }

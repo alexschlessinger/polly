@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"context"
 	"fmt"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/commands"
@@ -46,7 +47,7 @@ func TestLoginCommandsAreListedAndSignOutAsText(t *testing.T) {
 	if !strings.Contains(help, "/login") || !strings.Contains(help, "/logout") {
 		t.Fatalf("help = %q", help)
 	}
-	flow, signedIn := fakeLoginFlow(nil, nil)
+	flow, signedIn := fakeLoginFlow(nil)
 	useFakeLoginFlow(t, flow)
 	var out strings.Builder
 	ctx := commands.NewWriterReplCommandContext(&appconfig.Config{}, nil, &out)
@@ -70,7 +71,7 @@ func TestLoginCommandsAreListedAndSignOutAsText(t *testing.T) {
 
 func TestLoginCommandSignsInAsTextInTheFallbackREPL(t *testing.T) {
 	browser := newFakeBrowserLogin("localhost:1455")
-	flow, _ := fakeLoginFlow(browser, nil)
+	flow, _ := fakeLoginFlow(browser)
 	useFakeLoginFlow(t, flow)
 	// The fallback command uses the text frontend's opener, not r.openURL.
 	var opened []string
@@ -79,10 +80,7 @@ func TestLoginCommandSignsInAsTextInTheFallbackREPL(t *testing.T) {
 	t.Cleanup(func() { host.BrowserOpener = old })
 	var out strings.Builder
 	ctx := commands.NewWriterReplCommandContext(&appconfig.Config{}, nil, &out)
-	ctx.ReadInput = func(string) (string, error) {
-		browser.finish(testAccount)
-		return "", nil
-	}
+	browser.finish(testAccount)
 	if _, _, err := commands.DefaultReplCommands.Dispatch("/login", ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -96,9 +94,9 @@ func TestLoginCommandSignsInAsTextInTheFallbackREPL(t *testing.T) {
 
 // loginREPL is a managed REPL with the sign-in flow on fakes and a
 // recording browser opener.
-func loginREPL(t *testing.T, browser *fakeBrowserLogin, device *fakeDeviceLogin) (*managedREPL, *[]string) {
+func loginREPL(t *testing.T, browser *fakeBrowserLogin) (*managedREPL, *[]string) {
 	t.Helper()
-	flow, _ := fakeLoginFlow(browser, device)
+	flow, _ := fakeLoginFlow(browser)
 	useFakeLoginFlow(t, flow)
 	r := newManagedREPL(&appconfig.Config{}, "ctx", 0, 0)
 	t.Cleanup(func() { _ = r.work.close() })
@@ -113,7 +111,7 @@ func loginPaint(r *managedREPL) string {
 
 func TestLoginDialogSignsInThroughTheCallback(t *testing.T) {
 	browser := newFakeBrowserLogin("localhost:1455")
-	r, opened := loginREPL(t, browser, nil)
+	r, opened := loginREPL(t, browser)
 	r.model.mu.Lock()
 	r.OpenLogin("codex", false)
 	r.model.mu.Unlock()
@@ -121,7 +119,7 @@ func TestLoginDialogSignsInThroughTheCallback(t *testing.T) {
 	if d == nil || !d.running || len(*opened) != 1 || (*opened)[0] != browser.url {
 		t.Fatalf("dialog = %+v, opened %v", d, *opened)
 	}
-	if got := loginPaint(r); !strings.Contains(got, browser.url) || !strings.Contains(got, "come back to localhost:1455") || !strings.Contains(got, "› Paste") || !strings.Contains(got, "[ Open browser again ]") {
+	if got := loginPaint(r); !strings.Contains(got, browser.url) || !strings.Contains(got, "come back to localhost:1455") || strings.Contains(got, "Paste") || !strings.Contains(got, "[ Open browser again ]") {
 		t.Fatalf("dialog = %q", got)
 	}
 	browser.finish(testAccount)
@@ -134,66 +132,43 @@ func TestLoginDialogSignsInThroughTheCallback(t *testing.T) {
 	}
 }
 
-func TestLoginDialogPasteAndButtons(t *testing.T) {
-	browser := newFakeBrowserLogin("")
-	r, opened := loginREPL(t, browser, nil)
+func TestLoginDialogRetiresDeviceAndCancelsBrowser(t *testing.T) {
+	b := newFakeBrowserLogin("localhost:1455")
+	r, opened := loginREPL(t, b)
 	r.model.mu.Lock()
+	defer r.model.mu.Unlock()
+	r.OpenLogin("codex", true)
+	if len(*opened) != 0 || !strings.Contains(strings.Join(transcriptTexts(r.model), "\\n"), "--ssh") {
+		t.Fatal("device transition guidance missing")
+	}
 	r.OpenLogin("codex", false)
-	r.model.mu.Unlock()
-	d := r.model.modal.login
-	key := func(id string) { r.handleModalEvent(ui.Event{Type: ui.KeyboardEvent, ID: id}) }
-	if got := loginPaint(r); !strings.Contains(got, "cannot come back here") {
-		t.Fatalf("dialog = %q", got)
-	}
-	for _, ch := range "http://localhost:1455/auth/callback?code=abc&state=s" {
-		key(string(ch))
-	}
-	key("<Enter>")
-	if submitted := browser.submissions(); len(submitted) != 1 || !strings.Contains(submitted[0], "code=abc") || d.paste.Text() != "" {
-		t.Fatalf("submitted %v, paste %q", submitted, d.paste.Text())
-	}
-	if got := loginPaint(r); !strings.Contains(got, "redirect received") {
-		t.Fatalf("dialog = %q", got)
-	}
-	// Tab reaches the buttons; Enter on the first opens the browser again.
-	key("<Tab>")
-	key("<Enter>")
-	if len(*opened) != 2 {
-		t.Fatalf("opened %v", *opened)
-	}
-	// Escape stops the sign-in and closes the browser login.
-	key("<Escape>")
-	if r.model.modal != nil || !browser.isClosed() || d.running {
-		t.Fatalf("modal %v, closed %v, running %v", r.model.modal, browser.isClosed(), d.running)
-	}
-	if text := strings.Join(transcriptTexts(r.model), "\n"); !strings.Contains(text, "sign-in cancelled") {
-		t.Fatalf("transcript = %q", text)
+	r.handleModalEvent(ui.Event{Type: ui.KeyboardEvent, ID: "<Escape>"})
+	if !b.isClosed() {
+		t.Fatal("listener left open")
 	}
 }
 
-func TestLoginDialogSwitchesToADeviceCode(t *testing.T) {
-	browser := newFakeBrowserLogin("localhost:1455")
-	device := &fakeDeviceLogin{code: "ABCD-EFGH", done: make(chan llm.Account, 1)}
-	r, _ := loginREPL(t, browser, device)
+func TestAccountPickerDistinguishesWorkspaces(t *testing.T) {
+	r, _ := loginREPL(t, nil)
+	flow, _ := fakeLoginFlow(nil)
+	a, b := testAccount, testAccount
+	b.ID = "acct_2"
+	b.Default = false
+	flow.List = func() ([]llm.Account, error) { return []llm.Account{a, b}, nil }
+	picked := ""
+	flow.SetDefault = func(_ context.Context, id string) error { picked = id; return nil }
+	useFakeLoginFlow(t, flow)
 	r.model.mu.Lock()
+	defer r.model.mu.Unlock()
 	r.OpenLogin("codex", false)
-	r.model.mu.Unlock()
-	d := r.model.modal.login
-	key := func(id string) { r.handleModalEvent(ui.Event{Type: ui.KeyboardEvent, ID: id}) }
-	key("<Tab>")
-	key("<Tab>")
-	key("<Enter>")
-	if !d.device || !browser.isClosed() {
-		t.Fatalf("device %v, browser closed %v", d.device, browser.isClosed())
+	picker := r.model.modal
+	if text := loginPaint(r); !strings.Contains(text, a.ID) || !strings.Contains(text, b.ID) {
+		t.Fatalf("picker %q", text)
 	}
-	// The code arrives on the loop once the authority answers; the
-	// superseded browser sign-in's end may arrive first and is ignored.
-	drainUITasksUntil(t, r, func() bool { return d.userCode != "" })
-	if got := loginPaint(r); !strings.Contains(got, "ABCD-EFGH") || !strings.Contains(got, "https://auth.example/codex/device") || !strings.Contains(got, "[ Use browser instead ]") {
-		t.Fatalf("dialog = %q", got)
+	picker.onSubmit("default " + b.ID)
+	if picked != b.ID {
+		t.Fatal("wrong default")
 	}
-	device.done <- testAccount
-	drainUITasksUntil(t, r, func() bool { return r.model.modal == nil })
 }
 
 // drainUITasksUntil runs the loop's UI tasks until cond holds.
@@ -212,7 +187,7 @@ func drainUITasksUntil(t *testing.T, r *managedREPL, cond func() bool) {
 
 func TestLoginDialogReportsAFailedSignIn(t *testing.T) {
 	browser := newFakeBrowserLogin("localhost:1455")
-	r, _ := loginREPL(t, browser, nil)
+	r, _ := loginREPL(t, browser)
 	r.model.mu.Lock()
 	r.OpenLogin("codex", false)
 	r.model.mu.Unlock()
@@ -227,7 +202,7 @@ func TestLoginDialogReportsAFailedSignIn(t *testing.T) {
 
 func TestLoginDialogIgnoresErrLoginClosed(t *testing.T) {
 	browser := newFakeBrowserLogin("localhost:1455")
-	r, _ := loginREPL(t, browser, nil)
+	r, _ := loginREPL(t, browser)
 	r.model.mu.Lock()
 	r.OpenLogin("codex", false)
 	d := r.model.modal.login

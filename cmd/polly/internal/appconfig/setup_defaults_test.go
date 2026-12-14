@@ -159,22 +159,22 @@ func TestTextSetupSignsInForACodexProvider(t *testing.T) {
 	client := llm.NewMultiPass(nil, llm.WithLogin("codex", login))
 	browser := newFakeBrowserLogin("localhost:1455")
 	browser.finish(testAccount)
-	flow, _ := fakeLoginFlow(browser, nil)
+	flow, _ := fakeLoginFlow(browser)
 	useFakeLoginFlow(t, flow)
 	var opened []string
 	old := host.BrowserOpener
 	host.BrowserOpener = func(u string) error { opened = append(opened, u); return nil }
 	t.Cleanup(func() { host.BrowserOpener = old })
 	config := &Config{Launch: Settings{Model: "openai/gpt-5.4", ThinkingEffort: "high"}, NoSandbox: true}
-	// provider, model, endpoint kept, Enter once the browser came back,
+	// provider, model, endpoint kept,
 	// effort kept, theme kept, sandbox.
-	in := strings.NewReader("codex\ngpt-5.5\n\n\n\n\nnone\n")
+	in := strings.NewReader("codex\ngpt-5.5\n\n\n\nnone\n")
 	var out strings.Builder
 	if err := RunTextSetup(t.Context(), config, client, in, &out); err != nil {
 		t.Fatalf("%v\n%s", err, out.String())
 	}
 	text := out.String()
-	for _, want := range []string{"Sign in to ChatGPT at:", browser.url, "Press Enter once the browser", "signed in to codex as user@example.com (plus plan)", "defaults saved"} {
+	for _, want := range []string{browser.url, "signed in to codex as user@example.com (plus plan)", "defaults saved"} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("missing %q in:\n%s", want, text)
 		}

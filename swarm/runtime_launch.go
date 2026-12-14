@@ -286,6 +286,10 @@ func (r *Runtime) createNewMemberRecord(ctx context.Context, controller string, 
 	if err != nil {
 		return nil, "", err
 	}
+	parent, err := r.config.Parent.GetMetadata(ctx)
+	if err != nil {
+		return nil, "", err
+	}
 	name := "agent-" + ids.New()[:12]
 	model, modelHost := req.Model, req.ModelHost
 	if model == "" {
@@ -296,6 +300,7 @@ func (r *Runtime) createNewMemberRecord(ctx context.Context, controller string, 
 	}
 	describe := func(meta *sessions.Metadata) {
 		meta.Description = req.Label
+		meta.ChatGPTAccount = parent.ChatGPTAccount
 		meta.SpawnCallID = req.CallID
 		meta.SwarmID = r.ID
 		meta.ExecutionContext = c.ID

@@ -34,7 +34,7 @@ Your first interactive launch opens `/setup` to pick a provider, model, theme,
 and default sandbox (saved to `~/.pollytool/config`; **flags → environment →
 config**). API keys come from `POLLYTOOL_<PROVIDER>KEY` environment variables
 and are never written to disk; ChatGPT plans work without a key via
-`polly --login codex`. The default model is `anthropic/claude-opus-5`.
+`polly --login codex`. [Sign in again after upgrading and choose a workspace](docs/CLI.md#chatgpt-accounts). The default model is `anthropic/claude-opus-5`.
 
 ## Highlights
 

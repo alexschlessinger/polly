@@ -12,6 +12,7 @@ import (
 // session carries its own copy, so a change made in one tab never reaches
 // another, and every turn reads the settings of the session it runs on.
 type Settings struct {
+	ChatGPTAccount string
 	// Model configuration
 	Model            string
 	ModelHost        string

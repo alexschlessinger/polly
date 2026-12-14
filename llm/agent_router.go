@@ -23,10 +23,24 @@ type providerRouter interface {
 
 var _ providerRouter = (*MultiPass)(nil)
 
+// SelectAccount changes the router for subsequent turns. Existing runs
+// and derived agents retain their original immutable router.
+func (a *Agent) SelectAccount(id string) {
+	if m, ok := a.client.(*MultiPass); ok {
+		a.selected.Store(m.ForAccount(id))
+	}
+}
+func (a *Agent) currentClient() LLM {
+	if m := a.selected.Load(); m != nil {
+		return m
+	}
+	return a.client
+}
+
 // router returns the agent's provider router, or nil for a custom LLM client,
 // which has no process-local credentials and no model catalog.
 func (a *Agent) router() providerRouter {
-	r, _ := a.client.(providerRouter)
+	r, _ := a.currentClient().(providerRouter)
 	return r
 }
 
@@ -133,7 +147,7 @@ func (a *Agent) LookupModel(ctx context.Context, t ModelTarget, refresh bool) (M
 	if r := a.router(); r != nil {
 		return r.LookupModel(ctx, t, refresh)
 	}
-	if m, ok := a.client.(ModelMetadataProvider); ok {
+	if m, ok := a.currentClient().(ModelMetadataProvider); ok {
 		info, err := m.GetModelInfo(ctx, t)
 		if info != nil {
 			return ModelCatalog{Models: []ModelInfo{*info}}, err

@@ -6,9 +6,8 @@ import (
 )
 
 // replayScope is the name a reply's reasoning items are recorded under.
-// The backend's encrypted reasoning is bound to the model that produced
-// it, and the same model name reached through api.openai.com is another
-// key, so the scope carries the provider as well as the model.
+// The signed-in route supplies registration/model so encrypted content
+// cannot cross account switches, legacy sessions or the API-key route.
 func replayScope(model string) string { return "codex/" + model }
 
 // ReplayReasoningItems rebuilds the reasoning items a reply recorded for model

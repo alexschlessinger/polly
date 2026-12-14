@@ -2,150 +2,138 @@ package codex
 
 import (
 	"context"
-	"fmt"
-	"log/slog"
-	"sync"
+	"crypto/rand"
+	"errors"
+	"net/http"
+	"net/url"
+	"strings"
 	"time"
+	"unicode"
 
 	"github.com/alexschlessinger/pollytool/llm/internal/contract"
+	"golang.org/x/oauth2"
 )
 
-// Login is one browser sign-in in progress: the page to open, the loopback
-// callback waiting for the redirect, and the paste fallback for when the
-// browser cannot reach that callback. Close it when done.
-type Login struct {
-	store    *Store
-	oauth    *oauthClient
-	pkce     pkce
-	state    string
-	redirect string
-	url      string
-	server   *callbackServer
-	results  chan loginResult
-	closed   chan struct{}
-	once     sync.Once
+// StartLogin registers a new workspace when id is empty or reconnects the named
+// registration. Request consent again only on an explicit enable-plan action.
+func (a *Accounts) StartLogin(ctx context.Context, id string, enablePlan bool) (contract.BrowserLogin, error) {
+	return a.StartLoginOnPort(ctx, id, enablePlan, 0)
 }
 
-// ErrLoginClosed reports a sign-in closed before it finished.
-var ErrLoginClosed = fmt.Errorf("codex: %w", contract.ErrLoginClosed)
-
-// StartLogin begins a browser sign-in into s. The callback binds one of
-// the authority's loopback ports; when none is free, the sign-in still
-// works through Submit and the redirect names the first port anyway,
-// since the authority accepts only those.
-func (s *Store) StartLogin() (*Login, error) {
-	p, err := newPKCE()
+// StartLoginOnPort reserves a specific loopback port for SSH local forwarding.
+// Port zero lets the operating system pick a free port.
+func (a *Accounts) StartLoginOnPort(ctx context.Context, id string, enablePlan bool, port int) (contract.BrowserLogin, error) {
+	host, r, err := a.prepare(ctx, id)
 	if err != nil {
 		return nil, err
 	}
-	state, err := randomToken(16)
-	if err != nil {
-		return nil, err
+	l := &login{accounts: a, selected: r, host: host, nonce: rand.Text(), verifier: oauth2.GenerateVerifier(), state: rand.Text(), result: make(chan callback, 1)}
+	q := url.Values{
+		"client_id": {dynamicClient}, "ext_agent_host_id": {host}, "response_type": {"code"},
+		"scope": {scopes}, "resource": {DefaultBaseURL}, "state": {l.state}, "nonce": {l.nonce},
+		"code_challenge_method": {"S256"}, "code_challenge": {oauth2.S256ChallengeFromVerifier(l.verifier)},
 	}
-	l := &Login{store: s, oauth: s.oauth, pkce: p, state: state, results: make(chan loginResult, 1), closed: make(chan struct{})}
-	server, err := listenCallback(loginPorts, state, l.results)
-	if err != nil {
-		slog.Debug("codex_login_callback_unbound", "error", err)
-		l.redirect = fmt.Sprintf("http://localhost:%d%s", loginPorts[0], callbackPath)
+	if id == "" {
+		q.Set("agent_name_hint", a.app)
 	} else {
-		l.server = server
-		l.redirect = server.redirectURI()
+		q.Set("client_id", r.ClientID)
+		if r.IDToken != "" {
+			q.Set("id_token_hint", r.IDToken)
+		}
+		if r.Email != "" {
+			q.Set("login_hint", r.Email)
+		}
+		if enablePlan {
+			q.Set("force_reconsent", "true")
+		}
 	}
-	l.url = s.oauth.authorizeURL(l.redirect, state, p)
+	if err := l.listen(ctx, q, port); err != nil {
+		return nil, err
+	}
 	return l, nil
 }
 
-// URL is the page the user signs in on.
-func (l *Login) URL() string { return l.url }
-
-// Callback is the loopback address waiting for the redirect, "" when no
-// port could be bound and the user must paste the redirect instead.
-func (l *Login) Callback() string {
-	if l.server == nil {
-		return ""
-	}
-	return fmt.Sprintf("localhost:%d", l.server.port)
+type login struct {
+	accounts                                     *Accounts
+	selected                                     registration
+	nonce, state, verifier, host, link, callback string
+	server                                       *http.Server
+	result                                       chan callback
+	ctx                                          context.Context
+	cancel                                       context.CancelFunc
 }
 
-// Submit takes the redirect the user pasted: the URL from the browser's
-// address bar, its query, or the bare code.
-func (l *Login) Submit(pasted string) error {
-	code, err := parseRedirect(pasted, l.state)
-	if err != nil {
-		return fmt.Errorf("codex: %w", err)
-	}
-	select {
-	case l.results <- loginResult{code: code}:
-	default:
-	}
-	return nil
-}
+func (l *login) URL() string      { return l.link }
+func (l *login) Callback() string { return l.callback }
+func (l *login) Close()           { l.cancel(); l.server.Close() }
 
-// Wait blocks until the redirect arrives, from the callback or a paste,
-// then redeems it and saves the sign-in.
-func (l *Login) Wait(ctx context.Context) (contract.Account, error) {
+func (l *login) Wait(ctx context.Context) (contract.Account, error) {
+	defer l.Close()
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	stop := context.AfterFunc(l.ctx, cancel)
+	defer stop()
 	select {
 	case <-ctx.Done():
-		return contract.Account{}, ctx.Err()
-	case <-l.closed:
-		return contract.Account{}, ErrLoginClosed
-	case r := <-l.results:
-		if r.err != nil {
-			return contract.Account{}, fmt.Errorf("codex: %w", r.err)
+		if l.ctx.Err() != nil {
+			return contract.Account{}, contract.ErrLoginClosed
 		}
-		tokens, err := l.oauth.exchange(ctx, r.code, l.redirect, l.pkce.verifier)
+		return contract.Account{}, ctx.Err()
+	case cb := <-l.result:
+		if cb.err != nil {
+			return contract.Account{}, cb.err
+		}
+		t, err := l.accounts.grant(ctx, cb.client, url.Values{"grant_type": {"authorization_code"}, "code": {cb.code}, "code_verifier": {l.verifier}, "redirect_uri": {l.callback}})
 		if err != nil {
 			return contract.Account{}, err
 		}
-		return l.store.Save(tokens)
-	}
-}
-
-// Close releases the callback port and ends a pending Wait.
-func (l *Login) Close() {
-	l.once.Do(func() {
-		close(l.closed)
-		if l.server != nil {
-			_ = l.server.Close()
+		id, err := l.accounts.verify(ctx, t.IDToken, cb.client, l.nonce)
+		if err != nil {
+			return contract.Account{}, err
 		}
+		return l.save(ctx, cb.client, t, id)
+	}
+}
+
+func (l *login) save(ctx context.Context, client string, t tokens, id identity) (contract.Account, error) {
+	var acct contract.Account
+	err := l.accounts.update(ctx, func(s *storeFile) (bool, error) {
+		if s.Host != l.host {
+			return false, errors.New("codex: host changed during sign-in")
+		}
+		var r *registration
+		for i := range s.Registrations {
+			existing := &s.Registrations[i]
+			if existing.ClientID == client {
+				r = existing
+				break
+			}
+		}
+		if r == nil {
+			if l.selected.ID != "" {
+				return false, contract.ErrNotSignedIn
+			}
+			s.Registrations = append(s.Registrations, registration{ID: strings.ToLower(rand.Text()[:12]), ClientID: client, Subject: id.Subject})
+			r = &s.Registrations[len(s.Registrations)-1]
+		} else if r.Subject != id.Subject || l.selected.ID != "" && r.ID != l.selected.ID {
+			return false, errors.New("codex: authorization returned a different account")
+		}
+		if id.Email != "" {
+			r.Email = strings.Map(func(r rune) rune {
+				if unicode.IsControl(r) {
+					return -1
+				}
+				return r
+			}, id.Email)
+		}
+		r.tokens = t
+		r.ExpiresAt = time.Now().Add(time.Duration(t.ExpiresIn) * time.Second)
+		acct = r.account()
+		if s.Default == "" && acct.PlanAccess {
+			s.Default = r.ID
+		}
+		acct.Default = s.Default == r.ID
+		return true, nil
 	})
-}
-
-// DeviceLogin is a device sign-in in progress: the code to type on the
-// authority's page, and the poll that waits for it.
-type DeviceLogin struct {
-	store *Store
-	oauth *oauthClient
-	code  deviceCode
-	sleep func(context.Context, time.Duration) error
-}
-
-// StartDeviceLogin asks the authority for a user code. It needs no browser
-// on this machine and no free port.
-func (s *Store) StartDeviceLogin(ctx context.Context) (*DeviceLogin, error) {
-	dc, err := s.oauth.requestDeviceCode(ctx)
-	if err != nil {
-		return nil, err
-	}
-	return &DeviceLogin{store: s, oauth: s.oauth, code: dc, sleep: sleepFor}, nil
-}
-
-// UserCode is what the user types on the verification page.
-func (d *DeviceLogin) UserCode() string { return d.code.UserCode }
-
-// VerifyURL is the page the user types the code on.
-func (d *DeviceLogin) VerifyURL() string { return d.oauth.issuer + deviceVerifyPath }
-
-// Wait polls until the user approves the code, then redeems the grant and
-// saves the sign-in.
-func (d *DeviceLogin) Wait(ctx context.Context) (contract.Account, error) {
-	grant, err := d.oauth.pollDeviceCode(ctx, d.code, d.sleep)
-	if err != nil {
-		return contract.Account{}, err
-	}
-	tokens, err := d.oauth.redeemDevice(ctx, grant)
-	if err != nil {
-		return contract.Account{}, err
-	}
-	return d.store.Save(tokens)
+	return acct, err
 }

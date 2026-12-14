@@ -39,11 +39,9 @@ enter a process-only override in `/setup` (`Ctrl-U` reverts to env). Keys are
 never saved. Ollama, custom `--baseurl` OpenAI-compatible endpoints, and login
 providers need no key.
 
-**ChatGPT sign-in (`codex/`).** Run `polly --login codex` (or `/login` in the
-TUI) to authenticate via browser callback on `localhost:1455`; over SSH, paste
-the redirect URL or pass `--device`. Credentials live in
-`~/.pollytool/auth.json` (owner-only, masked from sandboxes). Remove them with
-`polly --logout codex` or `/logout`.
+**ChatGPT sign-in (`codex/`).** Run `polly --login codex` or use `/login`
+in the terminal. See [ChatGPT accounts](#chatgpt-accounts) for the upgrade,
+account picker, and experimental SSH setup.
 
 **Configuration and scope.** Defaults live in `~/.pollytool/config` as
 `POLLYTOOL_*` lines. **Precedence: flags → environment → config file.** Resumed
@@ -150,7 +148,7 @@ Run `/help` for a filterable command/skill launcher and full key reference, or
 | Category | Commands |
 |---|---|
 | Setup & settings | `/setup`, `/model`, `/set [key [value]]`, `/speed [default\|fast\|ultrafast]` |
-| Sign-in | `/login [provider] [--device]`, `/logout [provider]` |
+| Sign-in | `/login [provider]`, `/account [use\|default\|reconnect\|enable] [ID]`, `/logout [provider] [ID]` |
 | Sessions | `/sessions` (`/resume`), `/new`, `/close`, `/title [text]`, `/rename <name>` |
 | Planning | `/plan [goal\|review\|accept\|grill\|edit\|view\|exit]`, `/todo` |
 | Context & files | `/context [text]`, `/compact`, `/attach <path>`, `/add-dir [path]` |
@@ -528,3 +526,83 @@ Run `polly --help` for every flag and `POLLYTOOL_*` env var.
   `--cpuprofile`, `--memprofile`, `-o`/`--out`. Interactive keys (empty
   composer): `Space` pause, `+`/`-`/`0` speed, `a` autopilot, `r` reset, `c`
   clear, `Ctrl-O` disclosures, `q`/`Ctrl-C` quit.
+
+## ChatGPT accounts
+
+**Upgrade.** Authorize Polly again on each machine. Existing model choices
+and conversations stay in place. Polly leaves `~/.pollytool/auth.json` alone.
+Signing out here leaves older Polly and Penfield logins active.
+
+Run `polly --login codex` and approve plan use in the browser. The browser
+returns to `127.0.0.1` on a temporary port. The terminal link expires after
+ten minutes. Keep the link private. Device codes and pasted redirects are
+retired. Choose a `codex/` model from the authorized catalog in `/model`.
+Identity-only sign-in shows **plan access off**. Requests stop until you
+enable access or choose a different provider. There is no automatic switch
+to API billing.
+
+The first account with plan access becomes the default. `/login` or `/account`
+opens the account picker. Match the ID even if two workspaces show the same
+email address. Adding another account leaves an assigned chat on its current
+account. In a text-only terminal, `/account` lists accounts.
+
+| Action | Command |
+|---|---|
+| Add a registration | `polly --login codex` |
+| List IDs, default and plan access | `polly --login codex --list-accounts` |
+| Change the default for new conversations | `polly --login codex --default-account ID` or `/account default ID` |
+| Switch one conversation and its history | `polly -c NAME --account ID` or `/account use ID` |
+| Reconnect the same workspace | `polly --login codex --account ID` or `/account reconnect ID` |
+| Ask for plan consent again | `polly --login codex --account ID --enable-plan` or `/account enable ID` |
+| Sign out | `polly --logout codex --account ID` or `/logout codex ID` |
+
+**History follows the chosen workspace.** An older conversation without a
+saved account takes the current default the first time you open it, without
+a prompt. That workspace may differ from the one originally used. To choose
+a different workspace on first resume, pass `--account ID`. Subsequent
+default changes leave existing tabs and background work alone. A missing
+account requires reconnection or an explicit switch before sending history.
+Switches preserve ordinary history and exclude other accounts' encrypted
+reasoning from requests.
+
+Local credentials are stored privately under `~/.pollytool/accounts/`.
+With no ID, `--logout codex` signs out the default and `/logout` uses the
+current chat's account when assigned. Sign-out clears the tokens and keeps
+the registration for reconnection. If revocation could not be confirmed,
+disconnect Polly in ChatGPT Settings.
+
+### Experimental SSH sign-in
+
+**Release on hold.** The [Sign in with ChatGPT terms](https://openai.com/policies/sign-in-with-chatgpt-terms/)
+restrict persistent remote token storage. The [self-hosted VM guide](https://developers.openai.com/siwc/token-sharing-open-source/self-hosted-vms)
+describes transferring a session. Polly needs independent sessions, so it
+uses a new browser authorization for each machine. Keep the CLI and library
+unreleased until the storage design is confirmed and both paths are verified
+with authorized accounts. Use synthetic credentials for development.
+
+Use only a self-hosted Linux machine you control. This flow is separate from
+`--backend`. The remote process owns the callback, exchange, host ID and
+renewal. Your laptop's credentials stay on the laptop.
+
+* **From your laptop**, install Polly on both machines. Run
+  `polly --login codex --ssh devbox` with your SSH destination in place
+  of `devbox`. Polly checks the tunnel before opening your browser.
+* **From an SSH shell**, run `polly --login codex` on the server. In a
+  second laptop terminal run the printed `ssh -N ... -L ... HOST` command
+  with your SSH destination. Keep it open while you open the printed
+  loopback link locally. Close the tunnel after sign-in. The laptop needs
+  only SSH and a browser.
+
+The SSH prototype uses the [Linux user keyring](https://man7.org/linux/man-pages/man7/user-keyring.7.html)
+for encrypted session tokens. The private remote directory holds the
+registration, host ID and wrapping key. It never receives the tokens.
+Restarting Polly reuses the grant while that keyring exists. The kernel
+can discard it when the last process for the user exits, including after
+disconnect, or when the machine reboots. Reconnect the saved ID if that
+happens. Unsupported platforms, denied keyring access and quota errors stop
+sign-in. There is no disk credential fallback.
+
+For an occupied port, restart sign-in to choose a fresh port. If forwarding
+is disabled, check the SSH server's local forwarding policy. After a dropped
+connection, check `polly --login codex --list-accounts` on the server before
+trying again. Never copy the laptop account directory to the server.

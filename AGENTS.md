@@ -48,7 +48,7 @@ Sandboxing is opt-in: a policy (`--sandbox`, a path grant, `--allownet`, from a 
 
 - Tool wrappers must preserve media output: wrap with `NamespacedTool.ExecuteOutput`; do not drop `OutputTool` semantics.
 - Provider quirks are intentional: reasoning models reject `temperature`; OpenAI reasoning items are model-locked and dropped on model switch; Anthropic has a legacy vs adaptive thinking split (`legacyThinkingPrefixes`).
-- Never commit the `polly` binary at the repo root, the `textfx`/`windowfx` binaries `go build ./experiments/...` drops there, or runtime data. Runtime state lives in `~/.pollytool/` (`auth.json`, `config`, `plans/`, `polly.db`, `polly.db-log/`, `sandbox/`, `skills/`, `themes/`, `worktrees/`); member scratch defaults to `/private/tmp/polly-<uid>/` on macOS and `$TMPDIR/polly-<uid>/` elsewhere, outside the private home. `set_theme` is the sanctioned writer of `themes/`, which is not a home read grant.
+- Never commit the `polly` binary at the repo root, the `textfx`/`windowfx` binaries `go build ./experiments/...` drops there, or runtime data. Runtime state lives in `~/.pollytool/` (`accounts/`, legacy `auth.json`, `config`, `plans/`, `polly.db`, `polly.db-log/`, `sandbox/`, `skills/`, `themes/`, `worktrees/`); member scratch defaults to `/private/tmp/polly-<uid>/` on macOS and `$TMPDIR/polly-<uid>/` elsewhere, outside the private home. `set_theme` is the sanctioned writer of `themes/`, which is not a home read grant.
 
 ## Repo etiquette
 

@@ -13,16 +13,14 @@ import (
 // envelope.
 const maxErrorBody = 1 << 20
 
-// transport signs requests with the account's current token and account
-// id, retries once with a refreshed token when the backend rejects it, and
+// transport signs requests with the selected bearer token, retries once with a refreshed token when the backend rejects it, and
 // reads what each response says about the account's usage. It sits below
 // llm/openai's retrier, which sees only the outcome.
 type transport struct {
-	base        http.RoundTripper
-	login       contract.Login
-	sessionID   string
-	routingHint string
-	call        *callState
+	base   http.RoundTripper
+	login  contract.Login
+	accept string
+	call   *callState
 }
 
 // callState collects what one completion learns from its responses: the
@@ -78,7 +76,7 @@ func (t *transport) RoundTrip(req *http.Request) (*http.Response, error) {
 	if err != nil {
 		return nil, err
 	}
-	if resp.StatusCode == http.StatusUnauthorized && req.GetBody != nil {
+	if resp.StatusCode == http.StatusUnauthorized && (req.GetBody != nil || req.Body == nil) {
 		body := drain(resp)
 		fresh, err := t.login.Refresh(req.Context(), cred.AccessToken)
 		if err != nil {
@@ -101,17 +99,15 @@ func (t *transport) RoundTrip(req *http.Request) (*http.Response, error) {
 // fresh body from GetBody because the first attempt consumed it.
 func (t *transport) send(req *http.Request, cred contract.Credential, resend bool) (*http.Response, error) {
 	clone := req.Clone(req.Context())
-	if resend {
+	if resend && req.GetBody != nil {
 		body, err := req.GetBody()
 		if err != nil {
 			return nil, err
 		}
 		clone.Body = body
 	}
-	setHeaders(clone.Header, cred, t.sessionID, "text/event-stream")
-	if t.routingHint != "" {
-		clone.Header.Set(routingHintHeader, t.routingHint)
-	}
+	clone.Header.Set("Authorization", "Bearer "+cred.AccessToken)
+	clone.Header.Set("Accept", t.accept)
 	return t.base.RoundTrip(clone)
 }
 

@@ -415,7 +415,17 @@ func (r *Runtime) executeMemberSlice(ctx context.Context, i *invocation, s *Stat
 			return AgentResult{}, err
 		}
 	}
-	a := llm.NewAgent(r.config.Client, registry, agentConfig)
+	client := r.config.Client
+	if router, ok := client.(*llm.MultiPass); ok {
+		md, err := session.GetMetadata(ctx)
+		if err != nil {
+			return AgentResult{}, err
+		}
+		if md.ChatGPTAccount != "" {
+			client = router.ForAccount(md.ChatGPTAccount)
+		}
+	}
+	a := llm.NewAgent(client, registry, agentConfig)
 	defer a.Close()
 	req.CacheSessionID, err = session.CacheSessionID(ctx)
 	if err != nil {
