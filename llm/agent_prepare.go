@@ -236,7 +236,7 @@ func (r *agentRun) build(ctx context.Context, admitted []messages.ChatMessage) (
 		return CompletionRequest{}, 0, err
 	}
 	req := *prepared
-	limit := a.limit(routeOf(&req))
+	limit := r.limits.get(routeOf(&req))
 	learned := limit.budget > 0 && (req.MaxContextTokens <= 0 || req.MaxContextTokens > limit.budget)
 	if learned {
 		req.MaxContextTokens = limit.budget

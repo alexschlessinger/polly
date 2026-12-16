@@ -172,6 +172,12 @@ func TestChatGPTProjectionPinsReplayAndCalibrationToRun(t *testing.T) {
 	if _, ok := second.countTokens(history, req, 350); ok {
 		t.Fatal("reused another account's measured input")
 	}
+	first.learnOverflow(&ContextOverflowError{Input: 10_000}, req)
+	estimate(first)
+	estimate(second)
+	if !first.lastProjection.Learned || second.lastProjection.Learned {
+		t.Fatal("learned the context limit on the wrong account")
+	}
 }
 
 func TestChatGPTCompactionKeepsRunAccount(t *testing.T) {
