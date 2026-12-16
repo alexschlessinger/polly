@@ -289,7 +289,6 @@ func (t *gotuiTurnUI) ReviewSandboxProposal(ctx context.Context, try *engine.San
 	}
 }
 
-// Runs outside the model lock and stays attached to the originating tab.
 // StartSessionBackgroundWork runs a session-scoped background task outside the
 // model lock, attaches cancellation to both the session lease and REPL work
 // shutdown, and posts result notices back to the originating tab.

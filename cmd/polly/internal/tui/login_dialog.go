@@ -109,7 +109,7 @@ func (r *managedREPL) StartLogin(flow appconfig.LoginFlow, provider, id string, 
 			if !r.postUI(ctx, func() {
 				m.mu.Lock()
 				defer m.mu.Unlock()
-				if m.modal != d.modal && m.pendingModal != d.modal {
+				if ctx.Err() != nil || m.modal != d.modal && m.pendingModal != d.modal {
 					return
 				}
 				d.browser, d.url, d.callback = l, l.URL(), l.Callback()

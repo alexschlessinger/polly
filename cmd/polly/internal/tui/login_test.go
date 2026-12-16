@@ -3,13 +3,13 @@ package tui
 import (
 	"context"
 	"fmt"
-	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
-	"github.com/alexschlessinger/pollytool/cmd/polly/internal/commands"
-	"github.com/alexschlessinger/pollytool/cmd/polly/internal/host"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/commands"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/host"
 	"github.com/alexschlessinger/pollytool/llm"
 	ui "github.com/metaspartan/gotui/v5"
 )
@@ -289,5 +289,36 @@ func TestManagedLogoutDoesNotWaitForRevocation(t *testing.T) {
 	runUITask(t, r)
 	if text := strings.Join(transcriptTexts(r.model), "\n"); !strings.Contains(text, "signed out of codex") || !strings.Contains(text, testAccount.ID) {
 		t.Fatalf("missing completion notice: %s", text)
+	}
+}
+
+func TestLoginCancelledDuringPreparationNeverOpensBrowser(t *testing.T) {
+	browser := newFakeBrowserLogin("localhost:1455")
+	r, opened := loginREPL(t, browser)
+	flow, _ := fakeLoginFlow(nil)
+	started := make(chan struct{})
+	flow.Browser = func(ctx context.Context, _ string, _ bool, _ int) (appconfig.BrowserLogin, error) {
+		close(started)
+		<-ctx.Done()
+		// Simulate a listener that finished opening just as the user cancelled.
+		return browser, nil
+	}
+	r.model.mu.Lock()
+	r.StartLogin(flow, "codex", "", false)
+	r.model.mu.Unlock()
+	select {
+	case <-started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("sign-in was never started")
+	}
+	r.model.mu.Lock()
+	r.handleModalEvent(ui.Event{Type: ui.KeyboardEvent, ID: "<Escape>"})
+	r.model.mu.Unlock()
+	r.work.wg.Wait()
+	for len(r.uiTasks) > 0 {
+		runUITask(t, r)
+	}
+	if r.model.modal != nil || len(*opened) != 0 || !browser.isClosed() {
+		t.Fatalf("cancelled login: modal=%v opened=%v closed=%v", r.model.modal, *opened, browser.isClosed())
 	}
 }
