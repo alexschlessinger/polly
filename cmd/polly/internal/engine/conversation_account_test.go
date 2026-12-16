@@ -1,14 +1,16 @@
 package engine
 
 import (
+	"context"
 	"errors"
-	"github.com/alexschlessinger/pollytool/llm"
 	"net/http"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
+	"github.com/alexschlessinger/pollytool/llm"
 	"github.com/alexschlessinger/pollytool/sessions"
 )
 
@@ -18,7 +20,8 @@ func (offlineCatalog) RoundTrip(*http.Request) (*http.Response, error) {
 	return nil, errors.New("offline catalog")
 }
 
-func TestChatGPTConversationResolvesDefaultOnce(t *testing.T) {
+func testChatGPTAccounts(t *testing.T) *llm.Accounts {
+	t.Helper()
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
@@ -42,6 +45,11 @@ func TestChatGPTConversationResolvesDefaultOnce(t *testing.T) {
 	if err := os.WriteFile(files[0], []byte(data), 0600); err != nil {
 		t.Fatal(err)
 	}
+	return a
+}
+
+func TestChatGPTConversationResolvesDefaultOnce(t *testing.T) {
+	a := testChatGPTAccounts(t)
 	ctx := t.Context()
 	store := testOpenMemoryStore(t, nil)
 	session := testAcquireSession(t, store, "legacy")
@@ -93,4 +101,45 @@ func TestChatGPTConversationResolvesDefaultOnce(t *testing.T) {
 	}
 	switched := open("legacy", "work")
 	defer switched.Close()
+}
+
+type waitingCatalog chan context.Context
+
+func (started waitingCatalog) RoundTrip(req *http.Request) (*http.Response, error) {
+	started <- req.Context()
+	<-req.Context().Done()
+	return nil, req.Context().Err()
+}
+
+func TestAccountRefreshBelongsToSession(t *testing.T) {
+	accounts := testChatGPTAccounts(t)
+	started := make(waitingCatalog, 1)
+	router := llm.NewMultiPass(nil, llm.WithAccounts(accounts, "personal"), llm.WithHTTPClient(&http.Client{Transport: started}))
+	agent := llm.NewAgent(router, nil, llm.AgentConfig{})
+	defer agent.Close()
+	session := testAcquireSession(t, testOpenMemoryStore(t, nil), "catalog")
+	state := ConversationState{Agent: agent, Session: session}
+	command, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	if err := state.SelectAccount(command, "work"); err != nil {
+		t.Fatal(err)
+	}
+	var fetch context.Context
+	select {
+	case fetch = <-started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("catalog fetch did not start")
+	}
+	cancel()
+	if _, bounded := fetch.Deadline(); !bounded || fetch.Err() != nil {
+		t.Fatalf("catalog after command returned: bounded=%v err=%v", bounded, fetch.Err())
+	}
+	if err := session.Close(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-fetch.Done():
+	case <-time.After(3 * time.Second):
+		t.Fatal("catalog fetch outlived its session")
+	}
 }

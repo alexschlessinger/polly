@@ -604,7 +604,13 @@ func (s *ConversationState) SelectAccount(ctx context.Context, id string) error 
 	}
 	s.Settings.ChatGPTAccount = id
 	s.Agent.SelectAccount(id)
-	agent := s.Agent
-	go func() { _, _ = agent.ListModels(ctx, llm.ModelTarget{Provider: llm.LoginProviders()[0]}, true) }()
+	// The command can finish before the model picker opens. Warm the catalog
+	// for the lifetime of this session, bounded even when waiting for another fetch.
+	agent, parent := s.Agent, s.SessionContext()
+	go func() {
+		refresh, cancel := context.WithTimeout(parent, 15*time.Second)
+		defer cancel()
+		_, _ = agent.ListModels(refresh, llm.ModelTarget{Provider: llm.LoginProviders()[0]}, true)
+	}()
 	return nil
 }
