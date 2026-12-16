@@ -2,10 +2,10 @@ package tui
 
 import (
 	"cmp"
-	"github.com/alexschlessinger/pollytool/cmd/polly/internal/host"
 	"os"
 	"strings"
 
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/host"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/panes"
 	"github.com/alexschlessinger/pollytool/sessions"
 )
@@ -84,9 +84,9 @@ func relaunchArgs(args []string, name string) []string {
 		if flag, ok := strings.CutPrefix(arg, "-"); ok && flag != "" {
 			flag, _, attached := strings.Cut(strings.TrimPrefix(flag, "-"), "=")
 			switch flag {
-			case "c", "context":
+			case "c", "context", "account":
 				if !attached {
-					i++ // The session's name is the next word.
+					i++ // Skip the session name or its account override.
 				}
 				continue
 			case "L", "last", "setup":
