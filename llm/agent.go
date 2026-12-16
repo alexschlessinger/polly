@@ -190,6 +190,7 @@ func (a *Agent) SetToolTimeout(d time.Duration) {
 // request shape for prompt-cache keys and the images its requests hydrate.
 // Requests never carry it; Run passes it to projection explicitly.
 type runState struct {
+	scope      projectionScope
 	shape      *requestShapeCache
 	images     *imgproj.Cache
 	compaction summaryPrefixCache
@@ -269,10 +270,14 @@ func (a *Agent) newRun(req *CompletionRequest, cb *AgentCallbacks) *agentRun {
 		}
 		loopReq.Replay = a.replay
 	}
+	client := a.currentClient()
 	return &agentRun{
-		client: a.currentClient(),
+		client: client,
 		agent:  a, cb: cb, loopReq: loopReq, msgs: msgs, maxIterations: a.config.MaxIterations,
-		state: &runState{shape: newRequestShapeCache(msgs), images: &imgproj.Cache{}, notes: map[clearedKey]string{}},
+		state: &runState{
+			scope: scopeForRequest(client, req), shape: newRequestShapeCache(msgs),
+			images: &imgproj.Cache{}, notes: map[clearedKey]string{},
+		},
 	}
 }
 

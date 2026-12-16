@@ -28,7 +28,7 @@ type compactionImage struct {
 	id, url, data, label string
 }
 
-func projectedCompactionView(req *CompletionRequest, history []messages.ChatMessage) (compactionView, error) {
+func (scope projectionScope) projectedCompactionView(req *CompletionRequest, history []messages.ChatMessage) (compactionView, error) {
 	view := messages.ModelVisible(history)
 	owned := isFreshSlice(history, view)
 	out := compactionView{images: make(map[compactionImage]int)}
@@ -91,7 +91,7 @@ func projectedCompactionView(req *CompletionRequest, history []messages.ChatMess
 		}
 	}
 	out.messages, out.textTokens = view, make([]int, len(view))
-	estimate := messageEstimator(req)
+	estimate := scope.messageEstimator(req)
 	for i, msg := range view {
 		tokens := estimate(msg)
 		out.total += tokens
@@ -105,12 +105,13 @@ func projectedCompactionView(req *CompletionRequest, history []messages.ChatMess
 // count/estimate difference attributable to removed input: a new summary must
 // not inherit the old prefix's bias, positive or negative. The retained share
 // still calibrates unchanged history, systems and tool schemas. Older responses
-// without a recorded route retain their best-effort calibration.
+// without a recorded route retain their best-effort calibration only on
+// routes without a signed-in account.
 func countedTokens(history []messages.ChatMessage, req *CompletionRequest, requestEstimate int, admitted ...messages.ChatMessage) (int, bool) {
-	return countedTokensWith(history, req, requestEstimate, false, admitted...)
+	return projectionScope{}.countedTokensWith(history, req, requestEstimate, false, admitted...)
 }
 
-func countedTokensWith(history []messages.ChatMessage, req *CompletionRequest, requestEstimate int, flattenDisabled bool, admitted ...messages.ChatMessage) (int, bool) {
+func (scope projectionScope) countedTokensWith(history []messages.ChatMessage, req *CompletionRequest, requestEstimate int, flattenDisabled bool, admitted ...messages.ChatMessage) (int, bool) {
 	k := lastIndex(history, isAssistant)
 	if k < 0 {
 		return requestEstimate, false
@@ -119,10 +120,10 @@ func countedTokensWith(history []messages.ChatMessage, req *CompletionRequest, r
 	total := response.GetInputTokens()
 	sent, ok := response.RequestEstimate()
 	route, _ := response.Metadata[messages.MetadataKeyRequestEstimateRoute].(string)
-	if total <= 0 || !ok || route != "" && route != requestEstimateRoute(req) {
+	if total <= 0 || !ok || (route != "" || scope.accountID != "") && route != scope.requestEstimateRoute(req) {
 		return requestEstimate, false
 	}
-	removed, ok := compactionRemovedTokens(history, k, req, flattenDisabled, admitted...)
+	removed, ok := scope.compactionRemovedTokens(history, k, req, flattenDisabled, admitted...)
 	if !ok {
 		// An unreconstructable historical projection cannot justify a
 		// reduction or a discount. Retain only a positive measured bias.
@@ -134,12 +135,13 @@ func countedTokensWith(history []messages.ChatMessage, req *CompletionRequest, r
 // requestEstimateRoute fences calibration across model, endpoint and projection
 // changes. Reconstructing measured input requires the same message rewrites and
 // recall notes. It stores no credentials, including those in a custom URL.
-func requestEstimateRoute(req *CompletionRequest) string {
+func (scope projectionScope) requestEstimateRoute(req *CompletionRequest) string {
 	p := projectionToolsFor(req.Tools)
 	shape := struct {
 		OmitImages, FlattenTools, Transcript bool
 		Recall                               recallStubs
-	}{Transcript: p.transcriptReadable, Recall: p.recall}
+		Account                              string `json:",omitempty"`
+	}{Account: scope.accountID, Transcript: p.transcriptReadable, Recall: p.recall}
 	if caps := req.Capabilities; caps != nil {
 		shape.OmitImages = omitsImages(*caps)
 		shape.FlattenTools = disablesTools(caps)
@@ -165,7 +167,7 @@ func rebaseTokens(total, sent, estimate, removed int) int {
 // entire original history: projecting only a removed prefix would make an old,
 // unselected image current again. Images that move beside a summary remain
 // measured, as do systems and a kept turn. Older markers are not charged twice.
-func compactionRemovedTokens(history []messages.ChatMessage, end int, req *CompletionRequest, flattenDisabled bool, admitted ...messages.ChatMessage) (int, bool) {
+func (scope projectionScope) compactionRemovedTokens(history []messages.ChatMessage, end int, req *CompletionRequest, flattenDisabled bool, admitted ...messages.ChatMessage) (int, bool) {
 	// Fast path: if no compaction marker was appended at or after end, nothing
 	// from history[:end] could have been removed since the measured reply.
 	hasMarker := false
@@ -191,11 +193,11 @@ func compactionRemovedTokens(history []messages.ChatMessage, end int, req *Compl
 		priorView = FlattenToolHistory(priorView)
 		afterView = FlattenToolHistory(afterView)
 	}
-	before, err := projectedCompactionView(req, priorView)
+	before, err := scope.projectedCompactionView(req, priorView)
 	if err != nil {
 		return 0, false
 	}
-	after, err := projectedCompactionView(req, append(afterView, admitted...))
+	after, err := scope.projectedCompactionView(req, append(afterView, admitted...))
 	if err != nil {
 		return 0, false
 	}
@@ -238,9 +240,9 @@ func compactionRemovedTokens(history []messages.ChatMessage, end int, req *Compl
 // including when the provider counted more than the last successful response.
 func (r *agentRun) countTokens(history []messages.ChatMessage, req *CompletionRequest, estimate int, admitted ...messages.ChatMessage) (int, bool) {
 	flatten := r.agent.shouldFlattenDisabledTools(req.Capabilities)
-	size, counted := countedTokensWith(history, req, estimate, flatten, admitted...)
+	size, counted := r.state.scope.countedTokensWith(history, req, estimate, flatten, admitted...)
 	if r.rejected > 0 {
-		removed, ok := compactionRemovedTokens(history, r.rejectedAt, req, flatten, admitted...)
+		removed, ok := r.state.scope.compactionRemovedTokens(history, r.rejectedAt, req, flatten, admitted...)
 		total := r.rejected
 		if !ok {
 			total = max(total, r.rejectedEstimate)
@@ -336,7 +338,7 @@ func summaryTarget(req *CompletionRequest, model string) int {
 func (r *agentRun) planCompaction(req *CompletionRequest, size int, force, fresh bool, admitted ...messages.ChatMessage) compactionPlan {
 	p := r.projectionTools(req.Tools)
 	budget := req.MaxContextTokens
-	estimate := messageEstimator(req)
+	estimate := r.state.scope.messageEstimator(req)
 	viewTokens := func(view []messages.ChatMessage) int {
 		return estimateMessagesTokens(estimate, view)
 	}
@@ -346,7 +348,7 @@ func (r *agentRun) planCompaction(req *CompletionRequest, size int, force, fresh
 		if flattenDisabled {
 			history = FlattenToolHistory(history)
 		}
-		return projectedCompactionView(req, append(slices.Clip(history), admitted...))
+		return r.state.scope.projectedCompactionView(req, append(slices.Clip(history), admitted...))
 	}
 	now, err := project(view)
 	if err != nil {

@@ -308,7 +308,7 @@ func TestCalibrationRetainsSystemsToolsAndKeptTurns(t *testing.T) {
 	for _, prior := range []string{"plain", "summary", "clear"} {
 		t.Run(prior, func(t *testing.T) {
 			req := &CompletionRequest{Model: "test/model", Tools: []tools.Tool{&tools.Func{Name: "fetch"}}}
-			p, estimate := projectionToolsFor(req.Tools), messageEstimator(req)
+			p, estimate := projectionToolsFor(req.Tools), projectionScope{}.messageEstimator(req)
 			history := []messages.ChatMessage{{Role: messages.MessageRoleSystem, Content: "unchanged system"}}
 			history = append(history, messages.User(strings.Repeat("old ", 1_000))...)
 			history = append(history, callTool("old", "fetch", 0), resultOf("old", "fetch", strings.Repeat("result ", 500)), reply("old answer", 0))

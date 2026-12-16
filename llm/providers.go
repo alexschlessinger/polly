@@ -595,13 +595,13 @@ func defaultProviderEntries(deps providerDeps) []providerEntry {
 		// The codex prefix uses the signed-in account for both public
 		// endpoints, independent of OpenAI API keys and compatible hosts.
 		{
-			name: "codex",
+			name: chatGPTProvider,
 			spec: providerSpec{
 				metadata: func(ctx context.Context, client *http.Client, t ModelTarget) (ModelCatalog, error) {
-					return codex.ListModels(ctx, client, t, deps.logins["codex"])
+					return codex.ListModels(ctx, client, t, deps.logins[chatGPTProvider])
 				},
 				new: func(_, baseURL string) (LLM, error) {
-					return codex.NewProvider(deps.logins["codex"], baseURL, codex.WithHTTPClient(httpClient)), nil
+					return codex.NewProvider(deps.logins[chatGPTProvider], baseURL, codex.WithHTTPClient(httpClient)), nil
 				},
 				defaultBaseURL: codex.DefaultBaseURL,
 				nativeEndpoint: true,
@@ -616,17 +616,12 @@ func defaultProviderEntries(deps providerDeps) []providerEntry {
 					return codex.AdaptSampling(req)
 				},
 				signIn:     true,
-				login:      deps.logins["codex"],
+				login:      deps.logins[chatGPTProvider],
 				loginLabel: "ChatGPT",
 
 				reasoningReplayKeys: []string{openai.ResponsesReasoningItemsKey},
 				reasoningTokens: func(msg messages.ChatMessage, target ModelTarget) int {
-					model := target.Model
-					if login := deps.logins["codex"]; login != nil {
-						account, _ := login.Account()
-						model = account.ID + "/" + model
-					}
-					return responsesReasoningTokens(codex.ReplayReasoningBytes(msg, model))
+					return responsesReasoningTokens(codex.ReplayReasoningBytes(msg, target.Model))
 				},
 			},
 		},

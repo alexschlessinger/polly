@@ -11,6 +11,8 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/alexschlessinger/pollytool/llm/codex"
+	"github.com/alexschlessinger/pollytool/llm/openai"
 	"github.com/alexschlessinger/pollytool/messages"
 	"github.com/alexschlessinger/pollytool/tools"
 )
@@ -125,5 +127,49 @@ func TestChatGPTCodingTurnPinsAccountAcrossToolAndRetry(t *testing.T) {
 	}
 	if _, err := agent.Run(t.Context(), req, nil); err == nil || posts.Load() != 4 {
 		t.Fatalf("used fallback for signed out account: %v", err)
+	}
+}
+
+func TestChatGPTProjectionPinsReplayAndCalibrationToRun(t *testing.T) {
+	router := NewMultiPass(nil, WithAccounts(accountsForTurn(t), "one"))
+	agent := NewAgent(router, nil, AgentConfig{DisableTools: true})
+	defer agent.Close()
+	msg := reply("thought", 0)
+	msg.Metadata = map[string]any{
+		openai.ResponsesReasoningModelKey: "codex/one/gpt-5.5",
+		openai.ResponsesReasoningItemsKey: []map[string]any{{"id": "rs_1", "encrypted_content": strings.Repeat("encrypted", 8_000)}},
+	}
+	req := &CompletionRequest{Model: "codex/gpt-5.5", Capabilities: &ModelCapabilities{}, Messages: append(messages.User("think"), msg)}
+	first := agent.newRun(req, nil)
+	agent.SelectAccount("two")
+	second := agent.newRun(req, nil)
+	estimate := func(run *agentRun) int {
+		t.Helper()
+		prepared, _, err := run.build(t.Context(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		view, err := run.state.scope.projectedCompactionView(&prepared, prepared.Messages)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if view.total != run.lastProjection.EstimatedTokens {
+			t.Fatalf("compaction counted %d, projection counted %d", view.total, run.lastProjection.EstimatedTokens)
+		}
+		return view.total
+	}
+	want := responsesReasoningTokens(codex.ReplayReasoningBytes(msg, "one/gpt-5.5"))
+	if got := estimate(first) - estimate(second); got != want || want == 0 {
+		t.Fatalf("estimated %d reasoning tokens, replay costs %d", got, want)
+	}
+	msg.SetTokenUsage(400, 20)
+	msg.SetRequestEstimate(300)
+	msg.Metadata[messages.MetadataKeyRequestEstimateRoute] = first.state.scope.requestEstimateRoute(req)
+	history := []messages.ChatMessage{msg}
+	if _, ok := first.countTokens(history, req, 350); !ok {
+		t.Fatal("lost the current account's measured input")
+	}
+	if _, ok := second.countTokens(history, req, 350); ok {
+		t.Fatal("reused another account's measured input")
 	}
 }

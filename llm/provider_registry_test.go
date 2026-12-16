@@ -220,7 +220,7 @@ func TestProviderSpecHooksForReasoningAndPromptCache(t *testing.T) {
 	}
 
 	// OpenRouter estimator charges replayed details, not display-only plain text.
-	est := messageEstimator(req1)
+	est := projectionScope{}.messageEstimator(req1)
 	if est(msg) != est(msg2) {
 		t.Fatalf("messageEstimator charged display-only reasoning: %d vs %d", est(msg), est(msg2))
 	}

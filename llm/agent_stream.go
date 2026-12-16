@@ -139,7 +139,7 @@ func (r *agentRun) stream(ctx context.Context, iterReq *CompletionRequest, itera
 	// The next request is sized by the provider's count of this one and how
 	// far its estimate moved from this one's (see countedTokens).
 	response.SetRequestEstimate(r.lastProjection.RequestEstimatedTokens)
-	response.Metadata[messages.MetadataKeyRequestEstimateRoute] = requestEstimateRoute(iterReq)
+	response.Metadata[messages.MetadataKeyRequestEstimateRoute] = r.state.scope.requestEstimateRoute(iterReq)
 	r.rejected = 0 // this successful response supersedes the rejected request
 
 	// Ensure content is never null — some providers reject null content in history

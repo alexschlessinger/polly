@@ -131,8 +131,9 @@ func validateImageProjection(history []messages.ChatMessage) error {
 func projectCompletionRequestOwned(ctx context.Context, req *CompletionRequest, store artifacts.Store, state *runState, owned bool) ([]messages.ChatMessage, ProjectionStats, error) {
 	images := &imgproj.Cache{}
 	var shape *requestShapeCache
+	var scope projectionScope
 	if state != nil {
-		images, shape = state.images, state.shape
+		images, shape, scope = state.images, state.shape, state.scope
 	}
 	history := req.Messages
 	if req.HasSkills() {
@@ -151,7 +152,7 @@ func projectCompletionRequestOwned(ctx context.Context, req *CompletionRequest, 
 		return nil, ProjectionStats{}, err
 	}
 	stats := ProjectionStats{HydratedImages: hydrated}
-	estimate := messageEstimator(req)
+	estimate := scope.messageEstimator(req)
 	stats.EstimatedTokens = estimateMessagesTokens(estimate, projected)
 	stats.RequestEstimatedTokens = stats.EstimatedTokens + estimateRequestToolSchemaTokens(req, shape)
 	return stripArtifactParts(projected, owned), stats, nil
