@@ -173,3 +173,27 @@ func TestChatGPTProjectionPinsReplayAndCalibrationToRun(t *testing.T) {
 		t.Fatal("reused another account's measured input")
 	}
 }
+
+func TestChatGPTCompactionKeepsRunAccount(t *testing.T) {
+	var calls atomic.Int32
+	transport := planTransport(func(req *http.Request) (*http.Response, error) {
+		if req.Header.Get("Authorization") != "Bearer first" {
+			t.Error("compaction switched accounts with a running conversation")
+		}
+		if req.URL.Path != "/v1/responses" {
+			return nil, fmt.Errorf("unexpected request %s", req.URL)
+		}
+		calls.Add(1)
+		return sseResponse(`{"type":"response.output_text.delta","output_index":0,"delta":"summary"}`, `{"type":"response.completed","response":{"id":"r1","status":"completed","output":[{"type":"message","id":"msg","status":"completed","content":[{"type":"output_text","text":"summary"}]}]}}`), nil
+	})
+	router := NewMultiPass(nil, WithAccounts(accountsForTurn(t), "one"), WithHTTPClient(&http.Client{Transport: transport}))
+	agent := NewAgent(router, nil, AgentConfig{DisableTools: true})
+	defer agent.Close()
+	req := &CompletionRequest{Model: "codex/first", Messages: append(messages.User("hello"), reply("world", 0)), Capabilities: &ModelCapabilities{}}
+	run := agent.newRun(req, nil)
+	agent.SelectAccount("two")
+	summary, _, err := run.summarize(t.Context(), req, req.Model, req.Messages, projectionTools{}, 256, nil)
+	if err != nil || summary != "summary" || calls.Load() != 1 {
+		t.Fatalf("summary=%q calls=%d err=%v", summary, calls.Load(), err)
+	}
+}

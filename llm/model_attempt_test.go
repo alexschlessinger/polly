@@ -65,7 +65,8 @@ func TestModelAttemptCompactionRetainsEnclosingIteration(t *testing.T) {
 		return retryEvents(retryAnswer())
 	}), nil, AgentConfig{})
 	defer agent.Close()
-	_, err := agent.complete(ctx, &CompletionRequest{Model: "test/summary"}, nil)
+	req := &CompletionRequest{Model: "test/summary"}
+	_, err := agent.newRun(req, nil).complete(ctx, req, nil)
 	if err != nil || len(events) != 2 || events[0].Purpose != "compaction" || events[0].Iteration != 7 || events[0].Model != "test/summary" || !events[1].Finished {
 		t.Fatalf("compaction observations = %+v, err=%v", events, err)
 	}

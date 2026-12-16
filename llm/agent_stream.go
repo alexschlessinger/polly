@@ -152,10 +152,9 @@ func (r *agentRun) stream(ctx context.Context, iterReq *CompletionRequest, itera
 // complete makes a model call outside the conversation, such as a summary:
 // req, prepared for its model, streamed without showing anything, and sent
 // again after a transport failure as stream sends a conversation's request.
-func (a *Agent) complete(ctx context.Context, req *CompletionRequest, failed func(messages.ChatMessage)) (*messages.ChatMessage, error) {
+func (r *agentRun) complete(ctx context.Context, req *CompletionRequest, failed func(messages.ChatMessage)) (*messages.ChatMessage, error) {
 	ctx = context.WithValue(ctx, modelAttemptPurposeKey{}, "compaction")
-	client := a.currentClient()
-	prepared, _, err := Prepare(ctx, client, req, false)
+	prepared, _, err := Prepare(ctx, r.client, req, false)
 	if err != nil {
 		return nil, err
 	}
@@ -165,7 +164,7 @@ func (a *Agent) complete(ctx context.Context, req *CompletionRequest, failed fun
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		reply, _, usage, err := a.processAttempt(ctx, client, prepared, nil, 0, attempt)
+		reply, _, usage, err := r.agent.processAttempt(ctx, r.client, prepared, nil, 0, attempt)
 		if err == nil {
 			return reply, nil
 		}

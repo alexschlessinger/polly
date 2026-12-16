@@ -237,7 +237,7 @@ func TestSummarizeFallsBackToHalfCutsOnDenseTranscript(t *testing.T) {
 		{Role: messages.MessageRoleAssistant, Content: strings.Repeat("文", 600)},
 	}
 	req := &CompletionRequest{Model: "openai/gpt-4o", MaxContextTokens: 4096}
-	summary, _, err := agent.summarize(context.Background(), req, req.Model, history, projectionTools{}, 256, nil)
+	summary, _, err := agent.newRun(req, nil).summarize(context.Background(), req, req.Model, history, projectionTools{}, 256, nil)
 	if err != nil {
 		t.Fatalf("summarize failed on dense transcript: %v (attempts=%v)", err, lengths)
 	}
