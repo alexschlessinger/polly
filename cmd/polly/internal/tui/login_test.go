@@ -115,6 +115,7 @@ func TestLoginDialogSignsInThroughTheCallback(t *testing.T) {
 	r.model.mu.Lock()
 	r.OpenLogin("codex", false)
 	r.model.mu.Unlock()
+	runUITask(t, r)
 	d := r.model.modal.login
 	if d == nil || !d.running || len(*opened) != 1 || (*opened)[0] != browser.url {
 		t.Fatalf("dialog = %+v, opened %v", d, *opened)
@@ -136,12 +137,15 @@ func TestLoginDialogRetiresDeviceAndCancelsBrowser(t *testing.T) {
 	b := newFakeBrowserLogin("localhost:1455")
 	r, opened := loginREPL(t, b)
 	r.model.mu.Lock()
-	defer r.model.mu.Unlock()
 	r.OpenLogin("codex", true)
 	if len(*opened) != 0 || !strings.Contains(strings.Join(transcriptTexts(r.model), "\\n"), "--ssh") {
 		t.Fatal("device transition guidance missing")
 	}
 	r.OpenLogin("codex", false)
+	r.model.mu.Unlock()
+	runUITask(t, r)
+	r.model.mu.Lock()
+	defer r.model.mu.Unlock()
 	r.handleModalEvent(ui.Event{Type: ui.KeyboardEvent, ID: "<Escape>"})
 	if !b.isClosed() {
 		t.Fatal("listener left open")
@@ -159,13 +163,14 @@ func TestAccountPickerDistinguishesWorkspaces(t *testing.T) {
 	flow.SetDefault = func(_ context.Context, id string) error { picked = id; return nil }
 	useFakeLoginFlow(t, flow)
 	r.model.mu.Lock()
-	defer r.model.mu.Unlock()
 	r.OpenLogin("codex", false)
 	picker := r.model.modal
 	if text := loginPaint(r); !strings.Contains(text, a.ID) || !strings.Contains(text, b.ID) {
 		t.Fatalf("picker %q", text)
 	}
 	picker.onSubmit("default " + b.ID)
+	r.model.mu.Unlock()
+	runUITask(t, r)
 	if picked != b.ID {
 		t.Fatal("wrong default")
 	}
@@ -210,5 +215,79 @@ func TestLoginDialogIgnoresErrLoginClosed(t *testing.T) {
 	r.model.mu.Unlock()
 	if d.status != "" {
 		t.Fatalf("ErrLoginClosed set error status: %q", d.status)
+	}
+}
+
+func TestManagedAccountCommandsKeepSSHPromptInteractive(t *testing.T) {
+	t.Setenv("SSH_CONNECTION", "client 21 server 22")
+	for _, action := range []string{"reconnect", "enable"} {
+		t.Run(action, func(t *testing.T) {
+			browser := newFakeBrowserLogin("http://127.0.0.1:15555/auth/callback")
+			r, opened := loginREPL(t, browser)
+			flow, _ := fakeLoginFlow(nil)
+			ready := make(chan struct{})
+			flow.Browser = func(ctx context.Context, id string, enable bool, port int) (appconfig.BrowserLogin, error) {
+				if id != testAccount.ID || enable != (action == "enable") || port != 0 {
+					t.Errorf("opening id=%q enable=%v port=%d", id, enable, port)
+				}
+				select {
+				case <-ready:
+					return browser, nil
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				case <-time.After(3 * time.Second):
+					return nil, fmt.Errorf("account setup blocked the command")
+				}
+			}
+			useFakeLoginFlow(t, flow)
+			r.model.mu.Lock()
+			r.runCommand("/account " + action + " " + testAccount.ID)
+			r.model.mu.Unlock()
+			close(ready)
+			if r.model.modal == nil || !strings.Contains(loginPaint(r), "Preparing sign-in") {
+				t.Fatal("expected a cancellable dialog before account setup completed")
+			}
+			runUITask(t, r)
+			if text := loginPaint(r); !strings.Contains(text, browser.url) || !strings.Contains(text, "ssh -N") || len(*opened) != 0 {
+				t.Fatalf("dialog=%q opened=%v", text, *opened)
+			}
+			r.model.mu.Lock()
+			r.handleModalEvent(ui.Event{Type: ui.KeyboardEvent, ID: "<Escape>"})
+			r.model.mu.Unlock()
+			if r.model.modal != nil || !browser.isClosed() {
+				t.Fatal("escape did not cancel pending account sign-in")
+			}
+		})
+	}
+}
+
+func TestManagedLogoutDoesNotWaitForRevocation(t *testing.T) {
+	r, _ := loginREPL(t, nil)
+	flow, _ := fakeLoginFlow(nil)
+	release := make(chan struct{})
+	flow.SignOut = func(ctx context.Context, id string) error {
+		if id != testAccount.ID {
+			t.Errorf("revoking account %q", id)
+		}
+		select {
+		case <-release:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(3 * time.Second):
+			return fmt.Errorf("revocation blocked the command")
+		}
+	}
+	useFakeLoginFlow(t, flow)
+	r.model.mu.Lock()
+	r.runCommand("/logout codex " + testAccount.ID)
+	r.model.mu.Unlock()
+	close(release)
+	if text := strings.Join(transcriptTexts(r.model), "\n"); !strings.Contains(text, "sign-out started") {
+		t.Fatalf("missing async start notice: %s", text)
+	}
+	runUITask(t, r)
+	if text := strings.Join(transcriptTexts(r.model), "\n"); !strings.Contains(text, "signed out of codex") || !strings.Contains(text, testAccount.ID) {
+		t.Fatalf("missing completion notice: %s", text)
 	}
 }

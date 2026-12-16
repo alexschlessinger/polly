@@ -219,9 +219,6 @@ func HandleLogoutFlag(ctx context.Context, name, id string) error {
 	if err != nil {
 		return err
 	}
-	if id == "" {
-		id = DefaultAccountID()
-	}
 	line, err := flow.Logout(ctx, provider, id)
 	if err == nil {
 		fmt.Fprintln(os.Stderr, line)
@@ -244,13 +241,21 @@ func (flow LoginFlow) Logout(ctx context.Context, provider, id string) (string, 
 	if err != nil {
 		return "", err
 	}
+	var signedIn []string
 	for _, a := range list {
-		if (a.ID == id || id == "" && a.Default) && a.SignedIn {
+		if !a.SignedIn {
+			continue
+		}
+		if a.ID == id || id == "" && a.Default {
 			if err := flow.SignOut(ctx, a.ID); err != nil {
 				return "", err
 			}
 			return "signed out of " + provider + " [" + a.ID + "]. Older Polly and Penfield logins remain active.", nil
 		}
+		signedIn = append(signedIn, a.ID)
+	}
+	if len(signedIn) != 0 {
+		return fmt.Sprintf("No signed-in account selected. Choose an ID from %s with /logout %s ID or polly --logout %s --account ID", strings.Join(signedIn, ", "), provider, provider), nil
 	}
 	return "not signed in to " + provider, nil
 }

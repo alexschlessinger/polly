@@ -138,3 +138,17 @@ func TestLoginProviderAndNotice(t *testing.T) {
 		t.Fatalf("notice = %q", got)
 	}
 }
+
+func TestLogoutGuidesSelectionWithoutAnActiveDefault(t *testing.T) {
+	flow, signedIn := fakeLoginFlow(nil)
+	flow.List = func() ([]llm.Account, error) {
+		return []llm.Account{{ID: "old", Default: true}, {ID: "identity", SignedIn: *signedIn}}, nil
+	}
+	line, err := flow.Logout(t.Context(), "codex", "")
+	if err != nil || !*signedIn || !strings.Contains(line, "identity") || !strings.Contains(line, "/logout codex ID") || !strings.Contains(line, "--account ID") {
+		t.Fatalf("selection guidance=%q, signed in=%t, err=%v", line, *signedIn, err)
+	}
+	if _, err := flow.Logout(t.Context(), "codex", "identity"); err != nil || *signedIn {
+		t.Fatalf("explicit logout: signed in=%t err=%v", *signedIn, err)
+	}
+}

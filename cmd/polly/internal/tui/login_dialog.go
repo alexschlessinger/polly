@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/appconfig"
+	"github.com/alexschlessinger/pollytool/cmd/polly/internal/commands"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/engine"
 	"github.com/alexschlessinger/pollytool/cmd/polly/internal/style"
 	"github.com/alexschlessinger/pollytool/llm"
@@ -21,7 +22,6 @@ const (
 type loginDialog struct {
 	modal                             *replModal
 	provider                          string
-	flow                              appconfig.LoginFlow
 	state                             *engine.ConversationState
 	running                           bool
 	cancel                            context.CancelFunc
@@ -47,7 +47,7 @@ func (r *managedREPL) OpenLogin(provider string, device bool) {
 		return
 	}
 	if len(accounts) == 0 {
-		r.startLogin(flow, provider, "", false)
+		r.StartLogin(flow, provider, "", false)
 		return
 	}
 	current := ""
@@ -80,46 +80,49 @@ func (r *managedREPL) OpenLogin(provider string, device bool) {
 			}
 			r.model.appendNoticeLine("This chat now uses " + id)
 		case "default":
-			if err := flow.SetDefault(context.Background(), id); err != nil {
+			if err := commands.SetDefaultAccount(r, flow, id); err != nil {
 				r.model.appendNoticeLine(err.Error())
-				return
 			}
-			r.model.appendNoticeLine("New chats will use " + id)
 		default:
-			r.startLogin(flow, provider, id, action == "enable")
+			r.StartLogin(flow, provider, id, action == "enable")
 		}
 	}})
 }
 
-func (r *managedREPL) startLogin(flow appconfig.LoginFlow, provider, id string, enable bool) {
+func (r *managedREPL) StartLogin(flow appconfig.LoginFlow, provider, id string, enable bool) {
 	m := r.model
-	d := &loginDialog{flow: flow, provider: provider, state: r.state}
+	d := &loginDialog{provider: provider, state: r.state}
 	d.modal = &replModal{title: "Sign in to " + provider, width: 94, login: d, onCancel: func() { m.appendNoticeLine("sign-in cancelled") }}
 	r.openModal(d.modal)
-	parent := context.Background()
-	if r.state != nil && r.state.Session != nil {
-		parent = r.state.Session.Context()
-	}
-	ctx, cancel := context.WithCancel(parent)
+	ctx, cancel := context.WithCancel(d.state.SessionContext())
 	d.running, d.cancel = true, cancel
-	l, err := flow.Browser(ctx, id, enable, 0)
-	if err != nil {
-		cancel()
-		r.finishLogin(m, d, llm.Account{}, err)
-		return
-	}
-	d.browser, d.url, d.callback = l, l.URL(), l.Callback()
-	if !appconfig.RemoteShell() && r.openURL != nil {
-		if err := r.openURL(l.URL()); err != nil {
-			d.setStatus("Open the link in your browser", "muted")
-		}
-	}
 	if !r.background(func() {
 		stop := context.AfterFunc(r.work.ctx, cancel)
 		defer stop()
 		defer cancel()
-		defer l.Close()
-		acct, err := l.Wait(ctx)
+		// Opening the listener can wait for another process to finish a
+		// credential update. Keep both preparation and the callback off the UI.
+		l, err := flow.Browser(ctx, id, enable, 0)
+		var acct llm.Account
+		if err == nil {
+			defer l.Close()
+			if !r.postUI(ctx, func() {
+				m.mu.Lock()
+				defer m.mu.Unlock()
+				if m.modal != d.modal && m.pendingModal != d.modal {
+					return
+				}
+				d.browser, d.url, d.callback = l, l.URL(), l.Callback()
+				if !appconfig.RemoteShell() && r.openURL != nil {
+					if err := r.openURL(d.url); err != nil {
+						d.setStatus("Open the link in your browser", "muted")
+					}
+				}
+			}) {
+				return
+			}
+			acct, err = l.Wait(ctx)
+		}
 		r.postUI(r.work.ctx, func() {
 			m.mu.Lock()
 			defer m.mu.Unlock()
@@ -171,7 +174,7 @@ func (d *loginDialog) setStatus(text, role string) {
 
 // buttons are the dialog's buttons for the sign-in in progress.
 func (d *loginDialog) buttons() []string {
-	if appconfig.RemoteShell() || !d.running {
+	if appconfig.RemoteShell() || !d.running || d.url == "" {
 		return []string{loginCancelButton}
 	}
 	return []string{loginBrowserButton, loginCancelButton}
@@ -247,7 +250,9 @@ func (d *loginDialog) text(maxRows, modalWidth int) string {
 			lines = append(lines, style.Styled(row, role, mod))
 		}
 	}
-	if d.running {
+	if d.running && d.url == "" {
+		add("Preparing sign-in…", "muted", "")
+	} else if d.running {
 		if appconfig.RemoteShell() {
 			add(appconfig.ForwardInstructions(d.callback), "muted", "")
 		}

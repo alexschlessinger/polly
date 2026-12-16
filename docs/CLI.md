@@ -567,8 +567,10 @@ reasoning from requests.
 
 Local credentials are stored privately under `~/.pollytool/accounts/`.
 With no ID, `--logout codex` signs out the default and `/logout` uses the
-current chat's account when assigned. Sign-out clears the tokens and keeps
-the registration for reconnection. If revocation could not be confirmed,
+current chat's account when assigned. If that selection is missing or signed
+out, Polly lists the IDs you can sign out explicitly, including accounts used
+only for identity. Sign-out clears the tokens and keeps the registration for
+reconnection. If revocation could not be confirmed,
 disconnect Polly in ChatGPT Settings.
 
 ### Experimental SSH sign-in

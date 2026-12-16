@@ -129,6 +129,11 @@ func (u *testManagedCommandUI) OpenSetupForm() {
 		u.onOpenSetupForm()
 	}
 }
+func (*testManagedCommandUI) StartLogin(appconfig.LoginFlow, string, string, bool) {}
+func (*testManagedCommandUI) StartSessionBackgroundWork(string, func(context.Context) ([]string, error)) error {
+	return nil
+}
+
 func (*testManagedCommandUI) OpenSessionsPicker()                 {}
 func (*testManagedCommandUI) OpenLogin(string, bool)              {}
 func (*testManagedCommandUI) RequestNewTabLocked()                {}

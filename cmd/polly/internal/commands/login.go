@@ -1,6 +1,7 @@
 package commands
 
 import (
+	"context"
 	"errors"
 	"strings"
 
@@ -125,16 +126,30 @@ func replAccountCommand(ctx *ReplCommandContext, args []string) ReplCommandResul
 				}
 				return say("This chat now uses " + a.ID)
 			case "default":
+				if ctx.Managed != nil {
+					return ReplCommandResult{Err: SetDefaultAccount(ctx.Managed, flow, a.ID)}
+				}
 				if err := flow.SetDefault(ctx.operationContext(), a.ID); err != nil {
 					return say(err.Error())
 				}
 				return say("New chats will use " + a.ID)
 			case "enable", "reconnect":
+				if ctx.Managed != nil {
+					ctx.Managed.StartLogin(flow, provider, a.ID, args[1] == "enable")
+					return ReplCommandResult{}
+				}
 				return textLogin(ctx, provider, flow, a.ID, args[1] == "enable")
 			}
 		}
 	}
 	return say("usage: /account [use|default|reconnect|enable] [ID]")
+}
+
+// SetDefaultAccount waits for the account file lock off the UI thread.
+func SetDefaultAccount(ui ManagedCommandUI, flow appconfig.LoginFlow, id string) error {
+	return ui.StartSessionBackgroundWork("change default", func(ctx context.Context) ([]string, error) {
+		return []string{"New chats will use " + id}, flow.SetDefault(ctx, id)
+	})
 }
 
 func replLogoutCommand(ctx *ReplCommandContext, args []string) ReplCommandResult {
@@ -157,6 +172,12 @@ func replLogoutCommand(ctx *ReplCommandContext, args []string) ReplCommandResult
 	flow, err := appconfig.NewLoginFlow(provider)
 	if err != nil {
 		return ReplCommandResult{Err: ctx.replyLine(err.Error())}
+	}
+	if ctx.Managed != nil {
+		return ReplCommandResult{Err: ctx.Managed.StartSessionBackgroundWork("sign-out", func(ctx context.Context) ([]string, error) {
+			line, err := flow.Logout(ctx, provider, id)
+			return []string{line}, err
+		})}
 	}
 	line, err := flow.Logout(ctx.operationContext(), provider, id)
 	if err != nil {
