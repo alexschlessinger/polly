@@ -64,8 +64,10 @@ func TestReasoningEstimatesFollowReplayFences(t *testing.T) {
 		{"incomplete OpenAI item", "openai/gpt-5.5", "", openAIState("gpt-5.5", false), false},
 		{"custom Chat endpoint", "openai/gpt-5.5", "https://example.org/v1", openAIState("gpt-5.5", true), false},
 		{"blank native endpoint", "openai/gpt-5.5", "  ", openAIState("gpt-5.5", true), true},
-		{"same Codex model", "codex/gpt-5.5", "", openAIState("codex/gpt-5.5", true), true},
-		{"changed Codex model", "codex/gpt-5.5", "", openAIState("codex/gpt-5.4", true), false},
+		{"same Codex model and account", "codex/gpt-5.5", "", openAIState("codex/one/gpt-5.5", true), true},
+		{"other Codex account", "codex/gpt-5.5", "", openAIState("codex/two/gpt-5.5", true), false},
+		{"legacy unscoped Codex model", "codex/gpt-5.5", "", openAIState("codex/gpt-5.5", true), false},
+		{"changed Codex model", "codex/gpt-5.5", "", openAIState("codex/one/gpt-5.4", true), false},
 		{"OpenAI to Codex", "codex/gpt-5.5", "", openAIState("gpt-5.5", true), false},
 		{"Codex to OpenAI", "openai/gpt-5.5", "", openAIState("codex/gpt-5.5", true), false},
 		{"signed thinking", "anthropic/claude-sonnet-4-6", "", thinking, true},
@@ -86,7 +88,7 @@ func TestReasoningEstimatesFollowReplayFences(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			msg := callTool("c1", "fetch", 0)
 			msg.Metadata = tt.metadata
-			estimate := messageEstimator(&CompletionRequest{Model: tt.model, BaseURL: tt.baseURL})
+			estimate := projectionScope{accountID: "one"}.messageEstimator(&CompletionRequest{Model: tt.model, BaseURL: tt.baseURL})
 			for _, reloaded := range []bool{false, true} {
 				if reloaded {
 					raw, err := json.Marshal(msg)

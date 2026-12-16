@@ -74,7 +74,7 @@ func TestStreamDetailFailurePreservesSharedBudgetExhaustion(t *testing.T) {
 	ctx := retry.WithBudget(context.Background(), retry.New(retry.Policy{MaxRetries: 1, InitialDelay: time.Nanosecond, MaxDelay: time.Nanosecond}))
 	request := userRequest("gpt-5.5", "hi")
 	core := streaming.NewStreamingCore(ctx, make(chan messages.ChatMessage, 10), newAdapter(request.Model))
-	err := provider.stream(ctx, request, core)
+	err := provider.stream(ctx, request, core, request.Model)
 	var exhausted *retry.ExhaustedError
 	var apiErr *openai.APIError
 	if !errors.As(err, &exhausted) || !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusServiceUnavailable {

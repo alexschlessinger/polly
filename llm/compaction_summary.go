@@ -159,7 +159,7 @@ func (r *agentRun) compact(ctx context.Context, req *CompletionRequest, plan com
 	}
 	p := r.projectionTools(req.Tools)
 	summarize := func(model string, target int) (string, error) {
-		summary, response, err := r.agent.summarize(ctx, req, model, plan.input, p, target, func(usage messages.ChatMessage) {
+		summary, response, err := r.summarize(ctx, req, model, plan.input, p, target, func(usage messages.ChatMessage) {
 			r.recordSummary(req, model, &usage)
 		})
 		if response != nil {
@@ -201,7 +201,7 @@ func (r *agentRun) compact(ctx context.Context, req *CompletionRequest, plan com
 func (r *agentRun) summarizeInPlace(ctx context.Context, req *CompletionRequest, plan compactionPlan) (string, bool, error) {
 	ask := inPlaceSummaryRequest(req, plan.keepsTurn, plan.target)
 	r.keyPromptCache(ask)
-	response, err := r.agent.complete(ctx, ask, func(usage messages.ChatMessage) {
+	response, err := r.complete(ctx, ask, func(usage messages.ChatMessage) {
 		r.recordSummary(req, req.Model, &usage)
 	})
 	if err != nil {
@@ -286,7 +286,7 @@ func (r *agentRun) recordSummary(req *CompletionRequest, model string, response 
 // and to half that, else to a half and a quarter; no attempt repeats the one
 // before. The first attempt is the first that fits when the model's window
 // is known.
-func (a *Agent) summarize(ctx context.Context, req *CompletionRequest, model string, history []messages.ChatMessage, p projectionTools, target int, failed func(messages.ChatMessage)) (string, *messages.ChatMessage, error) {
+func (r *agentRun) summarize(ctx context.Context, req *CompletionRequest, model string, history []messages.ChatMessage, p projectionTools, target int, failed func(messages.ChatMessage)) (string, *messages.ChatMessage, error) {
 	// Requests keep the system messages verbatim beside the summary, so the
 	// summary neither pays for them nor restates them.
 	history = slices.DeleteFunc(slices.Clone(history), func(msg messages.ChatMessage) bool {
@@ -302,7 +302,7 @@ func (a *Agent) summarize(ctx context.Context, req *CompletionRequest, model str
 		read[i] = clearedMessage(read[i], p)
 	}
 	cleared := recall.RenderTranscript(read, nil)
-	limit := a.summaryLimit(ctx, req, model, target)
+	limit := r.summaryLimit(ctx, req, model, target)
 	var cuts []int
 	if limit > 0 {
 		// The limit rests on an estimate of four bytes a token, which dense
@@ -332,7 +332,7 @@ func (a *Agent) summarize(ctx context.Context, req *CompletionRequest, model str
 	var err error
 	for _, transcript := range attempts[first:] {
 		var response *messages.ChatMessage
-		response, err = a.complete(ctx, summaryRequest(req, model, transcript, target), failed)
+		response, err = r.complete(ctx, summaryRequest(req, model, transcript, target), failed)
 		if err == nil {
 			summary, err := summaryText(response)
 			return summary, response, err
@@ -348,12 +348,18 @@ func (a *Agent) summarize(ctx context.Context, req *CompletionRequest, model str
 // take, 0 when that is unknown: req's own budget when req's model
 // summarizes, else what model's window leaves for an output of twice target;
 // either less room for the summary prompt.
-func (a *Agent) summaryLimit(ctx context.Context, req *CompletionRequest, model string, target int) int {
+func (r *agentRun) summaryLimit(ctx context.Context, req *CompletionRequest, model string, target int) int {
 	const prompt = 512
 	budget := req.MaxContextTokens
 	if model != req.Model {
 		route := targetForRequest(&CompletionRequest{Model: model, BaseURL: req.BaseURL})
-		window, err := discoverContextWindow(ctx, a, route)
+		// Use the run's router for the catalog just as for the summary itself.
+		// Custom clients use the agent's metadata adapter.
+		lookup := modelLookup(r.agent)
+		if router, ok := r.client.(providerRouter); ok {
+			lookup = router
+		}
+		window, err := discoverContextWindow(ctx, lookup, route)
 		if err != nil {
 			return 0
 		}

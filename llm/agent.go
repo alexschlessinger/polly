@@ -89,9 +89,9 @@ func (a *Agent) WithToolRegistry(registry *tools.ToolRegistry, builtins []string
 			}
 		}
 	}
-	derived := NewAgent(a.client, registry, config)
-	if a.router() == nil {
-		derived.sharedLimits = a.routeLimitStore()
+	derived := NewAgent(a.currentClient(), registry, config)
+	if derived.router() == nil {
+		derived.sharedLimits = a.routeLimitStore(derived.client)
 	}
 	return derived
 }
@@ -190,6 +190,7 @@ func (a *Agent) SetToolTimeout(d time.Duration) {
 // request shape for prompt-cache keys and the images its requests hydrate.
 // Requests never carry it; Run passes it to projection explicitly.
 type runState struct {
+	scope      projectionScope
 	shape      *requestShapeCache
 	images     *imgproj.Cache
 	compaction summaryPrefixCache
@@ -200,6 +201,8 @@ type runState struct {
 // agentRun is the loop-carried state of one Agent.Run. Its methods are the
 // phases of an iteration, in order: prepare, stream, dispatch.
 type agentRun struct {
+	client        LLM
+	limits        *routeLimits
 	maxIterations int
 	// began is set once the first request has been cleared to send.
 	began bool
@@ -268,9 +271,14 @@ func (a *Agent) newRun(req *CompletionRequest, cb *AgentCallbacks) *agentRun {
 		}
 		loopReq.Replay = a.replay
 	}
+	client := a.currentClient()
 	return &agentRun{
+		client: client, limits: a.routeLimitStore(client),
 		agent: a, cb: cb, loopReq: loopReq, msgs: msgs, maxIterations: a.config.MaxIterations,
-		state: &runState{shape: newRequestShapeCache(msgs), images: &imgproj.Cache{}, notes: map[clearedKey]string{}},
+		state: &runState{
+			scope: scopeForRequest(client, req), shape: newRequestShapeCache(msgs),
+			images: &imgproj.Cache{}, notes: map[clearedKey]string{},
+		},
 	}
 }
 

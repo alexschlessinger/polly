@@ -51,7 +51,7 @@ func TestBareModelEstimatesPreservedReasoningConservatively(t *testing.T) {
 					}
 				}
 				for _, baseURL := range []string{"", "https://example.org/v1"} {
-					estimate := messageEstimator(&CompletionRequest{Model: tt.model, BaseURL: baseURL})
+					estimate := projectionScope{}.messageEstimator(&CompletionRequest{Model: tt.model, BaseURL: baseURL})
 					want := estimateMessageTokensWith(msg, false)
 					if got := estimate(msg); got != want || got < len(opaque)/3 {
 						t.Fatalf("reloaded=%v endpoint=%q: estimate=%d want conservative %d", reloaded, baseURL, got, want)

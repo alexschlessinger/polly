@@ -129,8 +129,10 @@ checkout `node_modules`, `.venv`, build outputs, or host installations.
 ## Credentials and environment
 
 Default read/write masks (resolved through symlinks; explicit deeper grants
-appear in `/sandbox` posture; Polly's `~/.pollytool/auth.json` is already
-protected under Polly's private runtime root):
+appear in `/sandbox` posture). Polly's private runtime root covers the local
+`~/.pollytool/accounts/` directory, including temporary files, locks and the
+SSH keyring wrapping key. The older `~/.pollytool/auth.json` remains masked.
+Unsandboxed commands run with the user's permissions.
 
 | Category | Default masked paths |
 |---|---|

@@ -415,7 +415,32 @@ func (r *Runtime) executeMemberSlice(ctx context.Context, i *invocation, s *Stat
 			return AgentResult{}, err
 		}
 	}
-	a := llm.NewAgent(r.config.Client, registry, agentConfig)
+	client := r.config.Client
+	if router, ok := client.(*llm.MultiPass); ok {
+		md, err := session.GetMetadata(ctx)
+		if err != nil {
+			return AgentResult{}, err
+		}
+		// A member created before the first sign-in has no binding yet.
+		// Adopt the parent's choice at an assignment boundary, never in the
+		// middle of a parked execution or over a previous choice.
+		if md.ChatGPTAccount == "" && !e.InputSaved {
+			parent, err := r.config.Parent.GetMetadata(ctx)
+			if err != nil {
+				return AgentResult{}, err
+			}
+			if parent.ChatGPTAccount != "" {
+				md.ChatGPTAccount = parent.ChatGPTAccount
+				if err := session.SetMetadata(ctx, md); err != nil {
+					return AgentResult{}, fmt.Errorf("save member account: %w", err)
+				}
+			}
+		}
+		if md.ChatGPTAccount != "" {
+			client = router.ForAccount(md.ChatGPTAccount)
+		}
+	}
+	a := llm.NewAgent(client, registry, agentConfig)
 	defer a.Close()
 	req.CacheSessionID, err = session.CacheSessionID(ctx)
 	if err != nil {

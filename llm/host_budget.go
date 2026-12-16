@@ -85,7 +85,7 @@ func EstimateContextFloor(opts ContextFloorOptions) (int, error) {
 		Messages: msgs,
 		Tools:    toolList,
 	}
-	estimate := messageEstimator(&req)
+	estimate := projectionScope{}.messageEstimator(&req)
 	return estimateRequestToolSchemaTokens(&req, nil) + estimateMessagesTokens(estimate, msgs), nil
 }
 

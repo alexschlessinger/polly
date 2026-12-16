@@ -153,14 +153,14 @@ func TestCodexServiceTierFromSignedInCatalog(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			var models, responses int
 			client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
-				if r.Header.Get("Authorization") != "Bearer tok" || r.Header.Get("chatgpt-account-id") != "acct_1" {
+				if r.Header.Get("Authorization") != "Bearer tok" || r.Header.Get("chatgpt-account-id") != "" {
 					t.Errorf("unsigned Codex request: %s", r.URL)
 				}
 				switch {
-				case r.Method == http.MethodGet && r.URL.Path == "/backend-api/codex/models":
+				case r.Method == http.MethodGet && r.URL.Path == "/v1/models":
 					models++
 					return jsonResponse(catalog), nil
-				case r.Method == http.MethodPost && r.URL.Path == "/backend-api/codex/responses":
+				case r.Method == http.MethodPost && r.URL.Path == "/v1/responses":
 					responses++
 					checkServiceTierOnWire(t, r, "codex", tc.slug, tc.want)
 					return jsonResponse(codexSSE), nil
@@ -202,12 +202,8 @@ func checkServiceTierOnWire(t *testing.T, req *http.Request, provider, slug, wan
 		t.Errorf("POST %s body=%v; want model=%q tier=%q", req.URL, body, slug, want)
 	}
 	if provider == "codex" {
-		hint := "model=" + slug
-		if want != "" {
-			hint += ";tier=" + want
-		}
-		if got := req.Header.Get("x-codex-routing-hint"); got != hint {
-			t.Errorf("routing hint = %q, want %q", got, hint)
+		if got := req.Header.Get("x-codex-routing-hint"); got != "" {
+			t.Errorf("unexpected routing hint %q", got)
 		}
 	}
 }

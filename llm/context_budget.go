@@ -111,11 +111,34 @@ func EstimateMessageTokens(msg messages.ChatMessage) int {
 	return estimateMessageTokensWith(msg, true)
 }
 
+// projectionScope pins reasoning replay and measured input to the account
+// making this run's requests. Resolve the registration once, outside message loops.
+type projectionScope struct {
+	accountID string
+}
+
+func scopeForRequest(client LLM, req *CompletionRequest) projectionScope {
+	router, ok := client.(providerRouter)
+	if !ok {
+		return projectionScope{}
+	}
+	provider := targetForRequest(req).Provider
+	if !providerFor(provider).signIn {
+		return projectionScope{}
+	}
+	account, _ := router.Account(provider)
+	return projectionScope{accountID: account.ID}
+}
+
 // messageEstimator estimates what a message costs a request like req,
 // charging reasoning as req's provider replays it.
-func messageEstimator(req *CompletionRequest) func(messages.ChatMessage) int {
+func (scope projectionScope) messageEstimator(req *CompletionRequest) func(messages.ChatMessage) int {
 	target := targetForRequest(req)
 	spec := providerFor(target.Provider)
+	if spec.signIn {
+		// Match the account/model scope used by the signed-in stream adapter.
+		target.Model = scope.accountID + "/" + target.Model
+	}
 	return func(msg messages.ChatMessage) int {
 		base := messages.EstimateMessageTokens(msg) - estimatedStringTokens(msg.Reasoning)
 		if msg.Role != messages.MessageRoleAssistant {

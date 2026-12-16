@@ -23,6 +23,8 @@ import (
 type ClientOption func(*clientConfig)
 
 type clientConfig struct {
+	accounts *Accounts
+
 	httpClient *http.Client
 	logins     map[string]Login
 }
@@ -58,6 +60,14 @@ func resolveClientConfig(opts ...ClientOption) clientConfig {
 	return c
 }
 
+// WithAccounts selects a fixed ChatGPT registration for a conversation.
+func WithAccounts(accounts *Accounts, id string) ClientOption {
+	return func(c *clientConfig) {
+		c.accounts = accounts
+		WithLogin(chatGPTProvider, accounts.Login(id))(c)
+	}
+}
+
 type providerClientKey struct {
 	provider string
 	apiKey   string
@@ -68,7 +78,8 @@ const maxCachedProviderClients = 64
 
 // MultiPass routes requests to different LLM providers based on model prefix.
 type MultiPass struct {
-	apiKeyMu       sync.RWMutex
+	apiKeyMu       *sync.RWMutex
+	accounts       *Accounts
 	apiKeys        map[string]string
 	runtimeAPIKeys map[string]string
 	clientMu       sync.Mutex
@@ -84,16 +95,31 @@ func NewMultiPass(apiKeys map[string]string, opts ...ClientOption) *MultiPass {
 	cfg := resolveClientConfig(opts...)
 	m := newMultiPass(apiKeys, defaultProviders(providerDeps{httpClient: cfg.httpClient, logins: cfg.logins}))
 	m.metadata.client = cfg.httpClient
+	m.accounts = cfg.accounts
 	return m
 }
 
 func newMultiPass(apiKeys map[string]string, providers map[string]providerSpec) *MultiPass {
 	return &MultiPass{
-		apiKeys:        maps.Clone(apiKeys),
+		apiKeyMu: new(sync.RWMutex), apiKeys: maps.Clone(apiKeys),
 		runtimeAPIKeys: make(map[string]string),
 		providers:      maps.Clone(providers),
 		metadata:       newModelMetadataService(),
 	}
+}
+
+// ForAccount creates a router with independent provider clients, preserving
+// key overrides and the account-scoped metadata cache across conversations.
+func (m *MultiPass) ForAccount(id string) *MultiPass {
+	if m.accounts == nil {
+		return m
+	}
+	next := newMultiPass(nil, m.providers)
+	next.apiKeyMu, next.apiKeys, next.runtimeAPIKeys = m.apiKeyMu, m.apiKeys, m.runtimeAPIKeys
+	next.metadata, next.accounts = m.metadata, m.accounts
+	spec := defaultProviders(providerDeps{httpClient: m.metadata.client, logins: map[string]Login{chatGPTProvider: m.accounts.Login(id)}})[chatGPTProvider]
+	next.providers[chatGPTProvider] = spec
+	return next
 }
 
 func (m *MultiPass) routeLimits() *routeLimits { return &m.limits }

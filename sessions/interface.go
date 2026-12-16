@@ -191,6 +191,7 @@ type Metadata struct {
 	SpawnCallID  string       `json:"spawnCallID,omitempty"`
 	SpawnOutcome ReportStatus `json:"spawnOutcome,omitempty"`
 
+	ChatGPTAccount   string                    `json:"chatgptAccount,omitempty"`
 	ModelHost        string                    `json:"modelHost,omitempty"`
 	Model            string                    `json:"model,omitempty"`
 	Temperature      float64                   `json:"temperature,omitempty"`

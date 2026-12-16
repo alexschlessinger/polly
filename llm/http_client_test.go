@@ -81,7 +81,7 @@ func TestHTTPClientReachesDirectAndRoutedProviders(t *testing.T) {
 					if tc.name == "ollama" && req.Header.Get("Authorization") != "Bearer key" {
 						t.Error("missing Ollama authentication")
 					}
-					if tc.name == "codex" && (req.Header.Get("Authorization") != "Bearer tok" || req.Header.Get("chatgpt-account-id") != "acct_1" || req.Host != "chatgpt.com") {
+					if tc.name == "codex" && (req.Header.Get("Authorization") != "Bearer tok" || req.Header.Get("chatgpt-account-id") != "" || req.Host != "api.openai.com") {
 						t.Errorf("codex request not signed for the backend: %s %v", req.URL, req.Header)
 					}
 					return jsonResponse(tc.body), nil

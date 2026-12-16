@@ -30,10 +30,10 @@ func catalogServer(t *testing.T, status int, body string) (*httptest.Server, *in
 	calls := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls++
-		if r.URL.Path != "/backend-api/codex/models" || r.URL.Query().Get("client_version") != ProtocolVersion {
+		if r.URL.Path != "/v1/models" || r.URL.RawQuery != "" {
 			t.Errorf("request %s", r.URL)
 		}
-		if r.Header.Get("Authorization") != "Bearer tok-1" || r.Header.Get("chatgpt-account-id") != "acct_1" || r.Header.Get("originator") != "polly" || r.Header.Get("Accept") != "application/json" {
+		if r.Header.Get("Authorization") != "Bearer tok-1" || r.Header.Get("chatgpt-account-id") != "" || r.Header.Get("originator") != "" || r.Header.Get("Accept") != "application/json" {
 			t.Errorf("headers %v", r.Header)
 		}
 		if _, sent := r.Header["Session-Id"]; sent {
@@ -48,7 +48,7 @@ func catalogServer(t *testing.T, status int, body string) (*httptest.Server, *in
 
 func TestListModelsDecodesTheBackendCatalog(t *testing.T) {
 	server, calls := catalogServer(t, 200, catalogJSON)
-	target := contract.ModelTarget{Provider: "codex", BaseURL: server.URL + "/backend-api/codex"}
+	target := contract.ModelTarget{Provider: "codex", BaseURL: server.URL + "/v1"}
 	cat, err := ListModels(context.Background(), server.Client(), target, newFakeLogin())
 	if err != nil {
 		t.Fatal(err)
@@ -56,7 +56,7 @@ func TestListModelsDecodesTheBackendCatalog(t *testing.T) {
 	if *calls != 1 || len(cat.Models) != 2 || !cat.Partial {
 		t.Fatalf("catalog = %+v after %d calls", cat, *calls)
 	}
-	five, sol := cat.Models[0], cat.Models[1]
+	sol, five := cat.Models[0], cat.Models[1]
 	if five.ID != "gpt-5.5" || sol.ID != "gpt-6-sol" {
 		t.Fatalf("order = %s, %s", five.ID, sol.ID)
 	}
@@ -124,43 +124,21 @@ func TestDecodeModelServiceTiers(t *testing.T) {
 	}
 }
 
-func TestListModelsFallsBackToKnownModels(t *testing.T) {
-	server, _ := catalogServer(t, 500, "down")
-	target := contract.ModelTarget{Provider: "codex", BaseURL: server.URL + "/backend-api/codex"}
-	cat, err := ListModels(context.Background(), server.Client(), target, newFakeLogin())
-	if err == nil || errors.Is(err, contract.ErrModelMetadataUnknown) || !cat.Partial || len(cat.Models) != len(knownModels) {
-		t.Fatalf("catalog = %+v, err = %v", cat, err)
-	}
-	for i, m := range knownModels {
-		if cat.Models[i].ID != m.id || *cat.Models[i].ContextTokens != knownContextTokens || cat.Models[i].OutputTokens != nil {
-			t.Fatalf("model %d = %+v, want %+v", i, cat.Models[i], m)
+func TestListModelsDoesNotGuessPlanAccess(t *testing.T) {
+	for _, status := range []int{200, 500} {
+		server, _ := catalogServer(t, status, `{"data":[{"id":"gpt-5.5"}]}`)
+		for _, model := range []string{"", "gpt-5.5"} {
+			cat, err := ListModels(t.Context(), server.Client(), contract.ModelTarget{Model: model, BaseURL: server.URL + "/v1"}, newFakeLogin())
+			if err == nil || len(cat.Models) != 0 {
+				t.Fatalf("guessed model availability %v %v", cat, err)
+			}
 		}
-		if tiers := cat.Models[i].ServiceTiers; tiers != nil {
-			t.Fatalf("fallback %s advertises tiers %#v", m.id, tiers)
-		}
-	}
-	target.Model = "gpt-5.5"
-	cat, err = ListModels(context.Background(), server.Client(), target, newFakeLogin())
-	if err == nil || len(cat.Models) != 1 || cat.Models[0].ID != "gpt-5.5" || !cat.Partial {
-		t.Fatalf("named fallback = %+v, %v", cat, err)
-	}
-	target.Model = "gpt-4"
-	if _, err := ListModels(context.Background(), server.Client(), target, newFakeLogin()); !errors.Is(err, contract.ErrModelMetadataUnknown) {
-		t.Fatalf("unknown model while down: %v", err)
-	}
-
-	// A catalog shaped differently from what this package reads is the
-	// same as none.
-	odd, _ := catalogServer(t, 200, `{"data":[{"id":"gpt-5.5"}]}`)
-	target = contract.ModelTarget{Provider: "codex", BaseURL: odd.URL + "/backend-api/codex"}
-	if cat, err := ListModels(context.Background(), odd.Client(), target, newFakeLogin()); err == nil || !cat.Partial || len(cat.Models) != len(knownModels) {
-		t.Fatalf("odd catalog = %+v, %v", cat, err)
 	}
 }
 
 func TestListModelsNeedsASignIn(t *testing.T) {
 	server, calls := catalogServer(t, 200, catalogJSON)
-	target := contract.ModelTarget{Provider: "codex", BaseURL: server.URL + "/backend-api/codex"}
+	target := contract.ModelTarget{Provider: "codex", BaseURL: server.URL + "/v1"}
 	login := newFakeLogin()
 	login.signedOut = true
 	if _, err := ListModels(context.Background(), server.Client(), target, login); !errors.Is(err, contract.ErrModelMetadataUnknown) {

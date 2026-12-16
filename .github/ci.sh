@@ -3,7 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-race_packages=(./tools ./sessions ./cmd/polly ./llm ./subagent ./swarm ./workflow ./worktree)
+race_packages=(./llm/codex ./cmd/polly/internal/appconfig ./cmd/polly/internal/commands ./cmd/polly/internal/engine ./cmd/polly/internal/tui ./tools ./sessions ./cmd/polly ./llm ./subagent ./swarm ./workflow ./worktree)
 cross_targets=(linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64)
 
 case "${1:-all}" in

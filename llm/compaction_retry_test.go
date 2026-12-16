@@ -27,7 +27,7 @@ func TestSummaryRetryRetainsPolicyAndFailedUsage(t *testing.T) {
 	agent := NewAgent(model, nil, AgentConfig{})
 	defer agent.Close()
 	var failed []messages.ChatMessage
-	response, err := agent.complete(context.Background(), ask, func(m messages.ChatMessage) { failed = append(failed, m) })
+	response, err := agent.newRun(ask, nil).complete(context.Background(), ask, func(m messages.ChatMessage) { failed = append(failed, m) })
 	if err != nil || response.Content != "accepted" || calls != 2 || len(failed) != 1 || !failed[0].IsUsageRecord() || failed[0].GetOutputTokens() != 5 {
 		t.Fatalf("summary retry calls=%d response=%+v failed=%+v err=%v", calls, response, failed, err)
 	}

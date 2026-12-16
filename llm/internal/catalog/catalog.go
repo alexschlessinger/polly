@@ -279,6 +279,15 @@ func (l *Listing) AddPage(raw map[string]any, key, model string, decode func(map
 // whatever was collected, marked partial when anything was; a named lookup
 // that found nothing reports unknown metadata.
 func (l *Listing) Catalog(model string, err error) (contract.ModelCatalog, error) {
+	cat, err := l.InProviderOrder(model, err)
+	if err == nil {
+		slices.SortFunc(cat.Models, func(a, b contract.ModelInfo) int { return strings.Compare(a.ID, b.ID) })
+	}
+	return cat, err
+}
+
+// InProviderOrder retains the service's ranking for a model picker.
+func (l *Listing) InProviderOrder(model string, err error) (contract.ModelCatalog, error) {
 	cat := contract.ModelCatalog{Models: l.models, Partial: l.partial}
 	if err != nil {
 		cat.Partial = cat.Partial || len(cat.Models) > 0
@@ -287,7 +296,6 @@ func (l *Listing) Catalog(model string, err error) (contract.ModelCatalog, error
 	if model != "" && len(cat.Models) == 0 {
 		return cat, contract.ErrModelMetadataUnknown
 	}
-	slices.SortFunc(cat.Models, func(a, b contract.ModelInfo) int { return strings.Compare(a.ID, b.ID) })
 	return cat, nil
 }
 

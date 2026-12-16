@@ -129,14 +129,14 @@ func TestCodexRoundTripThroughTheRouter(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if first.Content != "ok" || first.GetInputTokens() != 3 || first.Metadata[openai.ResponsesReasoningModelKey] != "codex/gpt-5.5" {
+	if first.Content != "ok" || first.GetInputTokens() != 3 || first.Metadata[openai.ResponsesReasoningModelKey] != "codex/acct_1/gpt-5.5" {
 		t.Fatalf("reply = %+v", first)
 	}
 	sent := transport.requests[0]
 	if sent.URL.String() != codex.DefaultBaseURL+"/responses" {
 		t.Fatalf("a global base URL redirected the native endpoint: %s", sent.URL)
 	}
-	if sent.Header.Get("Authorization") != "Bearer tok" || sent.Header.Get("chatgpt-account-id") != "acct_1" || sent.Header.Get("originator") != "polly" || sent.Header.Get("session-id") != "sess" {
+	if sent.Header.Get("Authorization") != "Bearer tok" || sent.Header.Get("chatgpt-account-id") != "" || sent.Header.Get("originator") != "" || sent.Header.Get("session-id") != "" {
 		t.Fatalf("headers = %v", sent.Header)
 	}
 	if body := transport.bodies[0]; body["model"] != "gpt-5.5" || body["store"] != false {

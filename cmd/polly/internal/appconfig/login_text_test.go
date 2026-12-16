@@ -11,17 +11,13 @@ import (
 	"github.com/alexschlessinger/pollytool/llm"
 )
 
-// fakeBrowserLogin is a browser sign-in the test finishes by hand, or
-// that finishes itself on a submitted redirect when finishOnSubmit is set.
+// fakeBrowserLogin completes through a simulated browser callback.
 type fakeBrowserLogin struct {
-	mu             sync.Mutex
-	url            string
-	callback       string
-	submitted      []string
-	submitErr      error
-	finishOnSubmit bool
-	done           chan llm.Account
-	closed         bool
+	mu       sync.Mutex
+	url      string
+	callback string
+	done     chan llm.Account
+	closed   bool
 }
 
 func newFakeBrowserLogin(callback string) *fakeBrowserLogin {
@@ -30,18 +26,6 @@ func newFakeBrowserLogin(callback string) *fakeBrowserLogin {
 
 func (l *fakeBrowserLogin) URL() string      { return l.url }
 func (l *fakeBrowserLogin) Callback() string { return l.callback }
-func (l *fakeBrowserLogin) Submit(pasted string) error {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if l.submitErr != nil {
-		return l.submitErr
-	}
-	l.submitted = append(l.submitted, pasted)
-	if l.finishOnSubmit {
-		l.done <- testAccount
-	}
-	return nil
-}
 func (l *fakeBrowserLogin) Wait(ctx context.Context) (llm.Account, error) {
 	select {
 	case <-ctx.Done():
@@ -63,59 +47,30 @@ func (l *fakeBrowserLogin) isClosed() bool {
 	defer l.mu.Unlock()
 	return l.closed
 }
-func (l *fakeBrowserLogin) submissions() []string {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return append([]string(nil), l.submitted...)
-}
 func (l *fakeBrowserLogin) finish(acct llm.Account) { l.done <- acct }
 
-type fakeDeviceLogin struct {
-	code string
-	done chan llm.Account
-}
+var testAccount = llm.Account{Default: true, SignedIn: true, PlanAccess: true, ID: "acct_1", Email: "user@example.com", Plan: "plus"}
 
-func (d *fakeDeviceLogin) UserCode() string  { return d.code }
-func (d *fakeDeviceLogin) VerifyURL() string { return "https://auth.example/codex/device" }
-func (d *fakeDeviceLogin) Wait(ctx context.Context) (llm.Account, error) {
-	select {
-	case <-ctx.Done():
-		return llm.Account{}, ctx.Err()
-	case acct := <-d.done:
-		return acct, nil
-	}
-}
-
-var testAccount = llm.Account{ID: "acct_1", Email: "user@example.com", Plan: "plus"}
-
-// fakeLoginFlow is a flow on fakes, with a sign-in the test can set.
-func fakeLoginFlow(browser *fakeBrowserLogin, device *fakeDeviceLogin) (LoginFlow, *bool) {
+func fakeLoginFlow(browser *fakeBrowserLogin) (LoginFlow, *bool) {
 	signedIn := true
 	flow := LoginFlow{
-		Browser: func() (BrowserLogin, error) {
+		Browser: func(context.Context, string, bool, int) (BrowserLogin, error) {
 			if browser == nil {
 				return nil, errors.New("no browser sign-in")
 			}
 			return browser, nil
 		},
-		Device: func(context.Context) (DeviceLogin, error) {
-			if device == nil {
-				return nil, errors.New("no device sign-in")
+		List: func() ([]llm.Account, error) {
+			if signedIn && browser == nil {
+				return []llm.Account{testAccount}, nil
 			}
-			return device, nil
+			return nil, nil
 		},
-		Account: func() (llm.Account, bool) {
-			if !signedIn {
-				return llm.Account{}, false
-			}
-			return testAccount, true
-		},
-		SignOut: func() error { signedIn = false; return nil },
+		SignOut: func(context.Context, string) error { signedIn = false; return nil },
 	}
 	return flow, &signedIn
 }
 
-// useFakeLoginFlow makes every sign-in command in the test use flow.
 func useFakeLoginFlow(t *testing.T, flow LoginFlow) {
 	t.Helper()
 	old := NewLoginFlow
@@ -127,84 +82,34 @@ func useFakeLoginFlow(t *testing.T, flow LoginFlow) {
 	t.Cleanup(func() { NewLoginFlow = old })
 }
 
-func TestRunTextLoginWaitsForTheCallback(t *testing.T) {
-	browser := newFakeBrowserLogin("localhost:1455")
-	flow, _ := fakeLoginFlow(browser, nil)
-	var said []string
-	var opened string
-	answers := []string{""}
-	readInput := func(prompt string) (string, error) {
-		if !strings.Contains(prompt, "Press Enter") {
-			t.Errorf("prompt = %q", prompt)
-		}
-		answer := answers[0]
-		answers = answers[1:]
-		return answer, nil
-	}
+func TestRunTextLoginWaitsForCallbackAndCloses(t *testing.T) {
+	t.Setenv("SSH_CONNECTION", "")
+	t.Setenv("SSH_CLIENT", "")
+	t.Setenv("SSH_TTY", "")
+	browser := newFakeBrowserLogin("http://127.0.0.1:1455/auth/callback")
+	flow, _ := fakeLoginFlow(browser)
 	browser.finish(testAccount)
-	acct, err := RunTextLogin(context.Background(), flow, false, readInput, func(s string) { said = append(said, s) }, func(u string) error { opened = u; return nil })
-	if err != nil || acct != testAccount {
-		t.Fatalf("account = %+v, err = %v", acct, err)
+	var opened string
+	acct, err := RunTextLogin(t.Context(), flow, "", false, func(string) {}, func(u string) error { opened = u; return nil })
+	if err != nil || acct != testAccount || opened != browser.url || !browser.isClosed() {
+		t.Fatalf("login %v %v %q", acct, err, opened)
 	}
-	text := strings.Join(said, "\n")
-	if opened != browser.url || !strings.Contains(text, browser.url) || !strings.Contains(text, "opening that page") || !strings.Contains(text, "comes back to localhost:1455") {
-		t.Fatalf("said %q, opened %q", text, opened)
-	}
-	if len(browser.submissions()) != 0 || !browser.isClosed() {
-		t.Fatalf("submitted %v, closed %v", browser.submissions(), browser.isClosed())
-	}
-}
-
-func TestRunTextLoginTakesAPastedRedirect(t *testing.T) {
-	browser := newFakeBrowserLogin("")
-	browser.submitErr = errors.New("codex: the pasted text is not a URL")
-	browser.finishOnSubmit = true
-	flow, _ := fakeLoginFlow(browser, nil)
-	var said []string
-	answers := []string{"garbage", "http://localhost:1455/auth/callback?code=abc&state=s"}
-	readInput := func(string) (string, error) {
-		answer := answers[0]
-		answers = answers[1:]
-		if len(answers) == 0 {
-			browser.submitErr = nil
-		}
-		return answer, nil
-	}
-	acct, err := RunTextLogin(context.Background(), flow, false, readInput, func(s string) { said = append(said, s) }, func(string) error { return errors.New("no browser") })
-	if err != nil || acct != testAccount {
-		t.Fatalf("account = %+v, err = %v", acct, err)
-	}
-	text := strings.Join(said, "\n")
-	if strings.Contains(text, "opening that page") || !strings.Contains(text, "cannot come back here") || !strings.Contains(text, "not a URL") {
-		t.Fatalf("said %q", text)
-	}
-	if submitted := browser.submissions(); len(submitted) != 1 || !strings.Contains(submitted[0], "code=abc") {
-		t.Fatalf("submitted %v", submitted)
-	}
-}
-
-func TestRunTextLoginDeviceAndWithoutInput(t *testing.T) {
-	device := &fakeDeviceLogin{code: "ABCD-EFGH", done: make(chan llm.Account, 1)}
-	flow, _ := fakeLoginFlow(nil, device)
-	var said []string
-	device.done <- testAccount
-	acct, err := RunTextLogin(context.Background(), flow, true, nil, func(s string) { said = append(said, s) }, nil)
-	if err != nil || acct != testAccount {
-		t.Fatalf("account = %+v, err = %v", acct, err)
-	}
-	if text := strings.Join(said, "\n"); !strings.Contains(text, "ABCD-EFGH") || !strings.Contains(text, "https://auth.example/codex/device") {
-		t.Fatalf("said %q", text)
-	}
-
-	browser := newFakeBrowserLogin("localhost:1455")
-	flow, _ = fakeLoginFlow(browser, nil)
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if _, err := RunTextLogin(ctx, flow, false, nil, func(string) {}, nil); !errors.Is(err, context.Canceled) {
-		t.Fatalf("err = %v", err)
+	if _, err := RunTextLogin(ctx, flow, "", false, func(string) {}, nil); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancel: %v", err)
 	}
-	if _, err := RunTextLogin(context.Background(), LoginFlow{Browser: func() (BrowserLogin, error) { return nil, errors.New("port busy") }}, false, nil, func(string) {}, nil); err == nil || !strings.Contains(err.Error(), "port busy") {
-		t.Fatalf("err = %v", err)
+}
+
+func TestLoginOverSSHDoesNotOpenBrowserOnServer(t *testing.T) {
+	t.Setenv("SSH_CONNECTION", "client 21 server 22")
+	browser := newFakeBrowserLogin("http://127.0.0.1:15555/auth/callback")
+	flow, _ := fakeLoginFlow(browser)
+	browser.finish(testAccount)
+	var out strings.Builder
+	_, err := RunTextLogin(t.Context(), flow, "", false, func(s string) { out.WriteString(s) }, func(string) error { t.Fatal("opened remote browser"); return nil })
+	if err != nil || !strings.Contains(out.String(), "ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:15555:127.0.0.1:15555 HOST") || !strings.Contains(out.String(), browser.url) {
+		t.Fatalf("instructions %q %v", out.String(), err)
 	}
 }
 
@@ -223,7 +128,7 @@ func TestLoginProviderAndNotice(t *testing.T) {
 			t.Errorf("appconfig.LoginProvider(%q) = %q, %v; want %q", tc.in, got, err, tc.err)
 		}
 	}
-	if got := SignedInNotice("codex", testAccount); got != "signed in to codex as user@example.com (plus plan)" {
+	if got := SignedInNotice("codex", testAccount); got != "signed in to codex as user@example.com (plus plan) [acct_1]" {
 		t.Fatalf("notice = %q", got)
 	}
 	if got := SignedInNotice("codex", llm.Account{ID: "acct_2"}); got != "signed in to codex as acct_2" {
@@ -231,5 +136,19 @@ func TestLoginProviderAndNotice(t *testing.T) {
 	}
 	if got := MissingLoginNotice("codex/gpt-5.5"); !strings.Contains(got, "polly --login codex") || !strings.Contains(got, "/login") {
 		t.Fatalf("notice = %q", got)
+	}
+}
+
+func TestLogoutGuidesSelectionWithoutAnActiveDefault(t *testing.T) {
+	flow, signedIn := fakeLoginFlow(nil)
+	flow.List = func() ([]llm.Account, error) {
+		return []llm.Account{{ID: "old", Default: true}, {ID: "identity", SignedIn: *signedIn}}, nil
+	}
+	line, err := flow.Logout(t.Context(), "codex", "")
+	if err != nil || !*signedIn || !strings.Contains(line, "identity") || !strings.Contains(line, "/logout codex ID") || !strings.Contains(line, "--account ID") {
+		t.Fatalf("selection guidance=%q, signed in=%t, err=%v", line, *signedIn, err)
+	}
+	if _, err := flow.Logout(t.Context(), "codex", "identity"); err != nil || *signedIn {
+		t.Fatalf("explicit logout: signed in=%t err=%v", *signedIn, err)
 	}
 }

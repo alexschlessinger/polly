@@ -17,7 +17,7 @@ import (
 )
 
 func TestRelaunchArgsKeepOptionsAndReplaceTheSession(t *testing.T) {
-	args := []string{"--model", "x/y", "-c", "old", "--sandbox", "workspace", "--context=older", "-L", "--last", "--setup", "-context", "oldest", "--effort", "high"}
+	args := []string{"--model", "x/y", "-c", "old", "--account", "acct_1", "--sandbox", "workspace", "--context=older", "-L", "--last", "--setup", "-context", "oldest", "--account=acct_2", "--effort", "high"}
 	kept := []string{"--model", "x/y", "--sandbox", "workspace", "--effort", "high"}
 	if got := relaunchArgs(args, ""); !slices.Equal(got, kept) {
 		t.Fatalf("a new session relaunches with %q, want %q", got, kept)
@@ -26,8 +26,8 @@ func TestRelaunchArgsKeepOptionsAndReplaceTheSession(t *testing.T) {
 		t.Fatalf("a named session relaunches with %q, want %q", got, want)
 	}
 	// Arguments after -- are left untouched, and --context goes before --.
-	withDash := []string{"--model", "x/y", "--", "-c", "not-a-flag", "--last"}
-	if got, want := relaunchArgs(withDash, "next"), []string{"--model", "x/y", "--context", "next", "--", "-c", "not-a-flag", "--last"}; !slices.Equal(got, want) {
+	withDash := []string{"--model", "x/y", "--", "-c", "not-a-flag", "--last", "--account", "literal"}
+	if got, want := relaunchArgs(withDash, "next"), []string{"--model", "x/y", "--context", "next", "--", "-c", "not-a-flag", "--last", "--account", "literal"}; !slices.Equal(got, want) {
 		t.Fatalf("args after -- = %q, want %q", got, want)
 	}
 }

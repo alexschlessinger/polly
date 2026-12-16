@@ -60,7 +60,7 @@ func TestCompactionAccountingMatchesRequestProjection(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			accounted, err := projectedCompactionView(prepared, view)
+			accounted, err := state.scope.projectedCompactionView(prepared, view)
 			if err != nil {
 				t.Fatal(err)
 			}

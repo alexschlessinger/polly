@@ -322,7 +322,11 @@ func (o *ConversationOpener) OpenNew(ctx context.Context, contextID string, auto
 	if err != nil {
 		return nil, err
 	}
-	return o.Open(ctx, contextID, settings, autoContext)
+	var explicit string
+	if o.Cmd != nil {
+		explicit = o.Cmd.String("account")
+	}
+	return o.open(ctx, contextID, settings, autoContext, explicit)
 }
 
 func NotifyStderr(line string) {
@@ -334,6 +338,10 @@ func NotifyStderr(line string) {
 // so the managed REPL may run it off the UI goroutine while the visible
 // session keeps serving input.
 func (o *ConversationOpener) Open(ctx context.Context, contextID string, settings appconfig.Settings, autoContext bool) (_ *ConversationState, retErr error) {
+	return o.open(ctx, contextID, settings, autoContext, "")
+}
+
+func (o *ConversationOpener) open(ctx context.Context, contextID string, settings appconfig.Settings, autoContext bool, explicit string) (_ *ConversationState, retErr error) {
 	if o.Backend != nil {
 		sess, remote, err := o.Backend.Open(ctx, contextID, settings, autoContext, o.FollowRunning)
 		if err != nil {
@@ -360,21 +368,6 @@ func (o *ConversationOpener) Open(ctx context.Context, contextID string, setting
 		llmClient = appconfig.NewLLMRouter()
 	}
 
-	if cache, ok := sessionStore.(llm.ModelMetadataCache); ok {
-		llmClient.SetModelMetadataCache(cache)
-	}
-	// Warm the model's metadata while the rest of the open runs, after the
-	// cache is attached so a cached entry is read rather than refetched. The
-	// first turn's context-window lookup joins this fetch, which the metadata
-	// service bounds, instead of starting its own.
-	prefetch := modelMetadataTarget(settings.Model, settings.ModelHost, config.BaseURL)
-	go func() { _, _ = llmClient.LookupModel(context.WithoutCancel(ctx), prefetch, false) }()
-	if model := settings.CompactModel; model != "" && model != settings.Model {
-		// The turn prices summaries at the compaction model's rates.
-		summaries := modelMetadataTarget(model, "", config.BaseURL)
-		go func() { _, _ = llmClient.LookupModel(context.WithoutCancel(ctx), summaries, false) }()
-	}
-
 	// Get or create the session early so persisted skill sources can be read.
 	session, err := GetOrCreateSession(ctx, sessionStore, contextID, NeedsFileStore(config, contextID), autoContext)
 	if err != nil {
@@ -391,6 +384,34 @@ func (o *ConversationOpener) Open(ctx context.Context, contextID string, setting
 	}
 	if metadata.SwarmID != "" {
 		return nil, fmt.Errorf("this swarm member is inspected through /sessions and resumed by its parent %q; independent execution would lose its worktree binding", metadata.Parent)
+	}
+
+	// Resolve once, before even a catalog prefetch. A missing saved
+	// registration must never cause a retry through the current default.
+	settings.ChatGPTAccount = metadata.ChatGPTAccount
+	if explicit != "" {
+		if llmClient.ForAccount(explicit).LoginRequired(llm.LoginProviders()[0] + "/model") {
+			return nil, fmt.Errorf("ChatGPT account %s unavailable. Check polly --login codex --list-accounts", explicit)
+		}
+		settings.ChatGPTAccount = explicit
+	}
+	if settings.ChatGPTAccount == "" {
+		settings.ChatGPTAccount = appconfig.DefaultAccountID()
+	}
+	llmClient = llmClient.ForAccount(settings.ChatGPTAccount)
+	if cache, ok := sessionStore.(llm.ModelMetadataCache); ok {
+		llmClient.SetModelMetadataCache(cache)
+	}
+	// Warm the model's metadata while the rest of the open runs, after the
+	// cache is attached so a cached entry is read rather than refetched. The
+	// first turn's context-window lookup joins this fetch, which the metadata
+	// service bounds, instead of starting its own.
+	prefetch := modelMetadataTarget(settings.Model, settings.ModelHost, config.BaseURL)
+	go func() { _, _ = llmClient.LookupModel(context.WithoutCancel(ctx), prefetch, false) }()
+	if model := settings.CompactModel; model != "" && model != settings.Model {
+		// The turn prices summaries at the compaction model's rates.
+		summaries := modelMetadataTarget(model, "", config.BaseURL)
+		go func() { _, _ = llmClient.LookupModel(context.WithoutCancel(ctx), summaries, false) }()
 	}
 
 	// Extra read-only directories merge rather than replace: the --add-dir
@@ -476,6 +497,7 @@ func (o *ConversationOpener) Prepare(ctx context.Context, contextID string, noti
 		return "", appconfig.Settings{}, fmt.Errorf("read context metadata: %w", err)
 	}
 
+	settings.ChatGPTAccount = contextInfo.ChatGPTAccount
 	// Persisted settings are authoritative for an existing session. Zero
 	// and empty values are intentional settings too, so copy every field
 	// that was not explicitly overridden on this command line; environment
@@ -524,6 +546,7 @@ func ApplyFlagSettings(md *sessions.Metadata, settings *appconfig.Settings, cmd 
 // override for a set flag. Name and LastUsed are storage-owned: SetMetadata
 // overwrites both, so they are not written here.
 func UpdateContextInfo(ctx context.Context, session sessions.Session, md *sessions.Metadata, settings *appconfig.Settings) error {
+	md.ChatGPTAccount = settings.ChatGPTAccount
 	for _, spec := range appconfig.SettingSpecs {
 		if spec.Flagged() {
 			spec.ToMeta(settings, md)
@@ -568,4 +591,26 @@ func GenerateSessionName(ctx context.Context, store sessions.SessionStore) (stri
 		return "", fmt.Errorf("failed to generate context name: %w", err)
 	}
 	return name, nil
+}
+
+// SelectAccount is called between turns, after an explicit choice or
+// the first successful sign-in for a conversation with no account.
+func (s *ConversationState) SelectAccount(ctx context.Context, id string) error {
+	if s == nil || s.Agent == nil || s.Session == nil || s.Remote != nil {
+		return errors.New("no local conversation")
+	}
+	if err := UpdateMetadata(ctx, s.Session, func(md *sessions.Metadata) { md.ChatGPTAccount = id }); err != nil {
+		return err
+	}
+	s.Settings.ChatGPTAccount = id
+	s.Agent.SelectAccount(id)
+	// The command can finish before the model picker opens. Warm the catalog
+	// for the lifetime of this session, bounded even when waiting for another fetch.
+	agent, parent := s.Agent, s.SessionContext()
+	go func() {
+		refresh, cancel := context.WithTimeout(parent, 15*time.Second)
+		defer cancel()
+		_, _ = agent.ListModels(refresh, llm.ModelTarget{Provider: llm.LoginProviders()[0]}, true)
+	}()
+	return nil
 }

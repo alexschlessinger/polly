@@ -21,14 +21,11 @@ import (
 
 // from login_text_test.go
 type fakeBrowserLogin struct {
-	mu             sync.Mutex
-	url            string
-	callback       string
-	submitted      []string
-	submitErr      error
-	finishOnSubmit bool
-	done           chan llm.Account
-	closed         bool
+	mu       sync.Mutex
+	url      string
+	callback string
+	done     chan llm.Account
+	closed   bool
 }
 
 // from login_text_test.go
@@ -36,20 +33,6 @@ func (l *fakeBrowserLogin) URL() string { return l.url }
 
 // from login_text_test.go
 func (l *fakeBrowserLogin) Callback() string { return l.callback }
-
-// from login_text_test.go
-func (l *fakeBrowserLogin) Submit(pasted string) error {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if l.submitErr != nil {
-		return l.submitErr
-	}
-	l.submitted = append(l.submitted, pasted)
-	if l.finishOnSubmit {
-		l.done <- testAccount
-	}
-	return nil
-}
 
 // from login_text_test.go
 func (l *fakeBrowserLogin) Wait(ctx context.Context) (llm.Account, error) {
@@ -79,60 +62,25 @@ func (l *fakeBrowserLogin) isClosed() bool {
 }
 
 // from login_text_test.go
-func (l *fakeBrowserLogin) submissions() []string {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return append([]string(nil), l.submitted...)
-}
-
-// from login_text_test.go
 func (l *fakeBrowserLogin) finish(acct llm.Account) { l.done <- acct }
 
 // from login_text_test.go
-type fakeDeviceLogin struct {
-	code string
-	done chan llm.Account
-}
-
-// from login_text_test.go
-func (d *fakeDeviceLogin) UserCode() string { return d.code }
-
-// from login_text_test.go
-func (d *fakeDeviceLogin) VerifyURL() string { return "https://auth.example/codex/device" }
-
-// from login_text_test.go
-func (d *fakeDeviceLogin) Wait(ctx context.Context) (llm.Account, error) {
-	select {
-	case <-ctx.Done():
-		return llm.Account{}, ctx.Err()
-	case acct := <-d.done:
-		return acct, nil
-	}
-}
-
-// from login_text_test.go
-func fakeLoginFlow(browser *fakeBrowserLogin, device *fakeDeviceLogin) (appconfig.LoginFlow, *bool) {
+func fakeLoginFlow(browser *fakeBrowserLogin) (appconfig.LoginFlow, *bool) {
 	signedIn := true
 	flow := appconfig.LoginFlow{
-		Browser: func() (appconfig.BrowserLogin, error) {
+		Browser: func(context.Context, string, bool, int) (appconfig.BrowserLogin, error) {
 			if browser == nil {
 				return nil, errors.New("no browser sign-in")
 			}
 			return browser, nil
 		},
-		Device: func(context.Context) (appconfig.DeviceLogin, error) {
-			if device == nil {
-				return nil, errors.New("no device sign-in")
+		List: func() ([]llm.Account, error) {
+			if signedIn && browser == nil {
+				return []llm.Account{testAccount}, nil
 			}
-			return device, nil
+			return nil, nil
 		},
-		Account: func() (llm.Account, bool) {
-			if !signedIn {
-				return llm.Account{}, false
-			}
-			return testAccount, true
-		},
-		SignOut: func() error { signedIn = false; return nil },
+		SignOut: func(context.Context, string) error { signedIn = false; return nil },
 	}
 	return flow, &signedIn
 }
@@ -244,7 +192,7 @@ func skipInsideRepository(t *testing.T, dir string) {
 }
 
 // from login_text_test.go
-var testAccount = llm.Account{ID: "acct_1", Email: "user@example.com", Plan: "plus"}
+var testAccount = llm.Account{Default: true, SignedIn: true, PlanAccess: true, ID: "acct_1", Email: "user@example.com", Plan: "plus"}
 
 // from theme_test.go
 func themeTestHome(t *testing.T) string {

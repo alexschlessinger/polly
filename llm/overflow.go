@@ -152,8 +152,8 @@ func (l *routeLimits) merge(route ModelTarget, learned contextLimit) contextLimi
 	return known
 }
 
-func (a *Agent) routeLimitStore() *routeLimits {
-	if r := a.router(); r != nil {
+func (a *Agent) routeLimitStore(client LLM) *routeLimits {
+	if r, ok := client.(providerRouter); ok {
 		if s := r.routeLimits(); s != nil {
 			return s
 		}
@@ -162,11 +162,6 @@ func (a *Agent) routeLimitStore() *routeLimits {
 		return a.sharedLimits
 	}
 	return &a.limits
-}
-
-// limit is what the agent has learned route's requests must keep within.
-func (a *Agent) limit(route ModelTarget) contextLimit {
-	return a.routeLimitStore().get(route)
 }
 
 // learnOverflow keeps what a provider's rejection of req showed, for every
@@ -191,7 +186,7 @@ func (r *agentRun) learnOverflow(overflow *ContextOverflowError, req *Completion
 			learned.output = output
 		}
 	}
-	known := r.agent.routeLimitStore().merge(routeOf(req), learned)
+	known := r.limits.merge(routeOf(req), learned)
 	if learned.output > 0 && r.rejected <= known.budget {
 		return known.output
 	}

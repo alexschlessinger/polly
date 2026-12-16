@@ -35,7 +35,7 @@ func newManagedReplCommandContext(r *managedREPL) *commands.ReplCommandContext {
 		StartTurn:           r.submitCommandTurnLocked,
 		CopyResponse:        r.copyLastResponse,
 		OpenPlanEditor:      r.openEditor,
-		StorageWork:         r.startSandboxStorageWork,
+		StorageWork:         r.StartSessionBackgroundWork,
 		Managed:             r,
 	}
 }
@@ -289,15 +289,10 @@ func (t *gotuiTurnUI) ReviewSandboxProposal(ctx context.Context, try *engine.San
 	}
 }
 
-// Runs outside the model lock and stays attached to the originating tab.
-func (r *managedREPL) startSandboxStorageWork(label string, run func(context.Context) ([]string, error)) error {
-	return r.startSessionBackgroundWork(label, run)
-}
-
-// startSessionBackgroundWork runs a session-scoped background task outside the
+// StartSessionBackgroundWork runs a session-scoped background task outside the
 // model lock, attaches cancellation to both the session lease and REPL work
 // shutdown, and posts result notices back to the originating tab.
-func (r *managedREPL) startSessionBackgroundWork(label string, run func(context.Context) ([]string, error)) error {
+func (r *managedREPL) StartSessionBackgroundWork(label string, run func(context.Context) ([]string, error)) error {
 	m, tab := r.model, r.visibleTab()
 	parent := context.Background()
 	if r.state != nil && r.state.Session != nil {

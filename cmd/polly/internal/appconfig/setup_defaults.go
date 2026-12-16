@@ -307,9 +307,7 @@ func (q *setupQuestions) run() error {
 	return nil
 }
 
-// signIn runs the sign-in a provider needs, the way readKey asks for a
-// key: the browser sign-in on this terminal, its questions on the
-// questionnaire's reader. End of input dismisses setup.
+// signIn waits for the loopback callback before saving any model defaults.
 func (q *setupQuestions) signIn(provider string) error {
 	flow, err := NewLoginFlow(provider)
 	if err != nil {
@@ -319,11 +317,14 @@ func (q *setupQuestions) signIn(provider string) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	acct, err := RunTextLogin(ctx, flow, false, q.readInput, func(line string) { fmt.Fprintln(q.out, line) }, host.BrowserOpener)
+	acct, err := RunTextLogin(ctx, flow, DefaultAccountID(), false, func(line string) { fmt.Fprintln(q.out, line) }, host.BrowserOpener)
 	if err != nil {
 		return err
 	}
 	fmt.Fprintln(q.out, SignedInNotice(provider, acct))
+	if !acct.PlanAccess {
+		return fmt.Errorf("ChatGPT plan access is off. Grant access before selecting a model")
+	}
 	return nil
 }
 

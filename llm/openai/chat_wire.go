@@ -107,6 +107,12 @@ func (r *preparedResponsesRequest) EncodeWire(dst *bytes.Buffer) error {
 // whose "input" field is omitted) with cached per-message input items from
 // req.Replay, calling the canonical messageToResponsesInputItems on cache miss.
 func EncodeResponsesWire(dst *bytes.Buffer, outer any, req *contract.CompletionRequest, cacheScope string, replay ReasoningReplay) error {
+	return EncodeNamespacedResponsesWire(dst, outer, req, cacheScope, replay, "")
+}
+
+// EncodeNamespacedResponsesWire associates prior calls with the same namespace
+// as the tool definitions. cacheScope must distinguish different namespaces.
+func EncodeNamespacedResponsesWire(dst *bytes.Buffer, outer any, req *contract.CompletionRequest, cacheScope string, replay ReasoningReplay, namespace string) error {
 	fragsPtr, frags := httpx.GetFragmentSlice(len(req.Messages))
 	defer httpx.PutFragmentSlice(fragsPtr, frags)
 
@@ -147,6 +153,13 @@ func EncodeResponsesWire(dst *bytes.Buffer, outer any, req *contract.CompletionR
 				replayedToolCallIDs = make(map[string]struct{}, 8)
 			}
 			items := messageToResponsesInputItems(msg, req.Model, i, replayedToolCallIDs, replay)
+			if namespace != "" {
+				for i := range items {
+					if items[i].Type == "function_call" {
+						items[i].Namespace = namespace
+					}
+				}
+			}
 			if len(items) == 0 {
 				return nil, 0, nil
 			}

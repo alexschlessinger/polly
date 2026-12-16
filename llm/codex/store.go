@@ -2,357 +2,365 @@ package codex
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
-	"log/slog"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
-	"sync"
+	"runtime"
+	"slices"
+	"strings"
 	"time"
+	"unicode"
 
 	"github.com/alexschlessinger/pollytool/internal/safefile"
 	"github.com/alexschlessinger/pollytool/llm/internal/contract"
+	"github.com/google/uuid"
 )
 
-const (
-	storeVersion = 1
-	// refreshMargin is how close to expiry a token is refreshed ahead of a
-	// request rather than risked on one.
-	refreshMargin = 5 * time.Minute
-	// maxStoreBody bounds the store file.
-	maxStoreBody = 64 << 10
-)
-
-// record is the on-disk sign-in.
-type record struct {
-	IDToken      string    `json:"id_token,omitempty"`
-	AccessToken  string    `json:"access_token"`
-	RefreshToken string    `json:"refresh_token"`
-	AccountID    string    `json:"account_id"`
-	Email        string    `json:"email,omitempty"`
-	Plan         string    `json:"plan,omitempty"`
-	ExpiresAt    time.Time `json:"expires_at"`
-	SavedAt      time.Time `json:"saved_at"`
+// AccountConfig identifies an application and a private directory on this host.
+type AccountConfig struct {
+	AppName, DataDir string
+	// Remote requires volatile credential storage on a self-hosted Linux machine.
+	Remote bool
 }
 
-func (r *record) credential() contract.Credential {
-	return contract.Credential{AccessToken: r.AccessToken, AccountID: r.AccountID, ExpiresAt: r.ExpiresAt}
+type Accounts struct {
+	volatile          volatileStore
+	app, path, issuer string
+	client            *http.Client
 }
 
-func (r *record) account() contract.Account {
-	return contract.Account{ID: r.AccountID, Email: r.Email, Plan: r.Plan, ExpiresAt: r.ExpiresAt}
-}
-
-// storeFile is the file: a version and the one sign-in it holds.
 type storeFile struct {
-	Version int     `json:"version"`
-	Codex   *record `json:"codex,omitempty"`
+	WrappingKey        []byte `json:"wrapping_key,omitempty"`
+	Version            int
+	App, Host, Default string
+	Registrations      []registration
+}
+type registration struct {
+	ID, ClientID, Subject, Email string
+	ExpiresAt                    time.Time
+	tokens
 }
 
-// Store keeps a sign-in in one JSON file that every polly process on the
-// machine shares, readable only by its owner. The file is authoritative:
-// reads notice a write by another process, and a refresh runs under a file
-// lock after re-reading, so a token rotated elsewhere is picked up rather
-// than refreshed again (the authority invalidates a refresh token on its
-// second use). Store implements contract.Login.
-type Store struct {
-	path  string
-	oauth *oauthClient
-	now   func() time.Time
-
-	mu sync.Mutex
-	// cached is the record last read, with the identity of the file it
-	// came from; a read compares identity and reloads when the file moved
-	// on. loaded is false until the first read.
-	cached     *record
-	cachedMod  time.Time
-	cachedSize int64
-	loaded     bool
+func (r registration) account() contract.Account {
+	return contract.Account{ID: r.ID, Email: r.Email, ExpiresAt: r.ExpiresAt, SignedIn: r.AccessToken != "",
+		PlanAccess: slices.Contains(strings.Fields(r.Scope), planScope)}
 }
 
-var _ contract.Login = (*Store)(nil)
-
-// StoreOption configures a Store.
-type StoreOption func(*Store, *storeConfig)
-
-type storeConfig struct {
-	issuer string
-	client *http.Client
-}
-
-// withStoreHTTPClient supplies the client the store refreshes through.
-func withStoreHTTPClient(client *http.Client) StoreOption {
-	return func(_ *Store, c *storeConfig) { c.client = client }
-}
-
-// withIssuer points the store at another authority; tests use it.
-func withIssuer(issuer string) StoreOption {
-	return func(_ *Store, c *storeConfig) { c.issuer = issuer }
-}
-
-func withClock(now func() time.Time) StoreOption {
-	return func(s *Store, _ *storeConfig) { s.now = now }
-}
-
-// NewStore returns the store at path, which need not exist yet.
-func NewStore(path string, opts ...StoreOption) *Store {
-	if abs, err := filepath.Abs(path); err == nil {
-		path = abs
-	}
-	s := &Store{path: path, now: time.Now}
-	cfg := storeConfig{issuer: Issuer}
-	for _, opt := range opts {
-		opt(s, &cfg)
-	}
-	s.oauth = newOAuthClient(cfg.issuer, cfg.client)
-	return s
-}
-
-// Path is the store file.
-func (s *Store) Path() string { return s.path }
-
-// Account describes the sign-in on file, or reports none, including when
-// the file cannot be read.
-func (s *Store) Account() (contract.Account, bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	rec, err := s.load()
-	if err != nil || rec == nil {
-		return contract.Account{}, false
-	}
-	return rec.account(), true
-}
-
-// Credential returns the token to send now. One within refreshMargin of
-// expiry is refreshed first; when that fails for a passing reason and the
-// token is still good, the token is returned and the refresh left to the
-// next call.
-func (s *Store) Credential(ctx context.Context) (contract.Credential, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	rec, err := s.load()
-	if err != nil {
-		return contract.Credential{}, err
-	}
-	if rec == nil {
-		return contract.Credential{}, contract.ErrNotSignedIn
-	}
-	now := s.now()
-	if rec.ExpiresAt.IsZero() || now.Add(refreshMargin).Before(rec.ExpiresAt) {
-		return rec.credential(), nil
-	}
-	fresh, err := s.refresh(ctx, rec.AccessToken)
-	if err != nil {
-		if errors.Is(err, contract.ErrNotSignedIn) || !now.Before(rec.ExpiresAt) {
-			return contract.Credential{}, err
+func (s *storeFile) find(id string) *registration {
+	for i := range s.Registrations {
+		if s.Registrations[i].ID == id {
+			return &s.Registrations[i]
 		}
-		slog.Debug("codex_refresh_deferred", "error", err, "expires_at", rec.ExpiresAt)
-		return rec.credential(), nil
-	}
-	return fresh, nil
-}
-
-// Refresh replaces rejected, the token the backend refused, unless the
-// store already holds another.
-func (s *Store) Refresh(ctx context.Context, rejected string) (contract.Credential, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.refresh(ctx, rejected)
-}
-
-// refresh rotates the sign-in under the file lock. Caller holds s.mu.
-func (s *Store) refresh(ctx context.Context, rejected string) (contract.Credential, error) {
-	rec, err := s.load()
-	if err != nil {
-		return contract.Credential{}, err
-	}
-	if rec == nil {
-		return contract.Credential{}, contract.ErrNotSignedIn
-	}
-	unlock, err := lockFile(ctx, s.path+".lock")
-	if err != nil {
-		return contract.Credential{}, fmt.Errorf("codex: locking the sign-in store: %w", err)
-	}
-	defer unlock()
-	if rec, err = s.read(); err != nil {
-		return contract.Credential{}, err
-	}
-	if rec == nil {
-		return contract.Credential{}, contract.ErrNotSignedIn
-	}
-	if rec.AccessToken != rejected {
-		// Another process rotated the sign-in while this one waited.
-		return rec.credential(), nil
-	}
-	tokens, err := s.oauth.refresh(ctx, rec.RefreshToken)
-	if err != nil {
-		if errors.Is(err, ErrRefreshRevoked) {
-			if clearErr := s.clear(); clearErr != nil {
-				slog.Debug("codex_clear_failed", "error", clearErr)
-			}
-			return contract.Credential{}, fmt.Errorf("codex: the sign-in has expired; sign in again: %w", contract.ErrNotSignedIn)
-		}
-		return contract.Credential{}, err
-	}
-	if tokens.RefreshToken == "" {
-		tokens.RefreshToken = rec.RefreshToken
-	}
-	if tokens.IDToken == "" {
-		tokens.IDToken = rec.IDToken
-	}
-	saved, err := s.save(tokens)
-	if err != nil {
-		return contract.Credential{}, err
-	}
-	return saved.credential(), nil
-}
-
-// Save records a fresh grant, replacing any sign-in on file, and describes
-// the account it names.
-func (s *Store) Save(tokens Tokens) (contract.Account, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	rec, err := s.save(tokens)
-	if err != nil {
-		return contract.Account{}, err
-	}
-	return rec.account(), nil
-}
-
-func (s *Store) save(tokens Tokens) (*record, error) {
-	now := s.now()
-	c, err := tokens.claims(now)
-	if err != nil {
-		return nil, err
-	}
-	rec := &record{
-		IDToken:      tokens.IDToken,
-		AccessToken:  tokens.AccessToken,
-		RefreshToken: tokens.RefreshToken,
-		AccountID:    c.AccountID,
-		Email:        c.Email,
-		Plan:         c.PlanType,
-		ExpiresAt:    c.Expiry,
-		SavedAt:      now,
-	}
-	if err := s.write(rec); err != nil {
-		return nil, err
-	}
-	return rec, nil
-}
-
-// Clear removes the sign-in.
-func (s *Store) Clear() error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.clear()
-}
-
-func (s *Store) clear() error {
-	s.cached, s.loaded = nil, false
-	if err := os.Remove(s.path); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return fmt.Errorf("codex: removing the sign-in: %w", err)
 	}
 	return nil
 }
 
-// load returns the record on file, re-reading it only when the file's
-// identity changed since the last read. Caller holds s.mu.
-func (s *Store) load() (*record, error) {
-	f, err := safefile.OpenRegularFollow(s.path)
-	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			s.cached, s.loaded = nil, false
-			return nil, nil
+func OpenAccounts(c AccountConfig) (*Accounts, error) {
+	name := strings.TrimSpace(c.AppName)
+	if name == "" || strings.IndexFunc(name, unicode.IsControl) >= 0 || !filepath.IsAbs(c.DataDir) {
+		return nil, errors.New("codex: provide an application name and an absolute private data directory")
+	}
+	sum := sha256.Sum256([]byte(name))
+	// Resolve system aliases such as macOS /var before the no-follow walk.
+	dir := filepath.Clean(c.DataDir)
+	var missing []string
+	for {
+		resolved, err := filepath.EvalSymlinks(dir)
+		if err == nil {
+			dir = resolved
+			break
 		}
-		return nil, fmt.Errorf("codex: opening the sign-in store: %w", err)
+		if !errors.Is(err, os.ErrNotExist) || filepath.Dir(dir) == dir {
+			return nil, fmt.Errorf("codex: resolve data directory: %w", err)
+		}
+		missing = append(missing, filepath.Base(dir))
+		dir = filepath.Dir(dir)
+	}
+	for i := len(missing) - 1; i >= 0; i-- {
+		dir = filepath.Join(dir, missing[i])
+	}
+	path := filepath.Join(dir, "chatgpt-"+hex.EncodeToString(sum[:12])+".json")
+	a := &Accounts{app: name, path: path, issuer: Issuer, client: &http.Client{Timeout: 20 * time.Second, CheckRedirect: refuseRedirect}}
+	if c.Remote {
+		a.volatile = userKeyring{}
+	}
+	return a, nil
+}
+
+func (a *Accounts) read() (*storeFile, error) {
+	f, err := safefile.OpenRegular(a.path, os.O_RDONLY, 0)
+	if errors.Is(err, os.ErrNotExist) {
+		return &storeFile{Version: 1, App: a.app}, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("codex: open accounts: %w", err)
 	}
 	defer f.Close()
 	info, err := f.Stat()
 	if err != nil {
-		return nil, fmt.Errorf("codex: reading the sign-in store: %w", err)
-	}
-	if s.loaded && info.ModTime().Equal(s.cachedMod) && info.Size() == s.cachedSize {
-		return s.cached, nil
-	}
-	rec, err := decodeStore(f, s.path)
-	if err != nil {
 		return nil, err
 	}
-	s.cached, s.cachedMod, s.cachedSize, s.loaded = rec, info.ModTime(), info.Size(), true
-	return rec, nil
+	if runtime.GOOS != "windows" && info.Mode().Perm()&0077 != 0 {
+		return nil, errors.New("codex: account file must be private (0600)")
+	}
+	var s storeFile
+	data, err := io.ReadAll(io.LimitReader(f, 8<<20))
+	if err != nil || json.Unmarshal(data, &s) != nil || s.App != a.app || s.Version != 1 || s.Host == "" {
+		return nil, errors.New("codex: invalid account file")
+	}
+	if a.volatile != nil && s.WrappingKey == nil {
+		return nil, errors.New("codex: refusing to use disk credentials over SSH")
+	}
+	if s.WrappingKey != nil {
+		store := a.volatile
+		if store == nil {
+			store = userKeyring{}
+		}
+		if err := s.loadSecrets(store); err != nil {
+			return nil, err
+		}
+	}
+	return &s, nil
 }
 
-// read returns the record on file, always reading it. Caller holds s.mu.
-func (s *Store) read() (*record, error) {
-	s.loaded = false
-	return s.load()
-}
-
-// decodeStore reads a store file; a sign-in without an access token counts
-// as none.
-func decodeStore(r io.Reader, path string) (*record, error) {
-	raw, err := io.ReadAll(io.LimitReader(r, maxStoreBody+1))
+// Serialize the entire read/rotate/replace operation, including across processes.
+func (a *Accounts) update(ctx context.Context, edit func(*storeFile) (bool, error)) error {
+	dir := filepath.Dir(a.path)
+	if err := safefile.MkdirAllNoFollow(dir, 0700); err != nil {
+		return fmt.Errorf("codex: create account directory: %w", err)
+	}
+	unlock, err := lockFile(ctx, a.path+".lock")
 	if err != nil {
-		return nil, fmt.Errorf("codex: reading %s: %w", path, err)
+		return fmt.Errorf("codex: lock accounts: %w", err)
 	}
-	if len(raw) > maxStoreBody {
-		return nil, fmt.Errorf("codex: %s is larger than %d bytes", path, maxStoreBody)
-	}
-	var file storeFile
-	if err := json.Unmarshal(raw, &file); err != nil {
-		return nil, fmt.Errorf("codex: %s is not a sign-in store: %w", path, err)
-	}
-	if file.Version != storeVersion {
-		return nil, fmt.Errorf("codex: %s has store version %d; this polly reads version %d", path, file.Version, storeVersion)
-	}
-	if file.Codex == nil || file.Codex.AccessToken == "" {
-		return nil, nil
-	}
-	return file.Codex, nil
-}
-
-// write replaces the file atomically: the directory is created private,
-// the record lands in a temporary file that only its owner can read, and
-// a rename puts it in place. The file's mode, not the directory's, is what
-// keeps the tokens private, so a directory that already exists with a
-// wider mode is left as it is.
-func (s *Store) write(rec *record) error {
-	dir := filepath.Dir(s.path)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return fmt.Errorf("codex: creating %s: %w", dir, err)
-	}
-	data, err := json.MarshalIndent(storeFile{Version: storeVersion, Codex: rec}, "", "  ")
+	defer unlock()
+	s, err := a.read()
 	if err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(dir, ".auth-*.json")
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	changed, opErr := edit(s)
+	if !changed {
+		return opErr
+	}
+	tmp, err := os.CreateTemp(dir, ".chatgpt-*")
 	if err != nil {
-		return fmt.Errorf("codex: writing the sign-in: %w", err)
+		return fmt.Errorf("codex: create account file: %w", err)
 	}
 	defer os.Remove(tmp.Name())
-	if err := tmp.Chmod(0o600); err != nil {
-		tmp.Close()
-		return fmt.Errorf("codex: writing the sign-in: %w", err)
+	if a.volatile != nil || s.WrappingKey != nil {
+		store := a.volatile
+		if store == nil {
+			store = userKeyring{}
+		}
+		if err = s.saveSecrets(store); err != nil {
+			tmp.Close()
+			return err
+		}
 	}
-	if _, err := tmp.Write(append(data, '\n')); err != nil {
-		tmp.Close()
-		return fmt.Errorf("codex: writing the sign-in: %w", err)
+	if err = json.NewEncoder(tmp).Encode(s); err == nil {
+		err = tmp.Sync()
 	}
-	if err := tmp.Sync(); err != nil {
-		tmp.Close()
-		return fmt.Errorf("codex: writing the sign-in: %w", err)
+	if closeErr := tmp.Close(); err == nil {
+		err = closeErr
 	}
-	if err := tmp.Close(); err != nil {
-		return fmt.Errorf("codex: writing the sign-in: %w", err)
+	if err == nil {
+		err = os.Rename(tmp.Name(), a.path)
 	}
-	if err := os.Rename(tmp.Name(), s.path); err != nil {
-		return fmt.Errorf("codex: writing the sign-in: %w", err)
+	if err != nil {
+		return fmt.Errorf("codex: save accounts: %w", err)
 	}
-	s.cached, s.loaded = nil, false
+	return opErr
+}
+
+// List includes signed-out registrations so they can be reconnected.
+func (a *Accounts) List() ([]contract.Account, error) {
+	s, err := a.read()
+	if err != nil {
+		return nil, err
+	}
+	var list []contract.Account
+	for _, r := range s.Registrations {
+		item := r.account()
+		item.Default = r.ID == s.Default
+		list = append(list, item)
+	}
+	return list, nil
+}
+
+func (a *Accounts) SetDefault(ctx context.Context, id string) error {
+	return a.update(ctx, func(s *storeFile) (bool, error) {
+		r := s.find(id)
+		if err := r.available(); err != nil {
+			return false, err
+		}
+		s.Default = id
+		return true, nil
+	})
+}
+
+func (a *Accounts) SignOut(ctx context.Context, id string) error {
+	return a.update(ctx, func(s *storeFile) (bool, error) {
+		r := s.find(id)
+		if r == nil {
+			return false, contract.ErrNotSignedIn
+		}
+		var warning error
+		if r.RefreshToken != "" && a.revoke(ctx, *r) != nil {
+			warning = errors.New("signed out locally. Remote revocation was not confirmed. Disconnect the app in ChatGPT Settings")
+		}
+		r.clear()
+		return true, warning
+	})
+}
+
+func (r *registration) clear() {
+	r.tokens = tokens{}
+	r.ExpiresAt = time.Time{}
+}
+func (r *registration) available() error {
+	if r == nil || r.AccessToken == "" {
+		return fmt.Errorf("codex: reconnect the selected account or explicitly switch accounts: %w", contract.ErrNotSignedIn)
+	}
+	if !r.account().PlanAccess {
+		return ErrPlanAccess
+	}
 	return nil
+}
+
+// Login binds every request and retry to one registration, never a moving default.
+func (a *Accounts) Login(id string) contract.Login { return &binding{a, id} }
+
+type binding struct {
+	accounts *Accounts
+	id       string
+}
+
+func (b *binding) Account() (contract.Account, bool) {
+	s, err := b.accounts.read()
+	if err != nil {
+		return contract.Account{}, false
+	}
+	r := s.find(b.id)
+	if r == nil {
+		return contract.Account{}, false
+	}
+	return r.account(), r.available() == nil
+}
+
+func (b *binding) Credential(ctx context.Context) (contract.Credential, error) {
+	// Wait for an in-flight sign-out or token rotation before authorizing a request.
+	unlock, err := lockFile(ctx, b.accounts.path+".lock")
+	if errors.Is(err, os.ErrNotExist) {
+		return contract.Credential{}, contract.ErrNotSignedIn
+	}
+	if err != nil {
+		return contract.Credential{}, fmt.Errorf("codex: lock account: %w", err)
+	}
+	s, err := b.accounts.read()
+	unlock()
+	if err != nil {
+		return contract.Credential{}, err
+	}
+	r := s.find(b.id)
+	if err := r.available(); err != nil {
+		return contract.Credential{}, err
+	}
+	if time.Until(r.ExpiresAt) > 2*time.Minute || time.Now().Before(parseTimestamp(strings.Trim(string(r.EarliestRefresh), `"`))) && time.Now().Before(r.ExpiresAt) {
+		return r.credential(), nil
+	}
+	return b.refresh(ctx, r.AccessToken, true)
+}
+
+func (r *registration) credential() contract.Credential {
+	return contract.Credential{AccountID: r.ID, AccessToken: r.AccessToken, ExpiresAt: r.ExpiresAt}
+}
+
+func (b *binding) Refresh(ctx context.Context, rejected string) (contract.Credential, error) {
+	return b.refresh(ctx, rejected, false)
+}
+func (b *binding) refresh(ctx context.Context, rejected string, proactive bool) (contract.Credential, error) {
+	var cred contract.Credential
+	err := b.accounts.update(ctx, func(s *storeFile) (bool, error) {
+		r := s.find(b.id)
+		if err := r.available(); err != nil {
+			return false, err
+		}
+		if r.AccessToken != rejected {
+			cred = r.credential()
+			return false, nil
+		}
+		if r.RefreshToken == "" {
+			if proactive && time.Now().Before(r.ExpiresAt) {
+				cred = r.credential()
+				return false, nil
+			}
+			r.clear()
+			return true, contract.ErrNotSignedIn
+		}
+		t, err := b.accounts.grant(ctx, r.ClientID, url.Values{"grant_type": {"refresh_token"}, "refresh_token": {r.RefreshToken}})
+		if errors.Is(err, contract.ErrNotSignedIn) {
+			r.clear()
+			return true, err
+		}
+		if err != nil {
+			if proactive && time.Now().Before(r.ExpiresAt) && ctx.Err() == nil {
+				cred = r.credential()
+				return false, nil
+			}
+			return false, err
+		}
+		if t.IDToken != "" {
+			id, err := b.accounts.verify(ctx, t.IDToken, r.ClientID, "")
+			if err != nil || id.Subject != r.Subject {
+				r.clear()
+				return true, fmt.Errorf("codex: could not verify renewed identity: %w", contract.ErrNotSignedIn)
+			}
+		} else {
+			t.IDToken = r.IDToken
+		}
+		if t.RefreshToken == "" {
+			t.RefreshToken = r.RefreshToken
+		}
+		if t.Scope == "" {
+			t.Scope = r.Scope
+		}
+		r.tokens = t
+		r.ExpiresAt = time.Now().Add(time.Duration(t.ExpiresIn) * time.Second)
+		if err := r.available(); err != nil {
+			return true, err
+		}
+		cred = r.credential()
+		return true, nil
+	})
+	return cred, err
+}
+
+func (a *Accounts) prepare(ctx context.Context, id string) (host string, selected registration, err error) {
+	err = a.update(ctx, func(s *storeFile) (bool, error) {
+		if id != "" {
+			r := s.find(id)
+			if r == nil {
+				return false, contract.ErrNotSignedIn
+			}
+			selected = *r
+		}
+		host = s.Host
+		if host != "" {
+			return false, nil
+		}
+		host = uuid.New().URN()
+		s.Host = host
+		return true, nil
+	})
+	return
 }

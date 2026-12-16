@@ -301,6 +301,7 @@ type ResponseInputItem struct {
 	Status  string                  `json:"status,omitempty"`
 
 	// function_call and function_call_output
+	Namespace string `json:"namespace,omitempty"`
 	CallID    string `json:"call_id,omitempty"`
 	Name      string `json:"name,omitempty"`
 	Arguments string `json:"arguments,omitempty"`

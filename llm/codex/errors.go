@@ -16,9 +16,13 @@ import (
 // allowance is spent, or the plan carries no Codex access at all. An
 // ordinary rate limit is not among them and is retried as usual.
 var terminalCodes = map[string]bool{
-	"usage_limit_reached": true,
-	"usage_not_included":  true,
-	"insufficient_quota":  true,
+	"subscription_sharing_user_not_eligible":      true,
+	"subscription_sharing_usage_limit_exceeded":   true,
+	"subscription_sharing_unsupported_capability": true,
+	"subscription_sharing_route_not_supported":    true,
+	"usage_limit_reached":                         true,
+	"usage_not_included":                          true,
+	"insufficient_quota":                          true,
 }
 
 // UsageError is the backend refusing to serve the account on its plan.
@@ -34,6 +38,10 @@ type UsageError struct {
 func (e *UsageError) Error() string {
 	var b strings.Builder
 	switch e.Code {
+	case "subscription_sharing_user_not_eligible":
+		return "codex: ChatGPT plan use is unavailable for this account or workspace"
+	case "subscription_sharing_usage_limit_exceeded":
+		return "codex: ChatGPT usage limit reached. Check ChatGPT Settings → Usage before retrying"
 	case "usage_limit_reached":
 		b.WriteString("codex: the ChatGPT usage limit is reached")
 		if e.Plan != "" {

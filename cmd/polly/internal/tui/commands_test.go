@@ -129,6 +129,11 @@ func (u *testManagedCommandUI) OpenSetupForm() {
 		u.onOpenSetupForm()
 	}
 }
+func (*testManagedCommandUI) StartLogin(appconfig.LoginFlow, string, string, bool) {}
+func (*testManagedCommandUI) StartSessionBackgroundWork(string, func(context.Context) ([]string, error)) error {
+	return nil
+}
+
 func (*testManagedCommandUI) OpenSessionsPicker()                 {}
 func (*testManagedCommandUI) OpenLogin(string, bool)              {}
 func (*testManagedCommandUI) RequestNewTabLocked()                {}
@@ -717,7 +722,7 @@ func TestDispatchIsCaseInsensitive(t *testing.T) {
 	if err != nil || !handled || quit {
 		t.Fatalf("dispatch(/HELP) handled=%v quit=%v err=%v", handled, quit, err)
 	}
-	if len(replies) == 0 || !strings.HasPrefix(replies[0], "  /add-dir") {
+	if len(replies) == 0 || !strings.HasPrefix(replies[0], "  /account") {
 		t.Fatalf("dispatch(/HELP) replies = %v", replies)
 	}
 }

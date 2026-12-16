@@ -3,9 +3,7 @@ package codex
 import (
 	"context"
 	"fmt"
-	"log/slog"
 	"net/http"
-	"net/url"
 	"slices"
 	"strings"
 
@@ -14,24 +12,14 @@ import (
 	"github.com/alexschlessinger/pollytool/llm/internal/httpx"
 )
 
-// ProtocolVersion is the Codex CLI protocol release this package follows.
-// The catalog request states it, since the backend lists a model only to
-// clients at or above the version that first carried it.
-// The GPT-6.2 Astra and Sol catalog entries require at least 0.166.0.
-const ProtocolVersion = "0.166.0"
-
-// ListModels reads the models the account's plan serves, or one model's
-// record when t.Model names it. The read needs the sign-in; without one
-// there is no catalog. When the backend cannot be read, the models this
-// package knows come back as a partial catalog together with the error,
-// so a model can still be named while the read is retried later.
+// ListModels fetches the selected registration's authorized model catalog.
 func ListModels(ctx context.Context, client *http.Client, t contract.ModelTarget, login contract.Login) (contract.ModelCatalog, error) {
 	if login == nil {
 		return contract.ModelCatalog{}, contract.ErrModelMetadataUnknown
 	}
-	cred, err := login.Credential(ctx)
+	_, err := login.Credential(ctx)
 	if err != nil {
-		return contract.ModelCatalog{}, fmt.Errorf("%w: %v", contract.ErrModelMetadataUnknown, err)
+		return contract.ModelCatalog{}, fmt.Errorf("%w: %w", contract.ErrModelMetadataUnknown, err)
 	}
 	base := strings.TrimRight(t.BaseURL, "/")
 	if base == "" {
@@ -40,8 +28,10 @@ func ListModels(ctx context.Context, client *http.Client, t contract.ModelTarget
 	if client == nil {
 		client = httpx.DefaultClient()
 	}
-	uri := base + "/models?client_version=" + url.QueryEscape(ProtocolVersion)
-	headers := func(r *http.Request) { setHeaders(r.Header, cred, "", "application/json") }
+	call := &callState{}
+	provider := NewProvider(login, base, WithHTTPClient(client))
+	client = provider.signing("application/json", call)
+	uri := provider.baseURL + "/models"
 	// A listing shows what the backend lists; a model it hides can still be
 	// named.
 	decode := decodeModel
@@ -49,26 +39,23 @@ func ListModels(ctx context.Context, client *http.Client, t contract.ModelTarget
 		decode = decodeListedModel
 	}
 	var listing catalog.Listing
-	raw, err := catalog.FetchJSON(ctx, client, http.MethodGet, uri, nil, headers)
+	raw, err := catalog.FetchJSON(ctx, client, http.MethodGet, uri, nil, nil)
 	if err == nil {
 		err = listing.AddPage(raw, "models", t.Model, decode)
 	}
 	if err != nil {
-		slog.Debug("codex_catalog_unavailable", "error", err)
-		fallback := knownCatalog(t.Model)
-		if len(fallback.Models) == 0 {
-			return fallback, contract.ErrModelMetadataUnknown
+		if e := call.refreshError(); e != nil {
+			return contract.ModelCatalog{}, e
 		}
-		fallback.Partial = true
-		return fallback, err
+		return contract.ModelCatalog{}, err
 	}
-	return listing.Catalog(t.Model, nil)
+	return listing.InProviderOrder(t.Model, nil)
 }
 
 // decodeListedModel is decodeModel for a listing: a record the backend
 // hides decodes to nothing.
 func decodeListedModel(r map[string]any) contract.ModelInfo {
-	if v := catalog.Str(r["visibility"]); v != "" && v != "list" {
+	if v := catalog.Str(r["visibility"]); v != "list" {
 		return contract.ModelInfo{}
 	}
 	return decodeModel(r)
@@ -80,10 +67,8 @@ func decodeListedModel(r map[string]any) contract.ModelInfo {
 // and, for a model on its way out, when it retires and what replaces it.
 func decodeModel(r map[string]any) contract.ModelInfo {
 	info := catalog.BaseModel(r)
-	if info.ID == "" {
-		info.ID = catalog.Str(r["slug"])
-	}
-	if info.Name == "" {
+	info.ID = catalog.Str(r["slug"])
+	if catalog.Str(r["display_name"]) != "" {
 		info.Name = catalog.Str(r["display_name"])
 	}
 	info.Chat, info.Tools, info.Reasoning = catalog.Truth(true), catalog.Truth(true), catalog.Truth(true)
@@ -170,41 +155,4 @@ func reasoningLevels(v any) []string {
 		}
 	}
 	return out
-}
-
-// knownModel is a model the backend listed when this package was written
-// (2026-09-25); every one takes text and images in a 272k window.
-type knownModel struct {
-	id, name string
-}
-
-// knownModels stand in when the backend's catalog cannot be read.
-var knownModels = []knownModel{
-	{id: "gpt-6-astra", name: "GPT-6-Astra"},
-	{id: "gpt-6-sol", name: "GPT-6-Sol"},
-	{id: "gpt-6-luna", name: "GPT-6-Luna"},
-	{id: "gpt-5.6-sol", name: "GPT-5.6-Sol"},
-	{id: "gpt-5.6-terra", name: "GPT-5.6-Terra"},
-	{id: "gpt-5.6-luna", name: "GPT-5.6-Luna"},
-	{id: "gpt-5.5", name: "GPT-5.5"},
-}
-
-// knownContextTokens is the window every known model advertised.
-const knownContextTokens = 272000
-
-// knownCatalog lists the known models, or the one named.
-func knownCatalog(model string) contract.ModelCatalog {
-	var cat contract.ModelCatalog
-	for _, m := range knownModels {
-		if model != "" && m.id != model {
-			continue
-		}
-		context := knownContextTokens
-		cat.Models = append(cat.Models, contract.ModelInfo{ID: m.id, Name: m.name, ModelCapabilities: contract.ModelCapabilities{
-			Chat: catalog.Truth(true), Tools: catalog.Truth(true), Reasoning: catalog.Truth(true),
-			InputModalities: []string{"image", "text"}, OutputModalities: []string{"text"},
-			ContextTokens: &context,
-		}})
-	}
-	return cat
 }

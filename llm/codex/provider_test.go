@@ -85,7 +85,7 @@ func newFakeBackend(t *testing.T) *fakeBackend {
 	t.Helper()
 	b := &fakeBackend{}
 	b.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/backend-api/codex/responses" || r.Method != http.MethodPost {
+		if r.URL.Path != "/v1/responses" || r.Method != http.MethodPost {
 			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
 			http.Error(w, "not found", 404)
 			return
@@ -107,7 +107,7 @@ func newFakeBackend(t *testing.T) *fakeBackend {
 	return b
 }
 
-func (b *fakeBackend) baseURL() string { return b.URL + "/backend-api/codex" }
+func (b *fakeBackend) baseURL() string { return b.URL + "/v1" }
 
 func (b *fakeBackend) call(i int) backendCall {
 	b.mu.Lock()
@@ -198,7 +198,11 @@ func TestRequestGoldenBodyAndHeaders(t *testing.T) {
 	if reasoning, _ := body["reasoning"].(map[string]any); reasoning["effort"] != "high" || reasoning["summary"] != "auto" {
 		t.Errorf("reasoning = %v", body["reasoning"])
 	}
-	sent, _ := body["tools"].([]any)
+	group, _ := body["tools"].([]any)
+	if len(group) != 1 || group[0].(map[string]any)["type"] != "namespace" || group[0].(map[string]any)["name"] != "polly" {
+		t.Fatalf("namespace = %v", group)
+	}
+	sent, _ := group[0].(map[string]any)["tools"].([]any)
 	if len(sent) != 2 || sent[0].(map[string]any)["name"] != "echo" || sent[1].(map[string]any)["name"] != "report" {
 		t.Errorf("tools = %v", body["tools"])
 	}
@@ -211,7 +215,7 @@ func TestRequestGoldenBodyAndHeaders(t *testing.T) {
 		t.Errorf("report parameters = %v", params)
 	}
 	h := call.header
-	if h.Get("Authorization") != "Bearer tok-1" || h.Get("chatgpt-account-id") != "acct_1" || h.Get("originator") != "polly" || h.Get("session-id") != "sess-1" || h.Get("Accept") != "text/event-stream" || h.Get("x-codex-routing-hint") != "model=gpt-5.5" {
+	if h.Get("Authorization") != "Bearer tok-1" || h.Get("chatgpt-account-id") != "" || h.Get("originator") != "" || h.Get("session-id") != "" || h.Get("Accept") != "text/event-stream" || h.Get("x-codex-routing-hint") != "" {
 		t.Errorf("headers = %v", h)
 	}
 	if _, present := body["service_tier"]; present {
@@ -481,7 +485,7 @@ func TestReasoningReplaysOnlyThroughThisProvider(t *testing.T) {
 	if err != nil || first.Content != "answer" {
 		t.Fatalf("reply = %+v, err = %v", first, err)
 	}
-	if first.Metadata[openai.ResponsesReasoningModelKey] != "codex/gpt-5.5" {
+	if first.Metadata[openai.ResponsesReasoningModelKey] != "codex/acct_1/gpt-5.5" {
 		t.Fatalf("reasoning scope = %v", first.Metadata[openai.ResponsesReasoningModelKey])
 	}
 	raw, _ := json.Marshal(first)
@@ -645,7 +649,7 @@ func TestParseUsageAndTimestamps(t *testing.T) {
 	}
 }
 
-func TestFastModeRidesInTheBodyAndTheRoutingHint(t *testing.T) {
+func TestFastModeRidesOnlyInTheBody(t *testing.T) {
 	backend := newFakeBackend(t)
 	p := newTestProvider(t, backend, newFakeLogin())
 	req := &contract.CompletionRequest{Model: "gpt-5.5", Fast: true, Capabilities: &contract.ModelCapabilities{}, Messages: messages.User("hi")}
@@ -653,7 +657,7 @@ func TestFastModeRidesInTheBodyAndTheRoutingHint(t *testing.T) {
 		t.Fatal(err)
 	}
 	call := backend.call(0)
-	if call.body["service_tier"] != "priority" || call.header.Get("x-codex-routing-hint") != "model=gpt-5.5;tier=priority" {
+	if call.body["service_tier"] != "priority" || call.header.Get("x-codex-routing-hint") != "" {
 		t.Fatalf("service_tier = %v, routing hint = %q", call.body["service_tier"], call.header.Get("x-codex-routing-hint"))
 	}
 }

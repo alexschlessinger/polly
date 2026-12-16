@@ -49,6 +49,8 @@ type ManagedCommandUI interface {
 	OpenSetupForm()
 	OpenSessionsPicker()
 	OpenLogin(provider string, device bool)
+	StartLogin(flow appconfig.LoginFlow, provider, id string, enable bool)
+	StartSessionBackgroundWork(label string, run func(context.Context) ([]string, error)) error
 	RequestNewTabLocked()
 	RequestCloseTabLocked()
 	RequestSpawnLocked(req subagent.Request)

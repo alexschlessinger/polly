@@ -2,7 +2,6 @@ package llm
 
 import (
 	"context"
-	"fmt"
 	"net/http"
 	"os"
 	"strings"
@@ -136,10 +135,9 @@ type providerSpec struct {
 	// signIn marks a provider served on a signed-in account rather than
 	// an API key; login is that sign-in, nil until the router is given
 	// one, and requests are refused until then.
-	signIn         bool
-	login          Login
-	loginLabel     string
-	openLoginStore func(path string) LoginStore
+	signIn     bool
+	login      Login
+	loginLabel string
 }
 
 // signedIn reports whether the provider can be asked for a completion as
@@ -274,14 +272,15 @@ func LoginProviderLabel(provider string) string {
 	return name
 }
 
-// OpenLoginStore opens the persistent sign-in store for provider at path.
-func OpenLoginStore(provider, path string) (LoginStore, error) {
-	name := normalizeProvider(provider)
-	spec := providerFor(name)
-	if !spec.signIn || spec.openLoginStore == nil {
-		return nil, fmt.Errorf("provider %q does not support interactive sign-in", provider)
-	}
-	return spec.openLoginStore(path), nil
+const chatGPTProvider = "codex"
+
+// AccountConfig identifies the authorizing application and its private local directory.
+type AccountConfig = codex.AccountConfig
+type Accounts = codex.Accounts
+
+// OpenAccounts opens this application's ChatGPT registrations on this machine.
+func OpenAccounts(config AccountConfig) (*Accounts, error) {
+	return codex.OpenAccounts(config)
 }
 
 // ProviderRequiresLogin reports whether model's provider is served on a
@@ -411,25 +410,6 @@ func splitHuggingFaceModel(model string) (string, string) {
 // selected from their wire byte count.
 func responsesReasoningTokens(bytes int) int {
 	return estimatedJSONBytesTokens(bytes)
-}
-
-// codexLoginStore adapts *codex.Store to the provider-agnostic LoginStore contract.
-type codexLoginStore struct{ *codex.Store }
-
-func (s codexLoginStore) StartBrowserLogin() (BrowserLogin, error) {
-	l, err := s.Store.StartLogin()
-	if err != nil {
-		return nil, err
-	}
-	return l, nil
-}
-
-func (s codexLoginStore) StartDeviceLogin(ctx context.Context) (DeviceLogin, error) {
-	d, err := s.Store.StartDeviceLogin(ctx)
-	if err != nil {
-		return nil, err
-	}
-	return d, nil
 }
 
 // defaultProviders builds the provider lookup table from defaultProviderEntries.
@@ -612,34 +592,33 @@ func defaultProviderEntries(deps providerDeps) []providerEntry {
 				},
 			},
 		},
-		// codex serves OpenAI's Codex backend on a signed-in ChatGPT
-		// account: no API key, a sign-in instead, and only its own
-		// endpoint. Its catalog is read on the sign-in too.
+		// The codex prefix uses the signed-in account for both public
+		// endpoints, independent of OpenAI API keys and compatible hosts.
 		{
-			name: "codex",
+			name: chatGPTProvider,
 			spec: providerSpec{
 				metadata: func(ctx context.Context, client *http.Client, t ModelTarget) (ModelCatalog, error) {
-					return codex.ListModels(ctx, client, t, deps.logins["codex"])
+					return codex.ListModels(ctx, client, t, deps.logins[chatGPTProvider])
 				},
 				new: func(_, baseURL string) (LLM, error) {
-					return codex.NewProvider(deps.logins["codex"], baseURL, codex.WithHTTPClient(httpClient)), nil
+					return codex.NewProvider(deps.logins[chatGPTProvider], baseURL, codex.WithHTTPClient(httpClient)), nil
 				},
 				defaultBaseURL: codex.DefaultBaseURL,
 				nativeEndpoint: true,
 				inputWindow:    true,
 				keyless:        alwaysKeyless,
 				keylessCatalog: true,
-				catalogVersion: "service-tiers-v2",
+				catalogVersion: "chatgpt-v1",
 				supportsTier: func(_ string, tier string, caps ModelCapabilities) bool {
 					return codex.SupportsServiceTier(tier, caps)
 				},
 				adaptSampling: func(req *CompletionRequest, _ ModelTarget) []RequestAdaptation {
 					return codex.AdaptSampling(req)
 				},
-				signIn:              true,
-				login:               deps.logins["codex"],
-				loginLabel:          "ChatGPT",
-				openLoginStore:      func(path string) LoginStore { return codexLoginStore{codex.NewStore(path)} },
+				signIn:     true,
+				login:      deps.logins[chatGPTProvider],
+				loginLabel: "ChatGPT",
+
 				reasoningReplayKeys: []string{openai.ResponsesReasoningItemsKey},
 				reasoningTokens: func(msg messages.ChatMessage, target ModelTarget) int {
 					return responsesReasoningTokens(codex.ReplayReasoningBytes(msg, target.Model))

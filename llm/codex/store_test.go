@@ -1,310 +1,250 @@
 package codex
 
 import (
+	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
-	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
 	"github.com/alexschlessinger/pollytool/llm/internal/contract"
 )
 
-func newTestStore(t *testing.T, issuer *fakeIssuer, opts ...StoreOption) *Store {
-	t.Helper()
-	path := filepath.Join(t.TempDir(), "auth.json")
-	return NewStore(path, append([]StoreOption{withIssuer(issuer.URL), withStoreHTTPClient(issuer.Client())}, opts...)...)
+func TestAccountStorageIsolationAndSignOut(t *testing.T) {
+	f := newFakeIssuer(t)
+	dir := t.TempDir()
+	old := filepath.Join(dir, "auth.json")
+	if err := os.WriteFile(old, []byte("older credentials"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	a := f.accounts(t, dir, "App One")
+	b := f.accounts(t, dir, "App Two")
+	first := f.register(t, a, "personal")
+	second := f.register(t, a, "work")
+	third := f.register(t, b, "other")
+	if first.Email != second.Email || first.ID == second.ID || !first.Default || second.Default {
+		t.Fatal("registrations merged")
+	}
+	if err := a.SetDefault(t.Context(), second.ID); err != nil {
+		t.Fatal(err)
+	}
+	restored := f.accounts(t, dir, "App One")
+	list, err := restored.List()
+	if err != nil || len(list) != 2 || !list[1].Default || list[0].Default {
+		t.Fatalf("default %v %v", list, err)
+	}
+	info, err := os.Stat(a.path)
+	if err != nil || runtime.GOOS != "windows" && info.Mode().Perm() != 0600 {
+		t.Fatal("credentials not private", err)
+	}
+	if _, err := b.Login(first.ID).Credential(t.Context()); !errors.Is(err, contract.ErrNotSignedIn) {
+		t.Fatal("app used another app's login")
+	}
+	if err := restored.SignOut(t.Context(), first.ID); err != nil {
+		t.Fatal(err)
+	}
+	if f.revocations.Load() != 1 {
+		t.Fatal("missing revocation")
+	}
+	if _, err := a.Login(first.ID).Credential(t.Context()); !errors.Is(err, contract.ErrNotSignedIn) {
+		t.Fatal("signed out account still usable")
+	}
+	if _, err := a.Login(second.ID).Credential(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.Login(third.ID).Credential(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	l, q := f.start(t, a, first.ID, false)
+	if q.Get("client_id") != "personal" || q.Has("id_token_hint") {
+		t.Fatal("registration lost or hint retained")
+	}
+	l.Close()
+	if raw, err := os.ReadFile(old); err != nil || string(raw) != "older credentials" {
+		t.Fatal("legacy file changed")
+	}
+	f.revokeFail.Store(true)
+	if err := a.SignOut(t.Context(), second.ID); err == nil || !strings.Contains(err.Error(), "not confirmed") || f.revocations.Load() != 4 {
+		t.Fatal("missing revocation warning", err)
+	}
+	if _, ok := a.Login(second.ID).Account(); ok {
+		t.Fatal("local tokens retained")
+	}
 }
 
-// sameAccount compares accounts by instant, not by time.Time internals.
-func sameAccount(a, b contract.Account) bool {
-	return a.ID == b.ID && a.Email == b.Email && a.Plan == b.Plan && a.ExpiresAt.Equal(b.ExpiresAt)
-}
-
-// storeFileOnDisk decodes the store file as written.
-func storeFileOnDisk(t *testing.T, path string) storeFile {
-	t.Helper()
-	raw, err := os.ReadFile(path)
+func TestAccountRefreshAndTerminalRefusal(t *testing.T) {
+	f := newFakeIssuer(t)
+	a := f.accounts(t, t.TempDir(), "App")
+	acct := f.register(t, a, "issued")
+	l := a.Login(acct.ID)
+	err := a.update(t.Context(), func(s *storeFile) (bool, error) {
+		s.find(acct.ID).ExpiresAt = time.Now().Add(time.Minute)
+		return true, nil
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	var file storeFile
-	if err := json.Unmarshal(raw, &file); err != nil {
-		t.Fatalf("store file %s: %v", raw, err)
+	f.mu.Lock()
+	f.refreshError = "temporarily_unavailable"
+	f.mu.Unlock()
+	if c, err := l.Credential(t.Context()); err != nil || c.AccessToken != "opaque-issued" {
+		t.Fatal("lost still-valid grant", err)
 	}
-	return file
-}
-
-func TestStoreSavesTheSignInPrivately(t *testing.T) {
-	issuer := newFakeIssuer(t)
-	s := newTestStore(t, issuer)
-	ctx := context.Background()
-	if _, ok := s.Account(); ok {
-		t.Fatal("account reported before any sign-in")
+	f.mu.Lock()
+	f.refreshError = ""
+	f.mu.Unlock()
+	if c, err := l.Credential(t.Context()); err != nil || c.AccessToken != "renewed-issued" {
+		t.Fatal("did not renew", err)
 	}
-	if _, err := s.Credential(ctx); !errors.Is(err, contract.ErrNotSignedIn) {
-		t.Fatalf("credential before sign-in: %v", err)
+	if s, err := a.read(); err != nil || s.find(acct.ID).RefreshToken != "replacement-issued" {
+		t.Fatal("did not retain replacement", err)
 	}
-	tokens := issuer.tokens()
-	acct, err := s.Save(tokens)
-	if err != nil {
+	other := f.register(t, a, "blocked")
+	f.mu.Lock()
+	f.refreshError = "invalid_grant"
+	f.mu.Unlock()
+	if _, err := a.Login(other.ID).Refresh(t.Context(), "opaque-blocked"); !errors.Is(err, contract.ErrNotSignedIn) || strings.Contains(err.Error(), "secret") {
 		t.Fatal(err)
 	}
-	if acct.ID != "acct_1" || acct.Email != "user@example.com" || acct.Plan != "plus" || acct.ExpiresAt.IsZero() {
-		t.Fatalf("account = %+v", acct)
+	if _, ok := a.Login(other.ID).Account(); ok {
+		t.Fatal("revoked account still active")
 	}
-	info, err := os.Stat(s.Path())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
-		t.Fatalf("store mode = %o, want 0600", info.Mode().Perm())
-	}
-	file := storeFileOnDisk(t, s.Path())
-	if file.Version != 1 || file.Codex == nil || file.Codex.AccessToken != tokens.AccessToken || file.Codex.RefreshToken != "refresh-1" || file.Codex.AccountID != "acct_1" {
-		t.Fatalf("store file = %+v", file)
-	}
-	cred, err := s.Credential(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if cred.AccessToken != tokens.AccessToken || cred.AccountID != "acct_1" || !cred.ExpiresAt.Equal(acct.ExpiresAt) {
-		t.Fatalf("credential = %+v", cred)
-	}
-	if issuer.tokenCalls() != 0 {
-		t.Fatalf("a fresh token was refreshed: %d authority calls", issuer.tokenCalls())
-	}
-	if got, ok := s.Account(); !ok || !sameAccount(got, acct) {
-		t.Fatalf("account = %+v (%v), want %+v", got, ok, acct)
+	if _, ok := l.Account(); !ok {
+		t.Fatal("other account disabled")
 	}
 }
 
-func TestStoreRefreshesATokenNearExpiry(t *testing.T) {
-	issuer := newFakeIssuer(t)
-	issuer.lifetime = 2 * time.Minute
-	s := newTestStore(t, issuer)
-	first := issuer.tokens()
-	if _, err := s.Save(first); err != nil {
-		t.Fatal(err)
-	}
-	issuer.lifetime = time.Hour
-	cred, err := s.Credential(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if cred.AccessToken == first.AccessToken || issuer.tokenCalls() != 1 || issuer.lastForm().Get("refresh_token") != "refresh-1" {
-		t.Fatalf("credential = %+v after %d calls, form %v", cred, issuer.tokenCalls(), issuer.lastForm())
-	}
-	if file := storeFileOnDisk(t, s.Path()); file.Codex.RefreshToken != "refresh-2" || file.Codex.AccessToken != cred.AccessToken {
-		t.Fatalf("rotation not persisted: %+v", file.Codex)
-	}
-	if again, err := s.Credential(context.Background()); err != nil || again.AccessToken != cred.AccessToken || issuer.tokenCalls() != 1 {
-		t.Fatalf("second credential = %+v (%v) after %d calls", again, err, issuer.tokenCalls())
-	}
-}
-
-func TestStoreDefersATransientRefreshFailure(t *testing.T) {
-	issuer := newFakeIssuer(t)
-	issuer.lifetime = 2 * time.Minute
-	now := time.Now()
-	s := newTestStore(t, issuer, withClock(func() time.Time { return now }))
-	tokens := issuer.tokens()
-	if _, err := s.Save(tokens); err != nil {
-		t.Fatal(err)
-	}
-	issuer.respond = func(url.Values) (int, string, bool) { return 503, `{"error":"server_error"}`, true }
-	cred, err := s.Credential(context.Background())
-	if err != nil || cred.AccessToken != tokens.AccessToken {
-		t.Fatalf("credential = %+v, err = %v; want the still-valid token", cred, err)
-	}
-	now = now.Add(3 * time.Minute)
-	if _, err := s.Credential(context.Background()); err == nil || errors.Is(err, contract.ErrNotSignedIn) {
-		t.Fatalf("expired token with a failing authority: %v", err)
-	}
-}
-
-func TestStoreNoticesAnotherProcessRotatingTheSignIn(t *testing.T) {
-	issuer := newFakeIssuer(t)
-	s1 := newTestStore(t, issuer)
-	s2 := NewStore(s1.Path(), withIssuer(issuer.URL), withStoreHTTPClient(issuer.Client()))
-	ctx := context.Background()
-	first := issuer.tokens()
-	if _, err := s1.Save(first); err != nil {
-		t.Fatal(err)
-	}
-	if cred, err := s1.Credential(ctx); err != nil || cred.AccessToken != first.AccessToken {
-		t.Fatalf("credential = %+v, %v", cred, err)
-	}
-	// The second process signs in again with a longer email, so the file
-	// changes size as well as mtime.
-	issuer.email = "someone.with.a.longer.address@example.com"
-	second := issuer.tokens()
-	if _, err := s2.Save(second); err != nil {
-		t.Fatal(err)
-	}
-	if cred, err := s1.Credential(ctx); err != nil || cred.AccessToken != second.AccessToken {
-		t.Fatalf("s1 did not see the new sign-in: %+v, %v", cred, err)
-	}
-	if acct, ok := s1.Account(); !ok || acct.Email != issuer.email {
-		t.Fatalf("account = %+v (%v)", acct, ok)
-	}
-	// A refresh of a token that was already replaced returns the
-	// replacement without contacting the authority.
-	if cred, err := s1.Refresh(ctx, first.AccessToken); err != nil || cred.AccessToken != second.AccessToken || issuer.tokenCalls() != 0 {
-		t.Fatalf("refresh of a replaced token: %+v, %v, %d calls", cred, err, issuer.tokenCalls())
-	}
-	// A refresh of the current token rotates it for both stores.
-	rotated, err := s1.Refresh(ctx, second.AccessToken)
-	if err != nil || rotated.AccessToken == second.AccessToken || issuer.tokenCalls() != 1 {
-		t.Fatalf("refresh: %+v, %v, %d calls", rotated, err, issuer.tokenCalls())
-	}
-	if cred, err := s2.Credential(ctx); err != nil || cred.AccessToken != rotated.AccessToken {
-		t.Fatalf("s2 did not see the rotation: %+v, %v", cred, err)
-	}
-}
-
-func TestStoreClearsARevokedSignIn(t *testing.T) {
-	issuer := newFakeIssuer(t)
-	s := newTestStore(t, issuer)
-	tokens := issuer.tokens()
-	if _, err := s.Save(tokens); err != nil {
-		t.Fatal(err)
-	}
-	issuer.respond = func(url.Values) (int, string, bool) { return 400, `{"error":"invalid_grant"}`, true }
-	_, err := s.Refresh(context.Background(), tokens.AccessToken)
-	if !errors.Is(err, contract.ErrNotSignedIn) || !strings.Contains(err.Error(), "sign in again") {
-		t.Fatalf("err = %v", err)
-	}
-	if _, err := os.Stat(s.Path()); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("revoked sign-in still on disk: %v", err)
-	}
-	if _, ok := s.Account(); ok {
-		t.Fatal("account after revocation")
-	}
-	if _, err := s.Credential(context.Background()); !errors.Is(err, contract.ErrNotSignedIn) {
-		t.Fatalf("credential after revocation: %v", err)
-	}
-}
-
-func TestStoreRefreshesOnceForConcurrentCallers(t *testing.T) {
-	issuer := newFakeIssuer(t)
-	issuer.lifetime = time.Minute
-	s := newTestStore(t, issuer)
-	if _, err := s.Save(issuer.tokens()); err != nil {
-		t.Fatal(err)
-	}
-	issuer.lifetime = time.Hour
-	var wg sync.WaitGroup
-	tokens := make([]string, 10)
-	for i := range tokens {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			cred, err := s.Credential(context.Background())
-			if err != nil {
-				t.Error(err)
-				return
-			}
-			tokens[i] = cred.AccessToken
-		}()
-	}
-	wg.Wait()
-	for _, token := range tokens[1:] {
-		if token != tokens[0] {
-			t.Fatalf("callers got different tokens: %q vs %q", token, tokens[0])
-		}
-	}
-	if issuer.tokenCalls() != 1 {
-		t.Fatalf("authority called %d times, want once", issuer.tokenCalls())
-	}
-}
-
-func TestStoreClearRemovesTheSignIn(t *testing.T) {
-	issuer := newFakeIssuer(t)
-	s := newTestStore(t, issuer)
-	if err := s.Clear(); err != nil {
-		t.Fatalf("clearing an empty store: %v", err)
-	}
-	if _, err := s.Save(issuer.tokens()); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.Clear(); err != nil {
-		t.Fatal(err)
-	}
-	if _, ok := s.Account(); ok {
-		t.Fatal("account after clear")
-	}
-	if _, err := os.Stat(s.Path()); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("file after clear: %v", err)
-	}
-}
-
-func TestStoreReportsAnUnreadableFile(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "auth.json")
-	for _, tc := range []struct{ body, want string }{
-		{"{not json", "not a sign-in store"},
-		{`{"version":2,"codex":{"access_token":"x"}}`, "store version 2"},
-	} {
-		if err := os.WriteFile(path, []byte(tc.body), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		s := NewStore(path)
-		_, err := s.Credential(context.Background())
-		if err == nil || !strings.Contains(err.Error(), tc.want) || !strings.Contains(err.Error(), path) {
-			t.Fatalf("%s: err = %v", tc.body, err)
-		}
-		if _, ok := s.Account(); ok {
-			t.Fatalf("%s: account reported", tc.body)
-		}
-	}
-	if err := os.WriteFile(path, []byte(`{"version":1}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := NewStore(path).Credential(context.Background()); !errors.Is(err, contract.ErrNotSignedIn) {
-		t.Fatalf("empty store: %v", err)
-	}
-}
-
-func TestStoreRefreshWaitsForTheFileLock(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("no advisory locks on windows")
-	}
-	issuer := newFakeIssuer(t)
-	s := newTestStore(t, issuer)
-	tokens := issuer.tokens()
-	if _, err := s.Save(tokens); err != nil {
-		t.Fatal(err)
-	}
-	unlock, err := lockFile(context.Background(), s.Path()+".lock")
-	if err != nil {
-		t.Fatal(err)
-	}
-	done := make(chan error, 1)
-	go func() {
-		_, err := s.Refresh(context.Background(), tokens.AccessToken)
-		done <- err
-	}()
-	select {
-	case err := <-done:
-		t.Fatalf("refresh ran under a held lock: %v", err)
-	case <-time.After(100 * time.Millisecond):
-	}
-	unlock()
-	select {
-	case err := <-done:
+func TestAccountRefreshAcrossProcesses(t *testing.T) {
+	if path := os.Getenv("POLLY_FAKE_ISSUER_DIR"); path != "" {
+		a, err := OpenAccounts(AccountConfig{AppName: "App", DataDir: path})
 		if err != nil {
 			t.Fatal(err)
 		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("refresh never acquired the lock")
+		a.issuer = os.Getenv("POLLY_FAKE_AUTH_URL")
+		if !strings.HasPrefix(a.issuer, "http://127.0.0.1:") {
+			t.Fatal("expected loopback")
+		}
+		cred, err := a.Login(os.Getenv("POLLY_FAKE_ACCOUNT")).Refresh(context.Background(), "opaque-issued")
+		if err != nil || cred.AccessToken != "renewed-issued" {
+			t.Fatal("missing renewed credential", err)
+		}
+		return
 	}
-	if issuer.tokenCalls() != 1 {
-		t.Fatalf("authority calls = %d", issuer.tokenCalls())
+	f := newFakeIssuer(t)
+	dir := t.TempDir()
+	a := f.accounts(t, dir, "App")
+	acct := f.register(t, a, "issued")
+	unlock, err := lockFile(t.Context(), a.path+".lock")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Millisecond)
+	defer cancel()
+	_, err = a.Login(acct.ID).Refresh(ctx, "opaque-issued")
+	unlock()
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("lock did not respect cancellation %v", err)
+	}
+	errc := make(chan error, 8)
+	for range 4 {
+		go func() {
+			cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestAccountRefreshAcrossProcesses$")
+			cmd.Env = append(os.Environ(), "POLLY_FAKE_ISSUER_DIR="+dir, "POLLY_FAKE_AUTH_URL="+f.URL, "POLLY_FAKE_ACCOUNT="+acct.ID)
+			cmd.Stdout = os.Stdout
+			cmd.Stderr = os.Stderr
+			errc <- cmd.Run()
+		}()
+		go func() { _, err := a.Login(acct.ID).Refresh(t.Context(), "opaque-issued"); errc <- err }()
+	}
+	for range 8 {
+		if err := <-errc; err != nil {
+			t.Error(err)
+		}
+	}
+	if f.rotations.Load() != 1 {
+		t.Fatalf("rotated %d times", f.rotations.Load())
+	}
+}
+
+func TestInvalidAccountFileIsNeverReplaced(t *testing.T) {
+	f := newFakeIssuer(t)
+	a := f.accounts(t, t.TempDir(), "App")
+	if err := os.WriteFile(a.path, []byte("secret"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.StartLogin(t.Context(), "", false); err == nil || strings.Contains(err.Error(), "secret") {
+		t.Fatal("invalid file accepted", err)
+	}
+	if raw, _ := os.ReadFile(a.path); string(raw) != "secret" {
+		t.Fatal("damaged file overwritten")
+	}
+}
+
+type fakeKeyring struct {
+	data []byte
+	fail bool
+}
+
+func (k *fakeKeyring) load(string) ([]byte, error) { return k.data, nil }
+func (k *fakeKeyring) replace(_ string, v []byte) error {
+	if k.fail {
+		return errors.New("keyring unavailable")
+	}
+	k.data = v
+	return nil
+}
+
+func TestIndependentHostsAndVolatileRemoteRestart(t *testing.T) {
+	f := newFakeIssuer(t)
+	local := f.accounts(t, t.TempDir(), "App")
+	dir := t.TempDir()
+	remote := f.accounts(t, dir, "App")
+	ring := &fakeKeyring{}
+	remote.volatile = ring
+	laptop := f.register(t, local, "laptop")
+	server := f.register(t, remote, "server")
+	before, _ := remote.read()
+	other, _ := local.read()
+	if before.Host == other.Host {
+		t.Fatal("shared host ID")
+	}
+	disk, err := os.ReadFile(remote.path)
+	if err != nil || len(ring.data) == 0 {
+		t.Fatal(err)
+	}
+	for _, v := range []string{"access_token", "id_token", "refresh_token", "opaque-server", "refresh-server"} {
+		if bytes.Contains(disk, []byte(v)) || bytes.Contains(ring.data, []byte(v)) {
+			t.Fatal("exposed token data")
+		}
+	}
+	restart := f.accounts(t, dir, "App")
+	restart.volatile = ring
+	cred, err := restart.Login(server.ID).Refresh(t.Context(), "opaque-server")
+	if err != nil || cred.AccessToken != "renewed-server" {
+		t.Fatal("remote session did not survive restart", err)
+	}
+	if c, err := local.Login(laptop.ID).Refresh(t.Context(), "opaque-laptop"); err != nil || c.AccessToken != "renewed-laptop" {
+		t.Fatal("laptop lost access", err)
+	}
+	if c, err := remote.Login(server.ID).Credential(t.Context()); err != nil || c.AccessToken != cred.AccessToken {
+		t.Fatal("remote lost access", err)
+	}
+	ring.data[0] ^= 1
+	if _, err := restart.List(); err == nil {
+		t.Fatal("accepted damaged ciphertext")
+	}
+	ring.data = nil
+	if _, ok := remote.Login(server.ID).Account(); ok {
+		t.Fatal("lost keyring fell back to disk")
+	}
+	ring.fail = true
+	l, q := f.start(t, remote, server.ID, false)
+	if _, err := finishLogin(t, l, q, ""); err == nil {
+		t.Fatal("silently saved to disk")
 	}
 }

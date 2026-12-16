@@ -790,7 +790,9 @@ func TestSummaryTranscriptCarriesRecallResults(t *testing.T) {
 		callTool("r1", "read_transcript", 0),
 		resultOf("r1", "read_transcript", "1: the code is NEEDLE-4411"),
 	}
-	if _, _, err := agent.summarize(context.Background(), &CompletionRequest{Model: "m/m"}, "m/m", history, builtinProjectionTools(true), 1_000, nil); err != nil {
+	req := &CompletionRequest{Model: "m/m"}
+	run := agent.newRun(req, nil)
+	if _, _, err := run.summarize(context.Background(), req, "m/m", history, builtinProjectionTools(true), 1_000, nil); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(transcript, "NEEDLE-4411") {
@@ -967,7 +969,9 @@ func TestSummaryShrinksTheTranscriptWithoutRepeatingIt(t *testing.T) {
 		{Role: messages.MessageRoleUser, Content: strings.Repeat("q", 20_000)},
 		reply("answer", 0),
 	}
-	summary, _, err := agent.summarize(context.Background(), &CompletionRequest{Model: "main/model"}, "other/model", history, builtinProjectionTools(true), 1_000, nil)
+	req := &CompletionRequest{Model: "main/model"}
+	run := agent.newRun(req, nil)
+	summary, _, err := run.summarize(context.Background(), req, "other/model", history, builtinProjectionTools(true), 1_000, nil)
 	if err != nil || summary != "summary" {
 		t.Fatalf("summary = %q, %v after attempts %v", summary, err, sizes)
 	}
@@ -994,8 +998,9 @@ func TestSummaryCutsToTheKnownWindowAndThenHalfIt(t *testing.T) {
 		reply("answer", 0),
 	}
 	req := &CompletionRequest{Model: "m/m", MaxContextTokens: 3_000}
-	limit := agent.summaryLimit(context.Background(), req, req.Model, 256)
-	summary, _, err := agent.summarize(context.Background(), req, req.Model, history, builtinProjectionTools(true), 256, nil)
+	run := agent.newRun(req, nil)
+	limit := run.summaryLimit(context.Background(), req, req.Model, 256)
+	summary, _, err := run.summarize(context.Background(), req, req.Model, history, builtinProjectionTools(true), 256, nil)
 	if err != nil || summary != "summary" {
 		t.Fatalf("summary = %q, %v after attempts %v", summary, err, sizes)
 	}
@@ -1026,7 +1031,9 @@ func TestClearedSummaryTranscriptKeepsUnreadResults(t *testing.T) {
 		callTool("c1", "fetch", 0), resultOf("c1", "fetch", large),
 		callTool("r1", "read_transcript", 0), resultOf("r1", "read_transcript", page),
 	}
-	summary, _, err := agent.summarize(context.Background(), &CompletionRequest{Model: "main/model"}, "other/model", history, builtinProjectionTools(true), 1_000, nil)
+	req := &CompletionRequest{Model: "main/model"}
+	run := agent.newRun(req, nil)
+	summary, _, err := run.summarize(context.Background(), req, "other/model", history, builtinProjectionTools(true), 1_000, nil)
 	if err != nil || summary != "summary" {
 		t.Fatalf("summary = %q, %v after %d attempts", summary, err, len(transcripts))
 	}
@@ -1050,7 +1057,9 @@ func TestSummaryRetriesDeadStreamsAndRefusesCutOffSummaries(t *testing.T) {
 	agent := NewAgent(model, nil, AgentConfig{})
 	defer agent.Close()
 	history := []messages.ChatMessage{{Role: messages.MessageRoleUser, Content: "go"}, reply("done", 0)}
-	if summary, _, err := agent.summarize(context.Background(), &CompletionRequest{Model: "m/m"}, "m/m", history, builtinProjectionTools(true), 1_000, nil); err != nil || summary != "summary" || calls != 2 {
+	req := &CompletionRequest{Model: "m/m"}
+	run := agent.newRun(req, nil)
+	if summary, _, err := run.summarize(context.Background(), req, "m/m", history, builtinProjectionTools(true), 1_000, nil); err != nil || summary != "summary" || calls != 2 {
 		t.Fatalf("summary = %q, %v after %d calls", summary, err, calls)
 	}
 	model.reply = func(req *CompletionRequest, call int) (messages.ChatMessage, error) {
@@ -1058,7 +1067,7 @@ func TestSummaryRetriesDeadStreamsAndRefusesCutOffSummaries(t *testing.T) {
 		cut.StopReason = messages.StopReasonMaxTokens
 		return cut, nil
 	}
-	if _, _, err := agent.summarize(context.Background(), &CompletionRequest{Model: "m/m"}, "m/m", history, builtinProjectionTools(true), 1_000, nil); err == nil || !strings.Contains(err.Error(), "cut off") {
+	if _, _, err := run.summarize(context.Background(), req, "m/m", history, builtinProjectionTools(true), 1_000, nil); err == nil || !strings.Contains(err.Error(), "cut off") {
 		t.Fatalf("cut-off summary: err = %v", err)
 	}
 }
