@@ -565,6 +565,12 @@ account requires reconnection or an explicit switch before sending history.
 Switches preserve ordinary history and exclude other accounts' encrypted
 reasoning from requests.
 
+An account switch applies to future turns in the selected chat. Active runs
+and existing swarm members keep their assigned workspace, including for
+follow-ups. Start a new member to send future work to the new workspace.
+A member created before sign-in adopts the parent chat's first available
+account when it receives a new assignment.
+
 Local credentials are stored privately under `~/.pollytool/accounts/`.
 With no ID, `--logout codex` signs out the default and `/logout` uses the
 current chat's account when assigned. If that selection is missing or signed

@@ -421,6 +421,21 @@ func (r *Runtime) executeMemberSlice(ctx context.Context, i *invocation, s *Stat
 		if err != nil {
 			return AgentResult{}, err
 		}
+		// A member created before the first sign-in has no binding yet.
+		// Adopt the parent's choice at an assignment boundary, never in the
+		// middle of a parked execution or over a previous choice.
+		if md.ChatGPTAccount == "" && !e.InputSaved {
+			parent, err := r.config.Parent.GetMetadata(ctx)
+			if err != nil {
+				return AgentResult{}, err
+			}
+			if parent.ChatGPTAccount != "" {
+				md.ChatGPTAccount = parent.ChatGPTAccount
+				if err := session.SetMetadata(ctx, md); err != nil {
+					return AgentResult{}, fmt.Errorf("save member account: %w", err)
+				}
+			}
+		}
 		if md.ChatGPTAccount != "" {
 			client = router.ForAccount(md.ChatGPTAccount)
 		}
