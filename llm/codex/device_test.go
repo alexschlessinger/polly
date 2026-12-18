@@ -2,6 +2,7 @@ package codex
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/url"
 	"strings"
@@ -119,6 +120,33 @@ func TestDeviceFlowReportsWhenDisabled(t *testing.T) {
 	issuer.userCodeStatus = 500
 	if _, err := issuer.oauth().requestDeviceCode(context.Background()); err == nil || errors.Is(err, ErrDeviceLoginUnavailable) {
 		t.Fatalf("err = %v, want a plain failure", err)
+	}
+}
+
+func TestDeviceCodeDecodesStringAndIntInterval(t *testing.T) {
+	cases := []struct {
+		name string
+		raw  string
+		want deviceInterval
+	}{
+		{name: "string", raw: `{"device_auth_id":"d1","user_code":"ABCD-EFGH","interval":"5"}`, want: 5},
+		{name: "int", raw: `{"device_auth_id":"d1","user_code":"ABCD-EFGH","interval":7}`, want: 7},
+		{name: "empty string", raw: `{"device_auth_id":"d1","user_code":"ABCD-EFGH","interval":""}`, want: 0},
+		{name: "null", raw: `{"device_auth_id":"d1","user_code":"ABCD-EFGH","interval":null}`, want: 0},
+		{name: "omitted", raw: `{"device_auth_id":"d1","user_code":"ABCD-EFGH"}`, want: 0},
+	}
+	for _, tc := range cases {
+		var dc deviceCode
+		if err := json.Unmarshal([]byte(tc.raw), &dc); err != nil {
+			t.Fatalf("%s: unmarshal failed: %v", tc.name, err)
+		}
+		if dc.Interval != tc.want {
+			t.Fatalf("%s: interval = %d, want %d", tc.name, dc.Interval, tc.want)
+		}
+	}
+	var bad deviceCode
+	if err := json.Unmarshal([]byte(`{"device_auth_id":"d1","user_code":"ABCD-EFGH","interval":"nope"}`), &bad); err == nil {
+		t.Fatal("expected error for non-numeric string interval")
 	}
 }
 

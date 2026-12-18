@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
+	"strings"
 	"time"
 )
 
@@ -31,11 +33,46 @@ var deviceTimeout = 15 * time.Minute
 // enabled device sign-in.
 var ErrDeviceLoginUnavailable = errors.New("codex: device sign-in is not enabled for this ChatGPT account")
 
+// deviceInterval decodes the authority's poll interval, which arrives as
+// either a JSON number or a decimal string.
+type deviceInterval int
+
+func (d *deviceInterval) UnmarshalJSON(data []byte) error {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		*d = 0
+		return nil
+	}
+	if trimmed[0] == '"' {
+		var s string
+		if err := json.Unmarshal(trimmed, &s); err != nil {
+			return err
+		}
+		s = strings.TrimSpace(s)
+		if s == "" {
+			*d = 0
+			return nil
+		}
+		n, err := strconv.Atoi(s)
+		if err != nil {
+			return err
+		}
+		*d = deviceInterval(n)
+		return nil
+	}
+	var n int
+	if err := json.Unmarshal(trimmed, &n); err != nil {
+		return err
+	}
+	*d = deviceInterval(n)
+	return nil
+}
+
 // deviceCode is a pending device sign-in.
 type deviceCode struct {
-	ID       string `json:"device_auth_id"`
-	UserCode string `json:"user_code"`
-	Interval int    `json:"interval"`
+	ID       string         `json:"device_auth_id"`
+	UserCode string         `json:"user_code"`
+	Interval deviceInterval `json:"interval"`
 }
 
 // deviceGrant is what a completed device sign-in redeems: an authorization
