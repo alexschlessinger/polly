@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
 	"time"
 )
 
@@ -33,9 +34,29 @@ var ErrDeviceLoginUnavailable = errors.New("codex: device sign-in is not enabled
 
 // deviceCode is a pending device sign-in.
 type deviceCode struct {
-	ID       string `json:"device_auth_id"`
-	UserCode string `json:"user_code"`
-	Interval int    `json:"interval"`
+	ID       string         `json:"device_auth_id"`
+	UserCode string         `json:"user_code"`
+	Interval deviceInterval `json:"interval"`
+}
+
+// The issuer sends seconds as a string or a number. Limit the range so
+// converting seconds to time.Duration cannot overflow.
+type deviceInterval int32
+
+func (d *deviceInterval) UnmarshalJSON(data []byte) error {
+	var n json.Number
+	if err := json.Unmarshal(data, &n); err != nil {
+		return err
+	}
+	if n == "" { // null uses the default interval
+		return nil
+	}
+	seconds, err := strconv.ParseInt(n.String(), 10, 32)
+	if err != nil {
+		return err
+	}
+	*d = deviceInterval(seconds)
+	return nil
 }
 
 // deviceGrant is what a completed device sign-in redeems: an authorization

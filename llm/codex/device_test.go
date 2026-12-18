@@ -2,6 +2,7 @@ package codex
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/url"
 	"strings"
@@ -14,6 +15,33 @@ func noSleep(intervals *[]time.Duration) func(context.Context, time.Duration) er
 	return func(ctx context.Context, d time.Duration) error {
 		*intervals = append(*intervals, d)
 		return ctx.Err()
+	}
+}
+
+func TestDeviceCodeInterval(t *testing.T) {
+	for _, tc := range []struct {
+		body string
+		want deviceInterval
+	}{
+		{`{"interval":"7"}`, 7},
+		{`{"interval":3}`, 3},
+		{`{"interval":0}`, 0},
+		{`{"interval":null}`, 0},
+		{`{}`, 0},
+	} {
+		var dc deviceCode
+		if err := json.Unmarshal([]byte(tc.body), &dc); err != nil {
+			t.Fatalf("%s: %v", tc.body, err)
+		}
+		if dc.Interval != tc.want {
+			t.Fatalf("%s: interval = %d, want %d", tc.body, dc.Interval, tc.want)
+		}
+	}
+	for _, body := range []string{`{"interval":"soon"}`, `{"interval":1.5}`, `{"interval":"2147483648"}`} {
+		var dc deviceCode
+		if err := json.Unmarshal([]byte(body), &dc); err == nil {
+			t.Fatalf("accepted invalid interval in %s", body)
+		}
 	}
 }
 

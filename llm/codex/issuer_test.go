@@ -138,7 +138,7 @@ func (f *fakeIssuer) handleUserCode(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, `{"error":"device_auth_unavailable"}`, status)
 		return
 	}
-	fmt.Fprint(w, `{"device_auth_id":"dev-1","user_code":"ABCD-EFGH","interval":0}`)
+	fmt.Fprint(w, `{"device_auth_id":"dev-1","user_code":"ABCD-EFGH","interval":"5"}`)
 }
 
 func (f *fakeIssuer) handleDevicePoll(w http.ResponseWriter, r *http.Request) {
