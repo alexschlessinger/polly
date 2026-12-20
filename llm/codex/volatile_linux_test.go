@@ -11,8 +11,8 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// Exercise the real kernel API with synthetic grants where keyctl is
-// available. Some container runtimes deny it even with a Linux kernel.
+// Exercise the real kernel API with synthetic grants where the process can
+// both write and read its user keyring.
 func TestLinuxSessionSurvivesProcessRestart(t *testing.T) {
 	if dir := os.Getenv("POLLY_TEST_VOLATILE_DIR"); dir != "" {
 		a, err := OpenAccounts(AccountConfig{AppName: "Keyring test", DataDir: dir, Remote: true})
@@ -45,8 +45,15 @@ func TestLinuxSessionSurvivesProcessRestart(t *testing.T) {
 		}
 		t.Fatal(err)
 	}
+	payload, readErr := ring.load(probe)
 	if err := ring.replace(probe, nil); err != nil {
 		t.Fatal(err)
+	}
+	if errors.Is(readErr, unix.EPERM) || errors.Is(readErr, unix.EACCES) {
+		t.Skipf("Linux keyring read unavailable: %v", readErr)
+	}
+	if readErr != nil || string(payload) != "test" {
+		t.Fatalf("keyring probe did not round trip: %q, %v", payload, readErr)
 	}
 	dir := t.TempDir()
 	f := newFakeIssuer(t)
