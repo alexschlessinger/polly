@@ -13,6 +13,12 @@ case "${1:-all}" in
     go vet ./...
     POLLYTOOL_REQUIRE_SANDBOX_TESTS=1 CGO_ENABLED=0 go test ./...
     ;;
+  test-macos)
+    # Exercise the native backend and its integrations on macOS.
+    export POLLYTOOL_REQUIRE_SANDBOX_TESTS=1 CGO_ENABLED=0
+    go test ./tools/sandbox ./internal/scratch ./rex ./control
+    go test ./cmd/polly/internal/engine -run '^Test(Sandbox|OpenedSandbox|PrivateStorage|SessionStoragePolicy|StoragePolicy)'
+    ;;
   race)
     CGO_ENABLED=1 go test -race "${race_packages[@]}"
     ;;
@@ -37,7 +43,7 @@ case "${1:-all}" in
     "$0" cross
     ;;
   *)
-    echo 'usage: .github/ci.sh [test|race|cross|warm|all]' >&2
+    echo 'usage: .github/ci.sh [test|test-macos|race|cross|warm|all]' >&2
     exit 2
     ;;
 esac

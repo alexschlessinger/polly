@@ -38,12 +38,14 @@ Both platforms call [`.github/ci.sh`](../ci.sh), which also runs in a prepared s
 | Argument | Checks |
 |---|---|
 | `test` | Python supervisor tests, CGO-free build, vet, full Go suite with required sandbox tests |
+| `test-macos` | Sandbox, scratch, Rex, control, and engine sandbox tests with the macOS sandbox required |
 | `race` | Race checks for tools, sessions, CLI, LLM, subagent, swarm, workflow, and worktree packages |
 | `cross` | CGO-free CLI builds for Linux/macOS amd64/arm64 and Windows amd64 |
 | `warm` | Compile-only pass that fills the caches the other modes read; the Docker image build runs it |
 | `all` | `test`, `race`, and `cross`, stopping on failure |
 
-The workflow runs `race` for about one run in five (run ids ending in 0 or 5)
+Linux runs the full `test` suite and macOS runs `test-macos`, including in the
+Tart VM. The workflow runs `race` for about one run in five (run ids ending in 0 or 5)
 and on every manual dispatch; `ci.sh all` always includes it.
 
 To share an installed worker slot with GitHub jobs:
@@ -51,7 +53,7 @@ To share an installed worker slot with GitHub jobs:
 ```bash
 export POLLY_CI_LINUX_ROOT="$HOME/Library/Application Support/PollyCI/linux-1"
 python3 "$POLLY_CI_LINUX_ROOT/supervisor.py" --root "$POLLY_CI_LINUX_ROOT" --local all --platform linux
-python3 "$HOME/Library/Application Support/PollyCI/supervisor.py" --local test --platform macos
+python3 "$HOME/Library/Application Support/PollyCI/supervisor.py" --local test-macos --platform macos
 ```
 
 `--revision <ref>` and `--repository-dir <path>` select another tree. Supervised

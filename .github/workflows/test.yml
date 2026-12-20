@@ -44,7 +44,12 @@ jobs:
             --unshare-pid --die-with-parent /usr/bin/true
 
       - name: Build, vet, and test including required sandbox tests
+        if: runner.os == 'Linux'
         run: .github/ci.sh test
+
+      - name: Test macOS sandbox and platform integrations
+        if: runner.os == 'macOS'
+        run: .github/ci.sh test-macos
 
   race:
     # Sample about one run in five; a manual dispatch always runs it.
