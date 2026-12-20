@@ -17,7 +17,7 @@ jobs:
         os: [ubuntu-latest, macos-latest]
     # Forks retain hosted runners. Disable the corresponding repository
     # variable to route future runs back to GitHub when the Mac is unavailable.
-    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && ((matrix.os == 'macos-latest' && vars.POLLY_LOCAL_MACOS == 'true' && fromJSON('["self-hosted","macOS","ARM64","polly-local-macos"]')) || (matrix.os == 'ubuntu-latest' && vars.POLLY_LOCAL_LINUX == 'true' && fromJSON('["self-hosted","Linux","ARM64","polly-local-linux"]'))) || matrix.os }}
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && ((matrix.os == 'macos-latest' && vars.POLLY_LOCAL_MACOS == 'true' && fromJSON('["self-hosted","macOS","ARM64","polly-local-macos"]')) || (matrix.os == 'ubuntu-latest' && vars.POLLY_LOCAL_LINUX == 'true' && fromJSON('["self-hosted","Linux","polly-local-linux"]'))) || matrix.os }}
     timeout-minutes: 30
     env:
       CGO_ENABLED: '0'
@@ -54,7 +54,7 @@ jobs:
   race:
     # Sample about one run in five; a manual dispatch always runs it.
     if: github.event_name == 'workflow_dispatch' || endsWith(github.run_id, '0') || endsWith(github.run_id, '5')
-    runs-on: ${{ vars.POLLY_LOCAL_LINUX == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","Linux","ARM64","polly-local-linux"]') || 'ubuntu-latest' }}
+    runs-on: ${{ vars.POLLY_LOCAL_LINUX == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","Linux","polly-local-linux"]') || 'ubuntu-latest' }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
@@ -68,7 +68,7 @@ jobs:
         run: .github/ci.sh race
 
   cgo-free-build:
-    runs-on: ${{ vars.POLLY_LOCAL_LINUX == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","Linux","ARM64","polly-local-linux"]') || 'ubuntu-latest' }}
+    runs-on: ${{ vars.POLLY_LOCAL_LINUX == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","Linux","polly-local-linux"]') || 'ubuntu-latest' }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
