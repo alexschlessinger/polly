@@ -74,7 +74,7 @@ jobs:
 
   race:
     needs: scope
-    if: needs.scope.outputs.race == 'true'
+    if: needs.scope.outputs.race != 'none'
     runs-on: ${{ vars.POLLY_LOCAL_LINUX == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","Linux","polly-local-linux"]') || 'ubuntu-latest' }}
     timeout-minutes: 30
     steps:
@@ -86,6 +86,8 @@ jobs:
           cache: ${{ runner.environment != 'self-hosted' }}
 
       - name: Race-sensitive storage, conversation, and coordination tests
+        env:
+          POLLYTOOL_RACE_PACKAGES: ${{ needs.scope.outputs.race }}
         run: .github/ci.sh race
 
   cgo-free-build:

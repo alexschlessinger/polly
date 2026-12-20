@@ -36,8 +36,9 @@ CI can omit `test-macos` and run four of the eight checkout combinations.
 Each half covers every pair of dimensions. Local runs use all eight by default.
 
 Main, manual dispatches and a stable 20% sample of PR heads run the full
-matrix, including `race`. Changes to the packages listed in
-[`RACE_PATHS`](scope.py) also run `race`. Missing diff or dependency data
+matrix, including `race`. CI and module changes also run the full race suite.
+Other sensitive changes run `race` for the affected packages listed in
+[`RACE_TARGETS`](scope.py). Missing diff or dependency data
 falls back to full coverage. `ci.sh all` always includes `race`.
 
 The maintainers’ Tart and Docker runner provisioning lives in the private [deploy-linksnaps repository](https://github.com/pkdindustries/deploy-linksnaps/tree/main/ci/runners/polly).

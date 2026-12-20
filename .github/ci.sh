@@ -25,6 +25,9 @@ case "${1:-all}" in
     go test "$mac_engine" -run '^Test(Sandbox|OpenedSandbox|PrivateStorage|SessionStoragePolicy|StoragePolicy)'
     ;;
   race)
+    if [[ -n "${POLLYTOOL_RACE_PACKAGES:-}" && "$POLLYTOOL_RACE_PACKAGES" != all ]]; then
+      read -ra race_packages <<< "$POLLYTOOL_RACE_PACKAGES"
+    fi
     CGO_ENABLED=1 go test -race "${race_packages[@]}"
     ;;
   cross)
