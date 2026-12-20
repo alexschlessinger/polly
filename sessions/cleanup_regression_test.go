@@ -54,8 +54,20 @@ func TestSyncSucceedsWithActiveWALReader(t *testing.T) {
 	if err := sess.AddMessage(ctx, messages.ChatMessage{Role: messages.MessageRoleAssistant, Content: "world"}); err != nil {
 		t.Fatal(err)
 	}
+	// The reader stays pinned until after Sync. Have the test's single
+	// writer report a busy checkpoint immediately instead of waiting 10s.
+	if _, err := store.db.ExecContext(ctx, "PRAGMA busy_timeout = 0"); err != nil {
+		t.Fatal(err)
+	}
 	if err := store.Sync(ctx); err != nil {
 		t.Fatalf("Sync with pinned reader failed: %v", err)
+	}
+	var busy, logged, checkpointed int
+	if err := store.db.QueryRowContext(ctx, "PRAGMA wal_checkpoint(FULL)").Scan(&busy, &logged, &checkpointed); err != nil {
+		t.Fatal(err)
+	}
+	if busy != 1 || checkpointed < 0 || checkpointed >= logged {
+		t.Fatalf("expected a pinned WAL reader, got busy=%d logged=%d checkpointed=%d", busy, logged, checkpointed)
 	}
 	_, _ = readConn.ExecContext(ctx, "COMMIT")
 }
