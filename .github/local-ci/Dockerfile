@@ -35,5 +35,5 @@ RUN export GOMAXPROCS=6 GOFLAGS=-p=6; \
     rm -rf /tmp/polly-warmup
 COPY --chown=ci:ci go.mod go.sum /tmp/polly-deps/
 RUN cd /tmp/polly-deps && go mod download
-COPY entrypoint.sh /usr/local/bin/polly-ci-entrypoint
+COPY --chmod=0755 entrypoint.sh /usr/local/bin/polly-ci-entrypoint
 ENTRYPOINT ["/bin/bash", "/usr/local/bin/polly-ci-entrypoint"]
