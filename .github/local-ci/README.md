@@ -30,8 +30,15 @@ Both platforms call [`.github/ci.sh`](../ci.sh), which also runs in a prepared s
 | `warm` | Compile-only pass that fills the caches the other modes read; the Docker image build runs it |
 | `all` | `test`, `race`, and `cross`, stopping on failure |
 
-Linux runs the full `test` suite and macOS runs `test-macos`, including in the
-Tart VM. The workflow runs `race` for about one run in five (run ids ending in 0 or 5)
-and on every manual dispatch; `ci.sh all` always includes it.
+Linux always runs `test` and the workflow always cross-compiles. On PRs limited
+to CLI, panes or TUI Go files outside the Darwin test dependency graph,
+CI can omit `test-macos` and run four of the eight checkout combinations.
+Each half covers every pair of dimensions. Local runs use all eight by default.
+
+Main, manual dispatches and a stable 20% sample of PR heads run the full
+matrix, including `race`. CI and module changes also run the full race suite.
+Other sensitive changes run `race` for the affected packages listed in
+[`RACE_TARGETS`](scope.py). Missing diff or dependency data
+falls back to full coverage. `ci.sh all` always includes `race`.
 
 The maintainers’ Tart and Docker runner provisioning lives in the private [deploy-linksnaps repository](https://github.com/pkdindustries/deploy-linksnaps/tree/main/ci/runners/polly).

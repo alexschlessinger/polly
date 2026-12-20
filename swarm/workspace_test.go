@@ -27,9 +27,15 @@ func TestFourAgentsFromGitCheckouts(t *testing.T) {
 	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
 		t.Skip("sandbox platform")
 	}
-	for _, checkout := range []string{"main", "linked"} {
-		for _, preset := range []string{"workspace", "workspace+git"} {
-			for _, readOnly := range []bool{true, false} {
+	sample := os.Getenv("POLLYTOOL_CHECKOUT_SAMPLE")
+	for i, checkout := range []string{"main", "linked"} {
+		for j, preset := range []string{"workspace", "workspace+git"} {
+			for k, readOnly := range []bool{true, false} {
+				// On unrelated CLI changes, cover every pair of dimensions.
+				// Local runs and changes to checkout code run all eight triples.
+				if (sample == "0" || sample == "1") && sample != fmt.Sprint((i+j+k)%2) {
+					continue
+				}
 				t.Run(fmt.Sprintf("%s/%s/readOnly=%t", checkout, preset, readOnly), func(t *testing.T) {
 					t.Setenv("HOME", t.TempDir())
 					t.Setenv("GIT_CONFIG_GLOBAL", "/dev/null")

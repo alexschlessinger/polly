@@ -10,11 +10,30 @@ permissions:
   contents: read
 
 jobs:
+  scope:
+    runs-on: ${{ vars.POLLY_LOCAL_LINUX == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","Linux","polly-local-linux"]') || 'ubuntu-latest' }}
+    timeout-minutes: 5
+    outputs:
+      mac: ${{ steps.plan.outputs.mac }}
+      race: ${{ steps.plan.outputs.race }}
+      subset: ${{ steps.plan.outputs.subset }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - name: Select platforms and checkout coverage
+        id: plan
+        env:
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: python3 .github/local-ci/scope.py
+
   test:
+    needs: scope
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: ${{ fromJSON(needs.scope.outputs.mac == 'false' && '["ubuntu-latest"]' || '["ubuntu-latest","macos-latest"]') }}
     # Forks retain hosted runners. Disable the corresponding repository
     # variable to route future runs back to GitHub when the Mac is unavailable.
     runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && ((matrix.os == 'macos-latest' && vars.POLLY_LOCAL_MACOS == 'true' && fromJSON('["self-hosted","macOS","ARM64","polly-local-macos"]')) || (matrix.os == 'ubuntu-latest' && vars.POLLY_LOCAL_LINUX == 'true' && fromJSON('["self-hosted","Linux","polly-local-linux"]'))) || matrix.os }}
@@ -45,6 +64,8 @@ jobs:
 
       - name: Build, vet, and test including required sandbox tests
         if: runner.os == 'Linux'
+        env:
+          POLLYTOOL_CHECKOUT_SAMPLE: ${{ needs.scope.outputs.subset }}
         run: .github/ci.sh test
 
       - name: Test macOS sandbox and platform integrations
@@ -52,8 +73,8 @@ jobs:
         run: .github/ci.sh test-macos
 
   race:
-    # Sample about one run in five; a manual dispatch always runs it.
-    if: github.event_name == 'workflow_dispatch' || endsWith(github.run_id, '0') || endsWith(github.run_id, '5')
+    needs: scope
+    if: needs.scope.outputs.race != 'none'
     runs-on: ${{ vars.POLLY_LOCAL_LINUX == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","Linux","polly-local-linux"]') || 'ubuntu-latest' }}
     timeout-minutes: 30
     steps:
@@ -65,6 +86,8 @@ jobs:
           cache: ${{ runner.environment != 'self-hosted' }}
 
       - name: Race-sensitive storage, conversation, and coordination tests
+        env:
+          POLLYTOOL_RACE_PACKAGES: ${{ needs.scope.outputs.race }}
         run: .github/ci.sh race
 
   cgo-free-build:
