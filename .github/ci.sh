@@ -4,6 +4,8 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 race_packages=(./llm/codex ./cmd/polly/internal/appconfig ./cmd/polly/internal/commands ./cmd/polly/internal/engine ./cmd/polly/internal/tui ./tools ./sessions ./cmd/polly ./llm ./subagent ./swarm ./workflow ./worktree)
+mac_packages=(./tools/sandbox ./internal/scratch ./rex ./control)
+mac_engine=./cmd/polly/internal/engine
 cross_targets=(linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64)
 
 case "${1:-all}" in
@@ -13,11 +15,14 @@ case "${1:-all}" in
     go vet ./...
     POLLYTOOL_REQUIRE_SANDBOX_TESTS=1 CGO_ENABLED=0 go test ./...
     ;;
+  mac-deps)
+    CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go list -deps -test -f '{{if .Module}}{{if .Module.Main}}{{.Dir}}{{end}}{{end}}' "${mac_packages[@]}" "$mac_engine"
+    ;;
   test-macos)
     # Exercise the native backend and its integrations on macOS.
     export POLLYTOOL_REQUIRE_SANDBOX_TESTS=1 CGO_ENABLED=0
-    go test ./tools/sandbox ./internal/scratch ./rex ./control
-    go test ./cmd/polly/internal/engine -run '^Test(Sandbox|OpenedSandbox|PrivateStorage|SessionStoragePolicy|StoragePolicy)'
+    go test "${mac_packages[@]}"
+    go test "$mac_engine" -run '^Test(Sandbox|OpenedSandbox|PrivateStorage|SessionStoragePolicy|StoragePolicy)'
     ;;
   race)
     CGO_ENABLED=1 go test -race "${race_packages[@]}"
@@ -43,7 +48,7 @@ case "${1:-all}" in
     "$0" cross
     ;;
   *)
-    echo 'usage: .github/ci.sh [test|test-macos|race|cross|warm|all]' >&2
+    echo 'usage: .github/ci.sh [test|test-macos|mac-deps|race|cross|warm|all]' >&2
     exit 2
     ;;
 esac

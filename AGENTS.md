@@ -13,7 +13,7 @@ gofmt -l $(git ls-files -co --exclude-standard '*.go')   # must print nothing; n
 
 That is the full pass; scale it to the change, since a docs-only edit needs none of it.
 
-- `.github/ci.sh [test|test-macos|race|cross|warm|all]` is the shared CI entry point. Linux runs `test`, which includes the local-ci Python tests. macOS runs `test-macos` for platform and sandbox coverage. `race` needs `CGO_ENABLED=1` and runs about one workflow in five.
+- `.github/ci.sh [test|test-macos|mac-deps|race|cross|warm|all]` is the shared CI entry point. Linux runs `test`, which includes the local-ci Python tests. macOS runs `test-macos` for platform and sandbox coverage. `race` needs `CGO_ENABLED=1` and runs on main, sensitive changes and a 20% sample of other PR revisions.
 - Sandbox security tests are opt-in: `POLLYTOOL_REQUIRE_SANDBOX_TESTS=1 go test ./tools/sandbox` (macOS/Linux only). Linux needs `bubblewrap` and `kernel.apparmor_restrict_unprivileged_userns=0`.
 - `-count=1` when re-running after an expected flip.
 
