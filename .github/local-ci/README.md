@@ -38,12 +38,14 @@ Both platforms call [`.github/ci.sh`](../ci.sh), which also runs in a prepared s
 | Argument | Checks |
 |---|---|
 | `test` | Python supervisor tests, CGO-free build, vet, full Go suite with required sandbox tests |
+| `test-macos` | Sandbox, scratch, Rex, control, and engine sandbox tests with the macOS sandbox required |
 | `race` | Race checks for tools, sessions, CLI, LLM, subagent, swarm, workflow, and worktree packages |
 | `cross` | CGO-free CLI builds for Linux/macOS amd64/arm64 and Windows amd64 |
 | `warm` | Compile-only pass that fills the caches the other modes read; the Docker image build runs it |
 | `all` | `test`, `race`, and `cross`, stopping on failure |
 
-The workflow runs `race` for about one run in five (run ids ending in 0 or 5)
+Linux runs the full `test` suite and macOS runs `test-macos`, including in the
+Tart VM. The workflow runs `race` for about one run in five (run ids ending in 0 or 5)
 and on every manual dispatch; `ci.sh all` always includes it.
 
 To share an installed worker slot with GitHub jobs:
@@ -51,7 +53,7 @@ To share an installed worker slot with GitHub jobs:
 ```bash
 export POLLY_CI_LINUX_ROOT="$HOME/Library/Application Support/PollyCI/linux-1"
 python3 "$POLLY_CI_LINUX_ROOT/supervisor.py" --root "$POLLY_CI_LINUX_ROOT" --local all --platform linux
-python3 "$HOME/Library/Application Support/PollyCI/supervisor.py" --local test --platform macos
+python3 "$HOME/Library/Application Support/PollyCI/supervisor.py" --local test-macos --platform macos
 ```
 
 `--revision <ref>` and `--repository-dir <path>` select another tree. Supervised
@@ -203,10 +205,8 @@ share roots between active supervisors or copy active journals between slots.
 
 ## Add another Linux host
 
-Automatic Linux jobs require **ARM64** in both workflow and supervisor labels.
-Use an Apple Silicon Mac or ARM64 Linux host with Docker. Standalone `linux.sh`
-also supports amd64; an amd64 automatic worker needs matching changes to both
-registration labels and workflow architecture. Never label it ARM64.
+Linux jobs use the shared `polly-local-linux` label. Docker workers can run on
+ARM64 or x86-64. The worker advertises the architecture of its local image.
 
 Install Git, Python 3, Docker, and GitHub CLI; authenticate `gh` for repository
 runner administration and clone the repository. Allow 6 CPUs / 8 GiB plus image
@@ -217,8 +217,8 @@ and cache space. Build and verify before enabling the worker:
 docker image inspect polly-local-ci:go1.27 --format '{{.Architecture}}'
 ```
 
-The image must report `arm64`, and native sandbox tests must pass. Create a
-Linux-only configuration:
+Check that the image architecture matches the host and native sandbox tests
+pass. Create a Linux-only configuration:
 
 ```bash
 export POLLY_CI_ROOT="$HOME/.local/state/polly-ci"
@@ -230,14 +230,20 @@ root = Path(os.environ["POLLY_CI_ROOT"])
 root.mkdir(parents=True, exist_ok=True, mode=0o700)
 root.chmod(0o700)
 (root / "logs").mkdir(exist_ok=True)
+image = "polly-local-ci:go1.27"
+image_arch = subprocess.check_output(
+    ["docker", "image", "inspect", image, "--format", "{{.Architecture}}"],
+    text=True,
+).strip()
+arch = {"amd64": "X64", "arm64": "ARM64"}[image_arch]
 config = {
     "repository": "alexschlessinger/polly",
     "gh": shutil.which("gh"),
     "docker": shutil.which("docker"),
     "docker_context": subprocess.check_output(["docker", "context", "show"], text=True).strip(),
     "platforms": {"linux": {
-        "engine": "docker", "image": "polly-local-ci:go1.27",
-        "label": "polly-local-linux", "os": "Linux"
+        "engine": "docker", "image": image,
+        "label": "polly-local-linux", "os": "Linux", "arch": arch
     }}
 }
 assert config["gh"] and config["docker"], "GitHub CLI and Docker are required"

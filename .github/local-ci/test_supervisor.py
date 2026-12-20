@@ -146,6 +146,17 @@ class RecoveryTests(unittest.TestCase):
             {"workflow_runs": []}])
         self.assertEqual(self.supervisor.has_work(), "macos")
 
+    def test_runner_registration_uses_the_worker_architecture(self):
+        self.supervisor.api = Mock(return_value={"runner": {"id": 42}, "encoded_jit_config": "fixture"})
+        for arch in ("ARM64", "X64"):
+            with self.subTest(arch=arch):
+                config = {"os": "Linux", "label": "local-linux"}
+                if arch == "X64":
+                    config["arch"] = arch
+                self.supervisor.register(self.vm, config, {"container": self.vm})
+                labels = self.supervisor.api.call_args.kwargs["body"]["labels"]
+                self.assertEqual(labels, ["self-hosted", "Linux", arch, "local-linux"])
+
     def test_container_uses_nonroot_without_host_mounts_or_added_capabilities(self):
         config = {"engine": "docker", "image": "ci-image", "os": "Linux", "label": "local-linux"}
         args = self.supervisor.container_command(self.vm, config, "test")

@@ -9,6 +9,8 @@ import (
 	"github.com/alexschlessinger/pollytool/internal/scratch"
 	"io"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -759,6 +761,16 @@ func TestSandboxBlocksWriteOutsideAllowedPath(t *testing.T) {
 	}
 }
 
+func localHTTPProbeCommand(t *testing.T) *exec.Cmd {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	t.Cleanup(server.Close)
+	return exec.CommandContext(t.Context(), "/usr/bin/curl",
+		"--noproxy", "*", "--fail", "--silent", "--show-error", "--max-time", "3", server.URL)
+}
+
 func TestSandboxBlocksNetwork(t *testing.T) {
 	skipIfNoSandboxExec(t)
 
@@ -767,7 +779,7 @@ func TestSandboxBlocksNetwork(t *testing.T) {
 		t.Fatalf("New() error = %v", err)
 	}
 
-	cmd := exec.CommandContext(context.Background(), "bash", "-c", "curl -s --max-time 2 https://example.com")
+	cmd := localHTTPProbeCommand(t)
 	if err := wrapCmdForTest(t, sb, cmd); err != nil {
 		t.Fatalf("Wrap() error = %v", err)
 	}
@@ -972,12 +984,12 @@ func TestMergeAllowsNetwork(t *testing.T) {
 		t.Fatalf("New() error = %v", err)
 	}
 
-	cmd := exec.CommandContext(context.Background(), "bash", "-c", "curl -s --max-time 3 https://example.com")
+	cmd := localHTTPProbeCommand(t)
 	if err := wrapCmdForTest(t, sb, cmd); err != nil {
 		t.Fatalf("Wrap() error = %v", err)
 	}
-	if err := cmd.Run(); err != nil {
-		t.Fatalf("expected network to be allowed with spec override, got: %v", err)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("expected network to be allowed with spec override: %v: %s", err, out)
 	}
 }
 

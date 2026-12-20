@@ -160,7 +160,7 @@ class Supervisor:
         """Register a one-job runner, journal its id and return the worker's configuration."""
         registration = self.api(f"repos/{self.repo}/actions/runners/generate-jitconfig",
             method="POST", body={"name": name, "runner_group_id": 1,
-            "labels": ["self-hosted", config["os"], "ARM64", config["label"]],
+            "labels": ["self-hosted", config["os"], config.get("arch", "ARM64"), config["label"]],
             "work_folder": "_work"})
         active["runner_id"] = registration["runner"]["id"]
         self.save_active(active)
@@ -388,7 +388,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=DEFAULT_ROOT)
     parser.add_argument("--once", metavar="PLATFORM", help="boot one runner immediately and exit after its job")
-    parser.add_argument("--local", choices=("test", "race", "cross", "all"), help="test a committed tree without GitHub")
+    parser.add_argument("--local", choices=("test", "test-macos", "race", "cross", "all"), help="test a committed tree without GitHub")
     parser.add_argument("--platform", default="linux", help="configured platform for --local")
     parser.add_argument("--repository-dir", default=".")
     parser.add_argument("--revision", default="HEAD")
