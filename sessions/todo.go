@@ -17,10 +17,16 @@ type TodoSession interface {
 	AddTodo(ctx context.Context, text string) error
 	RenameTodo(ctx context.Context, number int, text string) error
 	SetTodoState(ctx context.Context, number int, state TodoState, reason string) error
+	// RemoveTodo drops one item. The rest keep their numbers.
+	RemoveTodo(ctx context.Context, number int) error
+	// ClearTodos empties the checklist and restarts numbering. Session.Clear
+	// leaves the checklist alone, so a host that starts a conversation over
+	// calls both.
+	ClearTodos(ctx context.Context) error
 }
 
 type PlanTodo struct {
-	Number int // Stable one-based ID within this session.
+	Number int // One-based ID, stable for as long as the item exists.
 	Text   string
 	State  TodoState
 	Reason string // Nonempty only while blocked.
@@ -98,8 +104,9 @@ func todoTitle(text string) (string, error) {
 	return text, nil
 }
 
-// Numbers are never reassigned: items can be renamed or completed but not
-// removed. Allocation and insertion share the leased write transaction.
+// A new item takes the number after the highest one in the list, so only the
+// number of a removed last item is used again. Allocation and insertion share
+// the leased write transaction.
 func (s *sqliteSession) AddTodo(ctx context.Context, text string) error {
 	text, err := todoTitle(text)
 	if err != nil {
@@ -169,6 +176,29 @@ func (s *sqliteSession) SetTodoState(ctx context.Context, number int, state Todo
 			return fmt.Errorf("todo %d cannot go from %s to %s", number, old, state)
 		}
 		if _, err := conn.ExecContext(ctx, `UPDATE session_todos SET state=?,reason=? WHERE session_id=? AND number=?`, state, reason, s.id, number); err != nil {
+			return err
+		}
+		return s.touchSession(ctx, conn)
+	})
+}
+
+func (s *sqliteSession) RemoveTodo(ctx context.Context, number int) error {
+	return s.leasedMeta(ctx, func(ctx context.Context, conn *sql.Conn) error {
+		n, err := execAffected(ctx, conn, `DELETE FROM session_todos WHERE session_id=? AND number=?`, s.id, number)
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			return fmt.Errorf("no todo %d to remove", number)
+		}
+		return s.touchSession(ctx, conn)
+	})
+}
+
+func (s *sqliteSession) ClearTodos(ctx context.Context) error {
+	return s.leasedMeta(ctx, func(ctx context.Context, conn *sql.Conn) error {
+		n, err := execAffected(ctx, conn, `DELETE FROM session_todos WHERE session_id=?`, s.id)
+		if err != nil || n == 0 {
 			return err
 		}
 		return s.touchSession(ctx, conn)
