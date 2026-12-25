@@ -83,3 +83,53 @@ func TestStandaloneTodosDurabilityAndRules(t *testing.T) {
 		t.Fatalf("reopened todos = %+v, want %+v", got, want)
 	}
 }
+
+func TestTodosRemoveAndClear(t *testing.T) {
+	ctx := context.Background()
+	store, _ := openTestStore(t, ModeDisk, nil, 0)
+	defer store.Close()
+	open := func(name string) TodoSession {
+		t.Helper()
+		s, err := store.Acquire(ctx, name, AcquireOptions{Auto: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s.(TodoSession)
+	}
+	add := func(s TodoSession, titles ...string) {
+		t.Helper()
+		for _, title := range titles {
+			if err := s.AddTodo(ctx, title); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	work, other := open("work"), open("other")
+	add(work, "One", "Two", "Three")
+	add(other, "Elsewhere")
+
+	if err := work.RemoveTodo(ctx, 2); err != nil {
+		t.Fatal(err)
+	}
+	if err := work.RemoveTodo(ctx, 2); err == nil {
+		t.Fatal("removed a todo that was already gone")
+	}
+	add(work, "Four")
+	want := []PlanTodo{{1, "One", TodoPending, ""}, {3, "Three", TodoPending, ""}, {4, "Four", TodoPending, ""}}
+	if got := mustGetTodos(t, work); !reflect.DeepEqual(got, want) {
+		t.Fatalf("todos after remove = %+v, want %+v", got, want)
+	}
+
+	for range 2 { // Clearing an empty checklist is not an error.
+		if err := work.ClearTodos(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	add(work, "Fresh")
+	if got, want := mustGetTodos(t, work), []PlanTodo{{1, "Fresh", TodoPending, ""}}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("todos after clear = %+v, want %+v", got, want)
+	}
+	if got, want := mustGetTodos(t, other), []PlanTodo{{1, "Elsewhere", TodoPending, ""}}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("another session's todos = %+v, want %+v", got, want)
+	}
+}
