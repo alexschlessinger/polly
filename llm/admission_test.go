@@ -6,6 +6,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/alexschlessinger/pollytool/llm/anthropic"
 	"github.com/alexschlessinger/pollytool/llm/openai"
@@ -78,15 +79,69 @@ func TestAdmissionFailedGateDoesNotCommitInput(t *testing.T) {
 	}
 }
 
+// exclusiveBatch is a reply that calls an exclusive tool beside another one.
+func exclusiveBatch() messages.ChatMessage {
+	return messages.ChatMessage{Role: messages.MessageRoleAssistant, StopReason: messages.StopReasonToolUse, ToolCalls: []messages.ChatMessageToolCall{{ID: "b", Name: "write", Arguments: `{}`}, {ID: "a", Name: "apply", Arguments: `{}`}}}
+}
+
 func TestExclusiveBatchStartsNothing(t *testing.T) {
+	var ran []string
+	tool := func(name string, exclusive bool) tools.Tool {
+		return &tools.Func{Name: name, Exclusive: exclusive, Run: func(context.Context, tools.Args) (string, error) { ran = append(ran, name); return "", nil }}
+	}
+	registry := tools.NewToolRegistry([]tools.Tool{tool("apply", true), tool("write", false)})
+	alone := exclusiveBatch()
+	alone.ToolCalls = alone.ToolCalls[1:]
+	model := &sequentialLLM{responses: []messages.ChatMessage{exclusiveBatch(), alone, {Role: messages.MessageRoleAssistant, Content: "done", StopReason: messages.StopReasonEndTurn}}}
+	a := NewAgent(model, registry, AgentConfig{MaxIterations: 3})
+	defer a.Close()
+	started, failed, results := 0, 0, 0
+	response, err := a.Run(context.Background(), &CompletionRequest{}, &AgentCallbacks{
+		OnToolStart: func(calls []messages.ChatMessageToolCall) { started += len(calls) },
+		OnToolEnd: func(_ messages.ChatMessageToolCall, _ string, _ time.Duration, err error) {
+			if err != nil {
+				failed++
+			}
+		},
+		OnToolResult: func(messages.ChatMessageToolCall, messages.ChatMessage) { results++ },
+	})
+	if err != nil || len(ran) != 1 || ran[0] != "apply" || len(response.AllMessages) != 6 || response.Message.Content != "done" {
+		t.Fatalf("corrected batch: err=%v ran=%v %+v", err, ran, response)
+	}
+	if started != 3 || failed != 2 || results != 3 {
+		t.Fatalf("observed %d starts, %d failures and %d results", started, failed, results)
+	}
+	for i, id := range []string{"b", "a"} {
+		refused := response.AllMessages[1+i]
+		if ok, known := refused.ToolSucceeded(); refused.ToolCallID != id || !strings.Contains(refused.Content, "apply must be the only tool") || ok || !known {
+			t.Fatalf("answer to %s: %+v", id, refused)
+		}
+	}
+}
+
+// A model that never corrects itself still runs into the iteration limit.
+func TestExclusiveBatchRepeatedEndsAtTheLimit(t *testing.T) {
 	calls := 0
 	registry := tools.NewToolRegistry([]tools.Tool{&tools.Func{Name: "apply", Exclusive: true, Run: func(context.Context, tools.Args) (string, error) { calls++; return "", nil }}, &tools.Func{Name: "write", Run: func(context.Context, tools.Args) (string, error) { calls++; return "", nil }}})
-	model := &sequentialLLM{responses: []messages.ChatMessage{{Role: messages.MessageRoleAssistant, StopReason: messages.StopReasonToolUse, ToolCalls: []messages.ChatMessageToolCall{{ID: "a", Name: "apply", Arguments: `{}`}, {ID: "b", Name: "write", Arguments: `{}`}}}}}
-	a := NewAgent(model, registry, AgentConfig{MaxIterations: 1})
+	model := &sequentialLLM{responses: []messages.ChatMessage{exclusiveBatch(), exclusiveBatch(), exclusiveBatch()}}
+	a := NewAgent(model, registry, AgentConfig{MaxIterations: 2})
+	defer a.Close()
+	if _, err := a.Run(context.Background(), &CompletionRequest{}, nil); !IsIterationLimit(err) || calls != 0 || model.callCount != 2 {
+		t.Fatalf("repeated batch: err=%v calls=%d requests=%d", err, calls, model.callCount)
+	}
+}
+
+// The refused batch did not produce the required response, so it is still owed.
+func TestExclusiveResponseToolInAMixedBatch(t *testing.T) {
+	registry := tools.NewToolRegistry([]tools.Tool{&tools.Func{Name: "apply", Exclusive: true, Run: func(context.Context, tools.Args) (string, error) { return "ok", nil }}, &tools.Func{Name: "write", Run: func(context.Context, tools.Args) (string, error) { return "", nil }}})
+	alone := exclusiveBatch()
+	alone.ToolCalls = alone.ToolCalls[1:]
+	model := &sequentialLLM{responses: []messages.ChatMessage{exclusiveBatch(), alone}}
+	a := NewAgent(model, registry, AgentConfig{MaxIterations: 3, ResponseTool: "apply", RequireResponseToolSuccess: true})
 	defer a.Close()
 	response, err := a.Run(context.Background(), &CompletionRequest{}, nil)
-	if err == nil || !strings.Contains(err.Error(), "only tool") || calls != 0 || len(response.AllMessages) != 3 {
-		t.Fatalf("batch effects: %v calls=%d %+v", err, calls, response)
+	if err != nil || model.callCount != 2 || len(response.AllMessages) != 5 {
+		t.Fatalf("required response after a refused batch: err=%v requests=%d %+v", err, model.callCount, response)
 	}
 }
 
@@ -114,18 +169,11 @@ func TestExclusiveBatchThroughToolWrapper(t *testing.T) {
 		wrapped,
 		&tools.Func{Name: "write", Run: func(context.Context, tools.Args) (string, error) { calls++; return "", nil }},
 	})
-	model := &sequentialLLM{responses: []messages.ChatMessage{{
-		Role:       messages.MessageRoleAssistant,
-		StopReason: messages.StopReasonToolUse,
-		ToolCalls: []messages.ChatMessageToolCall{
-			{ID: "b", Name: "write", Arguments: `{}`},
-			{ID: "a", Name: "apply", Arguments: `{}`},
-		},
-	}}}
-	a := NewAgent(model, registry, AgentConfig{MaxIterations: 1})
+	model := &sequentialLLM{responses: []messages.ChatMessage{exclusiveBatch(), {Role: messages.MessageRoleAssistant, Content: "sorry", StopReason: messages.StopReasonEndTurn}}}
+	a := NewAgent(model, registry, AgentConfig{MaxIterations: 2})
 	defer a.Close()
 	response, err := a.Run(context.Background(), &CompletionRequest{}, nil)
-	if err == nil || !strings.Contains(err.Error(), "only tool") || calls != 0 || len(response.AllMessages) != 3 {
+	if err != nil || calls != 0 || len(response.AllMessages) != 4 || !strings.Contains(response.AllMessages[1].Content, "only tool") {
 		t.Fatalf("wrapped exclusive multi-tool batch: err=%v calls=%d %+v", err, calls, response)
 	}
 
