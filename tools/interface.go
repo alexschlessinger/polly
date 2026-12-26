@@ -93,7 +93,8 @@ func Untimed(tool Tool) bool {
 }
 
 // ExclusiveTool must be the sole call in a model tool batch. The agent checks
-// the entire batch before dispatching any operation.
+// the entire batch before dispatching any operation. It answers every call of a
+// batch that breaks the rule with an error, so that the model can try again.
 type ExclusiveTool interface {
 	Tool
 	ExclusiveBatch() bool

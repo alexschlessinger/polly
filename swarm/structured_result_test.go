@@ -329,7 +329,7 @@ func TestStructuredBudgetDenialAndExclusiveBatch(t *testing.T) {
 			if err == nil || effects.Load() != 0 {
 				t.Fatalf("result=%+v err=%v effects=%d", result, err, effects.Load())
 			}
-			if kind == "budget" && !llm.IsIterationLimit(err) {
+			if kind != "denied" && !llm.IsIterationLimit(err) {
 				t.Fatal(err)
 			}
 			s, _ := r.State(context.Background())
@@ -346,6 +346,31 @@ func TestStructuredBudgetDenialAndExclusiveBatch(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// An agent that finishes beside another call is told to finish alone. That costs
+// it a step, not one of its corrections.
+func TestStructuredResultAfterAMixedBatch(t *testing.T) {
+	t.Parallel()
+	var effects, calls atomic.Int32
+	r := runtimeTest(t, modelFunc(func(context.Context, *llm.CompletionRequest) messages.ChatMessage {
+		msg := completion("true")
+		if calls.Add(1) == 1 {
+			msg.ToolCalls = append(msg.ToolCalls, messages.ChatMessageToolCall{ID: "effect", Name: "effect", Arguments: `{}`})
+		}
+		return msg
+	}), 1, 1)
+	r.config.Registry.Register(&tools.Func{Name: "effect", Run: func(context.Context, tools.Args) (string, error) { effects.Add(1); return "ok", nil }})
+	result, err := r.Agent(context.Background(), "", AgentRequest{Label: "Test agent", Task: "check", ReadOnly: true, Schema: boolResultSchema, MaxIterations: 3})
+	if err != nil || result.Value != true || calls.Load() != 2 || effects.Load() != 0 {
+		t.Fatalf("result=%+v err=%v calls=%d effects=%d", result, err, calls.Load(), effects.Load())
+	}
+	s, _ := r.State(context.Background())
+	for _, e := range s.Executions {
+		if e.Completion == nil || e.ResultCorrections != 0 {
+			t.Fatalf("completion after a mixed batch: %+v", e)
+		}
 	}
 }
 

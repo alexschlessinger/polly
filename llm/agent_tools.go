@@ -47,6 +47,10 @@ func (r *agentRun) dispatch(ctx context.Context, response *messages.ChatMessage,
 		return false, err
 	}
 	if runTools {
+		if name := a.crowdedTool(response.ToolCalls); name != "" {
+			r.append(refuseToolBatch(response.ToolCalls, name, r.cb)...)
+			return false, nil
+		}
 		for _, call := range response.ToolCalls {
 			if a.config.ResponseTool != "" && call.Name == a.config.ResponseTool {
 				r.responseToolCalled = true
@@ -145,6 +149,41 @@ func responseNeedsTools(response *messages.ChatMessage) (bool, error) {
 	return len(response.ToolCalls) > 0, nil
 }
 
+// crowdedTool returns the first tool in calls that must be called alone but is
+// not, or "".
+func (a *Agent) crowdedTool(calls []messages.ChatMessageToolCall) string {
+	if len(calls) < 2 || a.tools == nil || a.config.DisableTools {
+		return ""
+	}
+	for _, call := range calls {
+		if tool, ok := a.tools.Get(call.Name); ok && tools.ExclusiveBatch(tool) {
+			return call.Name
+		}
+	}
+	return ""
+}
+
+// refuseToolBatch answers every call of a batch in which name was not alone. No
+// tool has started, so the model can correct itself like after a failed call.
+func refuseToolBatch(calls []messages.ChatMessageToolCall, name string, cb *AgentCallbacks) []messages.ChatMessage {
+	if cb != nil && cb.OnToolStart != nil {
+		cb.OnToolStart(calls)
+	}
+	err := fmt.Errorf("%s must be the only tool in its batch; no tools were started. Call it again by itself, and the others before or after it", name)
+	results := make([]messages.ChatMessage, len(calls))
+	for i, tc := range calls {
+		results[i] = toolResultMessage(tc, "Error: "+err.Error())
+		results[i].SetToolSucceeded(false)
+		if cb != nil && cb.OnToolEnd != nil {
+			cb.OnToolEnd(tc, results[i].Content, 0, err)
+		}
+		if cb != nil && cb.OnToolResult != nil {
+			cb.OnToolResult(tc, results[i].Clone())
+		}
+	}
+	return results
+}
+
 // executeToolBatch validates the whole batch before starting any tool. Every
 // failure returns a complete set of receipts, retaining results already earned.
 func (a *Agent) executeToolBatch(ctx context.Context, calls []messages.ChatMessageToolCall, generated []messages.ChatMessage, iterations int, cb *AgentCallbacks, inline int) ([]messages.ChatMessage, error) {
@@ -155,13 +194,6 @@ func (a *Agent) executeToolBatch(ctx context.Context, calls []messages.ChatMessa
 	// is an execution bound and must be checked before callbacks or dispatch.
 	if a.config.DisableTools {
 		return abort(errors.New("tool execution is disabled"))
-	}
-	if len(calls) > 1 && a.tools != nil {
-		for _, call := range calls {
-			if tool, ok := a.tools.Get(call.Name); ok && tools.ExclusiveBatch(tool) {
-				return abort(fmt.Errorf("%s must be the only tool in its batch; no tools were started", call.Name))
-			}
-		}
 	}
 	if cb != nil && cb.BeforeToolBatch != nil {
 		if err := cb.BeforeToolBatch(ctx, calls); err != nil {
