@@ -77,7 +77,7 @@ func TestCodexPreparedWireParityAndInvalidation(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s json.Marshal: %v", label, err)
 		}
-		buf, err := httpx.EncodeRequestBody(prepareRequest(req).Streaming(true))
+		buf, err := httpx.EncodeRequestBody(prepareRequest(req, toolNamespace).Streaming(true))
 		if err != nil {
 			t.Fatalf("%s EncodeRequestBody: %v", label, err)
 		}

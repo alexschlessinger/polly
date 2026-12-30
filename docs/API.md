@@ -110,8 +110,7 @@ Direct provider packages accept bare model names (`openai.NewProvider`,
 `NewMultiPass`, `llm.Embed(ctx, req, opts...)`, or `<pkg>.WithHTTPClient` to
 supply a custom transport.
 
-**Sign in with ChatGPT (`codex/`).** Breaking change for embedders.
-Replace `llm.OpenLoginStore(provider, path)` and `codex.NewStore` with
+**Sign in with ChatGPT (`codex/`).** The CLI and new integrations use
 `llm.OpenAccounts`. Use your app's actual name, an absolute private
 directory on this machine and fresh authorization. Each app has its own
 registrations. Never import another app's tokens or copy them across hosts.
@@ -153,6 +152,29 @@ last argument to `true` when the user explicitly requests plan consent.
 Show the caller any warning about unconfirmed revocation. Set
 `AccountConfig.Remote` for a self-hosted machine and see the
 [SSH limitations and release hold](CLI.md#experimental-ssh-sign-in).
+
+**Single-account Codex integrations.** Embedders that already maintain a
+version 1 sign-in file can continue using `llm.OpenLoginStore`. Pass the same
+application-owned path on restart. Keep separate stores for different users.
+
+```go
+store, err := llm.OpenLoginStore("codex", path)
+if err != nil { return err }
+router := llm.NewMultiPass(nil, llm.WithLogin("codex", store))
+```
+
+When the user requests sign-in on a local machine, call
+`store.StartBrowserLogin()`, defer `Close()`, open `URL()` and call `Wait(ctx)`.
+If `Callback()` is empty, close the browser flow and offer device sign-in.
+A host without a local browser can call `store.StartDeviceLogin(ctx)` directly.
+Show `VerifyURL()` and `UserCode()` to that user, then call `Wait(ctx)`.
+Use `store.Account()` for status and `store.Clear()` for local sign-out.
+
+This store and `codex.NewStore` select the Codex backend, account headers and
+flat tool definitions. Managed registrations use public Responses and
+namespaced tools. The stores have separate authorization and refresh flows.
+Neither imports the other's credentials. If both client options are supplied,
+the last one selects the sign-in for that router.
 
 **Discovery and `Prepare`.** `ListModels(ctx, target, refresh)` and
 `LookupModel` discover catalogs (cached 1 hour via optional

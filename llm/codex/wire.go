@@ -32,7 +32,8 @@ type request struct {
 	// req.Replay so EncodeWire splices cached input fragments directly.
 	sourceReq *contract.CompletionRequest
 	scope     string
-	Tools     []namespace `json:"tools,omitempty"`
+	namespace string
+	Tools     any `json:"tools,omitempty"` // []namespace or flat []openai.ResponsesTool
 }
 
 // EncodeWire implements httpx.WireEncoder for prepared streaming requests,
@@ -54,7 +55,7 @@ func (r *request) EncodeWire(dst *bytes.Buffer) error {
 		Input []openai.ResponseInputItem `json:"input,omitempty"`
 	}{outer: (*outer)(r)}, r.sourceReq, replayScope(r.scope), func(m messages.ChatMessage, _ string) []openai.ResponseInputItem {
 		return ReplayReasoningItems(m, r.scope)
-	}, toolNamespace)
+	}, r.namespace)
 }
 
 // textConfig is the backend's text block.
@@ -100,15 +101,15 @@ func AdaptSampling(req *contract.CompletionRequest) []contract.RequestAdaptation
 // block on every request, and its models reason at levels up to max, so
 // that level goes through where api.openai.com would fold it into xhigh.
 func buildRequest(req *contract.CompletionRequest) *request {
-	return applyCodexRequest(openai.BuildResponsesRequestWith(req, ReplayReasoningItems), req, nil)
+	return applyCodexRequest(openai.BuildResponsesRequestWith(req, ReplayReasoningItems), req, nil, toolNamespace)
 }
 
-func prepareRequest(req *contract.CompletionRequest) *request {
-	return applyCodexRequest(openai.BuildResponsesRequestShellWith(req), req, req)
+func prepareRequest(req *contract.CompletionRequest, ns string) *request {
+	return applyCodexRequest(openai.BuildResponsesRequestShellWith(req), req, req, ns)
 }
 
-func applyCodexRequest(base *openai.ResponsesRequest, req *contract.CompletionRequest, sourceReq *contract.CompletionRequest) *request {
-	out := &request{ResponsesRequest: *base, sourceReq: sourceReq, scope: req.Model}
+func applyCodexRequest(base *openai.ResponsesRequest, req *contract.CompletionRequest, sourceReq *contract.CompletionRequest, ns string) *request {
+	out := &request{ResponsesRequest: *base, sourceReq: sourceReq, scope: req.Model, namespace: ns}
 	out.ServiceTier = ""
 	if tier := req.RequestedServiceTier(); SupportsServiceTier(tier, req.KnownCapabilities()) {
 		out.ServiceTier = tier
@@ -129,14 +130,17 @@ func applyCodexRequest(base *openai.ResponsesRequest, req *contract.CompletionRe
 	loose := false
 	for i := range out.Input {
 		if out.Input[i].Type == "function_call" {
-			out.Input[i].Namespace = toolNamespace
+			out.Input[i].Namespace = ns
 		}
 	}
 	for i := range base.Tools {
 		base.Tools[i].Strict = &loose
 	}
 	if len(base.Tools) > 0 {
-		out.Tools = []namespace{{Type: "namespace", Name: toolNamespace, Description: "Local coding tools", Tools: base.Tools}}
+		out.Tools = base.Tools
+		if ns != "" {
+			out.Tools = []namespace{{Type: "namespace", Name: ns, Description: "Local coding tools", Tools: base.Tools}}
+		}
 		out.ResponsesRequest.Tools = nil
 		parallel := true
 		out.ToolChoice, out.ParallelToolCalls = "auto", &parallel

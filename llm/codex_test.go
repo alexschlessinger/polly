@@ -6,6 +6,8 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -13,6 +15,7 @@ import (
 	"github.com/alexschlessinger/pollytool/llm/codex"
 	"github.com/alexschlessinger/pollytool/llm/openai"
 	"github.com/alexschlessinger/pollytool/messages"
+	"github.com/alexschlessinger/pollytool/tools"
 )
 
 // testLogin is a sign-in the tests can switch off.
@@ -52,9 +55,11 @@ type recordingTransport struct {
 }
 
 func (t *recordingTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	raw, _ := io.ReadAll(req.Body)
 	var body map[string]any
-	_ = json.Unmarshal(raw, &body)
+	if req.Body != nil {
+		defer req.Body.Close()
+		_ = json.NewDecoder(req.Body).Decode(&body)
+	}
 	t.mu.Lock()
 	t.requests = append(t.requests, req)
 	t.bodies = append(t.bodies, body)
@@ -200,5 +205,111 @@ func TestCodexCatalogIsScopedByTheAccount(t *testing.T) {
 	}
 	if _, _, err := NewMultiPass(nil).metadataTarget(ModelTarget{Provider: "codex"}); !errors.Is(err, ErrModelMetadataUnknown) {
 		t.Fatalf("no sign-in: %v", err)
+	}
+}
+func TestSingleAccountCodexProtocol(t *testing.T) {
+	// This is the on-disk format applications wrote before managed accounts.
+	path := filepath.Join(t.TempDir(), "auth.json")
+	if err := os.WriteFile(path, []byte(`{"version":1,"codex":{"account_id":"acct_1","access_token":"single"}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	store, err := OpenLoginStore("codex", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const backend = "https://chatgpt.com/backend-api/codex"
+	transport := &recordingTransport{respond: func(r *http.Request) *http.Response {
+		if r.Method == http.MethodGet {
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"models":[{"id":"z"},{"slug":"a"},{"slug":"hidden","visibility":"hide"}]}`))}
+		}
+		return sseResponse(`{"type":"response.completed","response":{"id":"resp_1","status":"completed","output":[]}}`)
+	}}
+	client := WithHTTPClient(&http.Client{Transport: transport})
+	m := NewMultiPass(nil, WithLogin("codex", store), client)
+	other := NewMultiPass(nil, WithLogin("codex", &testLogin{token: "other"}), client)
+	target := ModelTarget{Provider: "codex", BaseURL: "https://example.invalid/v1"}
+	if m.modelMetadataIdentity(target) == other.modelMetadataIdentity(target) {
+		t.Fatal("shared catalog cache across login protocols")
+	}
+	cat, err := m.ListModels(t.Context(), target, true)
+	if err != nil || len(cat.Models) != 2 || cat.Models[0].ID != "a" || cat.Models[1].ID != "z" {
+		t.Fatalf("single-account catalog = %+v, %v", cat, err)
+	}
+	catalog := transport.requests[0]
+	if catalog.URL.String() != backend+"/models?client_version="+codex.ProtocolVersion || catalog.Header.Get("Accept") != "application/json" ||
+		catalog.Header.Get("session-id") != "" || catalog.Header.Get("x-codex-routing-hint") != "" {
+		t.Fatalf("catalog request = %s %v", catalog.URL, catalog.Header)
+	}
+	req := &CompletionRequest{Model: "codex/a", BaseURL: target.BaseURL, Capabilities: &ModelCapabilities{}, Fast: true, CacheSessionID: "sess",
+		Tools: []tools.Tool{&tools.Func{Name: "read_file", Desc: "Read a file"}},
+		Messages: []messages.ChatMessage{
+			{Role: messages.MessageRoleUser, Content: "check"},
+			{Role: messages.MessageRoleAssistant, StopReason: messages.StopReasonToolUse,
+				ToolCalls: []messages.ChatMessageToolCall{{ID: "call_1", Name: "read_file", Arguments: "{}"}},
+				Metadata: map[string]any{
+					openai.ResponsesReasoningModelKey: "codex/store/acct_1/a",
+					openai.ResponsesReasoningItemsKey: []map[string]any{{"id": "rs_1", "type": "reasoning", "encrypted_content": "opaque", "summary": []any{}}},
+				}},
+			{Role: messages.MessageRoleTool, ToolCallID: "call_1", Content: "done"},
+		}}
+	if scopeForRequest(m, req).accountID != "store/acct_1" || scopeForRequest(other, req).accountID != "acct_1" {
+		t.Fatal("shared reasoning estimates across login protocols")
+	}
+	for _, router := range []*MultiPass{m, other} {
+		if _, err := routerCompletion(t.Context(), router, req); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sent := transport.requests[1]
+	if sent.URL.String() != backend+"/responses" || sent.Header.Get("session-id") != "sess" ||
+		sent.Header.Get("x-codex-routing-hint") != "model=a;tier=priority" || sent.Header.Get("Accept") != "text/event-stream" {
+		t.Fatalf("completion request = %s %v", sent.URL, sent.Header)
+	}
+	for _, r := range transport.requests[:2] {
+		if r.Header.Get("Authorization") != "Bearer single" || r.Header.Get("chatgpt-account-id") != "acct_1" || r.Header.Get("originator") != "polly" {
+			t.Fatalf("single-account headers = %v", r.Header)
+		}
+	}
+	if r := transport.requests[2]; r.URL.String() != codex.DefaultBaseURL+"/responses" || r.Header.Get("Authorization") != "Bearer other" || r.Header.Get("chatgpt-account-id") != "" {
+		t.Fatalf("public request = %s %v", r.URL, r.Header)
+	}
+	for i, kind := range []string{"function", "namespace"} {
+		body := transport.bodies[i+1]
+		defs, _ := body["tools"].([]any)
+		if len(defs) != 1 || defs[0].(map[string]any)["type"] != kind || replaysReasoning(body) != (i == 0) {
+			t.Fatalf("%s tool and reasoning replay = %v", kind, body)
+		}
+		var call map[string]any
+		for _, v := range body["input"].([]any) {
+			if entry := v.(map[string]any); entry["type"] == "function_call" {
+				call = entry
+			}
+		}
+		if call == nil || (i == 0 && call["namespace"] != nil) || (i == 1 && call["namespace"] != "polly") {
+			t.Fatalf("%s function call = %v", kind, call)
+		}
+	}
+	if err := store.Clear(); err != nil || !m.LoginRequired("codex/a") {
+		t.Fatalf("sign-out failed: %v", err)
+	}
+}
+
+func TestLastCodexLoginOptionWins(t *testing.T) {
+	accounts, err := OpenAccounts(AccountConfig{AppName: "test", DataDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := OpenLoginStore("codex", filepath.Join(t.TempDir(), "auth.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	single, managed := WithLogin("Codex", store), WithAccounts(accounts, "one")
+	m := NewMultiPass(nil, managed, single)
+	if m.ForAccount("two") != m || m.providers["codex"].defaultBaseURL == codex.DefaultBaseURL {
+		t.Fatal("stale managed registration could override the selected login store")
+	}
+	m = NewMultiPass(nil, single, managed)
+	if m.ForAccount("two") == m || m.providers["codex"].defaultBaseURL != codex.DefaultBaseURL {
+		t.Fatal("managed accounts did not supersede the login store")
 	}
 }

@@ -118,16 +118,15 @@ type projectionScope struct {
 }
 
 func scopeForRequest(client LLM, req *CompletionRequest) projectionScope {
-	router, ok := client.(providerRouter)
+	router, ok := client.(*MultiPass)
 	if !ok {
 		return projectionScope{}
 	}
-	provider := targetForRequest(req).Provider
-	if !providerFor(provider).signIn {
+	spec := router.providers[targetForRequest(req).Provider]
+	if spec.replayAccountID == nil {
 		return projectionScope{}
 	}
-	account, _ := router.Account(provider)
-	return projectionScope{accountID: account.ID}
+	return projectionScope{accountID: spec.replayAccountID(spec.login)}
 }
 
 // messageEstimator estimates what a message costs a request like req,

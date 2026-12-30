@@ -178,6 +178,8 @@ type (
 	Credential   = contract.Credential
 	Account      = contract.Account
 	BrowserLogin = contract.BrowserLogin
+	DeviceLogin  = contract.DeviceLogin
+	LoginStore   = contract.LoginStore
 )
 
 var (

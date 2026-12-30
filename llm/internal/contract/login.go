@@ -35,7 +35,8 @@ type Credential struct {
 
 // Account describes a sign-in for display: never the tokens.
 type Account struct {
-	// ID is the installation-local registration reference saved with a conversation.
+	// ID is the local registration reference for managed accounts or the
+	// provider account ID for a single-account login store.
 	ID                            string
 	Default, SignedIn, PlanAccess bool
 	Email                         string
@@ -57,4 +58,21 @@ type BrowserLogin interface {
 	Callback() string
 	Wait(context.Context) (Account, error)
 	Close()
+}
+
+// DeviceLogin is an interactive device-code sign-in in progress.
+type DeviceLogin interface {
+	UserCode() string
+	VerifyURL() string
+	Wait(context.Context) (Account, error)
+}
+
+// LoginStore is a persistent sign-in store for a provider: it acts as the
+// runtime Login credential source and also starts interactive sign-ins and
+// clears saved credentials.
+type LoginStore interface {
+	Login
+	StartBrowserLogin() (BrowserLogin, error)
+	StartDeviceLogin(context.Context) (DeviceLogin, error)
+	Clear() error
 }

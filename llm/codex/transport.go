@@ -2,6 +2,7 @@ package codex
 
 import (
 	"bytes"
+	"errors"
 	"io"
 	"net/http"
 	"sync"
@@ -13,20 +14,25 @@ import (
 // envelope.
 const maxErrorBody = 1 << 20
 
+var errAccountChanged = errors.New("codex: account changed during the request")
+
 // transport signs requests with the selected bearer token, retries once with a refreshed token when the backend rejects it, and
 // reads what each response says about the account's usage. It sits below
 // llm/openai's retrier, which sees only the outcome.
 type transport struct {
-	base   http.RoundTripper
-	login  contract.Login
-	accept string
-	call   *callState
+	base                   http.RoundTripper
+	login                  contract.Login
+	accept                 string
+	call                   *callState
+	singleAccount          bool
+	sessionID, routingHint string
 }
 
 // callState collects what one completion learns from its responses: the
 // usage meters a success carried, the terminal refusal a failure carried,
 // and why a refresh did not rescue a rejected token.
 type callState struct {
+	accountID  string
 	mu         sync.Mutex
 	usage      *Usage
 	terminal   *UsageError
@@ -70,6 +76,7 @@ func (c *callState) refreshError() error {
 func (t *transport) RoundTrip(req *http.Request) (*http.Response, error) {
 	cred, err := t.login.Credential(req.Context())
 	if err != nil {
+		t.call.setRefreshError(err)
 		return nil, err
 	}
 	resp, err := t.send(req, cred, false)
@@ -90,6 +97,9 @@ func (t *transport) RoundTrip(req *http.Request) (*http.Response, error) {
 			return nil, err
 		}
 	}
+	if t.singleAccount && req.Method == http.MethodGet && (resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden) {
+		t.call.setRefreshError(contract.ErrNotSignedIn)
+	}
 	t.observe(resp)
 	return resp, nil
 }
@@ -98,6 +108,10 @@ func (t *transport) RoundTrip(req *http.Request) (*http.Response, error) {
 // caller's request, so the attempt goes out on a clone; a resend takes a
 // fresh body from GetBody because the first attempt consumed it.
 func (t *transport) send(req *http.Request, cred contract.Credential, resend bool) (*http.Response, error) {
+	if t.singleAccount && cred.AccountID != t.call.accountID {
+		t.call.setRefreshError(errAccountChanged)
+		return nil, errAccountChanged
+	}
 	clone := req.Clone(req.Context())
 	if resend && req.GetBody != nil {
 		body, err := req.GetBody()
@@ -106,8 +120,15 @@ func (t *transport) send(req *http.Request, cred contract.Credential, resend boo
 		}
 		clone.Body = body
 	}
-	clone.Header.Set("Authorization", "Bearer "+cred.AccessToken)
-	clone.Header.Set("Accept", t.accept)
+	if t.singleAccount {
+		setHeaders(clone.Header, cred, t.sessionID, t.accept)
+		if t.routingHint != "" {
+			clone.Header.Set(routingHintHeader, t.routingHint)
+		}
+	} else {
+		clone.Header.Set("Authorization", "Bearer "+cred.AccessToken)
+		clone.Header.Set("Accept", t.accept)
+	}
 	return t.base.RoundTrip(clone)
 }
 
