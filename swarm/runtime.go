@@ -36,8 +36,9 @@ type Config struct {
 	OpenTools tools.OpenTools
 	// OpenWorktrees constructs the Git manager lazily. The supplied config
 	// carries the runtime's root, directory, capacity and private paths;
-	// the host supplies its administrative registry and honors those settings.
-	// A successful manager is reused. Nil disables Git workspace construction.
+	// pass worktree.NewGoGit for a host-managed draft, or supply an
+	// administrative registry to worktree.New for native Git. A successful
+	// manager is reused. Nil disables Git workspace construction.
 	OpenWorktrees                func(context.Context, worktree.Config) (*worktree.Manager, error)
 	Client                       llm.LLM
 	Request                      llm.CompletionRequest
@@ -402,6 +403,20 @@ func (r *Runtime) recoverParent(ctx context.Context) error {
 	s, err := r.read(ctx)
 	if err != nil {
 		return err
+	}
+	// Check the private store before recovering an intent or scheduling a
+	// release. A replacement backend cannot restore these objects.
+	for _, snapshot := range s.Snapshots {
+		if snapshot == nil || snapshot.StoreID == "" {
+			continue
+		}
+		m, err := r.manager(ctx)
+		if err != nil {
+			return fmt.Errorf("recover private workspaces: %w", err)
+		}
+		if m.PrivateStoreID() != snapshot.StoreID {
+			return errors.New("saved swarm requires its original private Git store")
+		}
 	}
 	turn := s.ParentTurns[r.ID]
 	if turn != nil {

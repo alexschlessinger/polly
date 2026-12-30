@@ -345,6 +345,53 @@ interrupts its workflow attempt cleanly (`workflow_blocked`) for parent
 recovery. Standalone workflows run via `workflow.Runner{Host, Config}`; tools
 surviving an `ExecutionContext` need `ContextTool` or `ContextIndependentTool`.
 
+### Host-managed workspaces
+
+For an editor that supplies its own file tools, use a dedicated draft directory
+and a separate, persistent runtime directory. The draft may be a plain directory.
+This example configures the workspace portion of a `swarm.Config`.
+
+```go
+Root:          draftDir,
+Directory:     runtimeDir,
+Registry:      parentTools,
+OpenWorktrees: worktree.NewGoGit,
+OpenTools:     openEditorTools,
+Agent:         llm.AgentConfig{Builtins: []string{}},
+```
+
+`worktree.NewGoGit` stores Git objects privately using go-git. It launches no
+processes, needs no administrative registry, and never gives members a Git
+directory. The native Git constructor above remains available for repository
+work. A native sandbox policy on the parent is incompatible with private
+draft capture. Process-backed tools still require their usual authorization.
+
+* Populate the draft with the files the host allows. Capture includes new
+  files, even those named in `.gitignore`. It skips the root's `.git` and
+  `PrivatePaths`. It accepts regular files and executable bits, rejects
+  symlinks and special files, and defaults to 32 MiB per file and 256 MiB
+  per tree. A constructor wrapping `NewGoGit` can set `MaxUntrackedFileBytes`
+  and `MaxUntrackedBytes`.
+* Bind every member's tools to `scope.Root`. Enforce `scope.Grant.ReadOnly`,
+  private paths, and tool selection in the host. A directory copy isolates
+  edits. The host controls access to the filesystem and any live editor
+  resources. Use `PrepareMember` to restrict the final tool list, including
+  coordinator tools added after `OpenTools`.
+* Reopen the same draft and runtime directories on recovery. Saved snapshots
+  carry the private store ID. Use retained commits from this swarm for
+  baselines. Importing project history, Git filters, and submodules requires
+  a different workflow.
+* Independent paths and non-overlapping text edits merge automatically.
+  Overlapping edits, divergent binary data, add/add and modify/delete
+  conflicts require review. Text merge is bounded to 1 MiB and 8,192 newline
+  characters per input. A rename is a deletion and an addition. Use
+  `ReviseIntegration` with a repair based on the exact merged snapshot.
+* An apply receipt covers the draft alone. If the host exposes a separate
+  live project, capture its versions when creating the draft, make a review
+  from the accepted changes, and check those versions again under the
+  project's write lock before installing it. Preserve the draft on a stale
+  review so the host can refresh or request another repair.
+
 ## Integration
 
 `Runtime.Integrate` accepts either exact task revisions (`Drift`: `paths`

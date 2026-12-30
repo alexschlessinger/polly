@@ -67,7 +67,7 @@ func (r *Runtime) restoreAgentSandboxes(s *State) error {
 // for. It hides the source checkout, the runtime directory and every other
 // context's root as private roots; the tool implementation re-grants only
 // the member's own root and scratch inside them, so siblings are invisible
-// structurally rather than by name. The common Git object store and the
+// structurally rather than by name. For native checkouts the Git store and the
 // user's Git configuration stay readable; filesystem isolation is not
 // source-code secrecy.
 func (r *Runtime) contextScope(ctx context.Context, s *State, c *ExecutionContext) (tools.ToolScope, error) {
@@ -102,14 +102,14 @@ func (r *Runtime) scopeOf(ctx context.Context, c *ExecutionContext, others []str
 	}
 	slices.Sort(denied)
 	writes := []string{}
-	if c.Checkout != nil {
+	if c.Checkout != nil && manager.GitDir != "" {
 		writes = append(writes, manager.GitDir, c.Root+"/.git")
 	}
 	scope := tools.ToolScope{
 		Root:  c.Root,
 		Grant: tools.ExecutionGrant{ReadOnly: c.ReadOnly, DeniedReads: denied, DeniedWrites: writes, Scratch: c.Scratch, SourceRoot: r.config.Root, SandboxPresets: sandboxPresets(c.SandboxPresets)},
 	}
-	if c.Checkout != nil {
+	if c.Checkout != nil && manager.GitDir != "" {
 		base, _, err := r.config.Registry.BaseSandboxPolicy()
 		if err != nil {
 			return tools.ToolScope{}, err
