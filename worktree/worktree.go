@@ -31,6 +31,8 @@ type Snapshot struct {
 	Commit string `json:"commit"`
 	Tree   string `json:"tree"`
 	Source string `json:"source"`
+	// StoreID identifies private objects that exist only in a single runtime.
+	StoreID string `json:"storeId,omitempty"`
 }
 type Checkout struct {
 	ID      string   `json:"id"`
@@ -142,7 +144,10 @@ type Config struct {
 type Manager struct {
 	Config
 	gitRunner
+	// GitDir is the common Git directory granted to native checkouts.
+	// Private Go checkouts have no Git metadata or extra read grant.
 	GitDir string
+	goGit  *goGitStore
 	// mu fences whole-runtime ref retirement against every in-flight operation.
 	// Ordinary operations share it; none upgrades it while holding a reservation.
 	mu sync.RWMutex
@@ -297,6 +302,11 @@ func New(ctx context.Context, c Config) (*Manager, error) {
 	if c.Registry == nil {
 		return nil, errors.New("worktree registry is required")
 	}
+	if _, err := os.Lstat(filepath.Join(c.Directory, goGitDirectory)); err == nil {
+		return nil, errors.New("runtime already uses private Go Git storage")
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
 	root, err := filepath.Abs(c.Root)
 	if err != nil {
 		return nil, err
@@ -323,35 +333,16 @@ func New(ctx context.Context, c Config) (*Manager, error) {
 			return nil, ErrNotRepository
 		}
 	}
-	directory, err := filepath.Abs(c.Directory)
+	m, err := newManager(c)
 	if err != nil {
 		return nil, err
 	}
-	if sandbox.PathWithin(directory, root) {
-		return nil, errors.New("runtime worktree directory must be outside source checkout")
-	}
-	if err := os.MkdirAll(directory, 0700); err != nil {
-		return nil, err
-	}
-	c.Directory, err = filepath.EvalSymlinks(directory)
-	if err != nil {
-		return nil, err
-	}
-	if c.MaxUntrackedFileBytes <= 0 {
-		c.MaxUntrackedFileBytes = defaultMaxUntrackedFileBytes
-	}
-	if c.MaxUntrackedBytes <= 0 {
-		c.MaxUntrackedBytes = defaultMaxUntrackedBytes
-	}
+	c = m.Config
 	git, err := sandbox.TrustedGitExecutable([]string{c.Directory})
 	if err != nil {
 		return nil, err
 	}
-	privatePaths, err := snapshotPrivatePaths(root, c.PrivatePaths)
-	if err != nil {
-		return nil, err
-	}
-	m := &Manager{Config: c, gitRunner: gitRunner{Git: git}, privatePaths: privatePaths}
+	m.Git = git
 	// Resolve Git metadata read-only before granting runtime administrative
 	// writes. Member sandboxes are constructed separately and deny these paths.
 	cfg, _, err := c.Registry.BaseSandboxPolicy()
@@ -397,6 +388,37 @@ func New(ctx context.Context, c Config) (*Manager, error) {
 	scratch.Sweep()
 	m.reclaimDirectory(ctx)
 	return m, nil
+}
+
+func newManager(c Config) (*Manager, error) {
+	directory, err := filepath.Abs(c.Directory)
+	if err != nil {
+		return nil, err
+	}
+	if sandbox.PathWithin(directory, c.Root) {
+		return nil, errors.New("runtime worktree directory must be outside source checkout")
+	}
+	if err := os.MkdirAll(directory, 0700); err != nil {
+		return nil, err
+	}
+	c.Directory, err = filepath.EvalSymlinks(directory)
+	if err != nil {
+		return nil, err
+	}
+	if sandbox.PathWithin(c.Directory, c.Root) {
+		return nil, errors.New("runtime worktree directory and source checkout must be disjoint")
+	}
+	if c.MaxUntrackedFileBytes <= 0 {
+		c.MaxUntrackedFileBytes = defaultMaxUntrackedFileBytes
+	}
+	if c.MaxUntrackedBytes <= 0 {
+		c.MaxUntrackedBytes = defaultMaxUntrackedBytes
+	}
+	privatePaths, err := snapshotPrivatePaths(c.Root, c.PrivatePaths)
+	if err != nil {
+		return nil, err
+	}
+	return &Manager{Config: c, privatePaths: privatePaths}, nil
 }
 
 // Untracked size limits shared by the manager and the change tracker.
@@ -582,6 +604,9 @@ func (m *Manager) reclaimDirectory(ctx context.Context) {
 			m.reclaimCheckoutDir(ctx, filepath.Join(m.Directory, name))
 		}
 	}
+	if m.goGit != nil {
+		return
+	}
 	for _, name := range state.legacy {
 		dir := filepath.Join(m.Directory, name)
 		m.reclaimLegacySlot(ctx, dir)
@@ -610,7 +635,7 @@ func (m *Manager) releaseCheckoutDir(ctx context.Context, dir string) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
 	defer cancel()
 	tree := filepath.Join(dir, "tree")
-	if _, err := os.Lstat(tree); err == nil {
+	if _, err := os.Lstat(tree); err == nil && m.goGit == nil {
 		// worktree remove refuses trees it never finished registering.
 		if _, err := m.git(ctx, m.Root, nil, nil, "worktree", "remove", "--force", tree); err != nil {
 			os.RemoveAll(tree)
@@ -706,6 +731,9 @@ func (m *gitRunner) run(ctx context.Context, cwd string, env []string, input []b
 }
 
 func (m *gitRunner) runTo(ctx context.Context, cwd string, env []string, input []byte, isolate bool, out io.Writer, args ...string) error {
+	if m.Git == "" {
+		return errors.New("native Git is unavailable for this workspace")
+	}
 	if timings := timingsFrom(ctx); timings != nil {
 		start := time.Now()
 		defer func() {
@@ -841,6 +869,9 @@ func (m *Manager) owned(c Checkout) error {
 }
 
 func (m *Manager) unchanged(ctx context.Context, c Checkout) (bool, error) {
+	if m.goGit != nil {
+		return m.goGitUnchanged(ctx, c)
+	}
 	source, err := filepath.EvalSymlinks(c.Path)
 	if err != nil {
 		return false, err
@@ -956,6 +987,9 @@ func (m *Manager) captureSource(ctx context.Context, source string) error {
 // capture snapshots source; reuse is returned instead of a new snapshot when
 // its tree matches, so an unchanged source costs no ref or manifest.
 func (m *Manager) capture(ctx context.Context, source string, reuse Snapshot) (Snapshot, error) {
+	if m.goGit != nil {
+		return m.captureGoGit(ctx, source, reuse)
+	}
 	if err := m.captureSource(ctx, source); err != nil {
 		return Snapshot{}, err
 	}
@@ -1245,6 +1279,9 @@ func (m *Manager) retainSnapshot(ctx context.Context, s Snapshot) (Snapshot, err
 // manifests are still retired while mismatched refs stay guarded.
 func (m *Manager) CleanupSnapshotRefs(ctx context.Context) error {
 	defer lockWorktree(ctx, &m.mu, "manager")()
+	if m.goGit != nil {
+		return m.cleanupGoGit(ctx)
+	}
 	files, err := filepath.Glob(filepath.Join(m.Directory, "snapshot-*.json"))
 	if err != nil {
 		return err
@@ -1455,7 +1492,12 @@ func (m *Manager) create(ctx context.Context, s Snapshot, withScratch bool) (Che
 		}
 		c.Scratch = scratchDir
 	}
-	if _, err := m.git(ctx, m.Root, nil, nil, "worktree", "add", "--detach", c.Path, s.Commit); err != nil {
+	if m.goGit != nil {
+		err = m.checkoutGoGit(ctx, c)
+	} else {
+		_, err = m.git(ctx, m.Root, nil, nil, "worktree", "add", "--detach", c.Path, s.Commit)
+	}
+	if err != nil {
 		m.releaseCheckoutDir(ctx, dir)
 		return Checkout{}, err
 	}
@@ -1489,6 +1531,18 @@ func (m *Manager) Preview(ctx context.Context, base, candidate Snapshot) (Previe
 		return Preview{}, err
 	}
 	p := Preview{ID: ids.New(), Parent: parent, Candidate: candidate}
+	if m.goGit != nil {
+		unlock()
+		result, err := m.mergeGoGit(ctx, base, parent, candidate)
+		if err != nil {
+			return Preview{}, err
+		}
+		p.Merged = result.Snapshot
+		for _, conflict := range result.Conflicts {
+			p.Conflicts += conflict.Message + "\n"
+		}
+		return m.previewCheckout(ctx, p)
+	}
 	// Keep the captured parent's attributes stable until merge-tree finishes.
 	// Release before retaining the immutable result or waiting on checkout/admin
 	// work, so independent checkout administration still overlaps parent work.
@@ -1506,6 +1560,11 @@ func (m *Manager) Preview(ctx context.Context, base, candidate Snapshot) (Previe
 	if err != nil {
 		return Preview{}, err
 	}
+	return m.previewCheckout(ctx, p)
+}
+
+func (m *Manager) previewCheckout(ctx context.Context, p Preview) (Preview, error) {
+	var err error
 	p.Checkout, err = m.create(ctx, p.Merged, true)
 	if err != nil {
 		return Preview{}, err
@@ -1655,7 +1714,13 @@ func (m *Manager) cleanup(ctx context.Context, c Checkout, expectedTree string, 
 	if err := m.owned(c); err != nil {
 		return err
 	}
-	if _, err := m.git(ctx, m.Root, nil, nil, "worktree", "remove", "--force", c.Path); err != nil {
+	if m.goGit != nil {
+		// Detach the proven tree in one rename. After a crash FinishCleanup
+		// can finish removing it without trying to prove a half-deleted tree.
+		if err := os.Rename(c.Path, filepath.Join(dir, "retiring")); err != nil {
+			return err
+		}
+	} else if _, err := m.git(ctx, m.Root, nil, nil, "worktree", "remove", "--force", c.Path); err != nil {
 		return err
 	}
 	if err := m.releaseCheckoutScratch(c); err != nil {
@@ -1767,6 +1832,10 @@ func (m *Manager) CheckoutPresent(ctx context.Context, c Checkout) (bool, error)
 // The tree must still be the one recorded with that immutable commit.
 func (m *Manager) ValidateSnapshot(ctx context.Context, s Snapshot) error {
 	defer lockWorktree(ctx, m.mu.RLocker(), "manager")()
+	if m.goGit != nil {
+		_, err := m.goGitStates(ctx, m.goGit.storage(), s)
+		return err
+	}
 	kind, err := m.git(ctx, m.Root, nil, nil, "cat-file", "-t", s.Commit)
 	if err != nil {
 		return err

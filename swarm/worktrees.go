@@ -50,6 +50,15 @@ func (r *Runtime) manager(ctx context.Context) (*worktree.Manager, error) {
 	if m == nil {
 		return nil, errors.New("OpenWorktrees returned a nil manager")
 	}
+	if m.PrivateStoreID() != "" {
+		// A process policy may mask files inside the source. A raw draft
+		// capture must never silently bypass those restrictions.
+		if _, active, err := r.config.Registry.BaseSandboxPolicy(); err != nil {
+			return nil, err
+		} else if active {
+			return nil, errors.New("private Go Git requires a host-managed source without a native sandbox policy")
+		}
+	}
 	r.worktrees = m
 	r.worktreesReady.Store(m)
 	return m, nil
