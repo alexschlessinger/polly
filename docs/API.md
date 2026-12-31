@@ -463,6 +463,20 @@ _ = sess.AddMessage(ctx, messages.ChatMessage{Role: messages.MessageRoleUser, Co
   history; `ListSummaries` lists metadata and leases; `SessionCreator.Create`
   creates atomically; `DurableStore.Promote` moves memory → disk; `SyncStore.Sync`
   flushes to disk.
+- `SQLiteStore.DetachFromParent(ctx, id, parentID, newName)` turns a closed,
+  linked conversation into an independent root. Pass the two stable IDs from
+  `ListSummaries`. An empty name keeps the current name. Otherwise the rename
+  and detach commit together. Reopen with `ExpectedID`. The session keeps its
+  history, artifacts, settings, checklist and children. Coordination state
+  stays with the old parent. A live lease, a worker, a stale parent ID or a
+  name collision prevents the change.
+- After closing the swarm runtime, a root implementing `sessions.SwarmClearer`
+  can call `ClearWithSwarm(ctx)` to clear its history, coordination records,
+  publication pins and retained worker sessions together. A live member
+  blocks the reset. Other linked conversations survive. The host still owns
+  workspace cleanup and checklist reset. Ordinary `Clear` keeps the swarm.
+  Normal retention still applies. After a reset, an automatic root with no
+  turns, plan or todos is deleted when closed.
 - **Optional interfaces:** `PlanSession` (`GetPlan`, `SetPlan`), `TodoSession`
   (`GetTodos`, `AddTodo`, `RenameTodo`, `SetTodoState`, `RemoveTodo`, `ClearTodos`), `TitleSession` (`SetTitle`,
   80-char cap, `ErrTitleProtected`), and `ViewStore` (`ReadView` without taking

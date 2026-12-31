@@ -147,80 +147,80 @@ func (s *SQLiteStore) recoverLogs(ctx context.Context) error {
 	return nil
 }
 
-// recoverOwner recovers one owner's files if the owner is gone, and reports
-// whether it wrote anything to the database.
-func (s *SQLiteStore) recoverOwner(ctx context.Context, dir string, owner []byte, hasLogs bool) (wrote bool, err error) {
+// abandonedFiles checks the owner's liveness while SQLite excludes other
+// recoverers. Release the file lock before doing any SQL, even on failure.
+// Otherwise a second store can enter after rollback, mistake our lock for
+// a live writer and take the expired lease without replaying its messages.
+func abandonedFiles(dir string, owner []byte, hasLogs bool) (files []string, claimed bool, err error) {
 	lockPath := updatelog.LockPath(dir, owner)
 	flags := os.O_RDWR
 	if hasLogs {
 		flags |= os.O_CREATE
 	}
 	lock, err := os.OpenFile(lockPath, flags, 0o600)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return false, nil
-		}
-		return false, err
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, false, nil
 	}
-	// The lock file goes last, after it is closed: an open file cannot be
-	// removed everywhere. Whoever locks it in between finds nothing to do.
-	done := false
+	if err != nil {
+		return nil, false, err
+	}
 	defer func() {
-		closeErr := lock.Close()
-		if done {
-			err = errors.Join(err, closeErr, updatelog.RemoveIfPresent(lockPath))
+		err = errors.Join(err, lock.Close())
+		if claimed && len(files) == 0 && err == nil {
+			// Only empty owners can still be starting up. Retire their
+			// stale lock now, never during a later cleanup pass.
+			err = updatelog.RemoveIfPresent(lockPath)
 		}
 	}()
 	if held, err := updatelog.TryLock(lock); err != nil || !held {
-		// The owner is alive and writes its own updates.
-		return false, err
+		return nil, false, err
 	}
-	// If another recoverer or clean close unlinked lockPath before we locked it,
-	// we hold a dead inode and must not recreate or remove lockPath.
-	same, err := updatelog.SameFilePath(lock, lockPath)
-	if err != nil || !same {
-		return false, err
+	// A clean close can unlink this path before we lock it.
+	if same, err := updatelog.SameFilePath(lock, lockPath); err != nil || !same {
+		return nil, false, err
 	}
-	// Re-scan the owner's .log files under the lock so a concurrent clean close
-	// or recovery before we acquired the lock does not cause ENOENT.
-	files, err := updatelog.OwnerFiles(dir, owner)
-	if err != nil {
-		return false, err
-	}
-	forget := func() error {
-		s.dbMu.RLock()
-		defer s.dbMu.RUnlock()
-		return s.execNow(ctx, `DELETE FROM update_log_marks WHERE owner = ?`, owner)
-	}
-	if len(files) == 0 {
-		done = true
-		return false, forget()
-	}
-	var entries []updatelog.Entry
-	for _, path := range files {
-		data, err := os.ReadFile(path)
-		if err != nil {
-			if errors.Is(err, os.ErrNotExist) {
-				continue
-			}
-			return false, err
-		}
-		named, read, err := updatelog.ReadFile(data)
-		if err != nil || !bytes.Equal(named, owner) {
-			// Not a log this version reads. Its updates stay where they
-			// are, for a store that can read them.
-			slog.Warn("update_log_left_unread", "file", path, "error", err)
-			return false, nil
-		}
-		entries = append(entries, read...)
-	}
-	var last uint64
-	if len(entries) > 0 {
-		last = entries[len(entries)-1].Place
-	}
+	files, err = updatelog.OwnerFiles(dir, owner)
+	return files, err == nil, err
+}
+
+// recoverOwner recovers one owner's files if the owner is gone, and reports
+// whether it wrote anything to the database.
+func (s *SQLiteStore) recoverOwner(ctx context.Context, dir string, owner []byte, hasLogs bool) (wrote bool, err error) {
+	const forget = `DELETE FROM update_log_marks WHERE owner = ?`
+	var replayed []string
 	err = s.withTransactionNow(ctx, "BEGIN IMMEDIATE", func(conn *sql.Conn) error {
+		files, claimed, err := abandonedFiles(dir, owner, hasLogs)
+		if err != nil || !claimed {
+			return err
+		}
+		if len(files) == 0 {
+			_, err = conn.ExecContext(ctx, forget, owner)
+			return err
+		}
+		var entries []updatelog.Entry
+		for _, path := range files {
+			data, err := os.ReadFile(path)
+			if err != nil {
+				if errors.Is(err, os.ErrNotExist) {
+					continue
+				}
+				return err
+			}
+			named, read, err := updatelog.ReadFile(data)
+			if err != nil || !bytes.Equal(named, owner) {
+				// Leave unknown formats for a store that can read them.
+				slog.Warn("update_log_left_unread", "file", path, "error", err)
+				return nil
+			}
+			entries = append(entries, read...)
+		}
+		replayed = files
+		var last uint64
+		if len(entries) > 0 {
+			last = entries[len(entries)-1].Place
+		}
 		var mark uint64
-		err := conn.QueryRowContext(ctx, `SELECT place FROM update_log_marks WHERE owner = ?`, owner).Scan(&mark)
+		err = conn.QueryRowContext(ctx, `SELECT place FROM update_log_marks WHERE owner = ?`, owner).Scan(&mark)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
@@ -258,14 +258,22 @@ func (s *SQLiteStore) recoverOwner(ctx context.Context, dir string, owner []byte
 			ON CONFLICT(owner) DO UPDATE SET place = max(place, excluded.place)`, owner, int64(last))
 		return err
 	})
-	if err != nil {
+	if err != nil || len(replayed) == 0 {
 		return false, err
 	}
-	for _, path := range files {
-		if err := updatelog.RemoveIfPresent(path); err != nil {
-			return wrote, err
+	// Replay has committed. Serialize cleanup with the next scan so it
+	// sees either the log and its mark or neither. If another store got
+	// here first, the mark prevented duplicate replay and removal is safe.
+	err = s.withTransactionNow(ctx, "BEGIN IMMEDIATE", func(conn *sql.Conn) error {
+		for _, path := range replayed {
+			if err := updatelog.RemoveIfPresent(path); err != nil {
+				return err
+			}
 		}
-	}
-	done = true
-	return wrote, forget()
+		if _, err := conn.ExecContext(ctx, forget, owner); err != nil {
+			return err
+		}
+		return updatelog.RemoveIfPresent(updatelog.LockPath(dir, owner))
+	})
+	return wrote, err
 }
