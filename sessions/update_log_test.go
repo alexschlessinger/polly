@@ -3,6 +3,7 @@ package sessions
 import (
 	"context"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"os"
@@ -110,6 +111,65 @@ func storedMessages(t *testing.T, store *SQLiteStore) int {
 		t.Fatal(err)
 	}
 	return count
+}
+
+// Stall a second store just before it can use its SQLite connection to
+// recover the crashed writer. A third store must not fence the old lease
+// until one of them has replayed the pending message.
+func TestOverlappingLogRecovery(t *testing.T) {
+	for _, op := range []string{"detach", "acquire"} {
+		t.Run(op, func(t *testing.T) {
+			ctx := t.Context()
+			writer, path, parent := drivenFamily(t)
+			open := func() *SQLiteStore {
+				s, err := OpenStore(StoreConfig{Mode: ModeDisk, Path: path})
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = s.Close() })
+				return s
+			}
+			slow, fast := open(), open()
+			child := pendingChild(t, writer)
+			id, root := child.(ViewIdentity).ViewID(), parent.(ViewIdentity).ViewID()
+			owner, err := hex.DecodeString(writer.writer.owner())
+			if err != nil {
+				t.Fatal(err)
+			}
+			crashStore(t, writer)
+			if _, err := fast.db.ExecContext(ctx, "UPDATE session_leases SET expires_ns=0"); err != nil {
+				t.Fatal(err)
+			}
+			conn, err := slow.db.Conn(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close()
+			done := make(chan error, 1)
+			go func() {
+				_, err := slow.recoverOwner(ctx, updatelog.Dir(path), owner, true)
+				done <- err
+			}()
+			eventually(t, "recovery never reached its connection", func() bool { return len(slow.turn) != 0 })
+			if op == "detach" {
+				err = fast.DetachFromParent(ctx, id, root, "")
+			} else {
+				var session Session
+				session, err = fast.Acquire(ctx, "child", AcquireOptions{ExpectedID: id})
+				if err == nil {
+					err = session.Close()
+				}
+			}
+			_ = conn.Close()
+			if slowErr := <-done; slowErr != nil || err != nil {
+				t.Fatalf("overlapping recovery: slow %v, fast %v", slowErr, err)
+			}
+			view, err := fast.ReadView(ctx, ViewTarget{ID: id}, "")
+			if err != nil || len(view.History) != 1 || view.History[0].Content != "one" {
+				t.Fatalf("lost saved message: %+v %v", view, err)
+			}
+		})
+	}
 }
 
 func logFiles(t *testing.T, path string) []string {

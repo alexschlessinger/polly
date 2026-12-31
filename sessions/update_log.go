@@ -155,72 +155,70 @@ func (s *SQLiteStore) recoverOwner(ctx context.Context, dir string, owner []byte
 	if hasLogs {
 		flags |= os.O_CREATE
 	}
-	lock, err := os.OpenFile(lockPath, flags, 0o600)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return false, nil
-		}
-		return false, err
-	}
-	// The lock file goes last, after it is closed: an open file cannot be
-	// removed everywhere. Whoever locks it in between finds nothing to do.
-	done := false
+	var lock *os.File
+	var files []string
+	claimed, done := false, false
 	defer func() {
+		if lock == nil {
+			return
+		}
 		closeErr := lock.Close()
 		if done {
 			err = errors.Join(err, closeErr, updatelog.RemoveIfPresent(lockPath))
 		}
 	}()
-	if held, err := updatelog.TryLock(lock); err != nil || !held {
-		// The owner is alive and writes its own updates.
-		return false, err
-	}
-	// If another recoverer or clean close unlinked lockPath before we locked it,
-	// we hold a dead inode and must not recreate or remove lockPath.
-	same, err := updatelog.SameFilePath(lock, lockPath)
-	if err != nil || !same {
-		return false, err
-	}
-	// Re-scan the owner's .log files under the lock so a concurrent clean close
-	// or recovery before we acquired the lock does not cause ENOENT.
-	files, err := updatelog.OwnerFiles(dir, owner)
-	if err != nil {
-		return false, err
-	}
-	forget := func() error {
-		s.dbMu.RLock()
-		defer s.dbMu.RUnlock()
-		return s.execNow(ctx, `DELETE FROM update_log_marks WHERE owner = ?`, owner)
-	}
-	if len(files) == 0 {
-		done = true
-		return false, forget()
-	}
-	var entries []updatelog.Entry
-	for _, path := range files {
-		data, err := os.ReadFile(path)
-		if err != nil {
-			if errors.Is(err, os.ErrNotExist) {
-				continue
-			}
-			return false, err
-		}
-		named, read, err := updatelog.ReadFile(data)
-		if err != nil || !bytes.Equal(named, owner) {
-			// Not a log this version reads. Its updates stay where they
-			// are, for a store that can read them.
-			slog.Warn("update_log_left_unread", "file", path, "error", err)
-			return false, nil
-		}
-		entries = append(entries, read...)
-	}
-	var last uint64
-	if len(entries) > 0 {
-		last = entries[len(entries)-1].Place
-	}
+
+	// Serialize recovery with other recoverers and lease takeovers before
+	// claiming the owner's file lock. Otherwise a second store can mistake
+	// our lock for a live writer and fence the lease before replay commits.
 	err = s.withTransactionNow(ctx, "BEGIN IMMEDIATE", func(conn *sql.Conn) error {
+		var err error
+		lock, err = os.OpenFile(lockPath, flags, 0o600)
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if held, err := updatelog.TryLock(lock); err != nil || !held {
+			// Never wait for a live writer.
+			return err
+		}
+		// A clean close can unlink this path before we lock it.
+		if same, err := updatelog.SameFilePath(lock, lockPath); err != nil || !same {
+			return err
+		}
+		files, err = updatelog.OwnerFiles(dir, owner)
+		if err != nil {
+			return err
+		}
+		var entries []updatelog.Entry
+		for _, path := range files {
+			data, err := os.ReadFile(path)
+			if err != nil {
+				if errors.Is(err, os.ErrNotExist) {
+					continue
+				}
+				return err
+			}
+			named, read, err := updatelog.ReadFile(data)
+			if err != nil || !bytes.Equal(named, owner) {
+				// Leave unknown formats for a store that can read them.
+				slog.Warn("update_log_left_unread", "file", path, "error", err)
+				return nil
+			}
+			entries = append(entries, read...)
+		}
+		claimed = true
+		if len(files) == 0 {
+			return nil
+		}
+		var last uint64
+		if len(entries) > 0 {
+			last = entries[len(entries)-1].Place
+		}
 		var mark uint64
-		err := conn.QueryRowContext(ctx, `SELECT place FROM update_log_marks WHERE owner = ?`, owner).Scan(&mark)
+		err = conn.QueryRowContext(ctx, `SELECT place FROM update_log_marks WHERE owner = ?`, owner).Scan(&mark)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
@@ -258,7 +256,7 @@ func (s *SQLiteStore) recoverOwner(ctx context.Context, dir string, owner []byte
 			ON CONFLICT(owner) DO UPDATE SET place = max(place, excluded.place)`, owner, int64(last))
 		return err
 	})
-	if err != nil {
+	if err != nil || !claimed {
 		return false, err
 	}
 	for _, path := range files {
@@ -267,5 +265,7 @@ func (s *SQLiteStore) recoverOwner(ctx context.Context, dir string, owner []byte
 		}
 	}
 	done = true
-	return wrote, forget()
+	s.dbMu.RLock()
+	defer s.dbMu.RUnlock()
+	return wrote, s.execNow(ctx, `DELETE FROM update_log_marks WHERE owner = ?`, owner)
 }
