@@ -475,6 +475,8 @@ _ = sess.AddMessage(ctx, messages.ChatMessage{Role: messages.MessageRoleUser, Co
   publication pins and retained worker sessions together. A live member
   blocks the reset. Other linked conversations survive. The host still owns
   workspace cleanup and checklist reset. Ordinary `Clear` keeps the swarm.
+  Normal retention still applies. After a reset, an automatic root with no
+  turns, plan or todos is deleted when closed.
 - **Optional interfaces:** `PlanSession` (`GetPlan`, `SetPlan`), `TodoSession`
   (`GetTodos`, `AddTodo`, `RenameTodo`, `SetTodoState`, `RemoveTodo`, `ClearTodos`), `TitleSession` (`SetTitle`,
   80-char cap, `ErrTitleProtected`), and `ViewStore` (`ReadView` without taking

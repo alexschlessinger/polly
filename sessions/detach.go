@@ -31,55 +31,89 @@ func (s *SQLiteStore) DetachFromParent(ctx context.Context, id, parentID, newNam
 	if err := s.ensureOpen(); err != nil {
 		return err
 	}
-	// Like acquiring a fresh lease, settle pending writes and recover a
-	// previous writer before fencing its lease. No open handle can retain
-	// a cached coordination parent after this transition.
-	s.yieldKept(ctx, child)
-	if err := s.recoverLogs(ctx); err != nil {
+	if err := s.releaseBeforeChange(ctx, func(k *keptLease) bool { return bytes.Equal(k.id, child) }); err != nil {
 		return err
 	}
-	return s.withWrite(ctx, func(conn *sql.Conn) error {
-		snap, md, err := loadMetadata(ctx, conn, child)
-		if errors.Is(err, sql.ErrNoRows) {
-			return ErrSessionNotFound
-		}
-		if err != nil {
-			return err
-		}
-		if !bytes.Equal(snap.parentID, parent) {
-			return ErrSessionNotFound
-		}
-		busy, err := s.visibleSession(ctx, conn, child, snap.updatedNS, snap.ttlNS, time.Now().UnixNano())
-		if err != nil {
-			return err
-		}
-		if busy {
-			return ErrSessionInUse
-		}
-		var retained bool
-		if err := conn.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM swarm_members WHERE member_id=?)", child).Scan(&retained); err != nil {
-			return err
-		}
-		if retained || md.SwarmID != "" || md.SpawnCallID != "" {
-			return errors.New("cannot detach a worker session")
-		}
-		if newName != "" && newName != snap.name {
-			if _, err := sessionIDByName(ctx, conn, newName); err == nil {
-				return ErrSessionExists
-			} else if !errors.Is(err, ErrSessionNotFound) {
+	var recovered []byte
+	for {
+		err := s.withWrite(ctx, func(conn *sql.Conn) error {
+			snap, md, err := loadMetadata(ctx, conn, child)
+			if errors.Is(err, sql.ErrNoRows) {
+				return ErrSessionNotFound
+			}
+			if err != nil {
 				return err
 			}
-			md.Name = newName
-		}
-		md.Parent = ""
-		data, err := json.Marshal(md)
-		if err != nil {
+			if !bytes.Equal(snap.parentID, parent) {
+				return ErrSessionNotFound
+			}
+			busy, err := s.visibleSession(ctx, conn, child, snap.updatedNS, snap.ttlNS, time.Now().UnixNano())
+			if err != nil {
+				return err
+			}
+			if busy {
+				return ErrSessionInUse
+			}
+			var retained bool
+			if err := conn.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM swarm_members WHERE member_id=?)", child).Scan(&retained); err != nil {
+				return err
+			}
+			if retained || md.SwarmID != "" || md.ExecutionContext != "" || md.SpawnCallID != "" {
+				return errors.New("cannot detach a worker session")
+			}
+			// A non-busy lease is expired. Recover the crashed writer's log
+			// before fencing its token, then recheck the entire link. A
+			// different expired writer after recovery needs its own pass.
+			if s.mode == ModeDisk {
+				var token []byte
+				err := conn.QueryRowContext(ctx, "SELECT owner_token FROM session_leases WHERE session_id=?", child).Scan(&token)
+				if err != nil && !errors.Is(err, sql.ErrNoRows) {
+					return err
+				}
+				if err == nil && !bytes.Equal(token, recovered) {
+					recovered = token
+					return errRecoverLogs
+				}
+			}
+			if newName != "" && newName != snap.name {
+				if _, err := sessionIDByName(ctx, conn, newName); err == nil {
+					return ErrSessionExists
+				} else if !errors.Is(err, ErrSessionNotFound) {
+					return err
+				}
+				md.Name = newName
+			}
+			md.Parent = ""
+			data, err := json.Marshal(md)
+			if err != nil {
+				return err
+			}
+			if _, err = conn.ExecContext(ctx, "DELETE FROM session_leases WHERE session_id=?", child); err != nil {
+				return err
+			}
+			_, err = conn.ExecContext(ctx, "UPDATE sessions SET parent_id=NULL,name=?,settings_json=? WHERE id=?", md.Name, data, child)
+			return err
+		})
+		if !errors.Is(err, errRecoverLogs) {
 			return err
 		}
-		if _, err = conn.ExecContext(ctx, "DELETE FROM session_leases WHERE session_id=?", child); err != nil {
+		if err := s.recoverLogs(ctx); err != nil {
 			return err
 		}
-		_, err = conn.ExecContext(ctx, "UPDATE sessions SET parent_id=NULL,name=?,settings_json=? WHERE id=?", md.Name, data, child)
+	}
+}
+
+// Once removed from the kept set, leases must finish releasing even if the
+// caller cancels. Otherwise a retry sees our own lease as a busy session.
+// Only the release gets a separate deadline, never the requested mutation.
+func (s *SQLiteStore) releaseBeforeChange(ctx context.Context, match func(*keptLease) bool) error {
+	if err := ctx.Err(); err != nil {
 		return err
-	})
+	}
+	drain, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	if err := s.releaseKept(drain, match); err != nil {
+		return err
+	}
+	return ctx.Err()
 }

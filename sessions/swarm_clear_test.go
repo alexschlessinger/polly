@@ -77,6 +77,9 @@ func TestClearWithSwarm(t *testing.T) {
 				t.Fatalf("reset with a live worker: %v", err)
 			}
 			check(store, true)
+			if h, err := HistorySnapshot(ctx, root); err != nil || len(h) != 1 || h[0].Content != "before" {
+				t.Fatalf("history before reset: %v %v", h, err)
+			}
 			if err := worker.Close(); err != nil {
 				t.Fatal(err)
 			}
@@ -125,5 +128,39 @@ func TestClearWithSwarm(t *testing.T) {
 				t.Fatalf("ordinary Clear changed records: %+v %v", state, err)
 			}
 		})
+	}
+}
+
+func TestClearWithSwarmRefusesNestedWorker(t *testing.T) {
+	ctx := t.Context()
+	store, _ := openTestStore(t, ModeMemory, nil, 0)
+	root := acquireNamed(t, store, "parent")
+	if err := root.AddMessages(ctx, messages.User("before")); err != nil {
+		t.Fatal(err)
+	}
+	worker, err := store.Create(ctx, "worker", AcquireOptions{Parent: "parent", Member: true}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	child, err := store.Create(ctx, "nested", AcquireOptions{Parent: "worker"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := child.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := worker.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := root.(SwarmClearer).ClearWithSwarm(ctx); err == nil || errors.Is(err, ErrSessionInUse) {
+		t.Fatalf("reset with nested worker: %v", err)
+	}
+	for _, name := range []string{"worker", "nested"} {
+		if exists, err := store.Exists(ctx, name); err != nil || !exists {
+			t.Fatalf("lost %s: %v", name, err)
+		}
+	}
+	if h, err := HistorySnapshot(ctx, root); err != nil || len(h) != 1 {
+		t.Fatalf("lost root history: %v %v", h, err)
 	}
 }

@@ -1,6 +1,7 @@
 package sessions
 
 import (
+	"context"
 	"errors"
 	"testing"
 
@@ -32,6 +33,16 @@ func TestDetachFromParent(t *testing.T) {
 			childID := child.(ViewIdentity).ViewID()
 			check(child.AddMessages(ctx, messages.User("child")))
 			check(child.Close())
+			if err := s.DetachFromParent(ctx, childID, id, ""); err == nil {
+				t.Fatal("detached a spawned child")
+			}
+			managed, err := s.Create(ctx, "managed", AcquireOptions{Parent: "project"}, func(md *Metadata) { md.ExecutionContext = "private" })
+			check(err)
+			managedID := managed.(ViewIdentity).ViewID()
+			check(managed.Close())
+			if err := s.DetachFromParent(ctx, managedID, parent, ""); err == nil {
+				t.Fatal("detached a managed execution context")
+			}
 			check(c.AddMessages(ctx, messages.User("original")))
 			check(c.(TodoSession).AddTodo(ctx, "playtest"))
 			ref, err := c.ArtifactStore().Put(ctx, artifacts.Blob{Kind: artifacts.KindText, Data: []byte("evidence")})
@@ -102,6 +113,106 @@ func TestDetachFromParent(t *testing.T) {
 			check(worker.Close())
 			if err := s.DetachFromParent(ctx, workerID, id, ""); err == nil {
 				t.Fatal("detached a retained member")
+			}
+		})
+	}
+}
+
+// The writer is still alive when detachment starts. It dies with a durable
+// transcript append before the detacher can inspect the lease in SQLite.
+func TestDetachFromParentRecoversCrashedWriter(t *testing.T) {
+	ctx := t.Context()
+	writing, path, root := drivenFamily(t)
+	other, err := OpenStore(StoreConfig{Mode: ModeDisk, Path: path})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+	child := pendingChild(t, writing)
+	id, parent := child.(ViewIdentity).ViewID(), root.(ViewIdentity).ViewID()
+	if n := storedMessages(t, writing); n != 0 {
+		t.Fatalf("already checkpointed %d messages", n)
+	}
+	conn, err := other.db.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	done := make(chan error, 1)
+	go func() { done <- other.DetachFromParent(ctx, id, parent, "") }()
+	eventually(t, "detach did not reach the blocked connection", func() bool { return len(other.turn) != 0 })
+	crashStore(t, writing)
+	// Advance just the crashed leases past expiration.
+	if _, err := conn.ExecContext(ctx, "UPDATE session_leases SET expires_ns=0"); err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if err := other.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := OpenStore(StoreConfig{Mode: ModeDisk, Path: path})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	v, err := reopened.ReadView(ctx, ViewTarget{Name: "child"}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v.ID != id || v.ParentID != "" || len(v.History) != 1 || v.History[0].Content != "one" {
+		t.Fatalf("recovered id %s parent %q history %v", v.ID, v.ParentID, v.History)
+	}
+	if record := storedRecord(t, reopened, "task", "a"); record != `{"n":2}` {
+		t.Fatalf("former parent's record %q", record)
+	}
+}
+
+func TestCanceledChangeReleasesKeptLease(t *testing.T) {
+	for _, op := range []string{"detach", "clear"} {
+		t.Run(op, func(t *testing.T) {
+			store, _, root := drivenFamily(t)
+			child := pendingChild(t, store)
+			if err := child.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if err := store.Sync(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			id, parent := child.(ViewIdentity).ViewID(), root.(ViewIdentity).ViewID()
+			change := func(ctx context.Context) error {
+				if op == "clear" {
+					return root.(SwarmClearer).ClearWithSwarm(ctx)
+				}
+				return store.DetachFromParent(ctx, id, parent, "")
+			}
+			kept := func() bool { store.mu.Lock(); defer store.mu.Unlock(); return len(store.kept) != 0 }
+			if !kept() {
+				t.Fatal("missing kept lease")
+			}
+			conn, err := store.db.Conn(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close()
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			done := make(chan error, 1)
+			go func() { done <- change(ctx) }()
+			eventually(t, "lease release did not start", func() bool { return !kept() })
+			cancel()
+			if err := conn.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if err := <-done; !errors.Is(err, context.Canceled) {
+				t.Fatalf("canceled change: %v", err)
+			}
+			if err := change(t.Context()); err != nil {
+				t.Fatalf("immediate retry: %v", err)
 			}
 		})
 	}

@@ -11,6 +11,8 @@ import (
 // and retained worker sessions in one transaction. Other linked conversations
 // and the root identity survive. Close the runtime before calling this method.
 // A live worker lease prevents the reset. Session.Clear still clears history only.
+// Normal retention applies on close. A now-empty automatic root with no plan
+// or todos can be deleted then.
 type SwarmClearer interface {
 	ClearWithSwarm(context.Context) error
 }
@@ -26,7 +28,7 @@ func (s *sqliteSession) ClearWithSwarm(ctx context.Context) error {
 	}
 
 	// Closed workers may still have a lease kept for their next invocation.
-	if err := s.store.releaseKept(ctx, func(k *keptLease) bool { return k.root == string(root) }); err != nil {
+	if err := s.store.releaseBeforeChange(ctx, func(k *keptLease) bool { return k.root == string(root) }); err != nil {
 		return err
 	}
 	// The family lock excludes coordination updates while the settled write
