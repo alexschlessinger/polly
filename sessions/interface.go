@@ -61,6 +61,12 @@ type AcquireOptions struct {
 	// member.
 	Member bool
 
+	// SwarmRoot lets a linked conversation coordinate its own members
+	// without changing its parent in the session tree. This also opts in
+	// an existing conversation and persists across later opens. A member
+	// cannot become a root.
+	SwarmRoot bool
+
 	// create and configure are Create's: the session must not exist, and
 	// starts as configure leaves the default metadata.
 	create    bool

@@ -148,7 +148,7 @@ func (s *SQLiteStore) createSession(ctx context.Context, conn *sql.Conn, name st
 		return nil, err
 	}
 	created := &createdSession{id: row.id, root: row.id, sequence: next}
-	if parentID != nil {
+	if parentID != nil && !options.SwarmRoot {
 		created.root = parentID
 	}
 	return created, nil
@@ -371,7 +371,7 @@ func (s *SQLiteStore) verifyMemberParent(ctx context.Context, conn *sql.Conn, pa
 		return ErrSessionLeaseLost, false
 	}
 	var nested bool
-	if err := conn.QueryRowContext(ctx, `SELECT parent_id IS NOT NULL FROM sessions WHERE id = ?`, parent).Scan(&nested); err != nil {
+	if err := conn.QueryRowContext(ctx, `SELECT NOT `+isSwarmRootSQL+` FROM sessions WHERE id = ?`, parent).Scan(&nested); err != nil {
 		return err, true
 	}
 	if nested {

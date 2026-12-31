@@ -98,13 +98,34 @@ func applySchemaV5(ctx context.Context, conn *sql.Conn) error {
 	)
 }
 
+// A session's display parent need not be its coordination parent.
+const isSwarmRootSQL = `(sessions.parent_id IS NULL OR EXISTS (SELECT 1 FROM swarm_roots WHERE session_id=sessions.id))`
+const familyIDSQL = `CASE WHEN ` + isSwarmRootSQL + ` THEN id ELSE parent_id END`
+
+var errMemberAsRoot = errors.New("a swarm member cannot be a root")
+
+// claimSwarmRoot runs under the exclusive lease. Only an unretained
+// conversation may start a family of its own.
+func claimSwarmRoot(ctx context.Context, conn *sql.Conn, id []byte) error {
+	var member bool
+	if err := conn.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM swarm_members WHERE member_id=?)`, id).Scan(&member); err != nil {
+		return err
+	}
+	if member {
+		return errMemberAsRoot
+	}
+	_, err := conn.ExecContext(ctx, `INSERT OR IGNORE INTO swarm_roots(session_id)
+		SELECT id FROM sessions WHERE id=? AND parent_id IS NOT NULL`, id)
+	return err
+}
+
 // loadCoordination reads the family state for a session whose lease the
 // caller has already confirmed. The caller holds the coordination cache; the
 // records it returns belong to the cache and must not be modified.
 func (s *sqliteSession) loadCoordination(ctx context.Context, conn *sql.Conn) (*CoordinationState, []byte, error) {
 	var parent []byte
 	var sequence int64
-	err := conn.QueryRowContext(ctx, `SELECT coalesce(parent_id,id),next_sequence FROM sessions WHERE id=?`, s.id).Scan(&parent, &sequence)
+	err := conn.QueryRowContext(ctx, `SELECT `+familyIDSQL+`,next_sequence FROM sessions WHERE id=?`, s.id).Scan(&parent, &sequence)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -141,7 +162,7 @@ func (s *sqliteSession) familyRoot(ctx context.Context) ([]byte, error) {
 		return parent, nil
 	}
 	err := s.leasedRead(ctx, func(ctx context.Context, conn *sql.Conn) error {
-		return conn.QueryRowContext(ctx, `SELECT coalesce(parent_id,id) FROM sessions WHERE id=?`, s.id).Scan(&parent)
+		return conn.QueryRowContext(ctx, `SELECT `+familyIDSQL+` FROM sessions WHERE id=?`, s.id).Scan(&parent)
 	})
 	if err != nil {
 		return nil, err
@@ -280,7 +301,7 @@ func (s *sqliteSession) learn(ctx context.Context) error {
 	var parent []byte
 	var sequence int64
 	err := s.leasedRead(ctx, func(ctx context.Context, conn *sql.Conn) error {
-		return conn.QueryRowContext(ctx, `SELECT coalesce(parent_id,id),next_sequence FROM sessions WHERE id=?`, s.id).Scan(&parent, &sequence)
+		return conn.QueryRowContext(ctx, `SELECT `+familyIDSQL+`,next_sequence FROM sessions WHERE id=?`, s.id).Scan(&parent, &sequence)
 	})
 	if err != nil {
 		return err
@@ -350,10 +371,10 @@ func (s *sqliteSession) CoordinationRevision(ctx context.Context) (uint64, error
 	return state.Revision, nil
 }
 
-// requireDirectChild fails unless child is a session spawned by parent.
+// requireDirectChild excludes linked conversations that own a separate swarm.
 func requireDirectChild(ctx context.Context, conn rowQuerier, child, parent []byte, what string) error {
 	var direct bool
-	if err := conn.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sessions WHERE id=? AND parent_id=?)`, child, parent).Scan(&direct); err != nil {
+	if err := conn.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sessions WHERE id=? AND parent_id=? AND NOT `+isSwarmRootSQL+`)`, child, parent).Scan(&direct); err != nil {
 		return err
 	}
 	if !direct {
@@ -392,16 +413,16 @@ func (s *SQLiteStore) ReadCoordinationView(ctx context.Context, rootID string) (
 		}
 	}
 	err = s.withRead(ctx, func(conn *sql.Conn) error {
-		var parentID []byte
+		var root bool
 		var updatedNS, ttlNS int64
-		err := conn.QueryRowContext(ctx, "SELECT parent_id, updated_ns, ttl_ns FROM sessions WHERE id = ?", id).Scan(&parentID, &updatedNS, &ttlNS)
+		err := conn.QueryRowContext(ctx, "SELECT "+isSwarmRootSQL+", updated_ns, ttl_ns FROM sessions WHERE id = ?", id).Scan(&root, &updatedNS, &ttlNS)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrSessionNotFound
 		}
 		if err != nil {
 			return err
 		}
-		if len(parentID) > 0 {
+		if !root {
 			return ErrSessionNotFound
 		}
 		if _, err := s.visibleSession(ctx, conn, id, updatedNS, ttlNS, time.Now().UnixNano()); err != nil {

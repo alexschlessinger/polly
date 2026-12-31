@@ -1,0 +1,128 @@
+package sessions
+
+import (
+	"errors"
+	"testing"
+
+	"github.com/alexschlessinger/pollytool/artifacts"
+	"github.com/alexschlessinger/pollytool/messages"
+)
+
+func TestLinkedConversationClearWithSwarm(t *testing.T) {
+	for _, mode := range []StoreMode{ModeMemory, ModeDisk} {
+		t.Run(modeName(mode, "disk"), func(t *testing.T) {
+			ctx := t.Context()
+			store, path := openTestStore(t, mode, nil, 0)
+			root := acquireNamed(t, store, "project")
+			create := func(name string, options AcquireOptions) Session {
+				t.Helper()
+				s, err := store.Create(ctx, name, options, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = s.Close() })
+				return s
+			}
+			chat := create("chat", AcquireOptions{Parent: "project", SwarmRoot: true})
+			worker := create("worker", AcquireOptions{Parent: "project", Member: true})
+			sibling := create("editor", AcquireOptions{Parent: "chat", Member: true})
+			coord := root.(CoordinationSession)
+			clearer := root.(SwarmClearer)
+			chatID := chat.(ViewIdentity).ViewID()
+			if err := chat.(CoordinationSession).UpdateCoordination(ctx, setRecord("task", "review", `"sibling"`)); err != nil {
+				t.Fatal(err)
+			}
+			blob, err := worker.ArtifactStore().Put(ctx, artifacts.Blob{Kind: artifacts.KindText, Data: []byte("pending review")})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := worker.(CoordinationSession).UpdateCoordination(ctx, func(c *CoordinationState) error {
+				c.Pins = []string{blob.ID}
+				return setRecord("task", "review", `"mine"`)(c)
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if err := coord.UpdateCoordination(ctx, func(c *CoordinationState) error {
+				c.Append = messages.User("before")
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			check := func(store *SQLiteStore, expect bool) {
+				t.Helper()
+				v, err := store.ReadCoordinationView(ctx, coord.ViewID())
+				if err != nil || (len(v.Records["task"]) != 0) != expect {
+					t.Fatalf("records: %+v %v", v, err)
+				}
+				view, err := store.ReadView(ctx, ViewTarget{ID: coord.ViewID()}, "")
+				if err != nil || (len(view.History) != 0) != expect {
+					t.Fatalf("history: %+v %v", view, err)
+				}
+				other, err := store.ReadCoordinationView(ctx, chatID)
+				if err != nil || string(other.Records["task"]["review"]) != `"sibling"` {
+					t.Fatalf("sibling state: %+v %v", other, err)
+				}
+				for name, want := range map[string]bool{"worker": expect, "chat": true, "editor": true} {
+					if exists, err := store.Exists(ctx, name); err != nil || exists != want {
+						t.Fatalf("session %s: %v %v", name, exists, err)
+					}
+				}
+			}
+			check(store, true)
+			if err := worker.(SwarmClearer).ClearWithSwarm(ctx); err == nil {
+				t.Fatal("worker cleared its own family")
+			}
+			if err := clearer.ClearWithSwarm(ctx); !errors.Is(err, ErrSessionInUse) {
+				t.Fatalf("reset with a live worker: %v", err)
+			}
+			check(store, true)
+			if err := worker.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if err := clearer.ClearWithSwarm(ctx); err != nil {
+				t.Fatal(err)
+			}
+			check(store, false)
+			if _, r, err := coord.OpenPublishedArtifact(ctx, blob.ID); err == nil || r != nil {
+				t.Fatal("publication survived reset")
+			}
+			if h, err := HistorySnapshot(ctx, root); err != nil || len(h) != 0 {
+				t.Fatalf("cached history after reset: %v %v", h, err)
+			}
+			if err := clearer.ClearWithSwarm(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if err := sibling.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if err := chat.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if err := root.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if mode == ModeDisk {
+				if err := store.Close(); err != nil {
+					t.Fatal(err)
+				}
+				store, err = OpenStore(StoreConfig{Mode: ModeDisk, Path: path})
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer store.Close()
+			}
+			check(store, false)
+			reopened := acquireNamed(t, store, "project")
+			if err := reopened.(CoordinationSession).UpdateCoordination(ctx, setRecord("task", "review", `"new"`)); err != nil {
+				t.Fatal(err)
+			}
+			if err := reopened.Clear(ctx); err != nil {
+				t.Fatal(err)
+			}
+			state, err := reopened.(CoordinationSession).ReadCoordination(ctx)
+			if err != nil || string(state.Records["task"]["review"]) != `"new"` {
+				t.Fatalf("ordinary Clear changed records: %+v %v", state, err)
+			}
+		})
+	}
+}

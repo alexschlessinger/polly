@@ -343,6 +343,20 @@ OpenWorktrees: func(ctx context.Context, cfg worktree.Config) (*worktree.Manager
 },
 ```
 
+By default a linked session shares its parent's swarm. If the parent link
+groups conversations for display, use `sessions.AcquireOptions{Parent: name,
+SwarmRoot: true}` to create a conversation with its own swarm. To opt an
+existing conversation in, acquire it with `SwarmRoot: true` and its
+`ExpectedID`. The choice survives later opens. Its parent link and history
+stay intact. A retained worker cannot be made a root or move between swarms.
+
+To reset a chat and its agents, first close the runtime. On a root that
+implements `sessions.SwarmClearer`, `ClearWithSwarm(ctx)` clears the
+transcript, records, published artifact pins and retained worker sessions
+together. It leaves linked conversations alone. A live member lease returns
+`sessions.ErrSessionInUse` without clearing the chat. Ordinary `Clear`
+keeps the swarm. The host still owns cleanup of workspace directories.
+
 `Config.AgentSandbox` sets a mandatory child-only preset (narrowable per
 `AgentRequest.Sandbox`, never weakening a parent sandbox). Per turn: call
 `runtime.RegisterParentTools(registry)`, run `runtime.RunParent(ctx, agent, req,
@@ -459,7 +473,7 @@ _ = sess.AddMessage(ctx, messages.ChatMessage{Role: messages.MessageRoleUser, Co
 
 - **Leases & CRUD:** `Acquire` takes an exclusive lease (`ErrSessionInUse` on
   contention; `ExistingOnly`, `ExpectedID`, `Auto`/`AutoSessionTTL`, `Parent`,
-  `Member`). `GetHistory`/`GetMetadata` return copies; `Clear`/`Reset` wipe
+  `Member`, `SwarmRoot`). `GetHistory`/`GetMetadata` return copies; `Clear`/`Reset` wipe
   history; `ListSummaries` lists metadata and leases; `SessionCreator.Create`
   creates atomically; `DurableStore.Promote` moves memory → disk; `SyncStore.Sync`
   flushes to disk.

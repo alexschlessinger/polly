@@ -87,8 +87,15 @@ func (s *SQLiteStore) Acquire(ctx context.Context, name string, options AcquireO
 	if options.Member && !options.create {
 		return nil, errors.New("only Create makes a session a member")
 	}
-	if session := s.retake(name, options.ExpectedID); session != nil {
-		return session, nil
+	if options.SwarmRoot && options.Member {
+		return nil, errMemberAsRoot
+	}
+	// A kept lease belongs to its previous family. Root requests must
+	// check membership in the transaction that acquires the lease.
+	if !options.SwarmRoot {
+		if session := s.retake(name, options.ExpectedID); session != nil {
+			return session, nil
+		}
 	}
 	owner, err := randomBytes(16)
 	if err != nil {
@@ -302,6 +309,9 @@ func (s *SQLiteStore) tryAcquire(ctx context.Context, name string, options Acqui
 			return err
 		}
 		id, busy = storedID, changed == 0
+		if !busy && options.SwarmRoot {
+			return claimSwarmRoot(ctx, conn, id)
+		}
 		return nil
 	})
 	if err != nil {

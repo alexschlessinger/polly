@@ -374,7 +374,7 @@ func (s *sqliteSession) OpenPublishedArtifact(ctx context.Context, id string) (a
 	err = s.leasedMeta(ctx, func(ctx context.Context, conn *sql.Conn) error {
 		err := conn.QueryRowContext(ctx, `SELECT b.byte_count FROM artifact_blobs b
 			JOIN swarm_artifacts a ON a.digest=b.digest
-			WHERE a.digest=? AND a.parent_id=(SELECT coalesce(parent_id,id) FROM sessions WHERE id=?)`, digest, s.id).Scan(&ref.Bytes)
+			WHERE a.digest=? AND a.parent_id=(SELECT `+familyIDSQL+` FROM sessions WHERE id=?)`, digest, s.id).Scan(&ref.Bytes)
 		if errors.Is(err, sql.ErrNoRows) {
 			return errors.New("artifact is not published in this swarm")
 		}

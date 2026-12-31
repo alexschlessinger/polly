@@ -116,6 +116,11 @@ func migrateSchema(ctx context.Context, conn *sql.Conn) error {
 // tolerate these, while a version bump would stop them opening a shared
 // database.
 var unversionedSchema = []string{
+	// A linked conversation can own its own swarm. Its parent_id still
+	// describes the conversation tree.
+	`CREATE TABLE IF NOT EXISTS swarm_roots (
+		session_id BLOB PRIMARY KEY NOT NULL REFERENCES sessions(id) ON DELETE CASCADE
+	) STRICT, WITHOUT ROWID`,
 	// swarm_members' primary key leads with the parent, so pinning checks
 	// and the cascade from a deleted session otherwise scan the table.
 	`CREATE INDEX IF NOT EXISTS swarm_members_member_idx ON swarm_members(member_id)`,
@@ -533,6 +538,10 @@ var schemaTables = map[string]schemaTableSpec{
 		requiredSQL:  []string{"check(number>0)", "check(length(text)>0)", "check(statein('pending','active','blocked','done'))", "check((state='blocked')=(length(reason)>0))"},
 	},
 	// unversioned
+	"swarm_roots": {
+		columns:      []schemaColumnSpec{{"session_id", "BLOB", 1, 1, ""}},
+		withoutRowID: 1,
+	},
 	"update_log_marks": {
 		columns:      []schemaColumnSpec{{"owner", "BLOB", 1, 1, ""}, {"place", "INTEGER", 1, 0, ""}},
 		withoutRowID: 1,
@@ -562,6 +571,7 @@ func validateSchema(ctx context.Context, conn *sql.Conn) error {
 		return err
 	}
 	expectedForeignKeys := map[string]map[string]bool{
+		"swarm_roots":       {"session_id>sessions.id:CASCADE": true},
 		"swarm_records":     {"parent_id>sessions.id:CASCADE": true},
 		"swarm_artifacts":   {"parent_id>sessions.id:CASCADE": true, "digest>artifact_blobs.digest:CASCADE": true},
 		"swarm_members":     {"parent_id>sessions.id:CASCADE": true, "member_id>sessions.id:CASCADE": true},

@@ -389,27 +389,29 @@ func (s *sqliteSession) leasedRead(ctx context.Context, fn func(context.Context,
 }
 
 func (s *sqliteSession) Clear(ctx context.Context) error {
-	nowNS := time.Now().UTC().UnixNano()
-	err := s.leasedSettled(ctx, func(ctx context.Context, conn *sql.Conn) error {
-		_, metadata, err := loadMetadata(ctx, conn, s.id)
-		if err != nil {
-			return err
-		}
-		s.store.writer.noteReset(s.id)
-		next, err := replaceSessionContents(ctx, conn, s.id, metadata)
-		if err != nil {
-			return err
-		}
-		if err := writeTranscriptIdentity(ctx, conn, s.id, nil, next); err != nil {
-			return err
-		}
-		_, err = conn.ExecContext(ctx,
-			"UPDATE sessions SET next_sequence = ?, "+touchSQL+" WHERE id = ?", next, nowNS, s.id)
-		return err
-	})
+	err := s.leasedSettled(ctx, s.clearTranscript)
 	if err == nil {
 		s.store.incrementalVacuum(ctx)
 	}
+	return err
+}
+
+func (s *sqliteSession) clearTranscript(ctx context.Context, conn *sql.Conn) error {
+	nowNS := time.Now().UTC().UnixNano()
+	_, metadata, err := loadMetadata(ctx, conn, s.id)
+	if err != nil {
+		return err
+	}
+	s.store.writer.noteReset(s.id)
+	next, err := replaceSessionContents(ctx, conn, s.id, metadata)
+	if err != nil {
+		return err
+	}
+	if err := writeTranscriptIdentity(ctx, conn, s.id, nil, next); err != nil {
+		return err
+	}
+	_, err = conn.ExecContext(ctx,
+		"UPDATE sessions SET next_sequence = ?, "+touchSQL+" WHERE id = ?", next, nowNS, s.id)
 	return err
 }
 
