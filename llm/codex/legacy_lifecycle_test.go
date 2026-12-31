@@ -112,6 +112,64 @@ func TestSingleStoreRefreshChecksIdentityBeforeWrite(t *testing.T) {
 	}
 }
 
+type cancelOnCloseBody struct {
+	io.Reader
+	cancel context.CancelFunc
+}
+
+func (b cancelOnCloseBody) Close() error {
+	b.cancel()
+	return nil
+}
+
+func TestSingleStorePersistsRotationAfterCancellation(t *testing.T) {
+	issuer := newLegacyIssuer(t)
+	s := newTestStore(t, issuer)
+	issuer.lifetime = time.Minute
+	initial := issuer.tokens()
+	if _, err := s.Save(initial); err != nil {
+		t.Fatal(err)
+	}
+	issuer.lifetime = time.Hour
+	replacement := issuer.tokens()
+	raw, err := json.Marshal(replacement)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Cancel as the complete HTTP 200 response closes. The issuer has
+	// already rotated the single-use grant and will reject a second use.
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	attempts := 0
+	client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		attempts++
+		if err := r.ParseForm(); err != nil {
+			return nil, err
+		}
+		if r.PostForm.Get("refresh_token") != initial.RefreshToken {
+			return nil, errors.New("unexpected refresh of the replacement")
+		}
+		if attempts == 1 {
+			return &http.Response{StatusCode: 200, Body: cancelOnCloseBody{bytes.NewReader(raw), cancel}}, nil
+		}
+		return &http.Response{StatusCode: 400, Body: io.NopCloser(strings.NewReader(`{"error":"refresh_token_reused"}`))}, nil
+	})}
+	s.oauth.client = client
+	if _, err := s.Credential(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled credential lookup: %v", err)
+	}
+	reopened := NewStore(s.Path(), withIssuer(issuer.URL), withStoreHTTPClient(client))
+	saved := storeFileOnDisk(t, reopened.Path())
+	if saved.Codex == nil || saved.Codex.RefreshToken != replacement.RefreshToken {
+		t.Error("lost the rotated refresh token")
+	}
+	cred, err := reopened.Credential(t.Context())
+	if err != nil || cred.AccessToken != replacement.AccessToken || attempts != 1 {
+		t.Fatalf("next credential lookup: %v, exchanges=%d", err, attempts)
+	}
+}
+
 func TestSingleStoreRefreshDoesNotBlockStatus(t *testing.T) {
 	f := newLegacyIssuer(t)
 	s := newTestStore(t, f)
