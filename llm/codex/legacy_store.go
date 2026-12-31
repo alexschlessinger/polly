@@ -205,8 +205,13 @@ func (s *Store) Refresh(ctx context.Context, rejected string) (contract.Credenti
 	if tokens.IDToken == "" {
 		tokens.IDToken = rec.IDToken
 	}
-	saved, err := s.save(ctx, tokens, rec.AccountID)
+	// A successful refresh may have consumed the old token. Finish the
+	// rotation under the file lock even if the caller has stopped waiting.
+	saved, err := s.save(context.WithoutCancel(ctx), tokens, rec.AccountID)
 	if err != nil {
+		return contract.Credential{}, err
+	}
+	if err := ctx.Err(); err != nil {
 		return contract.Credential{}, err
 	}
 	return saved.credential(), nil
