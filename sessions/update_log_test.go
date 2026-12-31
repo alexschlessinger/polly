@@ -1,11 +1,14 @@
 package sessions
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -170,6 +173,201 @@ func TestOverlappingLogRecovery(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Stall the driver just after SQLite has let the next writer in. Even if
+// recovery has not returned yet, its file lock must not impersonate a live
+// owner and make the next recoverer skip a still-pending message.
+type recoveryDriver struct {
+	base                      driver.Driver
+	fail                      string
+	cancel                    context.CancelFunc
+	begin, rolledBack, resume chan struct{}
+}
+
+func (d *recoveryDriver) Open(name string) (driver.Conn, error) {
+	conn, err := d.base.Open(name)
+	if err != nil {
+		return nil, err
+	}
+	return &recoveryConn{Conn: conn, d: d}, nil
+}
+
+type recoveryConn struct {
+	driver.Conn
+	d *recoveryDriver
+}
+
+func (c *recoveryConn) ExecContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Result, error) {
+	d := c.d
+	mark := strings.HasPrefix(query, "INSERT INTO update_log_marks")
+	if mark && d.fail == "replay" {
+		d.cancel()
+		return nil, ctx.Err()
+	}
+	if query == "COMMIT" && d.fail == "commit" {
+		return nil, errors.New("injected failure to commit")
+	}
+	result, err := c.Conn.(driver.ExecerContext).ExecContext(ctx, query, args)
+	if err == nil {
+		switch {
+		case strings.HasPrefix(query, "BEGIN"):
+			close(d.begin)
+			<-d.resume
+		case mark && d.fail == "before-commit":
+			d.cancel()
+		case query == "ROLLBACK":
+			close(d.rolledBack)
+			<-d.resume
+		}
+	}
+	return result, err
+}
+
+func TestInterruptedRecoveryBeforeLeaseTakeover(t *testing.T) {
+	for _, fail := range []string{"replay", "before-commit", "commit"} {
+		for _, op := range []string{"detach", "acquire"} {
+			t.Run(fail+"/"+op, func(t *testing.T) {
+				ctx := t.Context()
+				writer, path, parent := drivenFamily(t)
+				fast, err := OpenStore(StoreConfig{Mode: ModeDisk, Path: path})
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer fast.Close()
+				child := pendingChild(t, writer)
+				id, root := child.(ViewIdentity).ViewID(), parent.(ViewIdentity).ViewID()
+				owner, err := hex.DecodeString(writer.writer.owner())
+				if err != nil {
+					t.Fatal(err)
+				}
+				crashStore(t, writer)
+				if _, err := fast.db.ExecContext(ctx, "UPDATE session_leases SET expires_ns=0"); err != nil {
+					t.Fatal(err)
+				}
+				slowCtx, cancel := context.WithCancel(ctx)
+				defer cancel()
+				d := &recoveryDriver{base: fast.db.Driver(), fail: fail, cancel: cancel,
+					begin: make(chan struct{}), rolledBack: make(chan struct{}), resume: make(chan struct{})}
+				name := fmt.Sprintf("recovery-%d", transactionDriverIDs.Add(1))
+				sql.Register(name, d)
+				db, err := sql.Open(name, sqliteDataSource(ModeDisk, path))
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer db.Close()
+				slow := &SQLiteStore{db: db, turn: make(chan struct{}, 1)}
+				done := make(chan error, 1)
+				defer close(d.resume)
+				go func() {
+					_, err := slow.recoverOwner(slowCtx, updatelog.Dir(path), owner, true)
+					done <- err
+				}()
+				wait := func(signal chan struct{}) {
+					t.Helper()
+					select {
+					case <-signal:
+					case err := <-done:
+						t.Fatalf("recovery ended early: %v", err)
+					case <-time.After(5 * time.Second):
+						t.Fatal("stalled recovery")
+					}
+				}
+				wait(d.begin)
+				// Recovery must exclude a competing writer before testing
+				// whether the log owner is alive, even before the first SQL write.
+				probe, err := sql.Open("sqlite", path+"?_busy_timeout=0")
+				if err != nil {
+					t.Fatal(err)
+				}
+				_, err = probe.ExecContext(ctx, "BEGIN IMMEDIATE")
+				probe.Close()
+				if !isSQLiteBusy(err) {
+					t.Fatalf("recovery let another writer in: %v", err)
+				}
+				d.resume <- struct{}{}
+				wait(d.rolledBack)
+				if op == "detach" {
+					err = fast.DetachFromParent(ctx, id, root, "")
+				} else {
+					var session Session
+					session, err = fast.Acquire(ctx, "child", AcquireOptions{ExpectedID: id})
+					if err == nil {
+						err = session.Close()
+					}
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				d.resume <- struct{}{}
+				if err := <-done; err == nil || (fail != "commit" && !errors.Is(err, context.Canceled)) {
+					t.Fatalf("unexpected recovery result: %v", err)
+				}
+				if err := fast.Close(); err != nil {
+					t.Fatal(err)
+				}
+				reopened, err := OpenStore(StoreConfig{Mode: ModeDisk, Path: path})
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer reopened.Close()
+				view, err := reopened.ReadView(ctx, ViewTarget{ID: id}, "")
+				if err != nil || len(view.History) != 1 || view.History[0].Content != "one" {
+					t.Fatalf("lost saved message on reopen: %+v %v", view, err)
+				}
+				if files := logFiles(t, path); len(files) != 1 || files[0] != reopened.writer.owner()+".lock" {
+					t.Fatalf("recovered log files still present: %v", files)
+				}
+			})
+		}
+	}
+}
+
+func TestRecoveryLeavesUnclaimedLogs(t *testing.T) {
+	writer, path, _ := drivenFamily(t)
+	pendingChild(t, writer)
+	owner, err := hex.DecodeString(writer.writer.owner())
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := updatelog.Dir(path)
+	paths, err := updatelog.OwnerFiles(dir, owner)
+	if err != nil || len(paths) != 1 {
+		t.Fatalf("pending files: %v %v", paths, err)
+	}
+	lockPath := updatelog.LockPath(dir, owner)
+	lock, err := os.Stat(lockPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := OpenStore(StoreConfig{Mode: ModeDisk, Path: path})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+	check := func(want []byte) {
+		t.Helper()
+		if wrote, err := other.recoverOwner(t.Context(), dir, owner, true); err != nil || wrote {
+			t.Fatalf("recovered unclaimed log: wrote=%v err=%v", wrote, err)
+		}
+		if info, err := os.Stat(lockPath); err != nil || !os.SameFile(lock, info) {
+			t.Fatalf("owner lock disappeared or was replaced: %v", err)
+		}
+		if data, err := os.ReadFile(paths[0]); err != nil || !bytes.Equal(data, want) {
+			t.Fatalf("owner log changed: %v", err)
+		}
+	}
+	data, err := os.ReadFile(paths[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	check(data)
+	crashStore(t, writer)
+	unknown := []byte("unknown update log format")
+	if err := os.WriteFile(paths[0], unknown, 0600); err != nil {
+		t.Fatal(err)
+	}
+	check(unknown)
 }
 
 func logFiles(t *testing.T, path string) []string {
