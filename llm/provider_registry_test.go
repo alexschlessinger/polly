@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -223,5 +224,33 @@ func TestProviderSpecHooksForReasoningAndPromptCache(t *testing.T) {
 	est := projectionScope{}.messageEstimator(req1)
 	if est(msg) != est(msg2) {
 		t.Fatalf("messageEstimator charged display-only reasoning: %d vs %d", est(msg), est(msg2))
+	}
+}
+
+func TestSingleLoginRegistry(t *testing.T) {
+	if _, err := OpenLoginStore("openai", filepath.Join(t.TempDir(), "auth.json")); err == nil {
+		t.Fatal("OpenLoginStore(openai) succeeded, want error")
+	}
+	if _, err := OpenLoginStore("unknown", filepath.Join(t.TempDir(), "auth.json")); err == nil {
+		t.Fatal("OpenLoginStore(unknown) succeeded, want error")
+	}
+
+	store, err := OpenLoginStore("codex", filepath.Join(t.TempDir(), "auth.json"))
+	if err != nil {
+		t.Fatalf("OpenLoginStore(codex) error = %v", err)
+	}
+	if _, ok := store.Account(); ok {
+		t.Fatal("fresh store reported signed-in account")
+	}
+	browser, err := store.StartBrowserLogin()
+	if err != nil {
+		t.Fatalf("StartBrowserLogin() error = %v", err)
+	}
+	if browser.URL() == "" {
+		t.Fatal("StartBrowserLogin() returned empty URL")
+	}
+	browser.Close()
+	if _, err := browser.Wait(context.Background()); !errors.Is(err, ErrLoginClosed) {
+		t.Fatalf("closed BrowserLogin.Wait() error = %v, want ErrLoginClosed", err)
 	}
 }

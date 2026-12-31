@@ -18,6 +18,42 @@ import (
 // {base}/responses.
 const DefaultBaseURL = "https://api.openai.com/v1"
 
+const codexBaseURL = "https://chatgpt.com/backend-api/codex"
+
+// BaseURLFor selects the resource that issued the grant. Only the explicit
+// single-account store uses the Codex protocol.
+func BaseURLFor(login contract.Login) string {
+	if singleAccount(login) {
+		return codexBaseURL
+	}
+	return DefaultBaseURL
+}
+
+func singleAccount(login contract.Login) bool {
+	switch login.(type) {
+	case *Store, contract.LoginStore:
+		return true
+	}
+	return false
+}
+
+// ReplayAccountID keeps encrypted reasoning and cached tool calls scoped to
+// both the account and its protocol, even if two IDs happen to match.
+func ReplayAccountID(login contract.Login) string {
+	if login == nil {
+		return ""
+	}
+	account, _ := login.Account()
+	return replayID(login, account.ID)
+}
+
+func replayID(login contract.Login, id string) string {
+	if singleAccount(login) {
+		return "store/" + id
+	}
+	return id
+}
+
 // Option configures a Provider.
 type Option func(*Provider)
 
@@ -28,7 +64,7 @@ func WithHTTPClient(client *http.Client) Option {
 
 var _ contract.LLM = (*Provider)(nil)
 
-// Provider sends completions to the public Responses API on a signed-in ChatGPT
+// Provider sends Responses completions on a signed-in ChatGPT
 // account. It speaks the stateless Responses dialect through llm/openai's
 // transport, signs each request with the account's current token, and
 // refreshes the sign-in once when the backend rejects it.
@@ -38,12 +74,12 @@ type Provider struct {
 	httpClient *http.Client
 }
 
-// NewProvider binds managed sign-ins to the public resource. A custom Login
-// may select another baseURL for a test service.
+// NewProvider binds both built-in sign-ins to their own resource. A custom
+// Login may select another baseURL for a test service.
 func NewProvider(login contract.Login, baseURL string, opts ...Option) *Provider {
 	trimmed := strings.TrimSpace(baseURL)
-	if _, managed := login.(*binding); managed || trimmed == "" {
-		trimmed = DefaultBaseURL
+	if _, managed := login.(*binding); managed || trimmed == "" || singleAccount(login) {
+		trimmed = BaseURLFor(login)
 	}
 	p := &Provider{login: login, baseURL: trimmed}
 	for _, opt := range opts {
@@ -57,11 +93,7 @@ func NewProvider(login contract.Login, baseURL string, opts ...Option) *Provider
 
 // ChatCompletionStream implements the event-based streaming interface.
 func (p *Provider) ChatCompletionStream(ctx context.Context, req *contract.CompletionRequest, processor contract.EventStreamProcessor) <-chan *messages.StreamEvent {
-	var account contract.Account
-	if p.login != nil {
-		account, _ = p.login.Account()
-	}
-	scope := account.ID + "/" + req.Model
+	scope := ReplayAccountID(p.login) + "/" + req.Model
 	return contract.RunStream(ctx, req.Timeout, req.Deadline, processor, newAdapter(scope), func(ctx context.Context, core *streaming.StreamingCore) {
 		if err := p.stream(ctx, req, core, scope); err != nil {
 			core.EmitError(err)
@@ -76,13 +108,21 @@ func (p *Provider) stream(ctx context.Context, req *contract.CompletionRequest, 
 	if p.login == nil {
 		return errors.New("codex: no sign-in is configured")
 	}
-	if _, err := p.login.Credential(ctx); err != nil {
+	cred, err := p.login.Credential(ctx)
+	if err != nil {
 		return err
 	}
-	call := &callState{onUsage: func(u Usage) { core.GetState().SetMetadata(usageStateKey, u) }}
-	body := prepareRequest(req)
+	if singleAccount(p.login) && replayID(p.login, cred.AccountID)+"/"+req.Model != scope {
+		return errAccountChanged
+	}
+	call := &callState{accountID: cred.AccountID, onUsage: func(u Usage) { core.GetState().SetMetadata(usageStateKey, u) }}
+	ns := toolNamespace
+	if singleAccount(p.login) {
+		ns = ""
+	}
+	body := prepareRequest(req, ns)
 	body.scope = scope
-	client := openai.NewClient("", p.baseURL, openai.WithHTTPClient(p.signing("text/event-stream", call)), openai.WithTerminalError(isTerminal))
+	client := openai.NewClient("", p.baseURL, openai.WithHTTPClient(p.signing("text/event-stream", call, body, req.CacheSessionID)), openai.WithTerminalError(isTerminal))
 	slog.Debug("codex_responses_started", "base_url", p.baseURL, "model", body.Model, "service_tier", body.ServiceTier)
 	if err := openai.StreamResponses(ctx, client, body, core); err != nil {
 		return describe(err, call)
@@ -92,13 +132,21 @@ func (p *Provider) stream(ctx context.Context, req *contract.CompletionRequest, 
 
 // signing returns a copy of the provider's client whose transport signs
 // requests for this call; the provider's client is never mutated.
-func (p *Provider) signing(accept string, call *callState) *http.Client {
+func (p *Provider) signing(accept string, call *callState, body *request, sessionID string) *http.Client {
 	client := *p.httpClient
 	base := client.Transport
 	if base == nil {
 		base = http.DefaultTransport
 	}
 	client.CheckRedirect = refuseRedirect
-	client.Transport = &transport{base: base, login: p.login, accept: accept, call: call}
+	tr := &transport{base: base, login: p.login, accept: accept, call: call}
+	if singleAccount(p.login) {
+		tr.singleAccount = true
+		if body != nil {
+			tr.sessionID = sessionID
+			tr.routingHint = routingHint(body.Model, body.ServiceTier)
+		}
+	}
+	client.Transport = tr
 	return &client
 }

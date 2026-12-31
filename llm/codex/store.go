@@ -68,8 +68,21 @@ func OpenAccounts(c AccountConfig) (*Accounts, error) {
 		return nil, errors.New("codex: provide an application name and an absolute private data directory")
 	}
 	sum := sha256.Sum256([]byte(name))
+	dir, err := resolveDataDir(c.DataDir)
+	if err != nil {
+		return nil, err
+	}
+	path := filepath.Join(dir, "chatgpt-"+hex.EncodeToString(sum[:12])+".json")
+	a := &Accounts{app: name, path: path, issuer: Issuer, client: &http.Client{Timeout: 20 * time.Second, CheckRedirect: refuseRedirect}}
+	if c.Remote {
+		a.volatile = userKeyring{}
+	}
+	return a, nil
+}
+
+func resolveDataDir(path string) (string, error) {
 	// Resolve system aliases such as macOS /var before the no-follow walk.
-	dir := filepath.Clean(c.DataDir)
+	dir := filepath.Clean(path)
 	var missing []string
 	for {
 		resolved, err := filepath.EvalSymlinks(dir)
@@ -78,7 +91,7 @@ func OpenAccounts(c AccountConfig) (*Accounts, error) {
 			break
 		}
 		if !errors.Is(err, os.ErrNotExist) || filepath.Dir(dir) == dir {
-			return nil, fmt.Errorf("codex: resolve data directory: %w", err)
+			return "", fmt.Errorf("codex: resolve data directory: %w", err)
 		}
 		missing = append(missing, filepath.Base(dir))
 		dir = filepath.Dir(dir)
@@ -86,12 +99,7 @@ func OpenAccounts(c AccountConfig) (*Accounts, error) {
 	for i := len(missing) - 1; i >= 0; i-- {
 		dir = filepath.Join(dir, missing[i])
 	}
-	path := filepath.Join(dir, "chatgpt-"+hex.EncodeToString(sum[:12])+".json")
-	a := &Accounts{app: name, path: path, issuer: Issuer, client: &http.Client{Timeout: 20 * time.Second, CheckRedirect: refuseRedirect}}
-	if c.Remote {
-		a.volatile = userKeyring{}
-	}
-	return a, nil
+	return dir, nil
 }
 
 func (a *Accounts) read() (*storeFile, error) {

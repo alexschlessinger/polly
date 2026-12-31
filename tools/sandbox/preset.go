@@ -218,6 +218,11 @@ func parsePresetWithGitMode(spec, root string, leafMode gitProtectMode) (Config,
 	return cfg, nil
 }
 
+// CheckWorkspaceRoot verifies that dir names a bounded project directory.
+// Hosts that capture complete directory trees can apply the same boundary
+// as the workspace preset without constructing a process sandbox.
+func CheckWorkspaceRoot(dir string) error { return rejectBroadWorkspace(dir) }
+
 // rejectBroadWorkspace keeps the recursive Git metadata discovery pass bounded.
 // A home directory commonly contains OS-protected descendants that cannot be
 // scanned, and accepting a partial scan would leave undiscovered repositories

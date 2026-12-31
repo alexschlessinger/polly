@@ -16,6 +16,9 @@ import (
 // identity and ancestry. Unlike Capture, it never reads dirty file contents or
 // filters private paths out of the tree: a prohibited tree must be rejected.
 func (m *Manager) RetainCommit(ctx context.Context, source, commit string) (Snapshot, error) {
+	if m.goGit != nil {
+		return Snapshot{}, errors.New("private Go Git workspaces cannot import repository commits")
+	}
 	defer lockWorktree(ctx, m.mu.RLocker(), "manager")()
 	source, unlock, err := m.reserveSourcePath(ctx, source)
 	if err != nil {

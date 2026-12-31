@@ -42,7 +42,11 @@ func WithLogin(provider string, login Login) ClientOption {
 		if c.logins == nil {
 			c.logins = map[string]Login{}
 		}
-		c.logins[normalizeProvider(provider)] = login
+		name := normalizeProvider(provider)
+		if name == chatGPTProvider {
+			c.accounts = nil
+		}
+		c.logins[name] = login
 	}
 }
 
@@ -63,8 +67,8 @@ func resolveClientConfig(opts ...ClientOption) clientConfig {
 // WithAccounts selects a fixed ChatGPT registration for a conversation.
 func WithAccounts(accounts *Accounts, id string) ClientOption {
 	return func(c *clientConfig) {
-		c.accounts = accounts
 		WithLogin(chatGPTProvider, accounts.Login(id))(c)
+		c.accounts = accounts
 	}
 }
 

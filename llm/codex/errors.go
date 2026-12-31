@@ -77,10 +77,13 @@ func resetText(at time.Time) string {
 	return "at " + at.Local().Format("Jan 2 15:04")
 }
 
-// isTerminal reports an API error carrying a terminal refusal, for the
-// retrier. A body outside the standard envelope reaches the error as raw
+// isTerminal reports an account change or a terminal API refusal.
+// A body outside the standard envelope reaches the error as raw
 // text, so the codes are looked for there too.
 func isTerminal(err error) bool {
+	if errors.Is(err, errAccountChanged) || errors.Is(err, contract.ErrNotSignedIn) {
+		return true
+	}
 	var apiErr *openai.APIError
 	if !errors.As(err, &apiErr) {
 		return false
@@ -187,11 +190,11 @@ func describe(err error, call *callState) error {
 	if err == nil {
 		return nil
 	}
-	if refusal := call.terminalError(); refusal != nil && isTerminal(err) {
-		return refusal
-	}
 	var apiErr *openai.APIError
 	if errors.As(err, &apiErr) {
+		if refusal := call.terminalError(); refusal != nil && isTerminal(err) {
+			return refusal
+		}
 		switch {
 		case apiErr.StatusCode == http.StatusUnauthorized:
 			if refreshErr := call.refreshError(); refreshErr != nil {

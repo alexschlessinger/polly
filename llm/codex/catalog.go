@@ -9,33 +9,42 @@ import (
 
 	"github.com/alexschlessinger/pollytool/llm/internal/catalog"
 	"github.com/alexschlessinger/pollytool/llm/internal/contract"
-	"github.com/alexschlessinger/pollytool/llm/internal/httpx"
 )
 
-// ListModels fetches the selected registration's authorized model catalog.
+// ProtocolVersion is the client version advertised to the Codex catalog.
+const ProtocolVersion = "0.166.0"
+
+// ListModels fetches the selected account's model catalog.
 func ListModels(ctx context.Context, client *http.Client, t contract.ModelTarget, login contract.Login) (contract.ModelCatalog, error) {
 	if login == nil {
 		return contract.ModelCatalog{}, contract.ErrModelMetadataUnknown
 	}
-	_, err := login.Credential(ctx)
+	cred, err := login.Credential(ctx)
 	if err != nil {
 		return contract.ModelCatalog{}, fmt.Errorf("%w: %w", contract.ErrModelMetadataUnknown, err)
 	}
 	base := strings.TrimRight(t.BaseURL, "/")
-	if base == "" {
-		base = DefaultBaseURL
+	call := &callState{accountID: cred.AccountID}
+	legacy := singleAccount(login)
+	// The model cache key was chosen before looking up this credential.
+	if legacy && t.APIKey != "" && t.APIKey != cred.AccountID {
+		return contract.ModelCatalog{}, errAccountChanged
 	}
-	if client == nil {
-		client = httpx.DefaultClient()
-	}
-	call := &callState{}
 	provider := NewProvider(login, base, WithHTTPClient(client))
-	client = provider.signing("application/json", call)
+	client = provider.signing("application/json", call, nil, "")
 	uri := provider.baseURL + "/models"
 	// A listing shows what the backend lists; a model it hides can still be
 	// named.
 	decode := decodeModel
-	if t.Model == "" {
+	if legacy {
+		uri += "?client_version=" + ProtocolVersion
+		decode = func(r map[string]any) contract.ModelInfo {
+			if v := catalog.Str(r["visibility"]); t.Model == "" && v != "" && v != "list" {
+				return contract.ModelInfo{}
+			}
+			return decodeRecord(r, true)
+		}
+	} else if t.Model == "" {
 		decode = decodeListedModel
 	}
 	var listing catalog.Listing
@@ -47,7 +56,19 @@ func ListModels(ctx context.Context, client *http.Client, t contract.ModelTarget
 		if e := call.refreshError(); e != nil {
 			return contract.ModelCatalog{}, e
 		}
+		if legacy && ctx.Err() == nil && call.terminalError() == nil {
+			// Older clients allow picking a known model during a catalog outage.
+			fallback := knownCatalog(t.Model)
+			if len(fallback.Models) == 0 {
+				return fallback, contract.ErrModelMetadataUnknown
+			}
+			fallback.Partial = true
+			return fallback, err
+		}
 		return contract.ModelCatalog{}, err
+	}
+	if legacy {
+		return listing.Catalog(t.Model, nil)
 	}
 	return listing.InProviderOrder(t.Model, nil)
 }
@@ -66,9 +87,15 @@ func decodeListedModel(r map[string]any) contract.ModelInfo {
 // record states the context window, the reasoning levels the model takes,
 // and, for a model on its way out, when it retires and what replaces it.
 func decodeModel(r map[string]any) contract.ModelInfo {
+	return decodeRecord(r, false)
+}
+
+func decodeRecord(r map[string]any, legacy bool) contract.ModelInfo {
 	info := catalog.BaseModel(r)
-	info.ID = catalog.Str(r["slug"])
-	if catalog.Str(r["display_name"]) != "" {
+	if !legacy || info.ID == "" {
+		info.ID = catalog.Str(r["slug"])
+	}
+	if (!legacy || info.Name == "") && catalog.Str(r["display_name"]) != "" {
 		info.Name = catalog.Str(r["display_name"])
 	}
 	info.Chat, info.Tools, info.Reasoning = catalog.Truth(true), catalog.Truth(true), catalog.Truth(true)
@@ -155,4 +182,41 @@ func reasoningLevels(v any) []string {
 		}
 	}
 	return out
+}
+
+// knownModel is a model the backend listed when this package was written
+// (2026-09-25); every one takes text and images in a 272k window.
+type knownModel struct {
+	id, name string
+}
+
+// knownModels stand in when the backend's catalog cannot be read.
+var knownModels = []knownModel{
+	{id: "gpt-6-astra", name: "GPT-6-Astra"},
+	{id: "gpt-6-sol", name: "GPT-6-Sol"},
+	{id: "gpt-6-luna", name: "GPT-6-Luna"},
+	{id: "gpt-5.6-sol", name: "GPT-5.6-Sol"},
+	{id: "gpt-5.6-terra", name: "GPT-5.6-Terra"},
+	{id: "gpt-5.6-luna", name: "GPT-5.6-Luna"},
+	{id: "gpt-5.5", name: "GPT-5.5"},
+}
+
+// knownContextTokens is the window every known model advertised.
+const knownContextTokens = 272000
+
+// knownCatalog lists the known models, or the one named.
+func knownCatalog(model string) contract.ModelCatalog {
+	var cat contract.ModelCatalog
+	for _, m := range knownModels {
+		if model != "" && m.id != model {
+			continue
+		}
+		context := knownContextTokens
+		cat.Models = append(cat.Models, contract.ModelInfo{ID: m.id, Name: m.name, ModelCapabilities: contract.ModelCapabilities{
+			Chat: catalog.Truth(true), Tools: catalog.Truth(true), Reasoning: catalog.Truth(true),
+			InputModalities: []string{"image", "text"}, OutputModalities: []string{"text"},
+			ContextTokens: &context,
+		}})
+	}
+	return cat
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -149,5 +150,56 @@ func TestListModelsNeedsASignIn(t *testing.T) {
 	}
 	if *calls != 0 {
 		t.Fatalf("backend asked %d times without a sign-in", *calls)
+	}
+}
+func TestSingleStoreCatalogRetriesOnlyForSameAccount(t *testing.T) {
+	for _, change := range []bool{false, true} {
+		f := newLegacyIssuer(t)
+		s := newTestStore(t, f)
+		if _, err := s.Save(f.tokens()); err != nil {
+			t.Fatal(err)
+		}
+		calls := 0
+		client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			calls++
+			if r.URL.Host != "chatgpt.com" || r.Header.Get(accountHeader) != "acct_1" {
+				t.Fatalf("wrong resource or account: %v", r.URL)
+			}
+			if calls == 1 {
+				if change {
+					f.account = "acct_2"
+					if _, err := NewStore(s.Path()).Save(f.tokens()); err != nil {
+						t.Fatal(err)
+					}
+				}
+				return &http.Response{StatusCode: 401, Body: http.NoBody}, nil
+			}
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"models":[{"slug":"a"}]}`))}, nil
+		})}
+		cat, err := ListModels(t.Context(), client, contract.ModelTarget{BaseURL: "https://example.invalid"}, s)
+		if change {
+			if !errors.Is(err, errAccountChanged) || calls != 1 || len(cat.Models) != 0 || f.tokenCalls() != 0 {
+				t.Fatalf("account changed: catalog=%v, err=%v, calls=%d", cat, err, calls)
+			}
+		} else if err != nil || calls != 2 || len(cat.Models) != 1 || f.tokenCalls() != 1 {
+			t.Fatalf("rotation: catalog=%v, err=%v, calls=%d", cat, err, calls)
+		}
+	}
+}
+
+func TestSingleStoreCatalogOutageAndRefusal(t *testing.T) {
+	f := newLegacyIssuer(t)
+	s := newTestStore(t, f)
+	if _, err := s.Save(f.tokens()); err != nil {
+		t.Fatal(err)
+	}
+	for _, status := range []int{500, 403} {
+		client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: status, Body: http.NoBody}, nil
+		})}
+		cat, err := ListModels(t.Context(), client, contract.ModelTarget{Model: "gpt-5.5"}, s)
+		if err == nil || cat.Partial != (status == 500) || (len(cat.Models) > 0) != (status == 500) {
+			t.Fatalf("status %d: catalog=%v, err=%v", status, cat, err)
+		}
 	}
 }

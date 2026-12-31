@@ -37,6 +37,9 @@ type MergeResult struct {
 // input supplies its own explicit base; runtime snapshots have no Git parents.
 func (m *Manager) Merge(ctx context.Context, base, ours, theirs Snapshot) (MergeResult, error) {
 	defer lockWorktree(ctx, m.mu.RLocker(), "manager")()
+	if m.goGit != nil {
+		return m.mergeGoGit(ctx, base, ours, theirs)
+	}
 	// Immutable commit inputs do not isolate merge-tree from the working
 	// tree's attributes. Exclude parent writers through that Git command only;
 	// parsing and retaining its result need no source or administration lock.

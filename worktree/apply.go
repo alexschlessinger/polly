@@ -3,6 +3,7 @@ package worktree
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -42,6 +43,9 @@ type ApplyPlan struct {
 }
 
 func (m *Manager) treeStates(ctx context.Context, snapshot Snapshot) (map[string]PathState, error) {
+	if m.goGit != nil {
+		return m.goGitStates(ctx, m.goGit.storage(), snapshot)
+	}
 	entries, err := m.lsTree(ctx, m.Root, snapshot.Tree, false)
 	if err != nil {
 		return nil, err
@@ -72,20 +76,10 @@ func (m *Manager) BuildApplyPlan(ctx context.Context, id string, parent, merged 
 	if err != nil {
 		return ApplyPlan{}, err
 	}
-	paths := map[string]bool{}
-	for path, state := range before {
-		if state != after[path] {
-			paths[path] = true
-		}
-	}
-	for path, state := range after {
-		if state != before[path] {
-			paths[path] = true
-		}
-	}
-	p := ApplyPlan{ID: id, Parent: parent, Merged: merged, Drift: drift, Paths: []PathChange{}}
-	for _, path := range slices.Sorted(maps.Keys(paths)) {
-		p.Paths = append(p.Paths, PathChange{Path: path, Before: before[path], After: after[path]})
+	p := ApplyPlan{ID: id, Parent: parent, Merged: merged, Drift: drift, Paths: pathChanges(before, after)}
+	if m.goGit != nil {
+		p.PatchHash, err = goGitPatchHash(p.Paths)
+		return p, err
 	}
 	// diff reads live parent attributes even for two immutable commits.
 	// The tree enumeration above is independent; reserve only patch creation.
@@ -102,6 +96,33 @@ func (m *Manager) BuildApplyPlan(ctx context.Context, id string, parent, merged 
 	return p, nil
 }
 
+func pathChanges(before, after map[string]PathState) []PathChange {
+	paths := map[string]bool{}
+	for path, state := range before {
+		if state != after[path] {
+			paths[path] = true
+		}
+	}
+	for path, state := range after {
+		if state != before[path] {
+			paths[path] = true
+		}
+	}
+	changes := []PathChange{}
+	for _, path := range slices.Sorted(maps.Keys(paths)) {
+		changes = append(changes, PathChange{Path: path, Before: before[path], After: after[path]})
+	}
+	return changes
+}
+
+func goGitPatchHash(changes []PathChange) (string, error) {
+	data, err := json.Marshal(changes)
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("%x", sha256.Sum256(data)), nil
+}
+
 // patch requires the parent source reservation; PreflightApply and WriteApply
 // already hold it for their other source-dependent work. Do not reserve again.
 func (m *Manager) patch(ctx context.Context, p ApplyPlan) ([]byte, error) {
@@ -114,42 +135,53 @@ func (m *Manager) patch(ctx context.Context, p ApplyPlan) ([]byte, error) {
 	return patch, err
 }
 
-// ancestors checks directory types without following symlinks, including
-// paths that did not exist when the candidate was captured.
-func (m *Manager) ancestors(path string) error {
-	full := filepath.Join(m.Root, filepath.FromSlash(path))
-	if path == "" || filepath.IsAbs(path) || !sandbox.PathWithin(full, m.Root) || full == m.Root {
-		return errors.New("invalid integration path")
+// reachable checks directory types without following symlinks. In a
+// file/directory swap the file hides the other side's descendants. Its own
+// change verifies its identity, and the hidden descendants are absent.
+func (m *Manager) reachable(name string, plannedFiles map[string]bool) (bool, error) {
+	full := filepath.Join(m.Root, filepath.FromSlash(name))
+	if name == "" || filepath.IsAbs(name) || !sandbox.PathWithin(full, m.Root) || full == m.Root {
+		return false, errors.New("invalid integration path")
 	}
-	dir := m.Root
-	parts := strings.Split(filepath.ToSlash(filepath.Dir(path)), "/")
-	for _, part := range parts {
+	var dir string
+	for part := range strings.SplitSeq(filepath.ToSlash(filepath.Dir(name)), "/") {
 		if part == "." {
 			continue
 		}
 		if part == ".." {
-			return errors.New("invalid integration path")
+			return false, errors.New("invalid integration path")
 		}
 		dir = filepath.Join(dir, part)
-		info, err := os.Lstat(dir)
+		info, err := os.Lstat(filepath.Join(m.Root, dir))
 		if errors.Is(err, os.ErrNotExist) {
-			return nil
+			return true, nil
 		}
 		if err != nil {
-			return err
+			return false, err
+		}
+		if info.Mode().IsRegular() && plannedFiles[filepath.ToSlash(dir)] {
+			return false, nil
 		}
 		if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
-			return fmt.Errorf("%w: ancestor of %s is no longer a directory", ErrParentChanged, path)
+			return false, fmt.Errorf("%w: ancestor of %s is no longer a directory", ErrParentChanged, name)
 		}
 	}
-
-	return nil
+	return true, nil
 }
 
 func (m *Manager) currentStates(ctx context.Context, p ApplyPlan) (Snapshot, map[string]PathState, error) {
+	var layout goGitLayout
+	if m.goGit != nil {
+		layout = goGitApplyLayout(p.Paths)
+	}
+	visible := make([]PathChange, 0, len(p.Paths))
 	for _, change := range p.Paths {
-		if err := m.ancestors(change.Path); err != nil {
+		ok, err := m.reachable(change.Path, layout.files)
+		if err != nil {
 			return Snapshot{}, nil, err
+		}
+		if ok {
+			visible = append(visible, change)
 		}
 	}
 	current, err := m.capture(ctx, m.Root, Snapshot{})
@@ -160,16 +192,23 @@ func (m *Manager) currentStates(ctx context.Context, p ApplyPlan) (Snapshot, map
 	if err != nil {
 		return Snapshot{}, nil, err
 	}
-	for _, change := range p.Paths {
+	for _, change := range visible {
 		full := filepath.Join(m.Root, filepath.FromSlash(change.Path))
 		info, statErr := os.Lstat(full)
 		if errors.Is(statErr, os.ErrNotExist) {
 			delete(states, change.Path)
 		} else if statErr != nil {
 			return Snapshot{}, nil, statErr
+		} else if info.IsDir() && layout.dirs[change.Path] {
+			if err := layout.checkDirectory(ctx, m.Root, change.Path); err != nil {
+				return Snapshot{}, nil, err
+			}
 		} else if info.IsDir() {
 			states[change.Path] = PathState{Exists: true, Kind: "directory"}
 		} else if !states[change.Path].Exists {
+			if m.goGit != nil {
+				return Snapshot{}, nil, fmt.Errorf("%w: %s", ErrParentChanged, change.Path)
+			}
 			// An ignored file is absent from a captured Git tree, but it is
 			// still an existing destination. Never equate it with absence.
 			state := PathState{Exists: true, Kind: "file", Mode: "100644"}
@@ -211,17 +250,32 @@ func (m *Manager) PreflightApply(ctx context.Context, p ApplyPlan) (Snapshot, er
 		return Snapshot{}, err
 	}
 	defer unlock()
+	if m.goGit != nil {
+		return m.applyGoGit(ctx, p, true)
+	}
+	return m.preflightNative(ctx, p)
+}
+
+func (m *Manager) checkDrift(ctx context.Context, p ApplyPlan) (Snapshot, map[string]PathState, error) {
 	current, states, err := m.currentStates(ctx, p)
 	if err != nil {
-		return Snapshot{}, err
+		return Snapshot{}, nil, err
 	}
 	if p.Drift == "tree" && current.Tree != p.Parent.Tree {
-		return Snapshot{}, ErrParentChanged
+		return Snapshot{}, nil, ErrParentChanged
 	}
 	for _, change := range p.Paths {
 		if states[change.Path] != change.Before {
-			return Snapshot{}, fmt.Errorf("%w: %s", ErrParentChanged, change.Path)
+			return Snapshot{}, nil, fmt.Errorf("%w: %s", ErrParentChanged, change.Path)
 		}
+	}
+	return current, states, nil
+}
+
+func (m *Manager) preflightNative(ctx context.Context, p ApplyPlan) (Snapshot, error) {
+	current, _, err := m.checkDrift(ctx, p)
+	if err != nil {
+		return Snapshot{}, err
 	}
 	patch, err := m.patch(ctx, p)
 	if err == nil {
@@ -239,6 +293,10 @@ func (m *Manager) WriteApply(ctx context.Context, p ApplyPlan) error {
 		return err
 	}
 	defer unlock()
+	if m.goGit != nil {
+		_, err := m.applyGoGit(ctx, p, false)
+		return err
+	}
 	patch, err := m.patch(ctx, p)
 	if err != nil {
 		return err
