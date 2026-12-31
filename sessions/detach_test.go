@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/alexschlessinger/pollytool/artifacts"
 	"github.com/alexschlessinger/pollytool/messages"
@@ -142,7 +143,11 @@ func TestDetachFromParentRecoversCrashedWriter(t *testing.T) {
 	go func() { done <- other.DetachFromParent(ctx, id, parent, "") }()
 	eventually(t, "detach did not reach the blocked connection", func() bool { return len(other.turn) != 0 })
 	crashStore(t, writing)
-	// Advance just the crashed leases past expiration.
+	// The last checkpoint also looks expired. Only replaying the durable
+	// append brings the child back inside its retention window.
+	if _, err := conn.ExecContext(ctx, "UPDATE sessions SET updated_ns=?,ttl_ns=?,ttl_explicit=1 WHERE name='child'", time.Now().Add(-2*time.Hour).UnixNano(), int64(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := conn.ExecContext(ctx, "UPDATE session_leases SET expires_ns=0"); err != nil {
 		t.Fatal(err)
 	}
@@ -176,7 +181,12 @@ func TestCanceledChangeReleasesKeptLease(t *testing.T) {
 	for _, op := range []string{"detach", "clear"} {
 		t.Run(op, func(t *testing.T) {
 			store, _, root := drivenFamily(t)
-			child := pendingChild(t, store)
+			// Only retained members block clear if their lease leaks.
+			child, err := store.Create(t.Context(), "child", AcquireOptions{Parent: "parent", Member: op == "clear"}, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			updateFrom(t, child.(CoordinationSession), changeRecord("task", "a", `{"n":2}`, "one"))
 			if err := child.Close(); err != nil {
 				t.Fatal(err)
 			}
@@ -199,17 +209,18 @@ func TestCanceledChangeReleasesKeptLease(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer conn.Close()
-			ctx, cancel := context.WithCancel(t.Context())
-			defer cancel()
+			cause := errors.New("change canceled during lease release")
+			ctx, cancel := context.WithCancelCause(t.Context())
+			defer cancel(nil)
 			done := make(chan error, 1)
 			go func() { done <- change(ctx) }()
 			eventually(t, "lease release did not start", func() bool { return !kept() })
-			cancel()
+			cancel(cause)
 			if err := conn.Close(); err != nil {
 				t.Fatal(err)
 			}
-			if err := <-done; !errors.Is(err, context.Canceled) {
-				t.Fatalf("canceled change: %v", err)
+			if err := <-done; !errors.Is(err, cause) {
+				t.Errorf("canceled change: %v", err)
 			}
 			if err := change(t.Context()); err != nil {
 				t.Fatalf("immediate retry: %v", err)

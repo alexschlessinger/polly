@@ -10,7 +10,8 @@ import (
 // SwarmClearer clears the root's transcript, coordination records, publications
 // and retained worker sessions in one transaction. Other linked conversations
 // and the root identity survive. Close the runtime before calling this method.
-// A live worker lease prevents the reset. Session.Clear still clears history only.
+// A live worker lease prevents the reset. Session.Clear clears history and
+// unpinned transcript artifacts while preserving the swarm.
 // Normal retention applies on close. A now-empty automatic root with no plan
 // or todos can be deleted then.
 type SwarmClearer interface {

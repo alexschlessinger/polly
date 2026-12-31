@@ -24,7 +24,7 @@ func TestClearWithSwarm(t *testing.T) {
 				return s
 			}
 			chat := create("chat", AcquireOptions{})
-			create("linked", AcquireOptions{Parent: "project"})
+			linked := create("linked", AcquireOptions{Parent: "project"})
 			worker := create("worker", AcquireOptions{Parent: "project", Member: true})
 			sibling := create("editor", AcquireOptions{Parent: "chat", Member: true})
 			coord := root.(CoordinationSession)
@@ -83,6 +83,12 @@ func TestClearWithSwarm(t *testing.T) {
 			if err := worker.Close(); err != nil {
 				t.Fatal(err)
 			}
+			// With no live workers, only the root check prevents a linked
+			// conversation from clearing its parent's coordination records.
+			if err := linked.(SwarmClearer).ClearWithSwarm(ctx); err == nil {
+				t.Fatal("linked chat cleared its parent's swarm")
+			}
+			check(store, true)
 			if err := clearer.ClearWithSwarm(ctx); err != nil {
 				t.Fatal(err)
 			}

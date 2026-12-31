@@ -47,7 +47,22 @@ func (s *SQLiteStore) DetachFromParent(ctx context.Context, id, parentID, newNam
 			if !bytes.Equal(snap.parentID, parent) {
 				return ErrSessionNotFound
 			}
-			busy, err := s.visibleSession(ctx, conn, child, snap.updatedNS, snap.ttlNS, time.Now().UnixNano())
+			now := time.Now().UnixNano()
+			// A crashed writer may have extended the session lifetime in
+			// its log. Recover before checking expiry, then recheck the link
+			// and the exact writer token in case another writer intervened.
+			if s.mode == ModeDisk {
+				var token []byte
+				err := conn.QueryRowContext(ctx, "SELECT owner_token FROM session_leases WHERE session_id=? AND expires_ns<=?", child, now).Scan(&token)
+				if err != nil && !errors.Is(err, sql.ErrNoRows) {
+					return err
+				}
+				if err == nil && !bytes.Equal(token, recovered) {
+					recovered = token
+					return errRecoverLogs
+				}
+			}
+			busy, err := s.visibleSession(ctx, conn, child, snap.updatedNS, snap.ttlNS, now)
 			if err != nil {
 				return err
 			}
@@ -60,20 +75,6 @@ func (s *SQLiteStore) DetachFromParent(ctx context.Context, id, parentID, newNam
 			}
 			if retained || md.SwarmID != "" || md.ExecutionContext != "" || md.SpawnCallID != "" {
 				return errors.New("cannot detach a worker session")
-			}
-			// A non-busy lease is expired. Recover the crashed writer's log
-			// before fencing its token, then recheck the entire link. A
-			// different expired writer after recovery needs its own pass.
-			if s.mode == ModeDisk {
-				var token []byte
-				err := conn.QueryRowContext(ctx, "SELECT owner_token FROM session_leases WHERE session_id=?", child).Scan(&token)
-				if err != nil && !errors.Is(err, sql.ErrNoRows) {
-					return err
-				}
-				if err == nil && !bytes.Equal(token, recovered) {
-					recovered = token
-					return errRecoverLogs
-				}
 			}
 			if newName != "" && newName != snap.name {
 				if _, err := sessionIDByName(ctx, conn, newName); err == nil {
@@ -107,7 +108,7 @@ func (s *SQLiteStore) DetachFromParent(ctx context.Context, id, parentID, newNam
 // caller cancels. Otherwise a retry sees our own lease as a busy session.
 // Only the release gets a separate deadline, never the requested mutation.
 func (s *SQLiteStore) releaseBeforeChange(ctx context.Context, match func(*keptLease) bool) error {
-	if err := ctx.Err(); err != nil {
+	if err := context.Cause(ctx); err != nil {
 		return err
 	}
 	drain, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
@@ -115,5 +116,5 @@ func (s *SQLiteStore) releaseBeforeChange(ctx context.Context, match func(*keptL
 	if err := s.releaseKept(drain, match); err != nil {
 		return err
 	}
-	return ctx.Err()
+	return context.Cause(ctx)
 }
