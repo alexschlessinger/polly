@@ -286,7 +286,10 @@ func (r *Runtime) executeMemberSlice(ctx context.Context, i *invocation, s *Stat
 			system := "You are a member of Polly swarm " + r.ID + ". Your identity is " + m.ID + "."
 			hostWorkspace := c.Checkout != nil && manager.PrivateStoreID() != ""
 			if hostWorkspace {
-				system += " This is a private copy of the project. Use the supplied tools with project-relative paths. Git metadata and the parent project are unavailable. Your file changes are captured for the parent automatically."
+				system += " This is a private copy of the project. Use the supplied tools with project-relative paths. Git metadata and the parent project are unavailable."
+				if !c.ReadOnly {
+					system += " Your file changes are captured for the parent automatically."
+				}
 				system += " Return your result through the assignment's completion path."
 			} else {
 				system += " Work in " + c.Root + ". Return your result through the assignment's completion path. Use swarm_publish for evidence another worker needs during ongoing work. For reusable facts, choose a stable key and read existing publications by key before repeating a probe. Use scope workspace for restrictions of your assigned workspace or sandbox, and scope snapshot for captured-file observations; these reach only the parent and your run. Use kind host with scope machine only for independently established machine-wide facts, which also reach later workers. Reuse applicable evidence, preserving scope and sources; recheck when your context differs or evidence conflicts. Matching scoped key/value claims coalesce paraphrased confirmations while retaining attribution; different values remain visible; correct your own record with supersedes. Final results need no separate publication except to capture files needed after workspace release."

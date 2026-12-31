@@ -50,6 +50,9 @@ func TestGoGitHostedConflictAndRecovery(t *testing.T) {
 		if strings.Contains(system, "git log") || strings.Contains(system, "$TMPDIR") || strings.Contains(system, "swarm_publish") {
 			t.Error("member instructed to run local commands")
 		}
+		if !strings.Contains(system, "file changes are captured") {
+			t.Error("editing worker missing capture instructions")
+		}
 		next := edits.Add(1)
 		if next > 3 {
 			return answer("unexpected worker")
@@ -193,5 +196,36 @@ func TestGoGitHostedConflictAndRecovery(t *testing.T) {
 	}
 	if data, err := os.ReadFile(target); err != nil || string(data) != "user" {
 		t.Fatalf("replayed write: %q %v", data, err)
+	}
+}
+
+func TestGoGitRejectsNativeSandbox(t *testing.T) {
+	t.Parallel()
+	r := runtimeTest(t, doneModel(), 1, 1)
+	sandboxRuntime(t, r)
+	r.config.OpenWorktrees = worktree.NewGoGit
+	if _, err := r.manager(t.Context()); err == nil || !strings.Contains(err.Error(), "native sandbox policy") {
+		t.Fatalf("opened a private workspace with a native sandbox policy: %v", err)
+	}
+	if r.worktreesReady.Load() != nil {
+		t.Fatal("published the rejected workspace manager")
+	}
+}
+
+func TestGoGitReadOnlyInstructions(t *testing.T) {
+	t.Parallel()
+	model := modelFunc(func(_ context.Context, req *llm.CompletionRequest) messages.ChatMessage {
+		system := req.Messages[0].Content
+		if !strings.Contains(system, "private copy") || !strings.Contains(system, "read-only") || strings.Contains(system, "file changes are captured") {
+			t.Error("expected read-only directions without automatic edit capture")
+		}
+		return answer("inspected")
+	})
+	r := runtimeWithToolset(t, runtimeTest(t, model, 1, 1), &independentToolset{}, func(c *Config) {
+		c.OpenWorktrees = worktree.NewGoGit
+	})
+	result, err := r.Agent(t.Context(), "", AgentRequest{Label: "Inspect", Task: "inspect", Tools: []string{"read_mem"}, ReadOnly: true})
+	if err != nil || result.Value != "inspected" {
+		t.Fatalf("read-only worker: %+v %v", result, err)
 	}
 }
