@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/go-git/go-git/v5/plumbing"
+	"github.com/go-git/go-git/v5/plumbing/cache"
 	"github.com/go-git/go-git/v5/storage/filesystem"
 )
 
@@ -246,15 +247,21 @@ func (m *Manager) cleanupGoGit(ctx context.Context) error {
 
 // A combined candidate can exceed the budget even when each input fit.
 func (m *Manager) checkGoGitLimits(ctx context.Context, db *filesystem.Storage, files map[string]PathState) error {
+	// In go-git v5.19.5 EncodedObjectSize leaves the loose file open.
+	// EncodedObject closes it. A one-byte threshold reads just the header
+	// for larger blobs, keeping the size check independent of blob size.
+	headers := filesystem.NewStorageWithOptions(db.Filesystem(), cache.NewObjectLRU(0), filesystem.Options{LargeObjectThreshold: 1})
+	defer headers.Close()
 	remaining := m.MaxUntrackedBytes
 	for name, file := range files {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		size, err := db.EncodedObjectSize(plumbing.NewHash(file.Object))
+		obj, err := headers.EncodedObject(plumbing.BlobObject, plumbing.NewHash(file.Object))
 		if err != nil {
 			return fmt.Errorf("read size of %s: %w", name, err)
 		}
+		size := obj.Size()
 		if size < 0 || size > min(m.MaxUntrackedFileBytes, remaining) {
 			return fmt.Errorf("snapshot size limit exceeded at %s", name)
 		}

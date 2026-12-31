@@ -135,42 +135,53 @@ func (m *Manager) patch(ctx context.Context, p ApplyPlan) ([]byte, error) {
 	return patch, err
 }
 
-// ancestors checks directory types without following symlinks, including
-// paths that did not exist when the candidate was captured.
-func (m *Manager) ancestors(path string) error {
-	full := filepath.Join(m.Root, filepath.FromSlash(path))
-	if path == "" || filepath.IsAbs(path) || !sandbox.PathWithin(full, m.Root) || full == m.Root {
-		return errors.New("invalid integration path")
+// reachable checks directory types without following symlinks. In a
+// file/directory swap the file hides the other side's descendants. Its own
+// change verifies its identity, and the hidden descendants are absent.
+func (m *Manager) reachable(name string, plannedFiles map[string]bool) (bool, error) {
+	full := filepath.Join(m.Root, filepath.FromSlash(name))
+	if name == "" || filepath.IsAbs(name) || !sandbox.PathWithin(full, m.Root) || full == m.Root {
+		return false, errors.New("invalid integration path")
 	}
-	dir := m.Root
-	parts := strings.Split(filepath.ToSlash(filepath.Dir(path)), "/")
-	for _, part := range parts {
+	var dir string
+	for part := range strings.SplitSeq(filepath.ToSlash(filepath.Dir(name)), "/") {
 		if part == "." {
 			continue
 		}
 		if part == ".." {
-			return errors.New("invalid integration path")
+			return false, errors.New("invalid integration path")
 		}
 		dir = filepath.Join(dir, part)
-		info, err := os.Lstat(dir)
+		info, err := os.Lstat(filepath.Join(m.Root, dir))
 		if errors.Is(err, os.ErrNotExist) {
-			return nil
+			return true, nil
 		}
 		if err != nil {
-			return err
+			return false, err
+		}
+		if info.Mode().IsRegular() && plannedFiles[filepath.ToSlash(dir)] {
+			return false, nil
 		}
 		if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
-			return fmt.Errorf("%w: ancestor of %s is no longer a directory", ErrParentChanged, path)
+			return false, fmt.Errorf("%w: ancestor of %s is no longer a directory", ErrParentChanged, name)
 		}
 	}
-
-	return nil
+	return true, nil
 }
 
 func (m *Manager) currentStates(ctx context.Context, p ApplyPlan) (Snapshot, map[string]PathState, error) {
+	var layout goGitLayout
+	if m.goGit != nil {
+		layout = goGitApplyLayout(p.Paths)
+	}
+	visible := make([]PathChange, 0, len(p.Paths))
 	for _, change := range p.Paths {
-		if err := m.ancestors(change.Path); err != nil {
+		ok, err := m.reachable(change.Path, layout.files)
+		if err != nil {
 			return Snapshot{}, nil, err
+		}
+		if ok {
+			visible = append(visible, change)
 		}
 	}
 	current, err := m.capture(ctx, m.Root, Snapshot{})
@@ -181,13 +192,17 @@ func (m *Manager) currentStates(ctx context.Context, p ApplyPlan) (Snapshot, map
 	if err != nil {
 		return Snapshot{}, nil, err
 	}
-	for _, change := range p.Paths {
+	for _, change := range visible {
 		full := filepath.Join(m.Root, filepath.FromSlash(change.Path))
 		info, statErr := os.Lstat(full)
 		if errors.Is(statErr, os.ErrNotExist) {
 			delete(states, change.Path)
 		} else if statErr != nil {
 			return Snapshot{}, nil, statErr
+		} else if info.IsDir() && layout.dirs[change.Path] {
+			if err := layout.checkDirectory(ctx, m.Root, change.Path); err != nil {
+				return Snapshot{}, nil, err
+			}
 		} else if info.IsDir() {
 			states[change.Path] = PathState{Exists: true, Kind: "directory"}
 		} else if !states[change.Path].Exists {

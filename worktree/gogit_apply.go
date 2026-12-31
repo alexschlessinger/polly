@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 
@@ -12,6 +14,41 @@ import (
 
 	"github.com/alexschlessinger/pollytool/internal/ids"
 )
+
+// Git stores files, not directories. A name in both sets changes between
+// a file and the parent of one or more files.
+type goGitLayout struct {
+	files, dirs map[string]bool
+}
+
+func goGitApplyLayout(changes []PathChange) goGitLayout {
+	l := goGitLayout{files: map[string]bool{}, dirs: map[string]bool{}}
+	for _, change := range changes {
+		l.files[change.Path] = true
+		addGoGitParents(l.dirs, change.Path)
+	}
+	return l
+}
+
+func addGoGitParents(dirs map[string]bool, name string) {
+	for dir := path.Dir(name); dir != "." && !dirs[dir]; dir = path.Dir(dir) {
+		dirs[dir] = true
+	}
+}
+
+// Even a paths-only apply must not replace an unplanned entry, including
+// an empty directory or private file omitted from the captured tree.
+func (l goGitLayout) checkDirectory(ctx context.Context, root, name string) error {
+	return fs.WalkDir(os.DirFS(root), name, func(child string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if (entry.IsDir() && l.dirs[child]) || (entry.Type().IsRegular() && l.files[child]) {
+			return ctx.Err()
+		}
+		return fmt.Errorf("%w: %s contains an unplanned entry", ErrParentChanged, name)
+	})
+}
 
 // Reconstruct the delta from pinned trees on both sides of the durable
 // write boundary. Neither persisted path strings nor an earlier preflight
@@ -53,11 +90,13 @@ func (m *Manager) applyGoGit(ctx context.Context, p ApplyPlan, check bool) (Snap
 		return Snapshot{}, err
 	}
 	// Verify every changed blob before touching a single destination.
+	keepDirs := map[string]bool{}
 	for _, change := range changes {
 		if err := ctx.Err(); err != nil {
 			return Snapshot{}, err
 		}
 		if change.After.Exists {
+			addGoGitParents(keepDirs, change.Path)
 			if _, err := readBlob(db, change.After); err != nil {
 				return Snapshot{}, err
 			}
@@ -71,12 +110,32 @@ func (m *Manager) applyGoGit(ctx context.Context, p ApplyPlan, check bool) (Snap
 		return Snapshot{}, err
 	}
 	defer root.Close()
+	// Delete first to make room for file/directory swaps. Keep directories
+	// needed by new siblings so a rename preserves the parent's permissions.
 	for _, change := range changes {
+		if change.After.Exists {
+			continue
+		}
 		if err := ctx.Err(); err != nil {
 			return Snapshot{}, err
 		}
-		err = installGoGitChange(root, db, change)
-		if err != nil {
+		if err := root.Remove(filepath.FromSlash(change.Path)); err != nil {
+			return Snapshot{}, fmt.Errorf("remove %s: %w", change.Path, err)
+		}
+		for dir := path.Dir(change.Path); dir != "." && !keepDirs[dir]; dir = path.Dir(dir) {
+			if err := root.Remove(filepath.FromSlash(dir)); err != nil {
+				break // A remaining entry keeps this directory and its parents.
+			}
+		}
+	}
+	for _, change := range changes {
+		if !change.After.Exists {
+			continue
+		}
+		if err := ctx.Err(); err != nil {
+			return Snapshot{}, err
+		}
+		if err := installGoGitChange(root, db, change); err != nil {
 			return Snapshot{}, fmt.Errorf("apply %s: %w", change.Path, err)
 		}
 	}
@@ -85,9 +144,6 @@ func (m *Manager) applyGoGit(ctx context.Context, p ApplyPlan, check bool) (Snap
 
 func installGoGitChange(root *os.Root, db *filesystem.Storage, change PathChange) error {
 	name := filepath.FromSlash(change.Path)
-	if !change.After.Exists {
-		return root.Remove(name)
-	}
 	data, err := readBlob(db, change.After)
 	if err != nil {
 		return err
