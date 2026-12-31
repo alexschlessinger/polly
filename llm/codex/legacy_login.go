@@ -22,7 +22,8 @@ type Login struct {
 	url      string
 	server   *callbackServer
 	results  chan loginResult
-	closed   chan struct{}
+	ctx      context.Context
+	cancel   context.CancelFunc
 	once     sync.Once
 }
 
@@ -42,7 +43,8 @@ func (s *Store) StartLogin() (*Login, error) {
 	if err != nil {
 		return nil, err
 	}
-	l := &Login{store: s, oauth: s.oauth, pkce: p, state: state, results: make(chan loginResult, 1), closed: make(chan struct{})}
+	l := &Login{store: s, oauth: s.oauth, pkce: p, state: state, results: make(chan loginResult, 1)}
+	l.ctx, l.cancel = context.WithCancel(context.Background())
 	server, err := listenCallback(loginPorts, state, l.results)
 	if err != nil {
 		slog.Debug("codex_login_callback_unbound", "error", err)
@@ -70,6 +72,9 @@ func (l *Login) Callback() string {
 // Submit takes the redirect the user pasted: the URL from the browser's
 // address bar, its query, or the bare code.
 func (l *Login) Submit(pasted string) error {
+	if l.ctx.Err() != nil {
+		return ErrLoginClosed
+	}
 	code, err := parseRedirect(pasted, l.state)
 	if err != nil {
 		return fmt.Errorf("codex: %w", err)
@@ -87,24 +92,38 @@ func (l *Login) Wait(ctx context.Context) (contract.Account, error) {
 	select {
 	case <-ctx.Done():
 		return contract.Account{}, ctx.Err()
-	case <-l.closed:
+	case <-l.ctx.Done():
 		return contract.Account{}, ErrLoginClosed
 	case r := <-l.results:
+		ctx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		stop := context.AfterFunc(l.ctx, cancel)
+		defer stop()
+		if l.ctx.Err() != nil {
+			return contract.Account{}, ErrLoginClosed
+		}
 		if r.err != nil {
 			return contract.Account{}, fmt.Errorf("codex: %w", r.err)
 		}
 		tokens, err := l.oauth.exchange(ctx, r.code, l.redirect, l.pkce.verifier)
+		if l.ctx.Err() != nil {
+			return contract.Account{}, ErrLoginClosed
+		}
 		if err != nil {
 			return contract.Account{}, err
 		}
-		return l.store.saveGrant(ctx, tokens)
+		account, err := l.store.saveGrant(ctx, tokens)
+		if err != nil && l.ctx.Err() != nil {
+			return contract.Account{}, ErrLoginClosed
+		}
+		return account, err
 	}
 }
 
 // Close releases the callback port and ends a pending Wait.
 func (l *Login) Close() {
 	l.once.Do(func() {
-		close(l.closed)
+		l.cancel()
 		if l.server != nil {
 			_ = l.server.Close()
 		}

@@ -102,10 +102,10 @@ var errStateMismatch = errors.New("the sign-in did not start here (state mismatc
 // authority's refusal when it sent one instead of a code.
 func redirectCode(q url.Values, state string) (string, error) {
 	if e := q.Get("error"); e != "" {
-		if d := q.Get("error_description"); d != "" {
-			return "", fmt.Errorf("the sign-in was refused: %s (%s)", d, e)
+		if code := safeAuthCode(e); code != "" {
+			return "", fmt.Errorf("the sign-in was refused: %s", code)
 		}
-		return "", fmt.Errorf("the sign-in was refused: %s", e)
+		return "", errors.New("the sign-in was refused")
 	}
 	if got := q.Get("state"); got != "" && got != state {
 		return "", errStateMismatch
@@ -129,13 +129,13 @@ func parseRedirect(raw, state string) (string, error) {
 	case strings.Contains(raw, "://"):
 		u, err := url.Parse(raw)
 		if err != nil {
-			return "", fmt.Errorf("the pasted text is not a URL: %w", err)
+			return "", errors.New("the pasted text is not a URL")
 		}
 		return redirectCode(u.Query(), state)
 	case strings.HasPrefix(raw, "?"), strings.Contains(raw, "="):
 		q, err := url.ParseQuery(strings.TrimPrefix(raw, "?"))
 		if err != nil {
-			return "", fmt.Errorf("the pasted text is not a redirect query: %w", err)
+			return "", errors.New("the pasted text is not a redirect query")
 		}
 		return redirectCode(q, state)
 	case strings.Contains(raw, "#"):

@@ -313,3 +313,66 @@ func TestLastCodexLoginOptionWins(t *testing.T) {
 		t.Fatal("managed accounts did not supersede the login store")
 	}
 }
+
+type changingAccountCache struct {
+	switchLogin func()
+	written     bool
+}
+
+func (c *changingAccountCache) GetModelCache(context.Context, string) ([]byte, error) {
+	c.switchLogin()
+	return nil, nil
+}
+func (c *changingAccountCache) PutModelCache(context.Context, string, []byte) error {
+	c.written = true
+	return nil
+}
+
+func TestSingleAccountCatalogScopeDuringLookup(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "auth.json")
+	save := func(id string) {
+		if err := os.WriteFile(path, []byte(`{"version":1,"codex":{"account_id":"`+id+`","access_token":"test"}}`), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	save("one")
+	store, err := OpenLoginStore("codex", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	transport := &recordingTransport{respond: func(*http.Request) *http.Response {
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"models":[{"slug":"other"}]}`))}
+	}}
+	m := NewMultiPass(nil, WithLogin("codex", store), WithHTTPClient(&http.Client{Transport: transport}))
+	cache := &changingAccountCache{switchLogin: func() { save("second") }}
+	m.SetModelMetadataCache(cache)
+	cat, err := m.ListModels(t.Context(), ModelTarget{Provider: "codex"}, true)
+	if err == nil || len(cat.Models) != 0 || cache.written || len(transport.requests) != 0 {
+		t.Errorf("account change cached models for a different account: err=%v written=%v requests=%d", err, cache.written, len(transport.requests))
+	}
+}
+
+func TestSingleAccountMixedCaseScope(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "auth.json")
+	if err := os.WriteFile(path, []byte(`{"version":1,"codex":{"account_id":"one","access_token":"test"}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	store, err := OpenLoginStore("Codex", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, login := range []Login{store, &testLogin{token: "test"}} {
+		m := NewMultiPass(nil, WithLogin("Codex", login))
+		if got := scopeForRequest(m, &CompletionRequest{Model: "Codex/gpt-5.5"}).accountID; got == "" || got != codex.ReplayAccountID(login) {
+			t.Errorf("mixed-case scope=%q", got)
+		}
+	}
+}
+
+func TestSingleAccountNeedsStorePath(t *testing.T) {
+	for _, path := range []string{"", " \t "} {
+		if _, err := OpenLoginStore("codex", path); err == nil {
+			t.Error("accepted empty store path")
+		}
+	}
+}

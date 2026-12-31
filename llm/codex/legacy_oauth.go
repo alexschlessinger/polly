@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/alexschlessinger/pollytool/llm/internal/httpx"
 )
@@ -79,6 +80,9 @@ func newOAuthClient(issuer string, client *http.Client) *oauthClient {
 		client = httpx.DefaultClient()
 	}
 	c := *client
+	if c.Timeout <= 0 {
+		c.Timeout = 20 * time.Second
+	}
 	c.CheckRedirect = refuseRedirect
 	return &oauthClient{issuer: strings.TrimRight(issuer, "/"), client: &c}
 }
@@ -178,56 +182,42 @@ func (c *oauthClient) do(req *http.Request) ([]byte, int, error) {
 	return body, resp.StatusCode, nil
 }
 
-// authError is a non-2xx answer from the authority: the OAuth error code
-// and description when the body carries them, else the raw text.
+// Only known codes are safe to show. Responses can echo grant data in
+// descriptions, non-JSON bodies, or even custom error codes.
 type authError struct {
-	status      int
-	code        string
-	description string
+	status int
+	code   string
+}
+
+func safeAuthCode(code string) string {
+	switch code {
+	case "invalid_grant", "refresh_token_expired", "refresh_token_reused", "refresh_token_invalidated",
+		"authorization_pending", "deviceauth_authorization_pending", "slow_down", "expired_token",
+		"invalid_request", "invalid_client", "invalid_scope", "unauthorized_client", "access_denied",
+		"unsupported_grant_type", "unsupported_response_type", "server_error", "temporarily_unavailable":
+		return code
+	}
+	return ""
 }
 
 func newAuthError(status int, body []byte) *authError {
-	e := &authError{status: status}
-	var envelope struct {
-		Error       json.RawMessage `json:"error"`
-		Description string          `json:"error_description"`
-	}
-	if json.Unmarshal(body, &envelope) == nil && len(envelope.Error) > 0 {
-		e.description = envelope.Description
-		var code string
-		if json.Unmarshal(envelope.Error, &code) == nil {
-			e.code = code
-		} else {
-			var obj struct {
-				Code    string `json:"code"`
-				Type    string `json:"type"`
-				Message string `json:"message"`
-			}
-			if json.Unmarshal(envelope.Error, &obj) == nil {
-				e.code = obj.Code
-				if e.code == "" {
-					e.code = obj.Type
-				}
-				if e.description == "" {
-					e.description = obj.Message
-				}
+	var envelope struct{ Error json.RawMessage }
+	var code string
+	if json.Unmarshal(body, &envelope) == nil && json.Unmarshal(envelope.Error, &code) != nil {
+		var obj struct{ Code, Type string }
+		if json.Unmarshal(envelope.Error, &obj) == nil {
+			code = obj.Code
+			if code == "" {
+				code = obj.Type
 			}
 		}
 	}
-	if e.code == "" && e.description == "" {
-		e.description = strings.TrimSpace(string(body))
-	}
-	return e
+	return &authError{status: status, code: safeAuthCode(code)}
 }
 
 func (e *authError) Error() string {
-	switch {
-	case e.code != "" && e.description != "":
-		return fmt.Sprintf("HTTP %d %s: %s", e.status, e.code, e.description)
-	case e.code != "":
+	if e.code != "" {
 		return fmt.Sprintf("HTTP %d %s", e.status, e.code)
-	case e.description != "":
-		return fmt.Sprintf("HTTP %d: %s", e.status, e.description)
 	}
 	return fmt.Sprintf("HTTP %d", e.status)
 }

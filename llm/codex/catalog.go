@@ -26,6 +26,10 @@ func ListModels(ctx context.Context, client *http.Client, t contract.ModelTarget
 	base := strings.TrimRight(t.BaseURL, "/")
 	call := &callState{accountID: cred.AccountID}
 	legacy := singleAccount(login)
+	// The model cache key was chosen before looking up this credential.
+	if legacy && t.APIKey != "" && t.APIKey != cred.AccountID {
+		return contract.ModelCatalog{}, errAccountChanged
+	}
 	provider := NewProvider(login, base, WithHTTPClient(client))
 	client = provider.signing("application/json", call, nil, "")
 	uri := provider.baseURL + "/models"

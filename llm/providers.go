@@ -290,6 +290,9 @@ func OpenAccounts(config AccountConfig) (*Accounts, error) {
 // For codex, use WithLogin with this store to select the Codex backend.
 // OpenAccounts separately manages application registrations for the public API.
 func OpenLoginStore(provider, path string) (LoginStore, error) {
+	if strings.TrimSpace(path) == "" {
+		return nil, fmt.Errorf("llm: a sign-in store path is required")
+	}
 	name := normalizeProvider(provider)
 	spec := providerFor(name)
 	if !spec.signIn || spec.openLoginStore == nil {

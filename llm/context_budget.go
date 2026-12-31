@@ -122,7 +122,7 @@ func scopeForRequest(client LLM, req *CompletionRequest) projectionScope {
 	if !ok {
 		return projectionScope{}
 	}
-	spec := router.providers[targetForRequest(req).Provider]
+	spec := router.providers[normalizeProvider(targetForRequest(req).Provider)]
 	if spec.replayAccountID == nil {
 		return projectionScope{}
 	}

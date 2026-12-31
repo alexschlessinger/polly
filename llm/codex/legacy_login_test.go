@@ -126,7 +126,7 @@ func TestLoginCallbackRejectsAWrongStateAndReportsARefusal(t *testing.T) {
 		t.Fatal(err)
 	}
 	resp.Body.Close()
-	if _, err := l.Wait(context.Background()); err == nil || !strings.Contains(err.Error(), "declined") || !strings.Contains(err.Error(), "access_denied") {
+	if _, err := l.Wait(context.Background()); err == nil || strings.Contains(err.Error(), "declined") || !strings.Contains(err.Error(), "access_denied") {
 		t.Fatalf("refusal = %v", err)
 	}
 	if issuer.tokenCalls() != 0 {

@@ -92,8 +92,8 @@ func TestRefreshRotatesAndClassifiesAuthorityErrors(t *testing.T) {
 		{"invalid_grant", 400, `{"error":"invalid_grant","error_description":"expired"}`, true, "invalid_grant"},
 		{"reused", 400, `{"error":"refresh_token_reused"}`, true, "refresh_token_reused"},
 		{"object code", 401, `{"error":{"code":"refresh_token_expired","message":"gone"}}`, true, "refresh_token_expired"},
-		{"server error", 500, `{"error":"server_error","error_description":"try later"}`, false, "try later"},
-		{"plain text", 502, `bad gateway`, false, "HTTP 502: bad gateway"},
+		{"server error", 500, `{"error":"server_error","error_description":"try later"}`, false, "server_error"},
+		{"plain text", 502, `bad gateway`, false, "HTTP 502"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			issuer.respond = func(url.Values) (int, string, bool) { return tc.status, tc.body, true }

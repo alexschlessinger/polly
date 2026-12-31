@@ -64,13 +64,11 @@ type Store struct {
 	oauth *oauthClient
 	now   func() time.Time
 
-	mu sync.Mutex
-	// cached is the record last read, with the identity of the file it
-	// came from; a read compares identity and reloads when the file moved
-	// on. loaded is false until the first read.
+	// Only protect the read cache. The file lock serializes writers,
+	// including refreshes, without blocking account lookups on HTTP.
+	mu         sync.Mutex
 	cached     *record
 	cachedInfo os.FileInfo
-	loaded     bool
 }
 
 var _ contract.Login = (*Store)(nil)
@@ -120,9 +118,7 @@ func (s *Store) Path() string { return s.path }
 // Account describes the sign-in on file, or reports none, including when
 // the file cannot be read.
 func (s *Store) Account() (contract.Account, bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	rec, err := s.load()
+	rec, err := s.read(false)
 	if err != nil || rec == nil {
 		return contract.Account{}, false
 	}
@@ -134,9 +130,10 @@ func (s *Store) Account() (contract.Account, bool) {
 // token is still good, the token is returned and the refresh left to the
 // next call.
 func (s *Store) Credential(ctx context.Context) (contract.Credential, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	rec, err := s.load()
+	if err := ctx.Err(); err != nil {
+		return contract.Credential{}, err
+	}
+	rec, err := s.read(false)
 	if err != nil {
 		return contract.Credential{}, err
 	}
@@ -147,9 +144,12 @@ func (s *Store) Credential(ctx context.Context) (contract.Credential, error) {
 	if rec.ExpiresAt.IsZero() || now.Add(refreshMargin).Before(rec.ExpiresAt) {
 		return rec.credential(), nil
 	}
-	fresh, err := s.refresh(ctx, rec.AccessToken)
+	fresh, err := s.Refresh(ctx, rec.AccessToken)
 	if err != nil {
-		if errors.Is(err, contract.ErrNotSignedIn) || !now.Before(rec.ExpiresAt) {
+		if ctx.Err() != nil {
+			return contract.Credential{}, ctx.Err()
+		}
+		if errors.Is(err, contract.ErrNotSignedIn) || errors.Is(err, errAccountChanged) || !s.now().Before(rec.ExpiresAt) {
 			return contract.Credential{}, err
 		}
 		slog.Debug("codex_refresh_deferred", "error", err, "expires_at", rec.ExpiresAt)
@@ -161,14 +161,10 @@ func (s *Store) Credential(ctx context.Context) (contract.Credential, error) {
 // Refresh replaces rejected, the token the backend refused, unless the
 // store already holds another.
 func (s *Store) Refresh(ctx context.Context, rejected string) (contract.Credential, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.refresh(ctx, rejected)
-}
-
-// refresh rotates the sign-in under the file lock. Caller holds s.mu.
-func (s *Store) refresh(ctx context.Context, rejected string) (contract.Credential, error) {
-	rec, err := s.load()
+	if err := ctx.Err(); err != nil {
+		return contract.Credential{}, err
+	}
+	rec, err := s.read(false)
 	if err != nil {
 		return contract.Credential{}, err
 	}
@@ -180,7 +176,10 @@ func (s *Store) refresh(ctx context.Context, rejected string) (contract.Credenti
 		return contract.Credential{}, fmt.Errorf("codex: locking the sign-in store: %w", err)
 	}
 	defer unlock()
-	if rec, err = s.read(); err != nil {
+	if err := ctx.Err(); err != nil {
+		return contract.Credential{}, err
+	}
+	if rec, err = s.read(true); err != nil {
 		return contract.Credential{}, err
 	}
 	if rec == nil {
@@ -206,7 +205,7 @@ func (s *Store) refresh(ctx context.Context, rejected string) (contract.Credenti
 	if tokens.IDToken == "" {
 		tokens.IDToken = rec.IDToken
 	}
-	saved, err := s.save(tokens)
+	saved, err := s.save(ctx, tokens, rec.AccountID)
 	if err != nil {
 		return contract.Credential{}, err
 	}
@@ -222,8 +221,6 @@ func (s *Store) Save(tokens Tokens) (contract.Account, error) {
 // Serialize sign-in and sign-out with refresh across processes. Re-read
 // before replacing a file so a different store format is never overwritten.
 func (s *Store) saveGrant(ctx context.Context, tokens Tokens) (contract.Account, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	if err := safefile.MkdirAllNoFollow(filepath.Dir(s.path), 0700); err != nil {
 		return contract.Account{}, fmt.Errorf("codex: create sign-in directory: %w", err)
 	}
@@ -232,24 +229,27 @@ func (s *Store) saveGrant(ctx context.Context, tokens Tokens) (contract.Account,
 		return contract.Account{}, fmt.Errorf("codex: lock sign-in: %w", err)
 	}
 	defer unlock()
-	if _, err := s.read(); err != nil {
+	if _, err := s.read(true); err != nil {
 		return contract.Account{}, err
 	}
 	if err := ctx.Err(); err != nil {
 		return contract.Account{}, err
 	}
-	rec, err := s.save(tokens)
+	rec, err := s.save(ctx, tokens, "")
 	if err != nil {
 		return contract.Account{}, err
 	}
 	return rec.account(), nil
 }
 
-func (s *Store) save(tokens Tokens) (*record, error) {
+func (s *Store) save(ctx context.Context, tokens Tokens, expectedID string) (*record, error) {
 	now := s.now()
 	c, err := tokens.claims(now)
 	if err != nil {
 		return nil, err
+	}
+	if expectedID != "" && c.AccountID != expectedID {
+		return nil, errAccountChanged
 	}
 	rec := &record{
 		IDToken:      tokens.IDToken,
@@ -261,7 +261,7 @@ func (s *Store) save(tokens Tokens) (*record, error) {
 		ExpiresAt:    c.Expiry,
 		SavedAt:      now,
 	}
-	if err := s.write(rec); err != nil {
+	if err := s.write(ctx, rec); err != nil {
 		return nil, err
 	}
 	return rec, nil
@@ -269,8 +269,6 @@ func (s *Store) save(tokens Tokens) (*record, error) {
 
 // Clear removes the sign-in.
 func (s *Store) Clear() error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	unlock, err := lockFile(context.Background(), s.path+".lock")
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
@@ -279,27 +277,35 @@ func (s *Store) Clear() error {
 		return fmt.Errorf("codex: lock sign-in: %w", err)
 	}
 	defer unlock()
-	if _, err := s.read(); err != nil {
+	if _, err := s.read(true); err != nil {
 		return err
 	}
 	return s.clear()
 }
 
 func (s *Store) clear() error {
-	s.cached, s.loaded = nil, false
 	if err := os.Remove(s.path); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return fmt.Errorf("codex: removing the sign-in: %w", err)
 	}
+	s.invalidate()
 	return nil
 }
 
-// load returns the record on file, re-reading it only when the file's
-// identity changed since the last read. Caller holds s.mu.
-func (s *Store) load() (*record, error) {
+func (s *Store) invalidate() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.cached, s.cachedInfo = nil, nil
+}
+
+// Writers always re-read under the file lock. Other callers may reuse
+// the last record while it still names the same file.
+func (s *Store) read(fresh bool) (*record, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	f, err := safefile.OpenRegular(s.path, os.O_RDONLY, 0)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
-			s.cached, s.loaded = nil, false
+			s.cached, s.cachedInfo = nil, nil
 			return nil, nil
 		}
 		return nil, fmt.Errorf("codex: opening the sign-in store: %w", err)
@@ -309,21 +315,15 @@ func (s *Store) load() (*record, error) {
 	if err != nil {
 		return nil, fmt.Errorf("codex: reading the sign-in store: %w", err)
 	}
-	if s.loaded && os.SameFile(info, s.cachedInfo) && info.ModTime().Equal(s.cachedInfo.ModTime()) && info.Size() == s.cachedInfo.Size() {
+	if !fresh && s.cachedInfo != nil && os.SameFile(info, s.cachedInfo) && info.ModTime().Equal(s.cachedInfo.ModTime()) && info.Size() == s.cachedInfo.Size() {
 		return s.cached, nil
 	}
 	rec, err := decodeStore(f, s.path)
 	if err != nil {
 		return nil, err
 	}
-	s.cached, s.cachedInfo, s.loaded = rec, info, true
+	s.cached, s.cachedInfo = rec, info
 	return rec, nil
-}
-
-// read returns the record on file, always reading it. Caller holds s.mu.
-func (s *Store) read() (*record, error) {
-	s.loaded = false
-	return s.load()
 }
 
 // decodeStore reads a store file; a sign-in without an access token counts
@@ -356,11 +356,14 @@ func decodeStore(r io.Reader, path string) (*record, error) {
 }
 
 // write atomically replaces the sign-in under the store lock.
-func (s *Store) write(rec *record) error {
+func (s *Store) write(ctx context.Context, rec *record) error {
 	dir := filepath.Dir(s.path)
 	data, err := json.MarshalIndent(singleStoreFile{Version: storeVersion, Codex: rec}, "", "  ")
 	if err != nil {
 		return err
+	}
+	if len(data)+1 > maxStoreBody {
+		return fmt.Errorf("codex: sign-in exceeds %d bytes", maxStoreBody)
 	}
 	tmp, err := os.CreateTemp(dir, ".auth-*.json")
 	if err != nil {
@@ -382,9 +385,12 @@ func (s *Store) write(rec *record) error {
 	if err := tmp.Close(); err != nil {
 		return fmt.Errorf("codex: writing the sign-in: %w", err)
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if err := os.Rename(tmp.Name(), s.path); err != nil {
 		return fmt.Errorf("codex: writing the sign-in: %w", err)
 	}
-	s.cached, s.loaded = nil, false
+	s.invalidate()
 	return nil
 }
