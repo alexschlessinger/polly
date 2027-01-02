@@ -50,6 +50,7 @@ func TestToolWrapperPreservesOptionalTraits(t *testing.T) {
 			Coordinator: true,
 			LongRunning: true,
 			Exclusive:   true,
+			EndBatch:    true,
 			ReadOnly:    true,
 			ParentOnly:  true,
 		},
@@ -75,6 +76,9 @@ func TestToolWrapperPreservesOptionalTraits(t *testing.T) {
 		}
 		if !ExclusiveBatch(tool) {
 			t.Fatalf("%T lost ExclusiveBatch", tool)
+		}
+		if !EndsBatch(tool) {
+			t.Fatalf("%T lost EndsBatch", tool)
 		}
 		if !Coordinates(tool) {
 			t.Fatalf("%T lost Coordinates", tool)

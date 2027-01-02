@@ -331,7 +331,7 @@ func (t *TurnExecution) planTools() (*tools.Func, *tools.Func, *tools.Func) {
 		Name:        PlanToolPropose,
 		Desc:        "Present the current plan file to the user for review and approval. Call this once the plan is written with write_plan and ready for review.",
 		LongRunning: true,
-		Exclusive:   true,
+		EndBatch:    true,
 		Run: func(ctx context.Context, a tools.Args) (string, error) {
 			if len(a) != 0 {
 				return "", fmt.Errorf("%s takes no arguments", PlanToolPropose)

@@ -333,12 +333,15 @@ func ElideMiddle(text string, limit int) string {
 func (s *Structured) Register(registry *tools.ToolRegistry) {
 	registry.Register(&tools.Func{
 		Name: CompletionToolName, Exclusive: true, Strict: true, ParentOnly: true,
-		Desc:   "Finish this execution with the requested typed value under the task's completion requirement. Complete the investigation first. The first value that validates is final and is what gets delivered: send the complete value, never a placeholder or a test value. Pass the value itself as the value argument, never a string containing its JSON, and spell its keys exactly as the schema declares them, case included. This must be the only call in its batch; publications are progress, not completion.",
+		Desc:   "Finish this execution with the requested typed value under the task's completion requirement. Complete the investigation first. The first value that validates is final and is what gets delivered: send the complete value, never a placeholder or a test value. Pass the value itself as the value argument, never a string containing its JSON, and spell its keys exactly as the schema declares them, case included. Make this your last call.",
 		Params: schema.Params{"value": s.toolValueSchema}, Required: []string{"value"},
 		Run: func(ctx context.Context, _ tools.Args) (string, error) {
 			call, ok := ctx.Value(completionCallKey{}).(messages.ChatMessageToolCall)
 			if !ok {
 				return "", errors.New("completion requires its active execution")
+			}
+			if s.HasCandidate() {
+				return "", errors.New("a completion value was already accepted in this batch")
 			}
 			value, err := s.Decode(call.Arguments, true)
 			if err != nil {
@@ -356,7 +359,7 @@ func (s *Structured) Register(registry *tools.ToolRegistry) {
 // Guidance returns the system instruction explaining how to return a typed result.
 func (s *Structured) Guidance(resultSchema map[string]any) string {
 	if s.toolEnabled {
-		return "Complete the assigned work using tools as needed. Finish this execution by calling swarm_complete with the requested value, alone in its batch; pass the value itself as the value argument, never a string containing its JSON. The runtime delivers or submits that value according to the task's completion requirement. Use swarm_publish only for findings or artifacts another worker needs during ongoing work; final results need no separate publication. Do not claim another task or finish with prose instead of swarm_complete."
+		return "Complete the assigned work using tools as needed. Finish this execution by calling swarm_complete with the requested value as your last call. Pass the value itself as the value argument, never a string containing its JSON. The runtime delivers or submits that value according to the task's completion requirement. Use swarm_publish only for findings or artifacts another worker needs during ongoing work; final results need no separate publication. Do not claim another task or finish with prose instead of swarm_complete."
 	}
 	encoded, _ := json.Marshal(resultSchema)
 	return "Tools are disabled. Return only a JSON value matching this result schema, without Markdown fences or surrounding prose: " + string(encoded)
@@ -504,6 +507,13 @@ func (s *Structured) Bind(cb *llm.AgentCallbacks) {
 		s.correctionText = "Invalid final result: " + s.lastError + "\n" + countdown + " " + instruction
 		return []messages.ChatMessage{CorrectionMessage(s.corrections, s.correctionText)}, nil
 	}
+}
+
+// HasCandidate reports whether this batch delivered a validated completion.
+func (s *Structured) HasCandidate() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.candidate != nil
 }
 
 // ToolValueSchema returns the rebased value schema used by swarm_complete.

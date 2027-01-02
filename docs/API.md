@@ -267,10 +267,26 @@ defer agent.Close()
 ```
 
 Optional interfaces: `OutputTool` (`ToolOutput{Text, Data, Media}`),
-`UntimedTool`, `ExclusiveTool`, `ReadOnlyTool` (skips recovery journal),
+`UntimedTool`, `ExclusiveTool`, `BatchEndingTool`, `ReadOnlyTool` (skips recovery journal),
 `RecallTool`, `CoordinationTool`, `ContextTool` (workspace rebinding), and
 `ContextIndependentTool`. Custom executors should run tools through
 `registry.ExecuteTool(ctx, tool, args, timeout)`.
+
+Set `tools.Func.Exclusive` or implement `ExclusiveBatch() bool` to run a call
+alone within its batch. Polly waits for earlier calls to finish, runs the
+exclusive call, then starts later calls. Ordinary calls between exclusive
+ones can run concurrently up to `MaxParallelTools`. Approval and journaling
+cover the whole batch, and results retain request order.
+`AgentCallbacks.BeforeToolGroup` runs once before each group of approved
+calls, including each exclusive call, so hosts can refresh shared state
+after preceding edits. An error stops the remaining groups.
+
+For an interactive decision, set `tools.Func.EndBatch` or implement
+`EndsBatch() bool`. Polly runs the prompt alone and reports later calls
+as skipped so the model can read the decision before requesting more work.
+This applies even if the prompt is denied or dismissed.
+When upgrading a host that used `Exclusive` for prompts, switch those tools
+to `EndBatch` to prevent queued calls from acting on an unanswered question.
 
 Pass `tools.WithNativeTools()` to install native `bash`/file constructors and
 `view_image` (generic registries and `Derive` install none; missing native setup

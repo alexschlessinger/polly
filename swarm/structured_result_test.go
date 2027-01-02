@@ -302,34 +302,36 @@ func TestStructuredToolsDisabled(t *testing.T) {
 	}
 }
 
-func TestStructuredBudgetDenialAndExclusiveBatch(t *testing.T) {
+func TestStructuredBudgetAndDenial(t *testing.T) {
 	t.Parallel()
-	for _, kind := range []string{"budget", "denied", "mixed"} {
+	for _, kind := range []string{"budget", "denied", "mixed denial"} {
 		t.Run(kind, func(t *testing.T) {
-			var effects atomic.Int32
 			r := runtimeTest(t, modelFunc(func(context.Context, *llm.CompletionRequest) messages.ChatMessage {
 				if kind == "budget" {
 					return answer("premature")
 				}
 				msg := completion("true")
-				if kind == "mixed" {
-					msg.ToolCalls = append(msg.ToolCalls, messages.ChatMessageToolCall{ID: "effect", Name: "effect", Arguments: `{}`})
+				if kind == "mixed denial" {
+					msg.ToolCalls = append(msg.ToolCalls, messages.ChatMessageToolCall{ID: "list", Name: "list_agents", Arguments: `{}`})
 				}
 				return msg
 			}), 1, 1)
-			r.config.Registry.Register(&tools.Func{Name: "effect", Run: func(context.Context, tools.Args) (string, error) { effects.Add(1); return "ok", nil }})
-			if kind == "denied" {
+			if kind != "budget" {
 				r.config.Callbacks = func(context.Context, Member) *llm.AgentCallbacks {
 					return &llm.AgentCallbacks{ApproveToolCalls: func(ctx context.Context, c []messages.ChatMessageToolCall) ([]bool, error) {
-						return make([]bool, len(c)), nil
+						approved := make([]bool, len(c))
+						for i, call := range c {
+							approved[i] = call.Name != completionToolName
+						}
+						return approved, nil
 					}}
 				}
 			}
 			result, err := r.Agent(context.Background(), "", AgentRequest{Label: "Test agent", Task: "check", ReadOnly: true, Schema: boolResultSchema, MaxIterations: 1})
-			if err == nil || effects.Load() != 0 {
-				t.Fatalf("result=%+v err=%v effects=%d", result, err, effects.Load())
+			if err == nil {
+				t.Fatalf("unexpected completion: %+v", result)
 			}
-			if kind != "denied" && !llm.IsIterationLimit(err) {
+			if kind == "budget" && !llm.IsIterationLimit(err) {
 				t.Fatal(err)
 			}
 			s, _ := r.State(context.Background())
@@ -349,22 +351,57 @@ func TestStructuredBudgetDenialAndExclusiveBatch(t *testing.T) {
 	}
 }
 
-// An agent that finishes beside another call is told to finish alone. That costs
-// it a step, not one of its corrections.
-func TestStructuredResultAfterAMixedBatch(t *testing.T) {
+func TestStructuredCompletionWinsOverWait(t *testing.T) {
 	t.Parallel()
-	var effects, calls atomic.Int32
+	for _, waitFirst := range []bool{false, true} {
+		r := runtimeTest(t, modelFunc(func(context.Context, *llm.CompletionRequest) messages.ChatMessage {
+			msg := completion("true")
+			msg.ToolCalls = append(msg.ToolCalls, messages.ChatMessageToolCall{ID: "wait", Name: "wait_agent", Arguments: `{}`})
+			if waitFirst {
+				msg.ToolCalls[0], msg.ToolCalls[1] = msg.ToolCalls[1], msg.ToolCalls[0]
+			}
+			return msg
+		}), 1, 1)
+		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+		result, err := r.Agent(ctx, "", AgentRequest{Label: "Test agent", Task: "check", ReadOnly: true, Schema: boolResultSchema, MaxIterations: 1})
+		cancel()
+		if err != nil || result.Value != true {
+			t.Errorf("waitFirst=%v result=%+v err=%v", waitFirst, result, err)
+		}
+		s, err := r.State(t.Context())
+		if err != nil || len(s.Executions) != 1 {
+			t.Fatalf("state=%+v err=%v", s, err)
+		}
+		for _, e := range s.Executions {
+			if e.Status != "completed" || e.Completion == nil || e.ResultCorrections != 0 {
+				t.Errorf("waitFirst=%v status=%s completion=%v corrections=%d", waitFirst, e.Status, e.Completion, e.ResultCorrections)
+			}
+		}
+	}
+}
+
+func TestStructuredResultInMixedBatch(t *testing.T) {
+	t.Parallel()
+	var reports atomic.Int32
 	r := runtimeTest(t, modelFunc(func(context.Context, *llm.CompletionRequest) messages.ChatMessage {
 		msg := completion("true")
-		if calls.Add(1) == 1 {
-			msg.ToolCalls = append(msg.ToolCalls, messages.ChatMessageToolCall{ID: "effect", Name: "effect", Arguments: `{}`})
-		}
+		msg.ToolCalls = append(msg.ToolCalls,
+			messages.ChatMessageToolCall{ID: "list", Name: "list_agents", Arguments: `{}`},
+			messages.ChatMessageToolCall{ID: "duplicate", Name: completionToolName, Arguments: `{"value":false}`},
+		)
 		return msg
 	}), 1, 1)
-	r.config.Registry.Register(&tools.Func{Name: "effect", Run: func(context.Context, tools.Args) (string, error) { effects.Add(1); return "ok", nil }})
-	result, err := r.Agent(context.Background(), "", AgentRequest{Label: "Test agent", Task: "check", ReadOnly: true, Schema: boolResultSchema, MaxIterations: 3})
-	if err != nil || result.Value != true || calls.Load() != 2 || effects.Load() != 0 {
-		t.Fatalf("result=%+v err=%v calls=%d effects=%d", result, err, calls.Load(), effects.Load())
+	r.config.Callbacks = func(context.Context, Member) *llm.AgentCallbacks {
+		return &llm.AgentCallbacks{OnToolResult: func(call messages.ChatMessageToolCall, receipt messages.ChatMessage) {
+			if ok, known := receipt.ToolSucceeded(); !known || ok != (call.ID != "duplicate") {
+				t.Errorf("unexpected result for %s: %s", call.ID, receipt.Content)
+			}
+			reports.Add(1)
+		}}
+	}
+	result, err := r.Agent(t.Context(), "", AgentRequest{Label: "Test agent", Task: "check", ReadOnly: true, Schema: boolResultSchema, MaxIterations: 1})
+	if err != nil || result.Value != true || reports.Load() != 3 {
+		t.Fatalf("result=%+v err=%v receipts=%d", result, err, reports.Load())
 	}
 	s, _ := r.State(context.Background())
 	for _, e := range s.Executions {

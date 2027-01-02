@@ -107,7 +107,7 @@ func (s *SandboxInit) Register(registry *tools.ToolRegistry) {
 	registry.Register(&tools.Func{
 		Name:        SandboxProposeTool,
 		LongRunning: true,
-		Exclusive:   true,
+		EndBatch:    true,
 		ParentOnly:  true,
 		Desc: "Propose workspace profile items for the user to review during /sandbox-init. Opens a review polly draws, where every " +
 			"item starts unticked: the user ticks what to allow, can run the command again with the ticked items, and saves " +

@@ -506,6 +506,21 @@ func (r *Runtime) executeMemberSlice(ctx context.Context, i *invocation, s *Stat
 	} else {
 		r.bindMemberFinal(session, i.id, e.Generation, remaining, agentConfig.ResponseTool, cb)
 	}
+	beforeGroup := cb.BeforeToolGroup
+	cb.BeforeToolGroup = func(ctx context.Context, calls []messages.ChatMessageToolCall) error {
+		// A decision must go back to the model before the worker can wait
+		// for mail again. The prompt always runs in its own group.
+		if parked.Load() && len(calls) == 1 {
+			if tool, ok := registry.Get(calls[0].Name); ok && tools.EndsBatch(tool) {
+				parked.Store(false)
+				parkOnce = sync.Once{}
+			}
+		}
+		if beforeGroup != nil {
+			return beforeGroup(ctx, calls)
+		}
+		return nil
+	}
 	afterBatch := cb.AfterToolBatch
 	cb.AfterToolBatch = func(ctx context.Context) error {
 		if afterBatch != nil {
@@ -513,8 +528,14 @@ func (r *Runtime) executeMemberSlice(ctx context.Context, i *invocation, s *Stat
 				return err
 			}
 		}
+		// A validated completion must reach ContinueAfterFinal even if the
+		// same reply also asked to wait. Don't carry a stale wait forward.
 		if parked.Load() {
-			return ErrYielded
+			if structured == nil || !structured.inner.HasCandidate() {
+				return ErrYielded
+			}
+			parked.Store(false)
+			parkOnce = sync.Once{}
 		}
 		return nil
 	}

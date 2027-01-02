@@ -47,7 +47,7 @@ type OutputTool interface {
 
 // ToolWrapper is an optional interface implemented by wrappers that delegate
 // to an inner Tool. Implementing Unwrap allows trait helpers (ReadsOnly,
-// RecallStub, SandboxDetails, ParentOnly, Untimed, ExclusiveBatch,
+// RecallStub, SandboxDetails, ParentOnly, Untimed, ExclusiveBatch, EndsBatch,
 // Coordinates) and execution binding to see through arbitrary wrappers.
 type ToolWrapper interface {
 	Tool
@@ -92,18 +92,30 @@ func Untimed(tool Tool) bool {
 	return ok && untimed.Untimed()
 }
 
-// ExclusiveTool must be the sole call in a model tool batch. The agent checks
-// the entire batch before dispatching any operation. It answers every call of a
-// batch that breaks the rule with an error, so that the model can try again.
+// ExclusiveTool runs alone within its model batch. The agent waits for earlier
+// calls to finish and starts later calls only after this one returns.
 type ExclusiveTool interface {
 	Tool
 	ExclusiveBatch() bool
 }
 
-// ExclusiveBatch reports whether tool requires being the sole call in a batch.
+// ExclusiveBatch reports whether tool must run alone within a batch.
 func ExclusiveBatch(tool Tool) bool {
 	exclusive, ok := lookupTrait[ExclusiveTool](tool)
 	return ok && exclusive.ExclusiveBatch()
+}
+
+// BatchEndingTool requires the model to see the outcome before requesting
+// more work, as with an interactive decision. It runs alone.
+type BatchEndingTool interface {
+	Tool
+	EndsBatch() bool
+}
+
+// EndsBatch reports whether later calls must be skipped in this batch.
+func EndsBatch(tool Tool) bool {
+	end, ok := lookupTrait[BatchEndingTool](tool)
+	return ok && end.EndsBatch()
 }
 
 // Coordinates reports whether tool declares trusted orchestration behavior at

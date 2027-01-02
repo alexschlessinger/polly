@@ -22,6 +22,8 @@ import (
 // out of persisted history).
 const ToolDeniedContent = "Tool call denied by user."
 
+const toolSkippedAfterDecision = "Tool call skipped. Read the preceding interactive decision before requesting more work."
+
 // ToolInterruptedContent is the tool-result content recorded for a call whose
 // batch aborted (cancellation or artifact-store failure) before a real result
 // was captured. The tool may or may not have run. The stub keeps every tool
@@ -47,15 +49,6 @@ func (r *agentRun) dispatch(ctx context.Context, response *messages.ChatMessage,
 		return false, err
 	}
 	if runTools {
-		if name := a.crowdedTool(response.ToolCalls); name != "" {
-			r.append(refuseToolBatch(response.ToolCalls, name, r.cb)...)
-			return false, nil
-		}
-		for _, call := range response.ToolCalls {
-			if a.config.ResponseTool != "" && call.Name == a.config.ResponseTool {
-				r.responseToolCalled = true
-			}
-		}
 		toolMsgs, toolErr := a.executeToolBatch(ctx, response.ToolCalls, r.generated, iteration+1, r.cb, r.inlineLimit())
 		r.append(toolMsgs...)
 		if toolErr != nil {
@@ -70,18 +63,29 @@ func (r *agentRun) dispatch(ctx context.Context, response *messages.ChatMessage,
 		// A denied batch ends without a model denial replay. A response tool
 		// ends with its structured result instead of an extra plain-text reply.
 		denied := allDenied(toolMsgs)
-		if denied && a.config.RequireResponseToolSuccess {
+		responseDenied := false
+		for _, result := range toolMsgs {
+			if a.config.ResponseTool == "" || result.ToolName != a.config.ResponseTool {
+				continue
+			}
+			success, known := result.ToolSucceeded()
+			if !known && result.Content == ToolDeniedContent {
+				responseDenied = true
+				continue
+			}
+			if !success && result.Content == toolSkippedAfterDecision {
+				continue
+			}
+			r.responseToolCalled = true
+			if known && success {
+				r.responseToolSucceeded = true
+			}
+		}
+		if a.config.RequireResponseToolSuccess && (denied || (responseDenied && !r.responseToolCalled)) {
 			return false, errors.New("tool batch denied before required response")
 		}
-		if !denied && !r.responseToolCalled {
+		if !denied && !responseDenied && !r.responseToolCalled {
 			return false, nil
-		}
-		if r.responseToolCalled && a.config.RequireResponseToolSuccess {
-			for _, result := range toolMsgs {
-				if success, known := result.ToolSucceeded(); result.ToolName == a.config.ResponseTool && known && success {
-					r.responseToolSucceeded = true
-				}
-			}
 		}
 	} else if response.StopReason != messages.StopReasonMaxTokens && a.config.ResponseTool != "" && !a.config.RequireResponseToolSuccess && !r.responseToolCalled && !r.nudgedResponseTool {
 		// The legacy response-tool reminder is sent once, only after a
@@ -147,41 +151,6 @@ func responseNeedsTools(response *messages.ChatMessage) (bool, error) {
 		}
 	}
 	return len(response.ToolCalls) > 0, nil
-}
-
-// crowdedTool returns the first tool in calls that must be called alone but is
-// not, or "".
-func (a *Agent) crowdedTool(calls []messages.ChatMessageToolCall) string {
-	if len(calls) < 2 || a.tools == nil || a.config.DisableTools {
-		return ""
-	}
-	for _, call := range calls {
-		if tool, ok := a.tools.Get(call.Name); ok && tools.ExclusiveBatch(tool) {
-			return call.Name
-		}
-	}
-	return ""
-}
-
-// refuseToolBatch answers every call of a batch in which name was not alone. No
-// tool has started, so the model can correct itself like after a failed call.
-func refuseToolBatch(calls []messages.ChatMessageToolCall, name string, cb *AgentCallbacks) []messages.ChatMessage {
-	if cb != nil && cb.OnToolStart != nil {
-		cb.OnToolStart(calls)
-	}
-	err := fmt.Errorf("%s must be the only tool in its batch; no tools were started. Call it again by itself, and the others before or after it", name)
-	results := make([]messages.ChatMessage, len(calls))
-	for i, tc := range calls {
-		results[i] = toolResultMessage(tc, "Error: "+err.Error())
-		results[i].SetToolSucceeded(false)
-		if cb != nil && cb.OnToolEnd != nil {
-			cb.OnToolEnd(tc, results[i].Content, 0, err)
-		}
-		if cb != nil && cb.OnToolResult != nil {
-			cb.OnToolResult(tc, results[i].Clone())
-		}
-	}
-	return results
 }
 
 // executeToolBatch validates the whole batch before starting any tool. Every
@@ -387,7 +356,7 @@ func mergeToolErrorText(errorText, resultText string) string {
 	return errorText + "\n" + resultText
 }
 
-// executeToolsParallel executes multiple tool calls concurrently and returns results in order.
+// executeToolsParallel schedules approved calls and returns results in request order.
 // If context is cancelled, all running tools are notified via their context.
 func (a *Agent) executeToolsParallel(ctx context.Context, toolCalls []messages.ChatMessageToolCall, handles []resolvedTool, cb *AgentCallbacks, inline int) (results []messages.ChatMessage, retErr error) {
 	if len(toolCalls) == 0 {
@@ -431,16 +400,21 @@ func (a *Agent) executeToolsParallel(ctx context.Context, toolCalls []messages.C
 		return results, err
 	}
 
-	// Fill in denied results immediately
+	// Even a denied prompt must stop queued edits. Preserve explicit denials
+	// and report other skipped calls after the preceding work has settled.
+	decision := len(toolCalls)
 	approvedIndices := make([]int, 0, len(toolCalls))
 	for i, tc := range toolCalls {
+		if i < decision && tools.EndsBatch(handles[i].tool) {
+			decision = i
+		}
 		if approved != nil && !approved[i] {
 			results[i] = toolResultMessage(tc, ToolDeniedContent)
 			settled[i].Store(true)
 			if cb != nil && cb.OnToolEnd != nil {
 				cb.OnToolEnd(tc, results[i].Content, 0, nil)
 			}
-		} else {
+		} else if i <= decision {
 			approvedIndices = append(approvedIndices, i)
 		}
 	}
@@ -458,41 +432,94 @@ func (a *Agent) executeToolsParallel(ctx context.Context, toolCalls []messages.C
 		return err
 	}
 
-	// A single worker executes in request order, preserving dependencies
-	// between calls without launching competing goroutines.
-	parallelism := a.effectiveParallelism(len(approvedIndices))
-	if parallelism == 1 {
-		for _, idx := range approvedIndices {
-			if err := execute(ctx, idx); err != nil {
-				return results, err
+	runGroup := func(indices []int) error {
+		if len(indices) == 0 {
+			return nil
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if cb != nil && cb.BeforeToolGroup != nil {
+			calls := make([]messages.ChatMessageToolCall, len(indices))
+			for i, idx := range indices {
+				calls[i] = toolCalls[idx]
+			}
+			if err := cb.BeforeToolGroup(ctx, calls); err != nil {
+				return err
 			}
 		}
-		return results, nil
+		return a.runToolGroup(ctx, indices, execute)
+	}
+
+	// An exclusive call is a barrier in request order. Keep approval,
+	// journaling and result slots scoped to the original model batch.
+	start := 0
+	for pos, idx := range approvedIndices {
+		if idx != decision && !tools.ExclusiveBatch(handles[idx].tool) {
+			continue
+		}
+		if err := runGroup(approvedIndices[start:pos]); err != nil {
+			return results, err
+		}
+		if err := runGroup(approvedIndices[pos : pos+1]); err != nil {
+			return results, err
+		}
+		start = pos + 1
+	}
+	if err := runGroup(approvedIndices[start:]); err != nil {
+		return results, err
+	}
+	for i := decision + 1; i < len(toolCalls); i++ {
+		if settled[i].Load() {
+			continue
+		}
+		tc := toolCalls[i]
+		results[i] = toolResultMessage(tc, toolSkippedAfterDecision)
+		results[i].SetToolSucceeded(false)
+		settled[i].Store(true)
+		if cb != nil && cb.OnToolEnd != nil {
+			cb.OnToolEnd(tc, toolSkippedAfterDecision, 0, errors.New(toolSkippedAfterDecision))
+		}
+		if cb != nil && cb.OnToolResult != nil {
+			cb.OnToolResult(tc, results[i].Clone())
+		}
+	}
+	return results, nil
+}
+
+func (a *Agent) runToolGroup(ctx context.Context, indices []int, execute func(context.Context, int) error) error {
+	// A single worker executes in request order, preserving dependencies
+	// between calls without launching competing goroutines.
+	parallelism := a.effectiveParallelism(len(indices))
+	if parallelism <= 1 {
+		for _, idx := range indices {
+			if err := execute(ctx, idx); err != nil {
+				return err
+			}
+		}
+		return nil
 	}
 
 	// Queue positions, not goroutines. The batch already owns the calls,
 	// handles and ordered result slots; only active workers need stacks. With
-	// no limit there is a worker per approved call, so every call starts at once.
+	// no limit there is a worker per call in this group, so every call starts at once.
 	g, ctx := errgroup.WithContext(ctx)
 	var next atomic.Int64
 	for range parallelism {
 		g.Go(func() error {
 			for {
 				i := int(next.Add(1)) - 1
-				if i >= len(approvedIndices) {
+				if i >= len(indices) {
 					return nil
 				}
-				if err := execute(ctx, approvedIndices[i]); err != nil {
+				if err := execute(ctx, indices[i]); err != nil {
 					return err
 				}
 			}
 		})
 	}
 
-	if err := g.Wait(); err != nil {
-		return results, err // Return partial results + error
-	}
-	return results, nil
+	return g.Wait()
 }
 
 // effectiveParallelism returns the concurrency limit based on config and number of tools.
@@ -521,22 +548,29 @@ func completeAbortedToolBatch(calls []messages.ChatMessageToolCall, results []me
 	return completed
 }
 
-// allDenied reports whether every message in toolMsgs is a denial stub.
+// The scheduler can issue a denial or skip without invoking the tool.
+// A successful tool that happens to return the same text still ran.
+func unexecutedToolResult(m *messages.ChatMessage) bool {
+	success, known := m.ToolSucceeded()
+	return (!known && m.Content == ToolDeniedContent) ||
+		(known && !success && m.Content == toolSkippedAfterDecision)
+}
+
+// allDenied ignores work skipped behind a denied decision.
 func allDenied(toolMsgs []messages.ChatMessage) bool {
 	if len(toolMsgs) == 0 {
 		return false
 	}
 	for _, m := range toolMsgs {
-		if m.Content != ToolDeniedContent {
+		if !unexecutedToolResult(&m) {
 			return false
 		}
 	}
 	return true
 }
 
-// StripDeniedExchanges removes tool-denial pairs from a message slice so they
-// don't pollute persisted history. It drops the "Tool call denied by user."
-// tool-result messages and strips the matching tool_calls from the assistant
+// StripDeniedExchanges removes denied and skipped calls from saved history.
+// It drops the tool results and strips matching tool_calls from the assistant
 // messages that proposed them. An assistant message left with no content and
 // no remaining tool_calls becomes an internal usage record, preserving reported
 // counts (or their absence) without retaining any provider replay state.
@@ -551,7 +585,7 @@ func StripDeniedExchanges(msgs []messages.ChatMessage) []messages.ChatMessage {
 	}
 	deniedIDs := map[string]bool{}
 	for _, m := range msgs {
-		if m.Role == messages.MessageRoleTool && m.Content == ToolDeniedContent {
+		if m.Role == messages.MessageRoleTool && unexecutedToolResult(&m) {
 			deniedIDs[key(m.DisplayID(), m.ToolCallID)] = true
 		}
 	}

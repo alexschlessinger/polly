@@ -168,7 +168,7 @@ func RegisterAskUserTool(state *ConversationState) {
 		Required:    []string{"question", "options"},
 		Strict:      true,
 		LongRunning: true,
-		Exclusive:   true,
+		EndBatch:    true,
 		Run:         RunAskUser,
 	}})
 	state.ToolRegistry.MarkBuiltin(AskUserToolName)
