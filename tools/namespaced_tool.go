@@ -52,6 +52,7 @@ func (n *NamespacedTool) ExecuteOutput(ctx context.Context, args map[string]any)
 func (n *NamespacedTool) Unwrap() Tool { return n.Tool }
 
 func (n *NamespacedTool) ExclusiveBatch() bool { return ExclusiveBatch(n.Tool) }
+func (n *NamespacedTool) EndsBatch() bool      { return EndsBatch(n.Tool) }
 func (n *NamespacedTool) Untimed() bool        { return Untimed(n.Tool) }
 func (n *NamespacedTool) RecallStub() string {
 	stub, _ := RecallStub(n.Tool)

@@ -84,7 +84,7 @@ func (r *agentRun) dispatch(ctx context.Context, response *messages.ChatMessage,
 		if a.config.RequireResponseToolSuccess && (denied || (responseDenied && !r.responseToolCalled)) {
 			return false, errors.New("tool batch denied before required response")
 		}
-		if !denied && !r.responseToolCalled {
+		if !denied && !responseDenied && !r.responseToolCalled {
 			return false, nil
 		}
 	} else if response.StopReason != messages.StopReasonMaxTokens && a.config.ResponseTool != "" && !a.config.RequireResponseToolSuccess && !r.responseToolCalled && !r.nudgedResponseTool {
@@ -548,22 +548,29 @@ func completeAbortedToolBatch(calls []messages.ChatMessageToolCall, results []me
 	return completed
 }
 
+// The scheduler can issue a denial or skip without invoking the tool.
+// A successful tool that happens to return the same text still ran.
+func unexecutedToolResult(m *messages.ChatMessage) bool {
+	success, known := m.ToolSucceeded()
+	return (!known && m.Content == ToolDeniedContent) ||
+		(known && !success && m.Content == toolSkippedAfterDecision)
+}
+
 // allDenied ignores work skipped behind a denied decision.
 func allDenied(toolMsgs []messages.ChatMessage) bool {
 	if len(toolMsgs) == 0 {
 		return false
 	}
 	for _, m := range toolMsgs {
-		if m.Content != ToolDeniedContent && m.Content != toolSkippedAfterDecision {
+		if !unexecutedToolResult(&m) {
 			return false
 		}
 	}
 	return true
 }
 
-// StripDeniedExchanges removes tool-denial pairs from a message slice so they
-// don't pollute persisted history. It drops the "Tool call denied by user."
-// tool-result messages and strips the matching tool_calls from the assistant
+// StripDeniedExchanges removes denied and skipped calls from saved history.
+// It drops the tool results and strips matching tool_calls from the assistant
 // messages that proposed them. An assistant message left with no content and
 // no remaining tool_calls becomes an internal usage record, preserving reported
 // counts (or their absence) without retaining any provider replay state.
@@ -578,7 +585,7 @@ func StripDeniedExchanges(msgs []messages.ChatMessage) []messages.ChatMessage {
 	}
 	deniedIDs := map[string]bool{}
 	for _, m := range msgs {
-		if m.Role == messages.MessageRoleTool && m.Content == ToolDeniedContent {
+		if m.Role == messages.MessageRoleTool && unexecutedToolResult(&m) {
 			deniedIDs[key(m.DisplayID(), m.ToolCallID)] = true
 		}
 	}

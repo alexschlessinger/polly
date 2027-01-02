@@ -47,7 +47,7 @@ type OutputTool interface {
 
 // ToolWrapper is an optional interface implemented by wrappers that delegate
 // to an inner Tool. Implementing Unwrap allows trait helpers (ReadsOnly,
-// RecallStub, SandboxDetails, ParentOnly, Untimed, ExclusiveBatch,
+// RecallStub, SandboxDetails, ParentOnly, Untimed, ExclusiveBatch, EndsBatch,
 // Coordinates) and execution binding to see through arbitrary wrappers.
 type ToolWrapper interface {
 	Tool

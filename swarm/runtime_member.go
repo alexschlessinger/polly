@@ -506,6 +506,21 @@ func (r *Runtime) executeMemberSlice(ctx context.Context, i *invocation, s *Stat
 	} else {
 		r.bindMemberFinal(session, i.id, e.Generation, remaining, agentConfig.ResponseTool, cb)
 	}
+	beforeGroup := cb.BeforeToolGroup
+	cb.BeforeToolGroup = func(ctx context.Context, calls []messages.ChatMessageToolCall) error {
+		// A decision must go back to the model before the worker can wait
+		// for mail again. The prompt always runs in its own group.
+		if parked.Load() && len(calls) == 1 {
+			if tool, ok := registry.Get(calls[0].Name); ok && tools.EndsBatch(tool) {
+				parked.Store(false)
+				parkOnce = sync.Once{}
+			}
+		}
+		if beforeGroup != nil {
+			return beforeGroup(ctx, calls)
+		}
+		return nil
+	}
 	afterBatch := cb.AfterToolBatch
 	cb.AfterToolBatch = func(ctx context.Context) error {
 		if afterBatch != nil {

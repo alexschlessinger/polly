@@ -14,6 +14,7 @@ import (
 	"github.com/alexschlessinger/pollytool/messages"
 	"github.com/alexschlessinger/pollytool/sessions"
 	"github.com/alexschlessinger/pollytool/subagent"
+	"github.com/alexschlessinger/pollytool/tools"
 	"github.com/alexschlessinger/pollytool/workflow"
 )
 
@@ -133,7 +134,7 @@ func TestMemberBlankFailureRetainsPublishedWork(t *testing.T) {
 
 func TestMemberBlankFinalDoesNotAcceptMissingFailedOrDeniedTools(t *testing.T) {
 	t.Parallel()
-	for _, kind := range []string{"missing response", "failed response", "denied response", "denied ordinary"} {
+	for _, kind := range []string{"missing response", "failed response", "denied response", "denied mixed response", "denied ordinary"} {
 		t.Run(kind, func(t *testing.T) {
 			var calls, results atomic.Int32
 			r := runtimeTest(t, modelFunc(func(context.Context, *llm.CompletionRequest) messages.ChatMessage {
@@ -144,6 +145,9 @@ func TestMemberBlankFinalDoesNotAcceptMissingFailedOrDeniedTools(t *testing.T) {
 					return answer("")
 				case "failed response":
 					message = iterationTool("failed", "swarm_publish", `{`)
+				case "denied mixed response":
+					message = iterationTool("list", "list_agents", `{}`)
+					message.ToolCalls = append(message.ToolCalls, messages.ChatMessageToolCall{ID: "denied", Name: "swarm_publish", Arguments: `{"text":"unpublished"}`})
 				case "denied response":
 					message = iterationTool("denied", "swarm_publish", `{"text":"unpublished"}`)
 				default:
@@ -160,7 +164,7 @@ func TestMemberBlankFinalDoesNotAcceptMissingFailedOrDeniedTools(t *testing.T) {
 					ApproveToolCalls: func(ctx context.Context, calls []messages.ChatMessageToolCall) ([]bool, error) {
 						approved := make([]bool, len(calls))
 						for i := range approved {
-							approved[i] = !strings.HasPrefix(kind, "denied")
+							approved[i] = calls[i].ID != "denied"
 						}
 						return approved, nil
 					},
@@ -234,6 +238,44 @@ func TestMemberFinalRetryHonorsIterationGrant(t *testing.T) {
 	s = waitIterationMember(t, ctx, r, result.Session)
 	if e := s.Executions[exhausted.Execution]; e.Status != "completed" || e.Iterations != 3 || !e.EmptyFinalRetried || calls.Load() != 3 {
 		t.Fatalf("grant result: %+v calls=%d", e, calls.Load())
+	}
+}
+
+func TestMemberPromptOverridesOnlySameBatchWait(t *testing.T) {
+	t.Parallel()
+	var calls, prompts atomic.Int32
+	r := runtimeTest(t, modelFunc(func(context.Context, *llm.CompletionRequest) messages.ChatMessage {
+		switch calls.Add(1) {
+		case 1:
+			msg := iterationTool("first", "wait_agent", `{}`)
+			msg.ToolCalls = append(msg.ToolCalls, messages.ChatMessageToolCall{ID: "ask", Name: "ask_user", Arguments: `{}`})
+			return msg
+		case 2:
+			return iterationTool("second", "wait_agent", `{}`)
+		default:
+			return answer("done")
+		}
+	}), 1, 1)
+	r.config.PrepareMember = func(_ context.Context, _ sessions.Session, reg *tools.ToolRegistry) (string, error) {
+		reg.Register(&tools.Func{Name: "ask_user", EndBatch: true, Run: func(context.Context, tools.Args) (string, error) {
+			prompts.Add(1)
+			return "keep", nil
+		}})
+		reg.MarkAlwaysAllowed("ask_user")
+		return "", nil
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	result, err := r.Spawn(ctx, subagent.Request{Label: "Test agent", Task: "review", ReadOnly: true})
+	if err != nil || !result.Yielded || calls.Load() != 2 || prompts.Load() != 1 {
+		t.Fatalf("result=%+v err=%v calls=%d prompts=%d", result, err, calls.Load(), prompts.Load())
+	}
+	if _, err := r.Send(ctx, r.ID, result.Session, "request", "", "finish"); err != nil {
+		t.Fatal(err)
+	}
+	s := waitIterationMember(t, ctx, r, result.Session)
+	if e := s.Executions[s.Members[result.Session].Execution]; e.Status != "completed" || calls.Load() != 3 {
+		t.Fatalf("resume: status=%s calls=%d", e.Status, calls.Load())
 	}
 }
 
