@@ -277,6 +277,9 @@ alone within its batch. Polly waits for earlier calls to finish, runs the
 exclusive call, then starts later calls. Ordinary calls between exclusive
 ones can run concurrently up to `MaxParallelTools`. Approval and journaling
 cover the whole batch, and results retain request order.
+`AgentCallbacks.BeforeToolGroup` runs once before each group of approved
+calls, including each exclusive call, so hosts can refresh shared state
+after preceding edits. An error stops the remaining groups.
 
 For an interactive decision, set `tools.Func.EndBatch` or implement
 `EndsBatch() bool`. Polly runs the prompt alone and reports later calls

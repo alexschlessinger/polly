@@ -224,6 +224,10 @@ type AgentCallbacks struct {
 	// parallel operations and journal intent without persisting an unanswered
 	// assistant tool-use message into replayable conversation history.
 	BeforeToolBatch func(context.Context, []messages.ChatMessageToolCall) error
+	// BeforeToolGroup prepares the next nonempty group of approved calls,
+	// after earlier groups have finished. An exclusive call forms a group
+	// of one. An error aborts this and later groups, preserving prior results.
+	BeforeToolGroup func(context.Context, []messages.ChatMessageToolCall) error
 	// JournalToolBatch stores an in-flight prefix separately from replayable
 	// history so recovery can report uncertain effects without re-running them.
 	// It is not called for a batch whose tools all only read (see

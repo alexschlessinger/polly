@@ -484,10 +484,10 @@ func (r *Runtime) bindCheckpointFor(session sessions.CoordinationSession, inv *i
 func (r *Runtime) bindParent(cb *llm.AgentCallbacks, allowed func() bool) {
 	var batchMu sync.Mutex
 	var activeBatch *captureBatch
-	priorBeforeBatch := cb.BeforeToolBatch
-	cb.BeforeToolBatch = func(ctx context.Context, calls []messages.ChatMessageToolCall) error {
-		if priorBeforeBatch != nil {
-			if err := priorBeforeBatch(ctx, calls); err != nil {
+	priorGroup := cb.BeforeToolGroup
+	cb.BeforeToolGroup = func(ctx context.Context, calls []messages.ChatMessageToolCall) error {
+		if priorGroup != nil {
+			if err := priorGroup(ctx, calls); err != nil {
 				return err
 			}
 		}

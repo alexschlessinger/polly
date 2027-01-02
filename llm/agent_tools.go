@@ -432,6 +432,25 @@ func (a *Agent) executeToolsParallel(ctx context.Context, toolCalls []messages.C
 		return err
 	}
 
+	runGroup := func(indices []int) error {
+		if len(indices) == 0 {
+			return nil
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if cb != nil && cb.BeforeToolGroup != nil {
+			calls := make([]messages.ChatMessageToolCall, len(indices))
+			for i, idx := range indices {
+				calls[i] = toolCalls[idx]
+			}
+			if err := cb.BeforeToolGroup(ctx, calls); err != nil {
+				return err
+			}
+		}
+		return a.runToolGroup(ctx, indices, execute)
+	}
+
 	// An exclusive call is a barrier in request order. Keep approval,
 	// journaling and result slots scoped to the original model batch.
 	start := 0
@@ -439,15 +458,15 @@ func (a *Agent) executeToolsParallel(ctx context.Context, toolCalls []messages.C
 		if idx != decision && !tools.ExclusiveBatch(handles[idx].tool) {
 			continue
 		}
-		if err := a.runToolGroup(ctx, approvedIndices[start:pos], execute); err != nil {
+		if err := runGroup(approvedIndices[start:pos]); err != nil {
 			return results, err
 		}
-		if err := execute(ctx, idx); err != nil {
+		if err := runGroup(approvedIndices[pos : pos+1]); err != nil {
 			return results, err
 		}
 		start = pos + 1
 	}
-	if err := a.runToolGroup(ctx, approvedIndices[start:], execute); err != nil {
+	if err := runGroup(approvedIndices[start:]); err != nil {
 		return results, err
 	}
 	for i := decision + 1; i < len(toolCalls); i++ {
@@ -469,9 +488,6 @@ func (a *Agent) executeToolsParallel(ctx context.Context, toolCalls []messages.C
 }
 
 func (a *Agent) runToolGroup(ctx context.Context, indices []int, execute func(context.Context, int) error) error {
-	if len(indices) > 0 && ctx.Err() != nil {
-		return ctx.Err()
-	}
 	// A single worker executes in request order, preserving dependencies
 	// between calls without launching competing goroutines.
 	parallelism := a.effectiveParallelism(len(indices))

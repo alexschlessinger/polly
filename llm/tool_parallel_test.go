@@ -345,6 +345,56 @@ func TestExclusiveCallsSeparateParallelGroups(t *testing.T) {
 	})
 }
 
+func TestToolGroupAdmissionAfterApproval(t *testing.T) {
+	calls := parallelCalls(7)
+	calls[3].Name, calls[5].Name = "exclusive", "exclusive"
+	var ran, ends atomic.Int32
+	run := func(context.Context, tools.Args) (string, error) {
+		ran.Add(1)
+		return "ok", nil
+	}
+	registry := tools.NewToolRegistry([]tools.Tool{
+		&tools.Func{Name: "work", Run: run},
+		&tools.Func{Name: "exclusive", Exclusive: true, Run: run},
+	})
+	defer registry.Close()
+	a := NewAgent(nil, registry, AgentConfig{MaxParallelTools: 2})
+	defer a.Close()
+	stop := errors.New("cannot prepare group")
+	want := [][]int{{0, 2}, {3}, {4}}
+	groups := 0
+	results, err := a.executeToolBatch(t.Context(), calls, nil, 1, &AgentCallbacks{
+		ApproveToolCalls: func(context.Context, []messages.ChatMessageToolCall) ([]bool, error) {
+			return []bool{true, false, true, true, true, true, true}, nil
+		},
+		BeforeToolGroup: func(_ context.Context, group []messages.ChatMessageToolCall) error {
+			indices := want[groups]
+			if len(group) != len(indices) || int(ran.Load()) != []int{0, 2, 3}[groups] {
+				t.Fatalf("group %d: calls=%v ran=%d", groups, group, ran.Load())
+			}
+			for i, idx := range indices {
+				if group[i].ID != calls[idx].ID {
+					t.Fatalf("group %d: got %v", groups, group)
+				}
+			}
+			groups++
+			if groups == len(want) {
+				return stop
+			}
+			return nil
+		},
+		OnToolEnd: func(messages.ChatMessageToolCall, string, time.Duration, error) { ends.Add(1) },
+	}, toolInlineTokenLimit)
+	if !errors.Is(err, stop) || ran.Load() != 3 || int(ends.Load()) != len(calls) {
+		t.Fatalf("err=%v ran=%d ends=%d", err, ran.Load(), ends.Load())
+	}
+	for i, content := range []string{"ok", ToolDeniedContent, "ok", "ok", ToolInterruptedContent, ToolInterruptedContent, ToolInterruptedContent} {
+		if results[i].Content != content {
+			t.Fatalf("result %d = %+v", i, results[i])
+		}
+	}
+}
+
 func TestCancellationAtExclusiveCallStopsLaterGroup(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
