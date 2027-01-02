@@ -47,10 +47,6 @@ func (r *agentRun) dispatch(ctx context.Context, response *messages.ChatMessage,
 		return false, err
 	}
 	if runTools {
-		if name := a.crowdedTool(response.ToolCalls); name != "" {
-			r.append(refuseToolBatch(response.ToolCalls, name, r.cb)...)
-			return false, nil
-		}
 		for _, call := range response.ToolCalls {
 			if a.config.ResponseTool != "" && call.Name == a.config.ResponseTool {
 				r.responseToolCalled = true
@@ -147,41 +143,6 @@ func responseNeedsTools(response *messages.ChatMessage) (bool, error) {
 		}
 	}
 	return len(response.ToolCalls) > 0, nil
-}
-
-// crowdedTool returns the first tool in calls that must be called alone but is
-// not, or "".
-func (a *Agent) crowdedTool(calls []messages.ChatMessageToolCall) string {
-	if len(calls) < 2 || a.tools == nil || a.config.DisableTools {
-		return ""
-	}
-	for _, call := range calls {
-		if tool, ok := a.tools.Get(call.Name); ok && tools.ExclusiveBatch(tool) {
-			return call.Name
-		}
-	}
-	return ""
-}
-
-// refuseToolBatch answers every call of a batch in which name was not alone. No
-// tool has started, so the model can correct itself like after a failed call.
-func refuseToolBatch(calls []messages.ChatMessageToolCall, name string, cb *AgentCallbacks) []messages.ChatMessage {
-	if cb != nil && cb.OnToolStart != nil {
-		cb.OnToolStart(calls)
-	}
-	err := fmt.Errorf("%s must be the only tool in its batch; no tools were started. Call it again by itself, and the others before or after it", name)
-	results := make([]messages.ChatMessage, len(calls))
-	for i, tc := range calls {
-		results[i] = toolResultMessage(tc, "Error: "+err.Error())
-		results[i].SetToolSucceeded(false)
-		if cb != nil && cb.OnToolEnd != nil {
-			cb.OnToolEnd(tc, results[i].Content, 0, err)
-		}
-		if cb != nil && cb.OnToolResult != nil {
-			cb.OnToolResult(tc, results[i].Clone())
-		}
-	}
-	return results
 }
 
 // executeToolBatch validates the whole batch before starting any tool. Every
@@ -387,7 +348,7 @@ func mergeToolErrorText(errorText, resultText string) string {
 	return errorText + "\n" + resultText
 }
 
-// executeToolsParallel executes multiple tool calls concurrently and returns results in order.
+// executeToolsParallel schedules approved calls and returns results in request order.
 // If context is cancelled, all running tools are notified via their context.
 func (a *Agent) executeToolsParallel(ctx context.Context, toolCalls []messages.ChatMessageToolCall, handles []resolvedTool, cb *AgentCallbacks, inline int) (results []messages.ChatMessage, retErr error) {
 	if len(toolCalls) == 0 {
@@ -458,41 +419,57 @@ func (a *Agent) executeToolsParallel(ctx context.Context, toolCalls []messages.C
 		return err
 	}
 
+	// An exclusive call is a barrier in request order. Keep approval,
+	// journaling and result slots scoped to the original model batch.
+	start := 0
+	for pos, idx := range approvedIndices {
+		if !tools.ExclusiveBatch(handles[idx].tool) {
+			continue
+		}
+		if err := a.runToolGroup(ctx, approvedIndices[start:pos], execute); err != nil {
+			return results, err
+		}
+		if err := execute(ctx, idx); err != nil {
+			return results, err
+		}
+		start = pos + 1
+	}
+	return results, a.runToolGroup(ctx, approvedIndices[start:], execute)
+}
+
+func (a *Agent) runToolGroup(ctx context.Context, indices []int, execute func(context.Context, int) error) error {
 	// A single worker executes in request order, preserving dependencies
 	// between calls without launching competing goroutines.
-	parallelism := a.effectiveParallelism(len(approvedIndices))
-	if parallelism == 1 {
-		for _, idx := range approvedIndices {
+	parallelism := a.effectiveParallelism(len(indices))
+	if parallelism <= 1 {
+		for _, idx := range indices {
 			if err := execute(ctx, idx); err != nil {
-				return results, err
+				return err
 			}
 		}
-		return results, nil
+		return nil
 	}
 
 	// Queue positions, not goroutines. The batch already owns the calls,
 	// handles and ordered result slots; only active workers need stacks. With
-	// no limit there is a worker per approved call, so every call starts at once.
+	// no limit there is a worker per call in this group, so every call starts at once.
 	g, ctx := errgroup.WithContext(ctx)
 	var next atomic.Int64
 	for range parallelism {
 		g.Go(func() error {
 			for {
 				i := int(next.Add(1)) - 1
-				if i >= len(approvedIndices) {
+				if i >= len(indices) {
 					return nil
 				}
-				if err := execute(ctx, approvedIndices[i]); err != nil {
+				if err := execute(ctx, indices[i]); err != nil {
 					return err
 				}
 			}
 		})
 	}
 
-	if err := g.Wait(); err != nil {
-		return results, err // Return partial results + error
-	}
-	return results, nil
+	return g.Wait()
 }
 
 // effectiveParallelism returns the concurrency limit based on config and number of tools.

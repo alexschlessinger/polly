@@ -5,10 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"runtime"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	"github.com/alexschlessinger/pollytool/messages"
 	"github.com/alexschlessinger/pollytool/tools"
@@ -34,7 +36,7 @@ func toolSchedulerGoroutines() int {
 		}
 		count := 0
 		for stack := range strings.SplitSeq(string(buf[:n]), "\n\n") {
-			if strings.Contains(stack, "(*Agent).executeToolsParallel") {
+			if strings.Contains(stack, "(*Agent).executeToolsParallel") || strings.Contains(stack, "(*Agent).runToolGroup") {
 				count++
 			}
 		}
@@ -290,6 +292,91 @@ func TestLimitedToolQueueArtifactFailureRetainsCompletedResults(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestExclusiveCallsSeparateParallelGroups(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		calls := parallelCalls(6)
+		calls[2].Name, calls[3].Name = "exclusive", "exclusive"
+		started := make(chan int, len(calls))
+		release := make(chan struct{}, len(calls))
+		run := func(ctx context.Context, args tools.Args) (string, error) {
+			index := args.Int("index", -1)
+			started <- index
+			<-release
+			return fmt.Sprint(index), nil
+		}
+		registry := tools.NewToolRegistry([]tools.Tool{
+			&tools.Func{Name: "work", Run: run},
+			&tools.Func{Name: "exclusive", Exclusive: true, Run: run},
+		})
+		defer registry.Close()
+		a := NewAgent(nil, registry, AgentConfig{})
+		defer a.Close()
+		var results []messages.ChatMessage
+		var err error
+		go func() {
+			results, err = a.executeToolBatch(t.Context(), calls, nil, 1, nil, toolInlineTokenLimit)
+		}()
+		for _, want := range [][]int{{0, 1}, {2}, {3}, {4, 5}} {
+			synctest.Wait()
+			var got []int
+			for len(started) > 0 {
+				got = append(got, <-started)
+			}
+			slices.Sort(got)
+			if !slices.Equal(got, want) {
+				close(release)
+				t.Fatalf("started %v, want %v", got, want)
+			}
+			for range want {
+				release <- struct{}{}
+			}
+		}
+		synctest.Wait()
+		if err != nil || len(results) != len(calls) {
+			t.Fatalf("batch: %v, results=%v", err, results)
+		}
+		for i, result := range results {
+			if result.ToolCallID != calls[i].ID || result.Content != fmt.Sprint(i) {
+				t.Fatalf("result %d: %+v", i, result)
+			}
+		}
+	})
+}
+
+func TestCancellationAtExclusiveCallStopsLaterGroup(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	calls := parallelCalls(4)
+	calls[1].Name = "stop"
+	registry := tools.NewToolRegistry([]tools.Tool{
+		&tools.Func{Name: "work", Run: func(_ context.Context, args tools.Args) (string, error) {
+			if args.Int("index", -1) != 0 {
+				t.Error("queued work started after cancellation")
+			}
+			return "finished", nil
+		}},
+		&tools.Func{Name: "stop", Exclusive: true, Run: func(context.Context, tools.Args) (string, error) {
+			cancel()
+			return "stopped", nil
+		}},
+	})
+	defer registry.Close()
+	a := NewAgent(nil, registry, AgentConfig{})
+	defer a.Close()
+	var ends atomic.Int32
+	results, err := a.executeToolBatch(ctx, calls, nil, 1, &AgentCallbacks{
+		OnToolEnd: func(messages.ChatMessageToolCall, string, time.Duration, error) { ends.Add(1) },
+	}, toolInlineTokenLimit)
+	if !errors.Is(err, context.Canceled) || len(results) != len(calls) || int(ends.Load()) != len(calls) {
+		t.Fatalf("err=%v results=%d ends=%d", err, len(results), ends.Load())
+	}
+	for i, want := range []string{"finished", "stopped", ToolInterruptedContent, ToolInterruptedContent} {
+		if results[i].Content != want || results[i].ToolCallID != calls[i].ID {
+			t.Fatalf("result %d: %+v", i, results[i])
+		}
+	}
 }
 
 func TestLimitedToolQueueSingleWorkerRequestOrder(t *testing.T) {

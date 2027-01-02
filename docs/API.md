@@ -272,6 +272,12 @@ Optional interfaces: `OutputTool` (`ToolOutput{Text, Data, Media}`),
 `ContextIndependentTool`. Custom executors should run tools through
 `registry.ExecuteTool(ctx, tool, args, timeout)`.
 
+Set `tools.Func.Exclusive` or implement `ExclusiveBatch() bool` to run a call
+alone within its batch. Polly waits for earlier calls to finish, runs the
+exclusive call, then starts later calls. Ordinary calls between exclusive
+ones can run concurrently up to `MaxParallelTools`. Approval and journaling
+cover the whole batch, and results retain request order.
+
 Pass `tools.WithNativeTools()` to install native `bash`/file constructors and
 `view_image` (generic registries and `Derive` install none; missing native setup
 returns `ErrNativeToolsRequired`). `MarkBuiltin(name)` preserves a tool across
