@@ -225,6 +225,9 @@ func TestAskUserIsRegisteredOnlyInTheTUI(t *testing.T) {
 	if !tools.ExclusiveBatch(tool) {
 		t.Fatal("ask_user is not exclusive, so it could run beside a mutating call")
 	}
+	if !tools.EndsBatch(tool) {
+		t.Fatal("ask_user must return the answer to the model before later calls")
+	}
 	if _, recall := tools.RecallStub(tool); recall {
 		t.Fatal("ask_user claims a recall stub; its answer is not reproducible")
 	}

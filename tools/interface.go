@@ -105,6 +105,19 @@ func ExclusiveBatch(tool Tool) bool {
 	return ok && exclusive.ExclusiveBatch()
 }
 
+// BatchEndingTool requires the model to see the outcome before requesting
+// more work, as with an interactive decision. It runs alone.
+type BatchEndingTool interface {
+	Tool
+	EndsBatch() bool
+}
+
+// EndsBatch reports whether later calls must be skipped in this batch.
+func EndsBatch(tool Tool) bool {
+	end, ok := lookupTrait[BatchEndingTool](tool)
+	return ok && end.EndsBatch()
+}
+
 // Coordinates reports whether tool declares trusted orchestration behavior at
 // the execution gate.
 func Coordinates(tool Tool) bool {

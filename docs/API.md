@@ -278,6 +278,11 @@ exclusive call, then starts later calls. Ordinary calls between exclusive
 ones can run concurrently up to `MaxParallelTools`. Approval and journaling
 cover the whole batch, and results retain request order.
 
+For an interactive decision, set `tools.Func.EndBatch` or implement
+`EndsBatch() bool`. Polly runs the prompt alone and reports later calls
+as skipped so the model can read the decision before requesting more work.
+This applies even if the prompt is denied or dismissed.
+
 Pass `tools.WithNativeTools()` to install native `bash`/file constructors and
 `view_image` (generic registries and `Derive` install none; missing native setup
 returns `ErrNativeToolsRequired`). `MarkBuiltin(name)` preserves a tool across

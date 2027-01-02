@@ -158,6 +158,9 @@ func TestExclusiveBatchThroughToolWrapper(t *testing.T) {
 		},
 	}
 	wrapped := tools.Tool(&wrappedTestTool{Tool: &wrappedTestTool{Tool: inner}})
+	if !tools.ExclusiveBatch(wrapped) {
+		t.Fatal("lost exclusive trait through wrappers")
+	}
 	if _, ok := wrapped.(tools.ExclusiveTool); ok {
 		t.Fatal("wrapper unexpectedly implements tools.ExclusiveTool directly")
 	}
@@ -185,6 +188,46 @@ func TestExclusiveBatchThroughToolWrapper(t *testing.T) {
 	defer soloAgent.Close()
 	if _, err := soloAgent.Run(context.Background(), &CompletionRequest{}, nil); err != nil || calls != 3 {
 		t.Fatalf("wrapped exclusive solo batch: err=%v calls=%d", err, calls)
+	}
+}
+
+func TestPromptStopsBatchThroughWrapper(t *testing.T) {
+	for _, approved := range []bool{false, true} {
+		prompt := &tools.Func{Name: "ask", EndBatch: true, Run: func(context.Context, tools.Args) (string, error) {
+			if !approved {
+				t.Error("denied prompt ran")
+			}
+			return "keep", nil
+		}}
+		registry := tools.NewToolRegistry([]tools.Tool{
+			&wrappedTestTool{Tool: prompt},
+			&tools.Func{Name: "write", Run: func(context.Context, tools.Args) (string, error) {
+				t.Error("queued write ran")
+				return "", nil
+			}},
+		})
+		batch := exclusiveBatch()
+		batch.ToolCalls[0].Name, batch.ToolCalls[1].Name = "ask", "write"
+		model := &sequentialLLM{responses: []messages.ChatMessage{batch, {Role: messages.MessageRoleAssistant, Content: "done", StopReason: messages.StopReasonEndTurn}}}
+		a := NewAgent(model, registry, AgentConfig{MaxIterations: 2})
+		var ends, receipts int
+		_, err := a.Run(t.Context(), &CompletionRequest{}, &AgentCallbacks{
+			ApproveToolCalls: func(context.Context, []messages.ChatMessageToolCall) ([]bool, error) {
+				return []bool{approved, true}, nil
+			},
+			OnToolEnd: func(messages.ChatMessageToolCall, string, time.Duration, error) { ends++ },
+			OnToolResult: func(call messages.ChatMessageToolCall, receipt messages.ChatMessage) {
+				receipts++
+				if call.Name == "write" && receipt.Content != toolSkippedAfterDecision {
+					t.Errorf("write receipt = %v", receipt)
+				}
+			},
+		})
+		a.Close()
+		registry.Close()
+		if err != nil || ends != 2 || receipts != model.callCount || (model.callCount == 2) != approved {
+			t.Fatalf("approved=%v err=%v ends=%d receipts=%d model calls=%d", approved, err, ends, receipts, model.callCount)
+		}
 	}
 }
 

@@ -11,6 +11,7 @@ type Func struct {
 	Coordinator bool
 	LongRunning bool
 	Exclusive   bool
+	EndBatch    bool
 	ReadOnly    bool
 	ParentOnly  bool
 	Name        string
@@ -23,7 +24,8 @@ type Func struct {
 }
 
 func (f *Func) Untimed() bool        { return f.LongRunning }
-func (f *Func) ExclusiveBatch() bool { return f.Exclusive }
+func (f *Func) ExclusiveBatch() bool { return f.Exclusive || f.EndBatch }
+func (f *Func) EndsBatch() bool      { return f.EndBatch }
 func (f *Func) Coordinates() bool    { return f.Coordinator }
 func (f *Func) ReadsOnly() bool      { return f.ReadOnly }
 func (f *Func) IsParentOnly() bool   { return f.ParentOnly }

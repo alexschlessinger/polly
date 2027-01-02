@@ -308,7 +308,7 @@ func TestExclusiveCallsSeparateParallelGroups(t *testing.T) {
 		}
 		registry := tools.NewToolRegistry([]tools.Tool{
 			&tools.Func{Name: "work", Run: run},
-			&tools.Func{Name: "exclusive", Exclusive: true, Run: run},
+			&wrappedTestTool{Tool: &tools.Func{Name: "exclusive", Exclusive: true, Run: run}},
 		})
 		defer registry.Close()
 		a := NewAgent(nil, registry, AgentConfig{})
