@@ -513,8 +513,14 @@ func (r *Runtime) executeMemberSlice(ctx context.Context, i *invocation, s *Stat
 				return err
 			}
 		}
+		// A validated completion must reach ContinueAfterFinal even if the
+		// same reply also asked to wait. Don't carry a stale wait forward.
 		if parked.Load() {
-			return ErrYielded
+			if structured == nil || !structured.inner.HasCandidate() {
+				return ErrYielded
+			}
+			parked.Store(false)
+			parkOnce = sync.Once{}
 		}
 		return nil
 	}

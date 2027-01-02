@@ -304,18 +304,26 @@ func TestStructuredToolsDisabled(t *testing.T) {
 
 func TestStructuredBudgetAndDenial(t *testing.T) {
 	t.Parallel()
-	for _, kind := range []string{"budget", "denied"} {
+	for _, kind := range []string{"budget", "denied", "mixed denial"} {
 		t.Run(kind, func(t *testing.T) {
 			r := runtimeTest(t, modelFunc(func(context.Context, *llm.CompletionRequest) messages.ChatMessage {
 				if kind == "budget" {
 					return answer("premature")
 				}
-				return completion("true")
+				msg := completion("true")
+				if kind == "mixed denial" {
+					msg.ToolCalls = append(msg.ToolCalls, messages.ChatMessageToolCall{ID: "list", Name: "list_agents", Arguments: `{}`})
+				}
+				return msg
 			}), 1, 1)
-			if kind == "denied" {
+			if kind != "budget" {
 				r.config.Callbacks = func(context.Context, Member) *llm.AgentCallbacks {
 					return &llm.AgentCallbacks{ApproveToolCalls: func(ctx context.Context, c []messages.ChatMessageToolCall) ([]bool, error) {
-						return make([]bool, len(c)), nil
+						approved := make([]bool, len(c))
+						for i, call := range c {
+							approved[i] = call.Name != completionToolName
+						}
+						return approved, nil
 					}}
 				}
 			}
@@ -323,7 +331,7 @@ func TestStructuredBudgetAndDenial(t *testing.T) {
 			if err == nil {
 				t.Fatalf("unexpected completion: %+v", result)
 			}
-			if kind != "denied" && !llm.IsIterationLimit(err) {
+			if kind == "budget" && !llm.IsIterationLimit(err) {
 				t.Fatal(err)
 			}
 			s, _ := r.State(context.Background())
@@ -340,6 +348,35 @@ func TestStructuredBudgetAndDenial(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestStructuredCompletionWinsOverWait(t *testing.T) {
+	t.Parallel()
+	for _, waitFirst := range []bool{false, true} {
+		r := runtimeTest(t, modelFunc(func(context.Context, *llm.CompletionRequest) messages.ChatMessage {
+			msg := completion("true")
+			msg.ToolCalls = append(msg.ToolCalls, messages.ChatMessageToolCall{ID: "wait", Name: "wait_agent", Arguments: `{}`})
+			if waitFirst {
+				msg.ToolCalls[0], msg.ToolCalls[1] = msg.ToolCalls[1], msg.ToolCalls[0]
+			}
+			return msg
+		}), 1, 1)
+		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+		result, err := r.Agent(ctx, "", AgentRequest{Label: "Test agent", Task: "check", ReadOnly: true, Schema: boolResultSchema, MaxIterations: 1})
+		cancel()
+		if err != nil || result.Value != true {
+			t.Errorf("waitFirst=%v result=%+v err=%v", waitFirst, result, err)
+		}
+		s, err := r.State(t.Context())
+		if err != nil || len(s.Executions) != 1 {
+			t.Fatalf("state=%+v err=%v", s, err)
+		}
+		for _, e := range s.Executions {
+			if e.Status != "completed" || e.Completion == nil || e.ResultCorrections != 0 {
+				t.Errorf("waitFirst=%v status=%s completion=%v corrections=%d", waitFirst, e.Status, e.Completion, e.ResultCorrections)
+			}
+		}
 	}
 }
 

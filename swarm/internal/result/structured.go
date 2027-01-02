@@ -340,15 +340,14 @@ func (s *Structured) Register(registry *tools.ToolRegistry) {
 			if !ok {
 				return "", errors.New("completion requires its active execution")
 			}
+			if s.HasCandidate() {
+				return "", errors.New("a completion value was already accepted in this batch")
+			}
 			value, err := s.Decode(call.Arguments, true)
 			if err != nil {
 				return "", fmt.Errorf("invalid completion value: %w", err)
 			}
 			s.mu.Lock()
-			if s.candidate != nil {
-				s.mu.Unlock()
-				return "", errors.New("a completion value was already accepted in this batch")
-			}
 			s.validatedCallID, s.validatedArgs, s.validatedValue = call.ID, call.Arguments, value
 			s.mu.Unlock()
 			return "Validated completion received; the runtime will deliver it or submit it for review according to the task requirement.", nil
@@ -508,6 +507,13 @@ func (s *Structured) Bind(cb *llm.AgentCallbacks) {
 		s.correctionText = "Invalid final result: " + s.lastError + "\n" + countdown + " " + instruction
 		return []messages.ChatMessage{CorrectionMessage(s.corrections, s.correctionText)}, nil
 	}
+}
+
+// HasCandidate reports whether this batch delivered a validated completion.
+func (s *Structured) HasCandidate() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.candidate != nil
 }
 
 // ToolValueSchema returns the rebased value schema used by swarm_complete.
